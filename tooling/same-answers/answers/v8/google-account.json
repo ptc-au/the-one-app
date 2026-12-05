@@ -1,0 +1,830 @@
+{
+ "app": "google-account",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "google-account_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "name": "gmail",
+       "title": "Gmail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "owner@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvb3duZXI.hPv3kuaHSF35B9eP7TUwvQPWwKy0ejF7",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in"
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvb3duZXI.KZGFXEqJuHKsjEz0UOAarqw2tJYQNBd_",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in?account=owner%40example.com"
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "google-account_oauth_client",
+   "answer": {
+    "isError": true,
+    "text": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "418d88426c0daeb9915b7e4c42414931"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c2712ca9d6ec7aa194a854959aba2f21"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "alice",
+   "tool": "google-account_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "name": "gmail",
+       "title": "Gmail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 7,
+   "as": "alice",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "alice@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "alice",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvYWxpY2U.4Q-IByIdzYPKX4UGDrGJ3kOHIdZnqdwF",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in"
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "alice",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvYWxpY2U.CHsENJCpYfJok6xeOenBoJh5uhIt7Gfr",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in?account=alice%40example.com"
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "alice",
+   "tool": "google-account_oauth_client",
+   "answer": {
+    "isError": true,
+    "text": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f1a00d6c5fffc480cbbb255b81652b85"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "alice",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e56ea7d840efc34f18f25be1a6ab8176"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "bob",
+   "tool": "google-account_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "name": "gmail",
+       "title": "Gmail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "bob",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "bob@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 14,
+   "as": "bob",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvYm9i._O2PO2RgnbonWrHZj-yO6Wf43XFdzJLv",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in"
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "bob",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvYm9i.n6OYlH8KgdvhckM_tP3xRQPys-gNSBgE",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in?account=bob%40example.com"
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "bob",
+   "tool": "google-account_oauth_client",
+   "answer": {
+    "isError": true,
+    "text": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e80990613cd5512a78de2c45eae5eb75"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "bob",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bf386d573dc29096267aad9f9ff25ed2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvb3duZXI.iAqonW8-A4OtXRxCBrbCZ4ttRxzF82rx",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in?account="
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "isError": true,
+    "text": "account is text, not a whole number.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "account is text, not a whole number.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7654f1a2905bfad3c34f3aada1c04280"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "url is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "url is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7dce64cf4b3bb6419cf2caf90159af78"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2d08f6e234193bc544901581d2ca3373"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ec30f847b2ddef3ec111feb3efc89c6f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "owner@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "google-account_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "name": "gmail",
+       "title": "Gmail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "owner@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "alice",
+   "tool": "google-account_oauth_client",
+   "answer": {
+    "isError": true,
+    "text": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4324a283532ed245c8490de82f82680c"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "alice",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvYWxpY2U.zm27AU9DubMOhOK1wLSenMC47Q1VD3yl",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in"
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5a7be91ed772f4819a15ee20f27cd61c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "bob",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "bob@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "google-account_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "name": "gmail",
+       "title": "Gmail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "bob",
+   "tool": "google-account_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "name": "gmail",
+       "title": "Gmail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "bob",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1ddb3561b2cc6a23e3d66a5e01b8e22a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "bob",
+   "tool": "google-account_oauth_client",
+   "answer": {
+    "isError": true,
+    "text": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "46f68841d57c4421bee78397fd2ca43f"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvb3duZXI.5496VIf7EUouInpjGIm8PbJnLa9M4zoY",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in?account=owner%40example.com"
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "owner@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 36,
+   "as": "alice",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7d57b0810dc80003c20afea59440caf1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "bob",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvYm9i.QX0QHaaSqJGzeYhC9OdkI3n4q1sHEELe",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": false,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in"
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "bob",
+   "tool": "google-account_accounts",
+   "answer": {
+    "structuredContent": {
+     "accounts": [
+      {
+       "account": "bob@example.com",
+       "ok": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 39,
+   "as": "bob",
+   "tool": "google-account_oauth_client",
+   "answer": {
+    "isError": true,
+    "text": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b41ff940e51e77a3757eed12608c3b69"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "google-account_request",
+   "answer": {
+    "isError": true,
+    "text": "google-account_request is for the Google apps' code. Each has its own tools.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "google-account_request is for the Google apps' code. Each has its own tools.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5d0cd4dedd275f5799888d27f66432af"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "answer": {
+    "structuredContent": {
+     "url": "http://localhost:30146/vault/start?state=dXNlcnMvb3duZXI.1C6mQqhi51EvZcAI7LFoJTD7-qy5gVyc",
+     "then": "They open url in their browser and sign in, and Google sends them back to the network's address, which finishes it. The account is then in their Vault, under Accounts."
+    },
+    "page": {
+     "tool": "google-account_sign_in",
+     "show": true,
+     "page": "google-account/client/index.html",
+     "path": "/sign-in"
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "google-account_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "name": "gmail",
+       "title": "Gmail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 43,
+   "as": "alice",
+   "tool": "google-account_oauth_client",
+   "answer": {
+    "isError": true,
+    "text": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only the Vault calls google-account_oauth_client, for a sign-in of its person's.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e2699b0d274776877e41ef9128b5c80b"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  }
+ ]
+}

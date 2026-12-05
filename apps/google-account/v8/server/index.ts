@@ -203,7 +203,6 @@ export const oauth_client = query({
   description:
     "The Vault's own, which only it calls, for a sign-in of its person's with no Google client of theirs: the network's Google client and its sign-in page, which the Vault's edge makes token requests with",
   placement: "server",
-  noStore: true,
   args: { type: "object", properties: {} },
   returns: {
     type: "object",

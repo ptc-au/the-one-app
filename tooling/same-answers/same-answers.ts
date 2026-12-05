@@ -42,7 +42,7 @@ const answersAt = (label: string, app: string) => join(here, "answers", label, `
 
 // What an app's corpus needs in the network before it plays.
 async function seed(app: string, folder: string) {
-  if (app === "gmail") await seedGmail(read(join(folder, "outside.json")).rewrite["https://gmail.googleapis.com/"]);
+  if (app === "gmail") await seedGmail(read(join(folder, "outside.json")).rewrite["https://gmail.googleapis.com/"], read(join(folder, "client/network")).address);
 }
 
 async function generateCorpus(app: string, home: string) {

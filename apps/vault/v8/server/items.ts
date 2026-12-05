@@ -206,7 +206,7 @@ export function picked(db: Db, name: string, account: string | undefined, app: s
   const kept = everything(db).filter((i) => i.app === name && i.oauth !== null);
   // An account is the item's name after its type's or service's: Google owner@example.com is owner@example.com.
   const accounts = kept.map((i) => {
-    const prefix = `${i.type?.name ?? i.oauth?.name} `;
+    const prefix = `${i.oauth?.name ?? i.type?.name} `;
     return { item: i, account: i.name.startsWith(prefix) ? i.name.slice(prefix.length) : i.name };
   });
   if (accounts.length === 0)

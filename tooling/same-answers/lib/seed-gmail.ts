@@ -14,11 +14,26 @@ function mime({ from, to, subject, cc, text, html, files = [], replyTo, id }: { 
   return [...head, `Content-Type: multipart/mixed; boundary=mix\r\n\r\n--mix\r\n${alternative}\r\n${parts.join("\r\n")}\r\n--mix--`].join("\r\n");
 }
 
-export async function seedGmail(google: string) {
+// A token the emulated Google issued to `user`, as signing in at its page gives one (it answers 401 to any other).
+async function token(google: string, address: string, user: string) {
+  const query = new URLSearchParams({ client_id: "emulated.apps.googleusercontent.com", redirect_uri: `${address}/vault/callback`, response_type: "code", scope: "https://mail.google.com/", state: "seed" });
+  const page = await fetch(`${google}o/oauth2/v2/auth?${query}`, { redirect: "manual" });
+  const html = await page.text();
+  const form = [...html.matchAll(/<form[^>]*action="([^"]+)"[^>]*>(.*?)<\/form>/gs)].find(([, , inputs]) => inputs.includes(`value="${user}@example.com"`));
+  if (!form) throw new Error(`no ${user}@example.com on Google's emulated sign-in page`);
+  const fields = new URLSearchParams([...form[2].matchAll(/<input type="hidden" name="([^"]+)" value="([^"]*)"/g)].map(([, name, value]) => [name, value.replaceAll("&amp;", "&")]));
+  const answer = await fetch(new URL(form[1], `${google}o/oauth2/v2/auth`), { method: "POST", redirect: "manual", headers: { "content-type": "application/x-www-form-urlencoded" }, body: fields });
+  const code = new URL(answer.headers.get("location")!, address).searchParams.get("code")!;
+  const issued = await fetch(`${google}oauth2/token`, { method: "POST", body: new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: `${address}/vault/callback`, client_id: "emulated.apps.googleusercontent.com", client_secret: "GOCSPX-emulated" }) });
+  return (await issued.json()).access_token as string;
+}
+
+export async function seedGmail(google: string, address: string) {
+  const tokens = Object.fromEntries(await Promise.all(["owner", "alice", "bob"].map(async (user) => [user, await token(google, address, user)])));
   const put = async (user: string, labelIds: string[], message: Parameters<typeof mime>[0], threadId?: string) => {
     const response = await fetch(`${google}gmail/v1/users/me/messages/import`, {
       method: "POST",
-      headers: { authorization: `Bearer ${user}`, "content-type": "application/json" },
+      headers: { authorization: `Bearer ${tokens[user]}`, "content-type": "application/json" },
       body: JSON.stringify({ raw: base64url(mime(message)), labelIds, ...(threadId && { threadId }) }),
     });
     if (!response.ok) throw new Error(`seeding ${user}'s mail was refused: ${response.status}`);

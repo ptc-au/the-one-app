@@ -1,0 +1,281 @@
+{
+ "app": "google-account",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "google-account_apps",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "args": {
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_oauth_client",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_request",
+   "args": {
+    "url": "https://openidconnect.googleapis.com/v1/userinfo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_apps",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_accounts",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_sign_in",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_sign_in",
+   "args": {
+    "account": "alice@example.com"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_oauth_client",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_request",
+   "args": {
+    "url": "https://openidconnect.googleapis.com/v1/userinfo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_apps",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_accounts",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_sign_in",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_sign_in",
+   "args": {
+    "account": "bob@example.com"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_oauth_client",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_request",
+   "args": {
+    "url": "https://openidconnect.googleapis.com/v1/userinfo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "args": {
+    "account": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "args": {
+    "account": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_request",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_request",
+   "args": {
+    "url": "https://example.com/",
+    "account": "nobody@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_request",
+   "args": {
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+    "json": {
+     "a": 1
+    },
+    "body": "x"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "args": {
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_apps",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_oauth_client",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_sign_in",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_request",
+   "args": {
+    "missing": "echo foxtrot delta charlie",
+    "body": "kilo india bravo delta",
+    "url": "https://gmail.googleapis.com/gmail/v1/users/me/profile",
+    "headers": {}
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_accounts",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_apps",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_apps",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_request",
+   "args": {
+    "query": {},
+    "url": "not a url",
+    "headers": {}
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_oauth_client",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "args": {
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_accounts",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_request",
+   "args": {
+    "body": "mike echo charlie juliet",
+    "url": "https://example.com/",
+    "headers": {},
+    "method": "echo bravo bravo alpha"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_sign_in",
+   "args": {
+    "show": false
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_accounts",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-account_oauth_client",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_request",
+   "args": {
+    "type": "mike lima lima delta",
+    "missing": "bravo charlie foxtrot hotel",
+    "json": "echo mike echo mike",
+    "hint": "mike india juliet delta",
+    "url": "https://example.com/",
+    "method": "echo charlie delta november",
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_sign_in",
+   "args": {
+    "show": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-account_apps",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-account_oauth_client",
+   "args": {}
+  }
+ ]
+}
