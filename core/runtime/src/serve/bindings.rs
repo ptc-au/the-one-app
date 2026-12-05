@@ -56,9 +56,7 @@ impl Server {
                 Value::Null
             }
             "runtime.wall" if self.here(&args["server"]) => json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() }),
-            what if what.starts_with("runtime.") && !self.here(&args["server"]) => {
-                return Err(refused(format!("{} isn't this server, which is {}", args["server"], self.config.key)));
-            }
+            what if what.starts_with("runtime.") && !self.here(&args["server"]) => return self.elsewhere(call, who).await,
             "runtime.isolates" => {
                 let heaps = self.node.heaps().await;
                 let (app, subject) = (text("app"), text("subject"));
@@ -499,5 +497,68 @@ impl Server {
             None if status == 200 => Ok(()),
             None => Err(edge::refusal(status, &answer)),
         }
+    }
+}
+
+impl Server {
+    /// What another of the network's servers' runtime answers (`env.RUNTIME` naming `server`), asked over iroh
+    /// (`one/runtime`) as this call's.
+    async fn elsewhere(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+        let key = call.args["server"].as_str().unwrap_or_default().to_string();
+        let bucket = self.config.bucket.clone();
+        let at = key.clone();
+        let address = tokio::task::spawn_blocking(move || {
+            let read = |k: &str| bucket.read(k).ok().flatten().map(|(b, _)| b);
+            let listed: Vec<String> = read("network/servers").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            listed.contains(&at).then(|| read(&format!("servers/{at}/address"))).flatten().and_then(|b| serde_json::from_slice::<::iroh::EndpointAddr>(&b).ok())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(address) = address else { return Err(refused(format!("{key} isn't one of the network's servers"))) };
+        let reached = self.reach(&key, &address).await.map_err(refused)?;
+        let message = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "one/runtime",
+            "params": { "app": call.app, "what": call.what, "args": call.args, "_meta": { "actor": who.actor, "subject": who.subject } },
+        });
+        let answer = reached.ask(message.to_string().as_bytes(), |_| {}).await.map_err(|e| refused(format!("{key} can't be reached: {e:?}")))?;
+        let answer: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
+        match answer["error"]["message"].as_str() {
+            Some(why) => Err(refused(format!("{key} didn't answer: {why}"))),
+            None => Ok((answer["result"].clone(), None)),
+        }
+    }
+
+    /// `one/runtime` from another of the network's servers, `from`: what this runtime answers its `env.RUNTIME`.
+    pub(super) async fn runtime_for(&self, from: &str, params: &Value) -> Result<Value, String> {
+        let bucket = self.config.bucket.clone();
+        let listed = tokio::task::spawn_blocking(move || bucket.read("network/servers").ok().flatten())
+            .await
+            .map_err(|e| e.to_string())?
+            .and_then(|(b, _)| serde_json::from_slice::<Vec<String>>(&b).ok())
+            .unwrap_or_default();
+        if !listed.iter().any(|k| k == from) {
+            return Err("Only the network's servers ask what its runtime runs".into());
+        }
+        let what = params["what"].as_str().unwrap_or_default();
+        if !what.starts_with("runtime.") {
+            return Err(format!("{what} isn't asked of another server"));
+        }
+        let meta = &params["_meta"];
+        let who = Principal {
+            actor: meta["actor"].as_str().map(String::from),
+            subject: meta["subject"].as_str().map(String::from),
+            caller: json!({ "kind": "housekeeping", "permissions": [] }),
+        };
+        let mut args = params["args"].clone();
+        args["server"] = Value::Null;
+        let call = PlatformCall {
+            app: params["app"].as_str().unwrap_or_default().into(),
+            subject: who.subject.clone(),
+            caller: None,
+            what: what.into(),
+            args,
+            body: None,
+        };
+        self.bindings(&call, &who).await.map(|(value, _)| value)
     }
 }
