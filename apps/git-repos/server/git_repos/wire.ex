@@ -67,6 +67,15 @@ defmodule GitRepos.Wire do
   defp commands(<<size::binary-4, rest::binary>>, read, caps) do
     size = String.to_integer(size, 16) - 4
     <<line::binary-size(^size), rest::binary>> = rest
+
+    case line do
+      # A push from a shallow clone starts with the commits it's cut at. A command's old value is a hash, never this word.
+      "shallow " <> _ -> commands(rest, read, caps)
+      _ -> command(line, rest, read, caps)
+    end
+  end
+
+  defp command(line, rest, read, caps) do
     {line, caps} =
       case String.split(String.trim_trailing(line, "\n"), "\0", parts: 2) do
         [line, asked] -> {line, String.split(asked, " ", trim: true)}
