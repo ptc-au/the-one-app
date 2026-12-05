@@ -1,0 +1,5953 @@
+{
+ "app": "google-drive",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: 404",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bb0589b6082620f6d84c33faa8ae1bfc"
+       }
+      ],
+      "message": "Google Drive: 404"
+     }
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: 404",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0a02313687880cf5246d4c0c648013b0"
+       }
+      ],
+      "message": "Google Drive: 404"
+     }
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: 404",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "daca462bc7ddb351d8df1b117bf35a03"
+       }
+      ],
+      "message": "Google Drive: 404"
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file root, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "495a2f74a312e702ed3070df764e3500"
+       }
+      ],
+      "message": "No file root, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: Requested entity was not found.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "50df6ace183500a138deebe5256d3584"
+       }
+      ],
+      "message": "Google Drive: Requested entity was not found."
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: Requested entity was not found.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d3c4f90ab16bc85d754dca7d7625f795"
+       }
+      ],
+      "message": "Google Drive: Requested entity was not found."
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: Requested entity was not found.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e23a58bbabf59094febec001074faf4d"
+       }
+      ],
+      "message": "Google Drive: Requested entity was not found."
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "count is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ef7ca1c7f3376a64ba54e031ec5267f5"
+       }
+      ],
+      "message": "count is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:57.705Z",
+     "id": "drv_lBe_K7nDHd4BkGcC",
+     "kind": "drive#file",
+     "mimeType": "application/vnd.google-apps.folder",
+     "modifiedTime": "2026-12-05T02:55:57.705Z",
+     "name": "Receipts",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:57.887Z",
+     "id": "drv_5RVgLR9JZhVR354F",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:55:57.887Z",
+     "name": "Empty note",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:58.069Z",
+     "id": "drv_Ldwc6rx185kdpWun",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:55:58.069Z",
+     "name": "Empty note",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive gave nowhere to upload to.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e476d60f58362e2e2a6e15edab5b449a"
+       }
+      ],
+      "message": "Google Drive gave nowhere to upload to."
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive gave nowhere to upload to.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "802e90150d37217906c0ce722eb01c83"
+       }
+      ],
+      "message": "Google Drive gave nowhere to upload to."
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Give upload, or data in base64: what to upload.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "31de0b5aece15acb87aa82aaa4281cd7"
+       }
+      ],
+      "message": "Give upload, or data in base64: what to upload."
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "data: Expected the content to be base64-encoded.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "22bfb7f2aafd7c56fd4503dfd22044e0"
+       }
+      ],
+      "message": "data: Expected the content to be base64-encoded."
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Give type: the file's MIME type, like application/pdf.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "06dcad443266363b2f14b82e1e737ab0"
+       }
+      ],
+      "message": "Give type: the file's MIME type, like application/pdf."
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "upload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--upload-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "049d6e76d6183373d27513695823eac4"
+       }
+      ],
+      "message": "upload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--upload-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive gave nowhere to upload to.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "249fff3a238b32e90681b57e859419db"
+       }
+      ],
+      "message": "Google Drive gave nowhere to upload to."
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:59.321Z",
+     "id": "drv__BxroMiTQeZHFUMa",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:55:59.321Z",
+     "name": "In nowhere",
+     "parents": [
+      "folder_missing"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:59.499Z",
+     "id": "drv_Et8ZZUe1BDXBJJgc",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:55:59.499Z",
+     "name": "Untitled",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "isError": true,
+    "text": "body is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "aa3026305d698214e168de2596bd632f"
+       }
+      ],
+      "message": "body is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      }
+     ],
+     "kind": "drive#fileList",
+     "nextPageToken": "2"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:57.705Z",
+     "id": "drv_lBe_K7nDHd4BkGcC",
+     "kind": "drive#file",
+     "mimeType": "application/vnd.google-apps.folder",
+     "modifiedTime": "2026-12-05T02:55:57.705Z",
+     "name": "Receipts",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a4e636e0ca2e7d24fcca78b23a22db2d"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "96ff195cb01552fa3f16b877f50dccfc"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "30c9d7e9b7e1fddf6ae607ed542b48fa"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c5450dcffa25646e582355b0a2945f9b"
+       }
+      ],
+      "message": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file https://drive.google.com/drive/folders/file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c2fd13b5cb4e2d7d5ca21bef9dc8a440"
+       }
+      ],
+      "message": "No file https://drive.google.com/drive/folders/file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f7ab3cc85b4a26eb538d1f0fc09eb251"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: owner@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "fileId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4434d6c3eb1ae0a2876e0e89926a24b2"
+       }
+      ],
+      "message": "fileId is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a54407553f0dc832fd2febaaf98aede8"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "abd65ac1db6c9083dd44d3f1ab1c611a"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b507af3885d5b855819a848dbc414c7c"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "297d38344429a0e1971731b4eb6b90ca"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:57.887Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 45,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "13079918f3d466d9772ce676bea0ce64"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e16b1c074f0ac639a72d2c78c883f568"
+       }
+      ],
+      "message": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "fileId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bcf1361d113ed65c680419104896bf02"
+       }
+      ],
+      "message": "fileId is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 48,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:57.887Z",
+     "id": "drv_5RVgLR9JZhVR354F",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:04.286Z",
+     "name": "Empty note",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 49,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:56:04.286Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 50,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:57.887Z",
+     "id": "drv_5RVgLR9JZhVR354F",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:04.286Z",
+     "name": "Empty note",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 51,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:57.887Z",
+     "id": "drv_5RVgLR9JZhVR354F",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:04.818Z",
+     "name": "Empty note",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 52,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:55:57.887Z",
+     "id": "drv_5RVgLR9JZhVR354F",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:05.000Z",
+     "name": "Empty note",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 53,
+   "as": "alice",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive gave nowhere to upload to.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "77f9188f1975b1fb90aa8b48ddbab931"
+       }
+      ],
+      "message": "Google Drive gave nowhere to upload to."
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "alice",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:55:26.063Z",
+       "id": "drv_toAz4KoGdmEYX2P3",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:26.063Z",
+       "name": "Alice's list",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_toAz4KoGdmEYX2P3/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:45.057Z",
+       "id": "drv_nG130Akz2FwbOsNR",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:45.057Z",
+       "name": "Alice's tally",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_nG130Akz2FwbOsNR/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:49.492Z",
+       "id": "drv_dHpQWATarpQ7dhON",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:49.492Z",
+       "name": "mike bravo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_dHpQWATarpQ7dhON/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:50.212Z",
+       "id": "drv_QY7O0QLZLRovfZ3o",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:50.212Z",
+       "name": "golf echo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_QY7O0QLZLRovfZ3o/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:56:05.727Z",
+       "id": "drv_HoPPY0sShZYrx8bI",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:56:05.727Z",
+       "name": "alice.txt",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_HoPPY0sShZYrx8bI/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 55,
+   "as": "alice",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "df4249cd8d57510d52f0c30a33a6e41f"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "alice",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ec4846a8186959f73a5c5ee50e70a2a3"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4f97d07d764e1a5490ada01af166324c"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 58,
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e8486368de04dc9edb2c1983207b197c"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 59,
+   "as": "bob",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 60,
+   "as": "bob",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e15e35c100651657e54521b14c14df2b"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 61,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9720403ceb0f9115e991f5c7dd4d9dd9"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 62,
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7386a82f36f60d5de557e3b29b5e4288"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 63,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:56:05.000Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 64,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Give type: the file's MIME type, like application/pdf.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d08d41702569908d7a16a06b980afcc8"
+       }
+      ],
+      "message": "Give type: the file's MIME type, like application/pdf."
+     }
+    }
+   }
+  },
+  {
+   "step": 65,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b7e9ef954ceff236ee7fb3ef261caf73"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: owner@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 66,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:56:05.000Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 67,
+   "as": "bob",
+   "tool": "google-drive_drives_list",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: 404",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3b30df971f013f0d7fd1a87c7fe02c24"
+       }
+      ],
+      "message": "Google Drive: 404"
+     }
+    }
+   }
+  },
+  {
+   "step": 68,
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: 404",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "493af5835a11630e2d6b7ff5ce58d8f1"
+       }
+      ],
+      "message": "Google Drive: 404"
+     }
+    }
+   }
+  },
+  {
+   "step": 69,
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [
+      {
+       "createdTime": "2026-12-05T02:54:33.817Z",
+       "id": "drv_notes",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:54:33.817Z",
+       "name": "Notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_notes"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.088Z",
+       "id": "drv_ul0_nwS1gZxh4g3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.088Z",
+       "name": "Meeting notes",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ul0_nwS1gZxh4g3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.339Z",
+       "id": "drv_5XHd60cNXd_Ul8_K",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.339Z",
+       "name": "Plain",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5XHd60cNXd_Ul8_K/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.568Z",
+       "id": "drv_KcYOBSDuwIf8N8iv",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.568Z",
+       "name": "Empty",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KcYOBSDuwIf8N8iv/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:14.748Z",
+       "id": "drv_g1s_Q3Qv08BHzzAk",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:14.748Z",
+       "name": "Table",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_g1s_Q3Qv08BHzzAk/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.589Z",
+       "id": "drv_eURpOtu2Zhw6on3N",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.589Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_eURpOtu2Zhw6on3N/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:29.901Z",
+       "id": "drv_OffdjC70rITVCjpS",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:29.901Z",
+       "name": "Both",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_OffdjC70rITVCjpS/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:30.460Z",
+       "id": "drv_iZh8bjKblhwychvM",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:30.460Z",
+       "name": "hotel kilo",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_iZh8bjKblhwychvM/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:31.229Z",
+       "id": "drv_alYodUGIEjwrzLcN",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:31.229Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_alYodUGIEjwrzLcN/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.291Z",
+       "id": "drv_VyD_191xk8B5Qeqb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.291Z",
+       "name": "november november",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_VyD_191xk8B5Qeqb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:32.931Z",
+       "id": "drv_Sg4Sj0idgiRq-t8Q",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.document",
+       "modifiedTime": "2026-12-05T02:55:32.931Z",
+       "name": "juliet delta",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Sg4Sj0idgiRq-t8Q/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.548Z",
+       "id": "drv_B3N4juEvnRHbCsJg",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.548Z",
+       "name": "Budget 2026",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_B3N4juEvnRHbCsJg/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.778Z",
+       "id": "drv_6CS72HM3i4vi4Kcb",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.778Z",
+       "name": "Bare",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_6CS72HM3i4vi4Kcb/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:34.957Z",
+       "id": "drv_vz_2qmq4BjNwsgo4",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:34.957Z",
+       "name": "One tab with rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_vz_2qmq4BjNwsgo4/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.185Z",
+       "id": "drv_KBNbPqjXmSuhBKli",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.185Z",
+       "name": "Empty rows",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_KBNbPqjXmSuhBKli/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:35.365Z",
+       "id": "drv_ttBOoWfQp8R6LTFl",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:35.365Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_ttBOoWfQp8R6LTFl/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:48.678Z",
+       "id": "drv_pucS6KJ2zjCGypAF",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.spreadsheet",
+       "modifiedTime": "2026-12-05T02:55:48.678Z",
+       "name": "bravo alpha",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_pucS6KJ2zjCGypAF/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.705Z",
+       "id": "drv_lBe_K7nDHd4BkGcC",
+       "kind": "drive#file",
+       "mimeType": "application/vnd.google-apps.folder",
+       "modifiedTime": "2026-12-05T02:55:57.705Z",
+       "name": "Receipts",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/drive/folders/drv_lBe_K7nDHd4BkGcC"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:57.887Z",
+       "id": "drv_5RVgLR9JZhVR354F",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:56:05.000Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_5RVgLR9JZhVR354F/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.069Z",
+       "id": "drv_Ldwc6rx185kdpWun",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:58.069Z",
+       "name": "Empty note",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Ldwc6rx185kdpWun/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.252Z",
+       "id": "drv_TOMDcLX_f8_WXYHK",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:58.252Z",
+       "name": "hello.txt",
+       "parents": [
+        "drv_lBe_K7nDHd4BkGcC"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_TOMDcLX_f8_WXYHK/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:58.437Z",
+       "id": "drv_UEiJbIrUwpmDgLXA",
+       "kind": "drive#file",
+       "mimeType": "text/csv",
+       "modifiedTime": "2026-12-05T02:55:58.437Z",
+       "name": "budget.csv",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_UEiJbIrUwpmDgLXA/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.143Z",
+       "id": "drv_GB84vfmo7v5YYd-i",
+       "kind": "drive#file",
+       "mimeType": "text/plain",
+       "modifiedTime": "2026-12-05T02:55:59.143Z",
+       "name": "in nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_GB84vfmo7v5YYd-i/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.321Z",
+       "id": "drv__BxroMiTQeZHFUMa",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.321Z",
+       "name": "In nowhere",
+       "parents": [
+        "folder_missing"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv__BxroMiTQeZHFUMa/view"
+      },
+      {
+       "createdTime": "2026-12-05T02:55:59.499Z",
+       "id": "drv_Et8ZZUe1BDXBJJgc",
+       "kind": "drive#file",
+       "mimeType": "application/octet-stream",
+       "modifiedTime": "2026-12-05T02:55:59.499Z",
+       "name": "Untitled",
+       "parents": [
+        "root"
+       ],
+       "webViewLink": "https://drive.google.com/file/d/drv_Et8ZZUe1BDXBJJgc/view"
+      }
+     ],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 70,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c060ee6590c719d3d10dd480caacc126"
+       }
+      ],
+      "message": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 71,
+   "as": "bob",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:56:09.442Z",
+     "id": "drv_BZTP6NzqwBVQ6SWj",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:09.442Z",
+     "name": "bravo hotel",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_BZTP6NzqwBVQ6SWj/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 72,
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:56:09.625Z",
+     "id": "drv_4l42jBXTiWyNGNEL",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:09.625Z",
+     "name": "alpha charlie",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_4l42jBXTiWyNGNEL/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 73,
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file root, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6dfdbdc4a73f6fb613a656308641d412"
+       }
+      ],
+      "message": "No file root, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 74,
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: Requested entity was not found.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ade7d6ae56a81e23c5fb2212ccfeb88c"
+       }
+      ],
+      "message": "Google Drive: Requested entity was not found."
+     }
+    }
+   }
+  },
+  {
+   "step": 75,
+   "as": "alice",
+   "tool": "google-drive_drives_list",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: 404",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f39cfa67130e5825834b52aae8e39455"
+       }
+      ],
+      "message": "Google Drive: 404"
+     }
+    }
+   }
+  },
+  {
+   "step": 76,
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file drv_lBe_K7nDHd4BkGcC, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e3309faafc8cfa932fe045b95aa59796"
+       }
+      ],
+      "message": "No file drv_lBe_K7nDHd4BkGcC, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 77,
+   "as": "bob",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file drv_5RVgLR9JZhVR354F, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "adb24a6f018d1ca6a805de51054039e0"
+       }
+      ],
+      "message": "No file drv_5RVgLR9JZhVR354F, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 78,
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f9fb453f32ec0f9da9cd0141650e1b58"
+       }
+      ],
+      "message": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 79,
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a6f637203d0fff15fa90a26ebd83ab54"
+       }
+      ],
+      "message": "No file file_missing, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 80,
+   "as": "bob",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: Requested entity was not found.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "eb61bd687b3904bb49e637fae35e5bee"
+       }
+      ],
+      "message": "Google Drive: Requested entity was not found."
+     }
+    }
+   }
+  },
+  {
+   "step": 81,
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive gave nowhere to upload to.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "11df833c08a32dc18f3a29f7f4e32e0b"
+       }
+      ],
+      "message": "Google Drive gave nowhere to upload to."
+     }
+    }
+   }
+  },
+  {
+   "step": 82,
+   "as": "alice",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Give type: the file's MIME type, like application/pdf.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dcec89bd5eb5fbc00db1e23ac422be96"
+       }
+      ],
+      "message": "Give type: the file's MIME type, like application/pdf."
+     }
+    }
+   }
+  },
+  {
+   "step": 83,
+   "as": "bob",
+   "tool": "google-drive_files_list",
+   "answer": {
+    "structuredContent": {
+     "files": [],
+     "kind": "drive#fileList"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 84,
+   "as": "alice",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:56:11.712Z",
+     "id": "drv_gUa4hISM4X7OpNkN",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:11.712Z",
+     "name": "hotel foxtrot",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_gUa4hISM4X7OpNkN/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 85,
+   "as": "bob",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: Requested entity was not found.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dcb28bc624aa991051d1ae6247ed1ce1"
+       }
+      ],
+      "message": "Google Drive: Requested entity was not found."
+     }
+    }
+   }
+  },
+  {
+   "step": 86,
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "answer": {
+    "isError": true,
+    "text": "Google Drive: 404",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e8f6d8d75966cba5bd8029c26071f790"
+       }
+      ],
+      "message": "Google Drive: 404"
+     }
+    }
+   }
+  },
+  {
+   "step": 87,
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: alice@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "62290998fcabbd849c650725d5637664"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: alice@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 88,
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "answer": {
+    "isError": true,
+    "text": "account is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8fefcff2f784ee4d82a9e796b15916d0"
+       }
+      ],
+      "message": "account is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 89,
+   "as": "alice",
+   "tool": "google-drive_files_create",
+   "answer": {
+    "structuredContent": {
+     "createdTime": "2026-12-05T02:56:12.527Z",
+     "id": "drv_jGcPa7d3CyR_DXMC",
+     "kind": "drive#file",
+     "mimeType": "application/octet-stream",
+     "modifiedTime": "2026-12-05T02:56:12.527Z",
+     "name": "alpha golf",
+     "parents": [
+      "root"
+     ],
+     "webViewLink": "https://drive.google.com/file/d/drv_jGcPa7d3CyR_DXMC/view"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 90,
+   "as": "alice",
+   "tool": "google-drive_files_get",
+   "answer": {
+    "isError": true,
+    "text": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "852db963e47cd32c95d44a1027032422"
+       }
+      ],
+      "message": "No file <no such answer>, or not one this account can see: file ids come from google-drive_files_list (root is My Drive)."
+     }
+    }
+   }
+  },
+  {
+   "step": 91,
+   "as": "alice",
+   "tool": "google-drive_files_upload",
+   "answer": {
+    "isError": true,
+    "text": "Give upload, or data in base64: what to upload.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d781bd2a6a42400a5b2ff97e846fd82a"
+       }
+      ],
+      "message": "Give upload, or data in base64: what to upload."
+     }
+    }
+   }
+  }
+ ]
+}

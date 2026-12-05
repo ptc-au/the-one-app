@@ -1,0 +1,402 @@
+{
+ "app": "google-slides",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0e790b1df3ddbf17498395ef7cecc172"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "83b399ab5734aad9eb6b926ff2039575"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a19ce502ef03000eb67cb288eb4537e7"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e118e886909b3f31da0c3e6cd8666512"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: owner@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "Give presentationId: the presentation's id or address.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "46ecd1952d033f3386ddde0ab54ef64e"
+       }
+      ],
+      "message": "Give presentationId: the presentation's id or address."
+     }
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation not an id!: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "783b721e16e3fc8d0f7faabfaea6a299"
+       }
+      ],
+      "message": "No presentation not an id!: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation https://example.com/not/a/presentation: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5cad6400a8203a6d7f2552ac212af29c"
+       }
+      ],
+      "message": "No presentation https://example.com/not/a/presentation: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "presentationId is text, not a whole number.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b311e95aaea0593d99776d1a8621d60a"
+       }
+      ],
+      "message": "presentationId is text, not a whole number."
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "presentationId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0c17b308f6192e1ed2af42197d10e53c"
+       }
+      ],
+      "message": "presentationId is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "alice",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "631f7953f9a91fd41f56e8d3fc06da49"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "alice",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "presentationId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8226826e058394b6dde0229662239a28"
+       }
+      ],
+      "message": "presentationId is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "bob",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"alice@example.com\". They are: bob@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2c1691171a5c3762ed2aabaa29f207c7"
+       }
+      ],
+      "message": "No one account matches \"alice@example.com\". They are: bob@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "bob",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4d55a1884ac08969bdb34a45defe55af"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4236c7ef902333cd3ece708fa62d2a4a"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "bob",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7e6cb090fd82f2ef8e411a7eabefc12d"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "alice",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "67ddc8ab75185c19381d196fe85acbdb"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "alice",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c9aa83fc1ffaf2891863cf87b6125f44"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "bob",
+   "tool": "google-slides_read",
+   "answer": {
+    "isError": true,
+    "text": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "836598f7cd69badb11020c07e67e975c"
+       }
+      ],
+      "message": "No presentation pres_missing: give its id or its address (docs.google.com/presentation/d/...). google-drive_files_list finds presentations."
+     }
+    }
+   }
+  }
+ ]
+}

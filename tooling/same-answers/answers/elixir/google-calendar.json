@@ -1,0 +1,2277 @@
+{
+ "app": "google-calendar",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "answer": {
+    "structuredContent": {
+     "calendars": [
+      {
+       "accessRole": "owner",
+       "hidden": false,
+       "id": "primary",
+       "primary": true,
+       "summary": "owner@example.com",
+       "timeZone": "UTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "answer": {
+    "structuredContent": {
+     "calendars": [
+      {
+       "accessRole": "owner",
+       "hidden": false,
+       "id": "primary",
+       "primary": true,
+       "summary": "owner@example.com",
+       "timeZone": "UTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a3b1026949e788704ca04fc53be768b6"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: owner@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-12T02:54:58.117322Z",
+     "timeMin": "2026-12-05T02:54:58.117322Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-07T23:30:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=f88kp175fchg8fmo1lpjfproj5",
+     "id": "f88kp175fchg8fmo1lpjfproj5",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-08T09:30:00+11:00",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Dentist"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [
+      {
+       "email": "owner@example.com",
+       "responseStatus": "accepted",
+       "self": true
+      },
+      {
+       "email": "alice@example.com",
+       "responseStatus": "needsAction"
+      },
+      {
+       "email": "bob@example.com",
+       "optional": true,
+       "responseStatus": "needsAction"
+      }
+     ],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-09T13:00:00+11:00",
+      "timeZone": "Australia/Sydney"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=3dd1u3m60e6ctje1o5sap7gogd",
+     "id": "3dd1u3m60e6ctje1o5sap7gogd",
+     "location": "The cafe",
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-09T12:00:00+11:00",
+      "timeZone": "Australia/Sydney"
+     },
+     "status": "confirmed",
+     "summary": "Lunch"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "date": "2026-12-11"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=9uoip607vsb5772vm0903f2qr0",
+     "id": "9uoip607vsb5772vm0903f2qr0",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "date": "2026-12-10"
+     },
+     "status": "confirmed",
+     "summary": "Holiday"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-07T10:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=fcjuvpnmkt5f8m92a3lobc3851",
+     "id": "fcjuvpnmkt5f8m92a3lobc3851",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-07T09:00:00+00:00",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Standup"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "alice",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-08T07:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=0u835b26n63a6opmh8j6pbdco1",
+     "id": "0u835b26n63a6opmh8j6pbdco1",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-08T06:00:00Z",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Alice's run"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-07T10:00:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=fcjuvpnmkt5f8m92a3lobc3851",
+       "id": "fcjuvpnmkt5f8m92a3lobc3851",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-07T09:00:00+00:00",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Standup"
+      },
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-07T23:30:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=f88kp175fchg8fmo1lpjfproj5",
+       "id": "f88kp175fchg8fmo1lpjfproj5",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-08T09:30:00+11:00",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Dentist"
+      },
+      {
+       "attendees": [
+        {
+         "email": "owner@example.com",
+         "responseStatus": "accepted",
+         "self": true
+        },
+        {
+         "email": "alice@example.com",
+         "responseStatus": "needsAction"
+        },
+        {
+         "email": "bob@example.com",
+         "optional": true,
+         "responseStatus": "needsAction"
+        }
+       ],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-09T13:00:00+11:00",
+        "timeZone": "Australia/Sydney"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=3dd1u3m60e6ctje1o5sap7gogd",
+       "id": "3dd1u3m60e6ctje1o5sap7gogd",
+       "location": "The cafe",
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-09T12:00:00+11:00",
+        "timeZone": "Australia/Sydney"
+       },
+       "status": "confirmed",
+       "summary": "Lunch"
+      },
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "date": "2026-12-11"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=9uoip607vsb5772vm0903f2qr0",
+       "id": "9uoip607vsb5772vm0903f2qr0",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "date": "2026-12-10"
+       },
+       "status": "confirmed",
+       "summary": "Holiday"
+      }
+     ],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [
+      {
+       "attendees": [
+        {
+         "email": "owner@example.com",
+         "responseStatus": "accepted",
+         "self": true
+        },
+        {
+         "email": "alice@example.com",
+         "responseStatus": "needsAction"
+        },
+        {
+         "email": "bob@example.com",
+         "optional": true,
+         "responseStatus": "needsAction"
+        }
+       ],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-09T13:00:00+11:00",
+        "timeZone": "Australia/Sydney"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=3dd1u3m60e6ctje1o5sap7gogd",
+       "id": "3dd1u3m60e6ctje1o5sap7gogd",
+       "location": "The cafe",
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-09T12:00:00+11:00",
+        "timeZone": "Australia/Sydney"
+       },
+       "status": "confirmed",
+       "summary": "Lunch"
+      }
+     ],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-07T10:00:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=fcjuvpnmkt5f8m92a3lobc3851",
+       "id": "fcjuvpnmkt5f8m92a3lobc3851",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-07T09:00:00+00:00",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Standup"
+      }
+     ],
+     "nextPageToken": "1",
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-09T00:00:00Z",
+     "timeMin": "2026-12-08T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "isError": true,
+    "text": "not a time isn't a time or a date, like 2026-11-02T09:30:00 or 2026-11-02.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ebf9a67e64fa3b63fc66412113e21440"
+       }
+      ],
+      "message": "not a time isn't a time or a date, like 2026-11-02T09:30:00 or 2026-11-02."
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "isError": true,
+    "text": "No calendar nobody@example.com: calendar ids come from google-calendar_calendars.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8b78508fe31b64371a0d45e9b25eba3f"
+       }
+      ],
+      "message": "No calendar nobody@example.com: calendar ids come from google-calendar_calendars."
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "description": null,
+     "end": {
+      "dateTime": "2026-12-07T23:30:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=f88kp175fchg8fmo1lpjfproj5",
+     "id": "f88kp175fchg8fmo1lpjfproj5",
+     "location": null,
+     "organizer": {
+      "email": "owner@example.com"
+     },
+     "recurrence": [],
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-08T09:30:00+11:00",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Dentist"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [
+      {
+       "email": "owner@example.com",
+       "responseStatus": "accepted",
+       "self": true
+      },
+      {
+       "email": "alice@example.com",
+       "responseStatus": "needsAction"
+      },
+      {
+       "email": "bob@example.com",
+       "optional": true,
+       "responseStatus": "needsAction"
+      }
+     ],
+     "colorId": null,
+     "conferenceData": null,
+     "description": "Catch up.",
+     "end": {
+      "dateTime": "2026-12-09T13:00:00+11:00",
+      "timeZone": "Australia/Sydney"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=3dd1u3m60e6ctje1o5sap7gogd",
+     "id": "3dd1u3m60e6ctje1o5sap7gogd",
+     "location": "The cafe",
+     "organizer": {
+      "email": "owner@example.com"
+     },
+     "recurrence": [],
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-09T12:00:00+11:00",
+      "timeZone": "Australia/Sydney"
+     },
+     "status": "confirmed",
+     "summary": "Lunch"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "description": null,
+     "end": {
+      "dateTime": "2026-12-07T10:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=fcjuvpnmkt5f8m92a3lobc3851",
+     "id": "fcjuvpnmkt5f8m92a3lobc3851",
+     "location": null,
+     "organizer": {
+      "email": "owner@example.com"
+     },
+     "recurrence": [
+      "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3"
+     ],
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-07T09:00:00+00:00",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Standup"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "18971bee7c7c5c29fb5a91209ed9a5e7"
+       }
+      ],
+      "message": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event f88kp175fchg8fmo1lpjfproj5 in calendar nobody@example.com: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6b551ad6421a9b277854584a7f841993"
+       }
+      ],
+      "message": "No event f88kp175fchg8fmo1lpjfproj5 in calendar nobody@example.com: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "eventId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "09dacbfe9df8b0636a56ccf2321d0665"
+       }
+      ],
+      "message": "eventId is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "alice",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "alice@example.com",
+     "events": [
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-08T07:00:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=0u835b26n63a6opmh8j6pbdco1",
+       "id": "0u835b26n63a6opmh8j6pbdco1",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-08T06:00:00Z",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Alice's run"
+      }
+     ],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "description": null,
+     "end": {
+      "dateTime": "2026-12-08T07:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=0u835b26n63a6opmh8j6pbdco1",
+     "id": "0u835b26n63a6opmh8j6pbdco1",
+     "location": null,
+     "organizer": {
+      "email": "alice@example.com"
+     },
+     "recurrence": [],
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-08T06:00:00Z",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Alice's run"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event f88kp175fchg8fmo1lpjfproj5 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c9200fcf0a981b9ada1b3c1d51e544cf"
+       }
+      ],
+      "message": "No event f88kp175fchg8fmo1lpjfproj5 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "bob",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "bob@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "bob",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "999fa37cac89398430b0c610e3665038"
+       }
+      ],
+      "message": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "google-calendar_events_new",
+   "answer": {
+    "isError": true,
+    "text": "google-calendar has no tool named events_new. It has: calendars, events, event, create_event, update_event, delete_event",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ae3624da381a0e5e6d5d8f9b68535bd9"
+       }
+      ],
+      "message": "google-calendar has no tool named events_new. It has: calendars, events, event, create_event, update_event, delete_event"
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "google-calendar_events_new",
+   "answer": {
+    "isError": true,
+    "text": "google-calendar has no tool named events_new. It has: calendars, events, event, create_event, update_event, delete_event",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "14c52fc0bea27e5f3095f9c26b0692c2"
+       }
+      ],
+      "message": "google-calendar has no tool named events_new. It has: calendars, events, event, create_event, update_event, delete_event"
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "alice",
+   "tool": "google-calendar_events_new",
+   "answer": {
+    "isError": true,
+    "text": "google-calendar has no tool named events_new. It has: calendars, events, event, create_event, update_event, delete_event",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2b8fea507eec09836a7d3b243adbf307"
+       }
+      ],
+      "message": "google-calendar has no tool named events_new. It has: calendars, events, event, create_event, update_event, delete_event"
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "Google Calendar: The specified time range is empty.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2ed4337ad2477aed42efdf80aea05846"
+       }
+      ],
+      "message": "Google Calendar: The specified time range is empty."
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [
+      {
+       "email": "owner@example.com",
+       "responseStatus": "accepted",
+       "self": true
+      },
+      {
+       "email": "alice@example.com",
+       "responseStatus": "needsAction"
+      }
+     ],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-09T13:00:00+11:00",
+      "timeZone": "Australia/Sydney"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=3dd1u3m60e6ctje1o5sap7gogd",
+     "id": "3dd1u3m60e6ctje1o5sap7gogd",
+     "location": "The park",
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-09T12:00:00+11:00",
+      "timeZone": "Australia/Sydney"
+     },
+     "status": "confirmed",
+     "summary": "Lunch"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "date": "2026-12-12"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=9uoip607vsb5772vm0903f2qr0",
+     "id": "9uoip607vsb5772vm0903f2qr0",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "date": "2026-12-10"
+     },
+     "status": "confirmed",
+     "summary": "Holiday"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-07T10:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=fcjuvpnmkt5f8m92a3lobc3851",
+     "id": "fcjuvpnmkt5f8m92a3lobc3851",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-07T09:00:00+00:00",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Standup"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 36,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c9143b768ca14b8e4a0ff657a1ef4e37"
+       }
+      ],
+      "message": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "Google Calendar: Invalid time zone definition: UTC",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6001f6bf884851dffa5f426e21b09e01"
+       }
+      ],
+      "message": "Google Calendar: Invalid time zone definition: UTC"
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "eventId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "303b2942f86e91ee8f9e2e9ef73f0b5e"
+       }
+      ],
+      "message": "eventId is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "alice",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "No event f88kp175fchg8fmo1lpjfproj5 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dfa9bb7bc04d053a882869126ad67f17"
+       }
+      ],
+      "message": "No event f88kp175fchg8fmo1lpjfproj5 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [],
+     "colorId": null,
+     "conferenceData": null,
+     "description": null,
+     "end": {
+      "dateTime": "2026-12-07T23:30:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=f88kp175fchg8fmo1lpjfproj5",
+     "id": "f88kp175fchg8fmo1lpjfproj5",
+     "location": null,
+     "organizer": {
+      "email": "owner@example.com"
+     },
+     "recurrence": [],
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-08T09:30:00+11:00",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "Dentist"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-07T10:00:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=fcjuvpnmkt5f8m92a3lobc3851",
+       "id": "fcjuvpnmkt5f8m92a3lobc3851",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-07T09:00:00+00:00",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Standup"
+      },
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-07T23:30:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=f88kp175fchg8fmo1lpjfproj5",
+       "id": "f88kp175fchg8fmo1lpjfproj5",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-08T09:30:00+11:00",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Dentist"
+      },
+      {
+       "attendees": [
+        {
+         "email": "owner@example.com",
+         "responseStatus": "accepted",
+         "self": true
+        },
+        {
+         "email": "alice@example.com",
+         "responseStatus": "needsAction"
+        }
+       ],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-09T13:00:00+11:00",
+        "timeZone": "Australia/Sydney"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=3dd1u3m60e6ctje1o5sap7gogd",
+       "id": "3dd1u3m60e6ctje1o5sap7gogd",
+       "location": "The park",
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-09T12:00:00+11:00",
+        "timeZone": "Australia/Sydney"
+       },
+       "status": "confirmed",
+       "summary": "Lunch"
+      },
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "date": "2026-12-12"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=9uoip607vsb5772vm0903f2qr0",
+       "id": "9uoip607vsb5772vm0903f2qr0",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "date": "2026-12-10"
+       },
+       "status": "confirmed",
+       "summary": "Holiday"
+      }
+     ],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "structuredContent": {
+     "id": "9uoip607vsb5772vm0903f2qr0",
+     "start": {
+      "date": "2026-12-10"
+     },
+     "summary": "Holiday"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "isError": true,
+    "text": "No event 9uoip607vsb5772vm0903f2qr0 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cc748aa68790617e34695c914ce68bfa"
+       }
+      ],
+      "message": "No event 9uoip607vsb5772vm0903f2qr0 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event 9uoip607vsb5772vm0903f2qr0 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a5959a707d36dca19a236fff2eecae2d"
+       }
+      ],
+      "message": "No event 9uoip607vsb5772vm0903f2qr0 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 45,
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "isError": true,
+    "text": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8008616827439bdbcdeea1c3efb9d359"
+       }
+      ],
+      "message": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "structuredContent": {
+     "id": "3dd1u3m60e6ctje1o5sap7gogd",
+     "start": {
+      "dateTime": "2026-12-09T12:00:00+11:00",
+      "timeZone": "Australia/Sydney"
+     },
+     "summary": "Lunch"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 47,
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "structuredContent": {
+     "id": "0u835b26n63a6opmh8j6pbdco1",
+     "start": {
+      "dateTime": "2026-12-08T06:00:00Z",
+      "timeZone": "UTC"
+     },
+     "summary": "Alice's run"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "isError": true,
+    "text": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "484464356ae67c35a630dcc4feee0f5f"
+       }
+      ],
+      "message": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-07T10:00:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=fcjuvpnmkt5f8m92a3lobc3851",
+       "id": "fcjuvpnmkt5f8m92a3lobc3851",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-07T09:00:00+00:00",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Standup"
+      },
+      {
+       "attendees": [],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-07T23:30:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=f88kp175fchg8fmo1lpjfproj5",
+       "id": "f88kp175fchg8fmo1lpjfproj5",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-08T09:30:00+11:00",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "Dentist"
+      }
+     ],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 50,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "summary is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a39d02b6d6ad16a5914ccca07c01f229"
+       }
+      ],
+      "message": "summary is needed."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 51,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "start is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "287df50536114b82fdf670927ba12386"
+       }
+      ],
+      "message": "start is needed."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 52,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "yesterday isn't a time or a date, like 2026-11-02T09:30:00 or 2026-11-02.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d2e81bb5aa8fc450392a5a100c151188"
+       }
+      ],
+      "message": "yesterday isn't a time or a date, like 2026-11-02T09:30:00 or 2026-11-02."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 53,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "Mars/Base isn't a time zone.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "13064aabb520b1aa65e1c57dbe57688a"
+       }
+      ],
+      "message": "Mars/Base isn't a time zone."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "No calendar nobody@example.com: calendar ids come from google-calendar_calendars.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "887a2720e721e139c4b4636425d97252"
+       }
+      ],
+      "message": "No calendar nobody@example.com: calendar ids come from google-calendar_calendars."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 55,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "101b48552702a4506d8a2f03c97001e3"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: owner@example.com."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "Google Calendar: The specified time range is empty.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d84efcff912dfcb2fc62b2cdc4710d31"
+       }
+      ],
+      "message": "Google Calendar: The specified time range is empty."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event f88kp175fchg8fmo1lpjfproj5 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1f6abfc6f86991fd30bb9aeb0e7a6b5f"
+       }
+      ],
+      "message": "No event f88kp175fchg8fmo1lpjfproj5 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 58,
+   "as": "bob",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e78d109cc6bbde423d1555b135458e44"
+       }
+      ],
+      "message": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 59,
+   "as": "bob",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8361c1ab3974f24f265052a955b89e13"
+       }
+      ],
+      "message": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1c34e3d8d2f4c3036068cc24c88a2eb0"
+       }
+      ],
+      "message": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 61,
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "owner@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-21T00:00:00Z",
+     "timeMin": "2026-12-05T02:55:09.901350Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 62,
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0fa5ab7250a6556798072aafa9122a28"
+       }
+      ],
+      "message": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 63,
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "isError": true,
+    "text": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f2906d94c54b5b42a465c8a0fc6cfc65"
+       }
+      ],
+      "message": "No event evt_missing in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 64,
+   "as": "bob",
+   "tool": "google-calendar_calendars",
+   "answer": {
+    "structuredContent": {
+     "calendars": [
+      {
+       "accessRole": "owner",
+       "hidden": false,
+       "id": "primary",
+       "primary": true,
+       "summary": "bob@example.com",
+       "timeZone": "UTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 65,
+   "as": "bob",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b570d2a13d6dc9284694ab7f7e1fac7b"
+       }
+      ],
+      "message": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 66,
+   "as": "bob",
+   "tool": "google-calendar_calendars",
+   "answer": {
+    "structuredContent": {
+     "calendars": [
+      {
+       "accessRole": "owner",
+       "hidden": false,
+       "id": "primary",
+       "primary": true,
+       "summary": "bob@example.com",
+       "timeZone": "UTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 67,
+   "as": "alice",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "alice@example.com",
+     "events": [],
+     "nextPageToken": null,
+     "timeMax": "2026-12-14T00:00:00Z",
+     "timeMin": "2026-12-07T00:00:00Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 68,
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "answer": {
+    "structuredContent": {
+     "calendars": [
+      {
+       "accessRole": "owner",
+       "hidden": false,
+       "id": "primary",
+       "primary": true,
+       "summary": "owner@example.com",
+       "timeZone": "UTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 69,
+   "as": "alice",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [
+      {
+       "email": "alice@example.com",
+       "responseStatus": "accepted",
+       "self": true
+      },
+      {
+       "email": "bob@example.com",
+       "responseStatus": "needsAction"
+      }
+     ],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-15T14:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=vaqm089cd08d0502riubi48fqo",
+     "id": "vaqm089cd08d0502riubi48fqo",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-07T10:00:00Z",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "alpha echo"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 70,
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"alice@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "869b87afe343e686f6047fca43e5f56d"
+       }
+      ],
+      "message": "No one account matches \"alice@example.com\". They are: owner@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 71,
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [
+      {
+       "email": "owner@example.com",
+       "responseStatus": "accepted",
+       "self": true
+      },
+      {
+       "email": "bob@example.com",
+       "responseStatus": "needsAction"
+      }
+     ],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-08T10:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=6t3tejsngfpdrr5104fijiiq9v",
+     "id": "6t3tejsngfpdrr5104fijiiq9v",
+     "location": "juliet alpha hotel foxtrot",
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-08T09:00:00Z",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "kilo delta"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": true
+    }
+   }
+  },
+  {
+   "step": 72,
+   "as": "alice",
+   "tool": "google-calendar_events",
+   "answer": {
+    "structuredContent": {
+     "calendar": "alice@example.com",
+     "events": [
+      {
+       "attendees": [
+        {
+         "email": "alice@example.com",
+         "responseStatus": "accepted",
+         "self": true
+        },
+        {
+         "email": "bob@example.com",
+         "responseStatus": "needsAction"
+        }
+       ],
+       "colorId": null,
+       "conferenceData": null,
+       "end": {
+        "dateTime": "2026-12-15T14:00:00Z",
+        "timeZone": "UTC"
+       },
+       "eventType": "default",
+       "hangoutLink": null,
+       "htmlLink": "https://www.google.com/calendar/event?eid=vaqm089cd08d0502riubi48fqo",
+       "id": "vaqm089cd08d0502riubi48fqo",
+       "location": null,
+       "recurringEventId": null,
+       "start": {
+        "dateTime": "2026-12-07T10:00:00Z",
+        "timeZone": "UTC"
+       },
+       "status": "confirmed",
+       "summary": "alpha echo"
+      }
+     ],
+     "nextPageToken": null,
+     "timeMax": "2026-12-21T00:00:00Z",
+     "timeMin": "2026-12-05T02:55:11.942971Z",
+     "timeZone": "UTC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 73,
+   "as": "alice",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: alice@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b7b246027f547740b13ffbe40f96fa59"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: alice@example.com."
+     },
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 74,
+   "as": "bob",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "isError": true,
+    "text": "sendUpdates is one of all, externalOnly, none.\nsendUpdates is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "12737e5e11b376fabd77a6626e21eb94"
+       }
+      ],
+      "message": "sendUpdates is one of all, externalOnly, none.\nsendUpdates is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 75,
+   "as": "bob",
+   "tool": "google-calendar_events",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: bob@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "72d12af0d3077d1f8039086a8aa67ddc"
+       }
+      ],
+      "message": "No one account matches \"nobody@example.com\". They are: bob@example.com."
+     }
+    }
+   }
+  },
+  {
+   "step": 76,
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "answer": {
+    "isError": true,
+    "text": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7051a19506f183e356fda2a3bce6bcf0"
+       }
+      ],
+      "message": "No event 3dd1u3m60e6ctje1o5sap7gogd in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 77,
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "answer": {
+    "isError": true,
+    "text": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "60d58b91a7bbe22443937957a929c29a"
+       }
+      ],
+      "message": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 78,
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "answer": {
+    "isError": true,
+    "text": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6333343211c45d5be79ba6c52311950c"
+       }
+      ],
+      "message": "No event fcjuvpnmkt5f8m92a3lobc3851 in your primary calendar: event ids come from google-calendar_events, with the same calendarId."
+     }
+    }
+   }
+  },
+  {
+   "step": 79,
+   "as": "alice",
+   "tool": "google-calendar_calendars",
+   "answer": {
+    "structuredContent": {
+     "calendars": [
+      {
+       "accessRole": "owner",
+       "hidden": false,
+       "id": "primary",
+       "primary": true,
+       "summary": "alice@example.com",
+       "timeZone": "UTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 80,
+   "as": "bob",
+   "tool": "google-calendar_create_event",
+   "answer": {
+    "structuredContent": {
+     "attendees": [
+      {
+       "email": "bob@example.com",
+       "responseStatus": "needsAction"
+      }
+     ],
+     "colorId": null,
+     "conferenceData": null,
+     "end": {
+      "dateTime": "2026-12-09T17:00:00Z",
+      "timeZone": "UTC"
+     },
+     "eventType": "default",
+     "hangoutLink": null,
+     "htmlLink": "https://www.google.com/calendar/event?eid=j2gfk48ft8fljjj46dt0ib85qr",
+     "id": "j2gfk48ft8fljjj46dt0ib85qr",
+     "location": null,
+     "recurringEventId": null,
+     "start": {
+      "dateTime": "2026-12-09T16:00:00Z",
+      "timeZone": "UTC"
+     },
+     "status": "confirmed",
+     "summary": "golf bravo"
+    },
+    "page": {
+     "page": "google-calendar/client/new-event.html",
+     "tool": "google-calendar_create_event",
+     "show": false
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,1575 @@
+{
+ "app": "google-sheets",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_VmjFWQIJcLuIZX1m",
+     "title": "Budget 2026",
+     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_w5EeMgtGGfNgt56G",
+     "title": "Bare",
+     "url": "https://docs.google.com/spreadsheets/d/drv_w5EeMgtGGfNgt56G/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_qSnRHhwmIKYnb15e",
+     "title": "One tab with rows",
+     "url": "https://docs.google.com/spreadsheets/d/drv_qSnRHhwmIKYnb15e/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_irfpUpxVjSpKsVK-",
+     "title": "Empty rows",
+     "url": "https://docs.google.com/spreadsheets/d/drv_irfpUpxVjSpKsVK-/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_WphoSx-m-UADE0Qq",
+     "title": "",
+     "url": "https://docs.google.com/spreadsheets/d/drv_WphoSx-m-UADE0Qq/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "isError": true,
+    "text": "title is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "title is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "81ff0768ce07a74c65d19ac7f14043c2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "isError": true,
+    "text": "values is a list, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "values is a list, not text.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "80d168261b3c6c6d25a125442350e0e0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "719891c29e6a7be14b30018a24d56b58"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_VmjFWQIJcLuIZX1m",
+     "title": "Budget 2026",
+     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit",
+     "timeZone": "Etc/GMT",
+     "sheets": [
+      {
+       "title": "Income",
+       "id": 0,
+       "rows": 1000,
+       "columns": 26
+      },
+      {
+       "title": "Expenses",
+       "id": 1242745014,
+       "rows": 1000,
+       "columns": 26
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_w5EeMgtGGfNgt56G",
+     "title": "Bare",
+     "url": "https://docs.google.com/spreadsheets/d/drv_w5EeMgtGGfNgt56G/edit",
+     "timeZone": "Etc/GMT",
+     "sheets": [
+      {
+       "title": "Sheet1",
+       "id": 0,
+       "rows": 1000,
+       "columns": 26
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_VmjFWQIJcLuIZX1m",
+     "title": "Budget 2026",
+     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit",
+     "timeZone": "Etc/GMT",
+     "sheets": [
+      {
+       "title": "Income",
+       "id": 0,
+       "rows": 1000,
+       "columns": 26
+      },
+      {
+       "title": "Expenses",
+       "id": 1242745014,
+       "rows": 1000,
+       "columns": 26
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3795d331197b6c543ab16f6d04f49371"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "Give spreadsheetId: the spreadsheet's id or address.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give spreadsheetId: the spreadsheet's id or address.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ce2be9a8bff9900bf45502a37b40ae73"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "spreadsheetId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "spreadsheetId is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "09d7bb7fddd8185e48cb5a151a2876b1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Income!A1:Z1000",
+     "values": [
+      [
+       "Date",
+       "Amount"
+      ],
+      [
+       "2026-12-01",
+       "4200"
+      ],
+      [
+       "2026-12-15",
+       "2100"
+      ],
+      [
+       "note"
+      ],
+      [
+       "yes",
+       "TRUE"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Income!A1:B3",
+     "values": [
+      [
+       "Date",
+       "Amount"
+      ],
+      [
+       "2026-12-01",
+       "4200"
+      ],
+      [
+       "2026-12-15",
+       "2100"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Income!A1:A1000",
+     "values": [
+      [
+       "Date"
+      ],
+      [
+       "2026-12-01"
+      ],
+      [
+       "2026-12-15"
+      ],
+      [
+       "note"
+      ],
+      [
+       "yes"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Income!A1:Z1000",
+     "values": [
+      [
+       "Date",
+       "Amount"
+      ],
+      [
+       "2026-12-01",
+       4200
+      ],
+      [
+       "2026-12-15",
+       2100
+      ],
+      [
+       "note"
+      ],
+      [
+       "yes",
+       true
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Expenses!A1:Z1000",
+     "values": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Sheet1!A1:Z100",
+     "values": [
+      [
+       "a",
+       "b"
+      ],
+      [
+       "1",
+       "2"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Sheet1!A1:Z1000",
+     "values": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Google Sheets: Unable to parse range: Nothing!A1: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Google Sheets: Unable to parse range: Nothing!A1: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f2f290487492d714e30b4235de7b8ca7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Google Sheets: Unable to parse range: not a range: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Google Sheets: Unable to parse range: not a range: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d747d26bfd683cdac7573a8120c77d9d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1f26124db1fcebed3315e267e9236e25"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "spreadsheetId is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "spreadsheetId is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a04f9bc6378ef2c6d27992037b5e5281"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Expenses!A1:B2",
+     "updatedRows": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Expenses!A3:B3",
+     "updatedRows": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Sheet1!A3:B3",
+     "updatedRows": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Sheet1!A1:B1",
+     "updatedRows": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Income!A6",
+     "updatedRows": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "Google Sheets: Range (Income!NOTHING1) exceeds grid limits. Max rows: 1000, max columns: 26: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Google Sheets: Range (Income!NOTHING1) exceeds grid limits. Max rows: 1000, max columns: 26: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e5cd9fff2a4dfdf99f264107a7b37d9e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "97a460442c357c23340fea0c979409c9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "values is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "values is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9d110a66098c5c465888f4d699eb62e7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "values/0 is a list, not a whole number.\nvalues/1 is a list, not a whole number.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "values/0 is a list, not a whole number.\nvalues/1 is a list, not a whole number.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bfb71d2974576ec676f95307f2800990"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Expenses!A1:Z1000",
+     "values": [
+      [
+       "2026-12-03",
+       "120"
+      ],
+      [
+       "2026-12-04",
+       "35.5"
+      ],
+      [
+       "2026-12-05",
+       "#ERROR!"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Income!B2",
+     "updatedCells": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 36,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Income!A1:B2",
+     "updatedCells": 4
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 37,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Sheet1!A5:B6",
+     "updatedCells": 4
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Income!A1",
+     "updatedCells": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "Google Sheets: Unable to parse range: Nothing!A1: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Google Sheets: Unable to parse range: Nothing!A1: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "afae977e9353a70679cfddf61056cf12"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "Google Sheets: Unable to parse range: not a range: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Google Sheets: Unable to parse range: not a range: ranges are A1 notation, like Budget!A1:F20, Budget!A:C or Budget; google-sheets_spreadsheet lists the sheets",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ba9fb261e9020930518a5de61314c260"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6a442a4352251424e38bcb6314add9b3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "range is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "range is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ee918b90da1f1cc3663271e4aa660bd1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "values is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "values is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cfe46fd9ba8e338bb5c225adb99d74b3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Income!A1:Z1000",
+     "values": [
+      [
+       "When",
+       "How much"
+      ],
+      [
+       "2026-12-02",
+       1
+      ],
+      [
+       "2026-12-15",
+       "=B2/2"
+      ],
+      [
+       "note"
+      ],
+      [
+       "yes",
+       true
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 45,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Sheet1!A1:Z1000",
+     "values": [
+      [
+       "a",
+       "b"
+      ],
+      [
+       "1",
+       "2"
+      ],
+      [
+       "3",
+       "4"
+      ],
+      [],
+      [
+       "far",
+       "away"
+      ],
+      [
+       "x",
+       "y"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 46,
+   "as": "owner",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_VmjFWQIJcLuIZX1m",
+     "title": "Budget 2026",
+     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit",
+     "timeZone": "Etc/GMT",
+     "sheets": [
+      {
+       "title": "Income",
+       "id": 0,
+       "rows": 1000,
+       "columns": 26
+      },
+      {
+       "title": "Expenses",
+       "id": 1242745014,
+       "rows": 1000,
+       "columns": 26
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 47,
+   "as": "alice",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_WIBtj8Vo6tsur_jH",
+     "title": "Alice's tally",
+     "url": "https://docs.google.com/spreadsheets/d/drv_WIBtj8Vo6tsur_jH/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "alice",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Sheet1!A1:Z1000",
+     "values": [
+      [
+       "who",
+       "count"
+      ],
+      [
+       "alice",
+       "1"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 49,
+   "as": "alice",
+   "tool": "google-sheets_append",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Sheet1!A3:B3",
+     "updatedRows": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 50,
+   "as": "alice",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "878fb7e4d3a74bdd7d2febf3f143d990"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 51,
+   "as": "alice",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f0f1f9067b0bcd20736022a17455ff13"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 52,
+   "as": "alice",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "55ab5ca29f5880d17010b910e6187708"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 53,
+   "as": "alice",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "00ce7a544e2ff8ceaaddc7d6cb6a6276"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "bob",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "58caa00962dc7fe096114422dd641780"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 55,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6096f5db9ad1d1036de90e091f28955b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "bob",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "spreadsheetId is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "spreadsheetId is text, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5848813ef0cdd77a5f02039e82186409"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "bob",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8fb00ecb28cc20ca6e920016446295e9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 58,
+   "as": "owner",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0594f05622c7ee4296e6e5ddf1fbca3f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 59,
+   "as": "alice",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5a5bdc9b1f16930fcc0a6ee4a235630c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "bob",
+   "tool": "google-sheets_create",
+   "answer": {
+    "isError": true,
+    "text": "title is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "title is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0d910b8018c711afa8facfa1c8a2c7b9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 61,
+   "as": "bob",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f9ccb59d5f4c5061a063389da2723247"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 62,
+   "as": "alice",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bb30a2fecc20717d1f96d0fbe649083a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 63,
+   "as": "bob",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"owner@example.com\". They are: bob@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"owner@example.com\". They are: bob@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "986ae2cf788d83eca067537d044743f0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 64,
+   "as": "owner",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_tmOQqxnNLj86jm47",
+     "title": "bravo alpha",
+     "url": "https://docs.google.com/spreadsheets/d/drv_tmOQqxnNLj86jm47/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 65,
+   "as": "alice",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "range is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "range is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9de644ce3d6b08e028203b3cc26f4fc1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 66,
+   "as": "owner",
+   "tool": "google-sheets_append",
+   "answer": {
+    "structuredContent": {
+     "updatedRange": "Sheet1!A2:A3",
+     "updatedRows": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 67,
+   "as": "owner",
+   "tool": "google-sheets_read",
+   "answer": {
+    "structuredContent": {
+     "range": "Sheet1!A1:Z1000",
+     "values": [
+      [
+       "a",
+       "b"
+      ],
+      [
+       "1",
+       "2"
+      ],
+      [
+       "3",
+       "4"
+      ],
+      [],
+      [
+       "far",
+       "away"
+      ],
+      [
+       "x",
+       "y"
+      ]
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 68,
+   "as": "alice",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_tjz_0p45uMlPP7hW",
+     "title": "mike bravo",
+     "url": "https://docs.google.com/spreadsheets/d/drv_tjz_0p45uMlPP7hW/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 69,
+   "as": "alice",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7a0fe55b00cc76e9d3119bb811ec5165"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 70,
+   "as": "alice",
+   "tool": "google-sheets_read",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "612196aa53ae70c9dbf17c4631afca45"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 71,
+   "as": "bob",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d87489e776f92a6ce516293067269f10"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 72,
+   "as": "alice",
+   "tool": "google-sheets_create",
+   "answer": {
+    "structuredContent": {
+     "id": "drv_O7t-Bo3m03PITQRm",
+     "title": "golf echo",
+     "url": "https://docs.google.com/spreadsheets/d/drv_O7t-Bo3m03PITQRm/edit"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 73,
+   "as": "bob",
+   "tool": "google-sheets_append",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"alice@example.com\". They are: bob@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"alice@example.com\". They are: bob@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bdddfc5aaf42df611b259ff2f0656f1f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 74,
+   "as": "bob",
+   "tool": "google-sheets_spreadsheet",
+   "answer": {
+    "isError": true,
+    "text": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No spreadsheet sheet_missing: give its id or its address (docs.google.com/spreadsheets/d/...). google-drive_files_list finds spreadsheets.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8d3da287b54b7a22407d4093696bd0bb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 75,
+   "as": "bob",
+   "tool": "google-sheets_update",
+   "answer": {
+    "isError": true,
+    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d0a3edc639a2a9f3993d178af4430758"
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}
