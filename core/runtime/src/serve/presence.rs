@@ -198,6 +198,9 @@ impl Lifecycle {
                 self.daemon.say(&Said::Active(key == Some(me.as_str())));
             }
         }
+        if let Some(devices) = heard["devices"].as_object() {
+            self.server.relay_runs(devices);
+        }
         // Acted on as the run loop hears it, as what the edge tells through the tunnel is (`Server::network_update`).
         // Only where it changed: the edge answers it with every report, and the run loop reports again as it changes.
         if let Some(update) = heard["update"].as_str().and_then(|u| serde_json::from_str::<Value>(u).ok()) {

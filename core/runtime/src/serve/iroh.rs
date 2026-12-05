@@ -197,17 +197,55 @@ impl Server {
 
     /// The devices `who` may reach, as `env.DEVICES.list()` lists them: the subject's own, or for one of the network's
     /// owners asking for it, every device.
-    pub(super) fn reachable(&self, who: &Principal) -> Vec<(String, Watching)> {
+    pub(super) async fn reachable(&self, who: &Principal) -> Vec<(String, Watching)> {
         let everyone = who.subject.as_deref() == Some("network")
             && who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a));
         let subject = who.subject.clone().unwrap_or_default();
-        self.devices
+        self.online(|user| everyone || user == subject).await
+    }
+
+    /// Every device that said it's watching this server or has a run on the network's relay that answers its tools,
+    /// as One Core's `Server.devices/0` lists them, whose `keep` says of whose it is: a device's app that was running
+    /// before this server started says it's watching only once it next asks something. One known only by the relay is
+    /// whose the edge says (`whose`), reached at its first run, and online since the edge first listed it.
+    async fn online(&self, keep: impl Fn(&str) -> bool) -> Vec<(String, Watching)> {
+        let mut online: Vec<(String, Watching)> =
+            self.devices.lock().unwrap().iter().map(|(k, w)| (k.clone(), w.clone())).collect();
+        let relayed: Vec<(String, String, Instant)> = self
+            .runs
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, w)| everyone || w.user == subject)
-            .map(|(k, w)| (k.clone(), w.clone()))
-            .collect()
+            .filter(|(device, _)| !online.iter().any(|(o, _)| o == *device))
+            .filter_map(|(device, (runs, since))| Some((device.clone(), runs.first()?.clone(), *since)))
+            .collect();
+        let owners = futures::future::join_all(relayed.iter().map(|(device, ..)| self.whose(device))).await;
+        for ((device, run, since), owner) in relayed.into_iter().zip(owners) {
+            let (Ok(Value::String(user)), Some(address)) = (owner, self.relayed(&run)) else { continue };
+            let (name, os) = self.named.lock().unwrap().get(&device).cloned().unwrap_or_default();
+            online.push((device, Watching { user, address, name, os, seen: since, reads: None }));
+        }
+        online.retain(|(_, w)| keep(&w.user));
+        online
+    }
+
+    /// Keeps the runs on the network's relay that answer their device's tools, by device, as the edge said them.
+    pub(super) fn relay_runs(&self, said: &serde_json::Map<String, Value>) {
+        let mut runs = self.runs.lock().unwrap();
+        let was = std::mem::take(&mut *runs);
+        for (device, listed) in said {
+            let listed: Vec<String> = listed.as_array().into_iter().flatten().filter_map(|r| r.as_str().map(String::from)).collect();
+            if !listed.is_empty() {
+                let since = was.get(device).map_or_else(Instant::now, |(_, since)| *since);
+                runs.insert(device.clone(), (listed, since));
+            }
+        }
+    }
+
+    /// Where the run whose key is `run` is reached: through the relay at the network's address.
+    fn relayed(&self, run: &str) -> Option<EndpointAddr> {
+        let relay: iroh::RelayUrl = self.config.address.as_deref()?.parse().ok()?;
+        Some(EndpointAddr::new(run.parse().ok()?).with_relay_url(relay))
     }
 
     /// `env.DEVICES.list()`: the devices `who` may reach, or with `user`, that person's, which only they and the
@@ -221,15 +259,8 @@ impl Server {
             return Err(json!({ "name": "RefusedError", "message": format!("Only {user} and the network's owners list {user}'s devices.") }).to_string());
         }
         let watching: Vec<(String, Watching)> = match user {
-            Some(user) => self
-                .devices
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|(_, w)| w.user == user)
-                .map(|(k, w)| (k.clone(), w.clone()))
-                .collect(),
-            None => self.reachable(who),
+            Some(user) => self.online(|u| u == user).await,
+            None => self.reachable(who).await,
         };
         let os = |os: &str| match os {
             "macos" | "ios" | "android" | "linux" | "windows" => os.to_string(),
@@ -248,7 +279,8 @@ impl Server {
                 .iter()
                 .map(|(id, w)| {
                     let info = said(&format!("{}/devices/{id}", w.user));
-                    json!({ "id": id, "name": w.name, "os": os(&w.os), "online": w.seen.elapsed() < THERE, "command": text(&info, "command"), "target": text(&info, "target") })
+                    let name = if w.name.is_empty() { text(&info, "name") } else { json!(w.name) };
+                    json!({ "id": id, "name": name, "os": os(&w.os), "online": w.seen.elapsed() < THERE, "command": text(&info, "command"), "target": text(&info, "target") })
                 })
                 .collect();
             if let Some(user) = user {
@@ -298,7 +330,7 @@ impl Server {
         // A device that can't be reached is woken by the apps that can (the hook `wake`, as Notifications does by a push)
         // and asked again once it watches, as One Core's `Server.ask_device/3` does.
         let mut asked = self.ask_device(device, who, &message, timeout).await;
-        if matches!(asked, Err(Unreached(_))) && self.wake(device, who).await {
+        if matches!(asked, Err(Unreached(_))) && self.wake(device).await {
             asked = self.ask_device(device, who, &message, timeout).await;
         }
         let answer = match asked {
@@ -340,23 +372,39 @@ impl Server {
         timeout: Duration,
     ) -> Result<Value, Asked> {
         let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
-        let Some((_, watching)) = self.reachable(who).into_iter().find(|(id, _)| id == device) else {
+        let Some((_, watching)) = self.reachable(who).await.into_iter().find(|(id, _)| id == device) else {
             return Err(Unreached(refused(format!("{device} isn't a device of yours that's online."))));
         };
-        let reached = self.reach(device, &watching.address).await.map_err(|why| Unreached(refused(why)))?;
-        match tokio::time::timeout(timeout, reached.ask(message.to_string().as_bytes(), |_| {})).await {
-            Err(_) => Err(Failed(json!({ "name": "StatusError", "code": "deadline_exceeded", "reason": "DEVICE_DIDNT_ANSWER", "message": format!("{} didn't answer in time.", watching.name) }).to_string())),
-            Ok(Err(e)) => {
-                self.reached.lock().unwrap().remove(device);
-                Err(Unreached(json!({ "name": "StatusError", "code": "unavailable", "reason": "DEVICE_UNREACHABLE", "message": format!("{} can't be reached: {e:?}", watching.name) }).to_string()))
+        let name = if watching.name.is_empty() { device } else { &watching.name };
+        // The run watching this server, then each of the device's runs on the relay, one at a time until one answers,
+        // as One Core's `Server.ask_device/3` asks them.
+        let watched = self.devices.lock().unwrap().get(device).map(|w| (device.to_string(), w.address.clone()));
+        let runs = self.runs.lock().unwrap().get(device).map(|(runs, _)| runs.clone()).unwrap_or_default();
+        let runs = runs.into_iter().filter_map(|run| Some((run.clone(), self.relayed(&run)?)));
+        let mut unreached = refused(format!("{name} isn't a device of yours that's online."));
+        for (key, address) in watched.into_iter().chain(runs) {
+            let reached = match self.reach(&key, &address).await {
+                Ok(reached) => reached,
+                Err(why) => {
+                    unreached = refused(why);
+                    continue;
+                }
+            };
+            match tokio::time::timeout(timeout, reached.ask(message.to_string().as_bytes(), |_| {})).await {
+                Err(_) => return Err(Failed(json!({ "name": "StatusError", "code": "deadline_exceeded", "reason": "DEVICE_DIDNT_ANSWER", "message": format!("{name} didn't answer in time.") }).to_string())),
+                Ok(Err(e)) => {
+                    self.reached.lock().unwrap().remove(&key);
+                    unreached = json!({ "name": "StatusError", "code": "unavailable", "reason": "DEVICE_UNREACHABLE", "message": format!("{name} can't be reached: {e:?}") }).to_string();
+                }
+                Ok(Ok(answer)) => return serde_json::from_slice(&answer).map_err(|e| Failed(e.to_string())),
             }
-            Ok(Ok(answer)) => serde_json::from_slice(&answer).map_err(|e| Failed(e.to_string())),
         }
+        Err(Unreached(unreached))
     }
 
     /// Has the apps that can wake `device` wake it, and waits for it to say it's watching again: whether it did within
     /// `WAKES`. Housekeeping for the network, which the apps that run for it answer.
-    async fn wake(&self, device: &str, who: &Principal) -> bool {
+    async fn wake(&self, device: &str) -> bool {
         // Subscribed before it's woken, so a device that watches at once isn't missed.
         let watching = self.watching.notified();
         tokio::pin!(watching);
@@ -372,7 +420,8 @@ impl Server {
         }
         let back = async {
             loop {
-                if self.reachable(who).iter().any(|(id, _)| id == device) {
+                // Once it says it's watching, as a woken app does: its runs on the relay may be the ones that didn't answer.
+                if self.devices.lock().unwrap().contains_key(device) {
                     return;
                 }
                 watching.as_mut().await;

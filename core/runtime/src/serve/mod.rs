@@ -179,6 +179,10 @@ pub struct Server {
     /// What each device said it is (`one/device`), by key, which a device that says it's watching later is given.
     pub named: std::sync::Mutex<BTreeMap<String, (String, String)>>,
     pub reached: std::sync::Mutex<std::collections::HashMap<String, Arc<client::Reached>>>,
+    /// The runs of clients connected to the network's relay that answer their device's own tools, by the device each
+    /// is for, as the edge last said, with when it first listed the device (`OneCore.Servers.runs/0`): how a device's
+    /// app is reached when it hasn't said it's watching this server, as one running since before this server started.
+    pub runs: std::sync::Mutex<BTreeMap<String, (Vec<String>, std::time::Instant)>>,
     /// The databases this server holds, and those whose alarm is ringing here (`timer`).
     pub actors: Arc<crate::actor::ActorHost>,
     pub ringing: std::sync::Mutex<std::collections::HashSet<crate::actor::ActorId>>,
@@ -221,6 +225,7 @@ impl Server {
             watching: Default::default(),
             named: Default::default(),
             reached: Default::default(),
+            runs: Default::default(),
             actors,
             ringing: Default::default(),
             held,
@@ -435,7 +440,7 @@ impl Server {
             let (_id, answer) = process.call(export, &args, who.subject.as_deref());
             answer.await?
         } else if app.on_device(def) {
-            let device = self.device_for(who, &name, &args)?;
+            let device = self.device_for(who, &name, &args).await?;
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
                 .await?
         } else {
@@ -466,8 +471,8 @@ impl Server {
     /// The device a function placed on one runs on for `who`, among theirs that are online: the device that asked,
     /// else the one its `device` input names, else the one they used last. Which one they're at is theirs to know,
     /// so the last used is a guess (`checks/assumptions`), and each is theirs to run it on.
-    fn device_for(&self, who: &Principal, name: &str, args: &Value) -> Result<String, String> {
-        let online = self.reachable(who);
+    async fn device_for(&self, who: &Principal, name: &str, args: &Value) -> Result<String, String> {
+        let online = self.reachable(who).await;
         let named = |d: Option<&str>| d.filter(|d| online.iter().any(|(o, _)| o == d)).map(String::from);
         named(who.caller["device"].as_str())
             .or_else(|| named(args["device"].as_str()))
