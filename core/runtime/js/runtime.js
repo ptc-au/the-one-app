@@ -404,7 +404,7 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
       open: async (name, relation = "viewer") => artifact((await platform("blobs.open", { name, relation })).name),
     }),
     APPS: Object.freeze({
-      call: (app, tool, args = {}, options = {}) => platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey, reading }),
+      call: async (app, tool, args = {}, options = {}) => answered(await platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey, reading })),
       list: (options = {}) => platform("apps.list", options),
       deployed: () => platform("apps.deployed"),
       skills: () => platform("apps.skills"),
@@ -764,6 +764,13 @@ function errorFrom(text) {
   if (why?.name === "RefusedError") return new RefusedError(why.message);
   if (why?.name === "StatusError") return new StatusError(why);
   return new Error(why?.message ?? text);
+}
+
+/** Another app's answer as its code gave it, from `plain`'s: a `ToolResult`, or a `Response` for a file. */
+function answered(value) {
+  if (value?.$result) return new ToolResult(value.$result.structuredContent, value.$result.images);
+  if (value?.$file) return new Response(Uint8Array.from(base64.atob(value.$file.base64), (c) => c.charCodeAt(0)), { headers: { "content-type": value.$file.mimeType } });
+  return value;
 }
 
 /** A task's answer as plain data: a `Response` (a file) as its type and bytes, in base64. */
