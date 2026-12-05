@@ -19,11 +19,19 @@ export interface Message {
 }
 
 /** The invisible padding marketing emails use. */
-const FILLER = /[​-‍⁠﻿͏­]/gu;
+const FILLER = /[\u200b-\u200d\u2060\ufeff\u034f\u00ad]/gu;
+const ENTITIES: Readonly<Record<string, string>> = {
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  nbsp: "\u00a0",
+};
 
-export function header(part: Part, name: string): string {
+export function header(part: Part | undefined, name: string): string {
   const wanted = name.toLowerCase();
-  return part.headers?.find((h) => h.name.toLowerCase() === wanted)?.value ?? "";
+  return part?.headers?.find((h) => h.name.toLowerCase() === wanted)?.value ?? "";
 }
 
 /** When it came, to the minute, in UTC. */
@@ -45,7 +53,8 @@ export function attachments(part: Part): { name: string; type: string; size: num
 }
 
 /** Bytes from Gmail's base64, which is the URL's kind, padded or not. */
-export function bytes(data: string): Uint8Array<ArrayBuffer> {
+export function bytes(data: string | undefined): Uint8Array<ArrayBuffer> {
+  if (!data) return new Uint8Array(0);
   return Uint8Array.from(atob(data.replace(/[\s=]/g, "").replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
 }
 
@@ -58,7 +67,7 @@ export function found(message: Message, names: ReadonlyMap<string, string>) {
     to: header(message.payload, "To"),
     subject: header(message.payload, "Subject"),
     labels: labels(message, names),
-    snippet: (message.snippet ?? "").replace(FILLER, "").split(/\s+/).join(" ").trim(),
+    snippet: unescape(message.snippet ?? "").replace(FILLER, "").trim().split(/\s+/).filter(Boolean).join(" "),
   };
 }
 
@@ -81,22 +90,63 @@ export function message(message: Message, names: ReadonlyMap<string, string>) {
 
 /** A message's text: its plain text, or its HTML made plain. */
 function body(payload: Part): string {
-  const texts = (part: Part, type: string): string | undefined =>
-    part.mimeType === type && part.body?.data && !part.filename
-      ? new TextDecoder().decode(bytes(part.body.data))
-      : part.parts?.map((p) => texts(p, type)).find((t) => t !== undefined);
-  const plain = texts(payload, "text/plain");
-  if (plain?.trim()) return plain.replaceAll("\r\n", "\n").replace(FILLER, "").replace(/[ \t ]+\n/g, "\n").trim();
-  return plainHtml(texts(payload, "text/html") ?? "");
+  const { plain, html } = texts(payload, {});
+  if (plain?.trim()) return plain.replaceAll("\r\n", "\n").replace(FILLER, "").replace(/[ \t\u00a0]+\n/gu, "\n").trim();
+  return plainHtml(html ?? "");
+}
+
+function texts(part: Part, acc: { plain?: string; html?: string }): { plain?: string; html?: string } {
+  if (part.filename) return acc;
+  if (part.mimeType?.startsWith("multipart/")) {
+    return (part.parts ?? []).reduce((a, child) => texts(child, a), acc);
+  }
+  if (part.mimeType === "text/plain" && acc.plain === undefined) return { ...acc, plain: decode(part) };
+  if (part.mimeType === "text/html" && acc.html === undefined) return { ...acc, html: decode(part) };
+  return acc;
+}
+
+function decode(part: Part): string {
+  const raw = bytes(part.body?.data);
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(raw);
+  } catch {
+    return new TextDecoder("iso-8859-1").decode(raw);
+  }
+}
+
+function unescape(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (all, entity: string) => {
+    if (entity.startsWith("#x") || entity.startsWith("#X")) {
+      return codepoint(Number.parseInt(entity.slice(2), 16), all);
+    }
+    if (entity.startsWith("#")) {
+      return codepoint(Number.parseInt(entity.slice(1), 10), all);
+    }
+    return ENTITIES[entity.toLowerCase()] ?? all;
+  });
+}
+
+function codepoint(code: number, fallback: string): string {
+  try {
+    return String.fromCodePoint(code);
+  } catch {
+    return fallback;
+  }
 }
 
 export function plainHtml(html: string): string {
-  return html
-    .replace(/<(style|script)[^>]*>[\s\S]*?<\/\1>/gi, "")
-    .replace(/<br\s*\/?>|<\/(p|div|tr|li|h\d)>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&(amp|lt|gt|quot|apos|nbsp);/g, (_, e: string) => ({ amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " })[e] ?? "")
+  return unescape(
+    html
+      .replace(/<(head|style|script|title)\b[\s\S]*?<\/\1\s*>/gi, "")
+      .replace(/<br\s*\/?>|<\/(p|div|tr|h[1-6]|table|ul|ol|blockquote)\s*>/gi, "\n")
+      .replace(/<li\b[^>]*>/gi, "\n- ")
+      .replace(/<[^>]*>/g, ""),
+  )
     .replace(FILLER, "")
-    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t\u00a0]+/gu, " ")
+    .split("\n")
+    .map((line) => line.trim())
+    .join("\n")
+    .replace(/\n\s*\n\s*\n+/g, "\n\n")
     .trim();
 }

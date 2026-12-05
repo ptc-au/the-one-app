@@ -2,7 +2,7 @@
 // after them in multipart/mixed. Gmail adds From, Date and Message-ID. Every part is base64, and a header that isn't
 // plain ASCII is an RFC 2047 encoded word, so no line is too long and nothing in it says `{{...}}`, which the Vault
 // would fill in on its way to Gmail. Files stream from the host through it, never whole in V8.
-
+import { RefusedError } from "one";
 import { plainHtml } from "./message.ts";
 
 export interface Mail {
@@ -19,7 +19,7 @@ export interface Mail {
 
 /** Who an email goes to, each an address as a header says it, from addresses or lists of them in one text. */
 export function recipients(given: readonly string[] | undefined): string[] {
-  return (given ?? []).flatMap((list) => list.split(",")).map((a) => a.trim()).filter(Boolean);
+  return (given ?? []).flatMap(splitAddresses).map(formatAddress);
 }
 
 /** A boundary that no part says. */
@@ -48,7 +48,7 @@ export function rfc822(mail: Mail): ReadableStream<Uint8Array> {
   } else {
     content = part("text/plain", mail.text ?? "");
   }
-  if (mail.files.length === 0) return text(`${head.join("\r\n")}\r\n${content}`);
+  if (mail.files.length === 0) return concat([`${head.join("\r\n")}\r\n${content}`]);
 
   const b = boundary("mixed");
   const pieces: (string | ReadableStream<Uint8Array>)[] = [
@@ -91,13 +91,9 @@ function base64Lines(): TransformStream<Uint8Array, Uint8Array> {
       if (whole > 0) controller.enqueue(encoder.encode(lines(all.subarray(0, whole))));
     },
     flush(controller) {
-      controller.enqueue(encoder.encode(lines(rest)));
+      if (rest.length > 0) controller.enqueue(encoder.encode(lines(rest)));
     },
   });
-}
-
-function text(value: string): ReadableStream<Uint8Array> {
-  return concat([value]);
 }
 
 /** The pieces one after another, each text or a stream of bytes. */
@@ -125,11 +121,57 @@ function ascii(value: string): boolean {
 /** An RFC 2047 encoded word, or several folded, for text that isn't plain ASCII or would look like a placeholder. */
 function word(value: string): string {
   if (ascii(value)) return value;
+  const encoder = new TextEncoder();
   const chunks: string[] = [""];
   for (const char of value) {
     const last = chunks[chunks.length - 1] ?? "";
-    if (new TextEncoder().encode(last + char).length > 45) chunks.push(char);
+    if (encoder.encode(last + char).length > 45) chunks.push(char);
     else chunks[chunks.length - 1] = last + char;
   }
-  return chunks.map((c) => `=?UTF-8?B?${lines(new TextEncoder().encode(c)).trim()}?=`).join("\r\n ");
+  return chunks
+    .filter(Boolean)
+    .map((c) => `=?UTF-8?B?${lines(encoder.encode(c)).trim()}?=`)
+    .join("\r\n ");
+}
+
+/** Splits one text of addresses at commas and semicolons outside quotes and angle brackets. */
+function splitAddresses(text: string): string[] {
+  const parts: string[] = [];
+  let now = "";
+  let quoted = false;
+  let angle = false;
+  for (const ch of text) {
+    if (ch === '"') {
+      quoted = !quoted;
+      now += ch;
+    } else if (ch === "<" && !quoted) {
+      angle = true;
+      now += ch;
+    } else if (ch === ">" && !quoted) {
+      angle = false;
+      now += ch;
+    } else if ((ch === "," || ch === ";") && !quoted && !angle) {
+      if (now.trim()) parts.push(now.trim());
+      now = "";
+    } else {
+      now += ch;
+    }
+  }
+  if (now.trim()) parts.push(now.trim());
+  return parts;
+}
+
+function formatAddress(raw: string): string {
+  const match = /^(.*?)\s*<([^<>]+)>$/.exec(raw.trim());
+  const email = (match ? match[2]! : raw).trim().replace(/[\r\n]/g, "");
+  if (!/^[^\s@<>,{}]+@[^\s@<>,{}]+$/.test(email)) {
+    throw new RefusedError(`"${email}" isn't an email address.`);
+  }
+  const name = match
+    ? match[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1").replace(/[\r\n]+/g, " ").trim()
+    : "";
+  if (!name) return email;
+  if (!ascii(name)) return `${word(name)} <${email}>`;
+  if (/[()<>\[\]:;@\\,."]/.test(name)) return `"${name.replace(/(["\\])/g, "\\$1")}" <${email}>`;
+  return `${name} <${email}>`;
 }
