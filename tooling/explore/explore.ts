@@ -197,13 +197,14 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
   exploring = true;
   const results: Record<string, any> = {};
   cut = {};
+  let going = Object.keys(scenario.requests).length;
   const all = Promise.all(
     Object.entries(scenario.requests).map(([name, request]) =>
       actor.run(name, () =>
         request(world).then(
           (answer) => void (name in cut || (results[name] = answer)),
           (error) => void (name in cut || (results[name] = { threw: String(error?.stack ?? error) })),
-        ),
+        ).finally(() => going--),
       ),
     ),
   );
@@ -219,6 +220,8 @@ async function run<W>(scenario: Scenario<W>, prefix: { pick: number; took?: stri
   const order = (w: Waiting) => `${w.who}\0${w.label}`;
   for (;;) {
     await settle();
+    if (!waiting.length && going > 0)
+      throw new Error(`A request waits on something that isn't a step (I/O the scenario doesn't give through \`ask\`, or a promise nothing settles), after: ${trace.join(" → ") || "nothing"}.`);
     if (!waiting.length) break;
     if (asleep) {
       // Every step that's next was tried before, in an interleaving that ends the same: this run goes no further.
@@ -436,6 +439,10 @@ export function impure(file: string) {
   const code = transpiler.transformSync(text).replace(/(["'`])(?:\\.|(?!\1).)*\1/gs, '""');
   return [...imports.map(({ path }) => `imports ${path}, which isn't pure`), ...new Set([...code.matchAll(IO)].map(([name]) => `uses ${name}`))];
 }
+
+// A checks file in another repo, an app's own, can't import this file by a path it knows: it takes the same model
+// checker from here, `globalThis[Symbol.for("explore")]`, set before any checks file loads.
+(globalThis as Record<symbol, unknown>)[Symbol.for("explore")] = { actor, Cut, Unanswered, alive, step, ask, clock };
 
 if (!isMainThread) {
   // A worker of `shared`: it runs each share it's given, telling between runs whether it was asked for one.
