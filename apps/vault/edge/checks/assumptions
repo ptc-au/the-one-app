@@ -1,0 +1,5 @@
+# Environment assumptions for apps/vault/edge/fetch.ts
+# - Cloudflare Workers Web Crypto SubtleCrypto verifies Ed25519 signatures and computes SHA-256 digests: https://developers.cloudflare.com/workers/runtime-apis/web-crypto/
+# - Fetch API `redirect: "manual"` returns 3xx responses without following Location headers: https://fetch.spec.whatwg.org/#http-redirect-fetch
+# - OAuth 2.0 refresh token flow (RFC 6749 §6) accepts `grant_type=refresh_token` and optional `scope` and returns `access_token` or `invalid_grant`: https://datatracker.ietf.org/doc/html/rfc6749#section-6
+# - `WHO.vaultOpened` checks the `device` table and `grant` table in D1 and returns `unproven` when neither a valid device signature nor a `vault_use` grant covers the item (`apps/sign-in/edge/signed.ts`).

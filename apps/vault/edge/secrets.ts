@@ -17,6 +17,7 @@ declare global {
       WHO: {
         vaultOpened(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<Opened>;
         vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
+        device(origin: string, device: string): Promise<{ device: string; who: string } | null>;
         typedOpened(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
         sealedTo(device: string, xWing: string, about: string, data: string): Promise<string>;
       };

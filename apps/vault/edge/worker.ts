@@ -5,6 +5,7 @@
 // server holds what proves who asked for it (PKCE), and only the browser its link was opened in (`/vault/start`)
 // finishes it.
 import { env } from "cloudflare:workers";
+import { vaultFetch } from "./fetch.ts";
 import { secrets } from "./secrets.ts";
 
 declare global {
@@ -87,6 +88,8 @@ export default {
     const url = new URL(request.url);
     // What a server asks done with a secret, which only this edge opens (`secrets.ts`).
     if (url.pathname.startsWith("/vault/secrets/") && request.method === "POST") return secrets(request, url.pathname.slice("/vault/secrets/".length));
+    // The V8 runtime's `env.FETCH(url, { vault })` edge path (`fetch.ts`): expand-only beside `/vault/secrets/*`.
+    if (url.pathname === "/vault/fetch" && request.method === "POST") return vaultFetch(request, env);
     // The page asks for what it shows once it's open, so the answer is words in the page, never a page of its own.
     // A sign-in's link: this browser is the one it finishes in, and it goes on to the service's page.
     if (url.pathname === "/vault/start") {
