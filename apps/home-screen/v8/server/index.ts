@@ -345,7 +345,7 @@ export const pages = query({
     const order = readJson<string[]>(env, "order", []);
     const openable = openableMap(installed);
     const inLibrary = new Set(lib.flatMap((g) => g.entrypoints.map((e) => e.app)));
-    const onPages = new Set(stored.flatMap((p) => p.items.flatMap((i) => (i.entrypoint ? [openable.get(i.entrypoint)?.app] : []))));
+    const onPages = new Set(stored.flatMap((p) => p.items.flatMap((i) => (i.entrypoint ? (openable.get(i.entrypoint)?.app ?? []) : []))));
 
     const widgets: WidgetEntry[] = [];
     for (const a of installed) {
