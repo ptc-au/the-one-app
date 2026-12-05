@@ -253,8 +253,12 @@ fn cmd_network(args: &[String]) -> Result<()> {
                 }
             };
             // Written again from the start, so running again replaces what an earlier run wrote.
-            for stale in
-                runtime.list(&prefix)?.into_iter().chain(runtime.list(&format!("alarms/{}/{owner}/", app.app))?)
+            let events = format!("events/{owner}/own/{}/", app.app);
+            for stale in runtime
+                .list(&prefix)?
+                .into_iter()
+                .chain(runtime.list(&events)?)
+                .chain(runtime.list(&format!("alarms/{}/{owner}/", app.app))?)
             {
                 runtime.remove(&stale)?;
             }
@@ -267,7 +271,28 @@ fn cmd_network(args: &[String]) -> Result<()> {
                 }
                 Ok(())
             }) {
-                Ok(_) => written.push((prefix, built, codec)),
+                Ok(_) => {
+                    // Its events log goes too, so the runtime numbers the events that follow from where One Core stopped:
+                    // a client's cursor (`ev_<n>`) is then still a place in it, and not one back at the start that, once
+                    // the network is back on One Core, has it sent every event since again.
+                    if let Some(old) = old.as_deref() {
+                        let log = events_log(old)?;
+                        if !log.is_empty() {
+                            let id = ActorId::new(app.app.clone(), format!("events/{owner}"));
+                            let kept = host.call(&id, &codec, &runtime::serve::events::SCHEMA, Seen::Any, |tx| {
+                                for row in &log {
+                                    tx.exec("insert or replace into events_log (seq, at, name, occurrence) values (?, ?, ?, ?)", row, false)?;
+                                }
+                                Ok(())
+                            });
+                            if let Err(e) = kept {
+                                println!("{events}: couldn't write it: {e}");
+                                failed += 1;
+                            }
+                        }
+                    }
+                    written.push((prefix, built, codec));
+                }
                 Err(e) => {
                     println!("{prefix}: couldn't write it: {e}");
                     failed += 1;
@@ -557,6 +582,19 @@ fn build(
     }
     db.execute("detach database old", [])?;
     Ok(converted)
+}
+
+/// What One Core's events log holds, each as `[seq, at, name, occurrence]`.
+fn events_log(old: &Path) -> Result<Vec<Vec<Value>>> {
+    let db = rusqlite::Connection::open_with_flags(old, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    if !tables_named(&db, "main", "events_log")? {
+        return Ok(vec![]);
+    }
+    let mut read = db.prepare("select seq, at, name, occurrence from events_log order by seq")?;
+    let rows = read
+        .query_map([], |r| Ok(vec![Value::from(r.get::<_, i64>(0)?), Value::from(r.get::<_, i64>(1)?), Value::from(r.get::<_, String>(2)?), Value::from(r.get::<_, String>(3)?)]))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(rows)
 }
 
 fn tables_named(db: &rusqlite::Connection, schema: &str, name: &str) -> Result<bool> {

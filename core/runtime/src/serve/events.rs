@@ -47,7 +47,7 @@ const WAITS: [i64; 3] = [60, 300, 1_800];
 const CLAIMED: i64 = 60;
 const TIMEOUT: Duration = Duration::from_secs(5);
 
-const SCHEMA: [&str; 4] = [
+pub const SCHEMA: [&str; 4] = [
     "create table events_log (seq integer primary key, at integer not null, name text not null, occurrence text not null, key text unique)",
     "create table events_subscriptions (id text primary key, actor text, name text not null, url text not null, secret text not null, previous_secret text, previous_until integer, arguments text not null, expires_at integer, cursor integer not null, active integer not null, last_delivery_at integer, last_error text, failed_since integer)",
     "create table events_outbox (id text primary key, subscription text not null, body text not null, tries integer not null, at integer not null)",
