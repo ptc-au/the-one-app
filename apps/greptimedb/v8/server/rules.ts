@@ -5,7 +5,7 @@
 // reads what was sent and what wasn't, and why.
 import { RefusedError, type ActorStorage, type Env, type JsonObject } from "one";
 import { evaluate as decide, judged as decided, type Alert, type Row } from "./alerts.ts";
-import { ask, MODEL, type Firing } from "./judge.ts";
+import { ask, MODEL, type Caller, type Firing } from "./judge.ts";
 
 export interface RuleRow {
   name: string;
@@ -262,19 +262,51 @@ export async function evaluate(
     for (const alert of resolved) await env.EVENTS.emit("alert_resolved", payload(env, rule, alert));
   }
 
-  for (const { rule, key, alert } of judging) await judgeOne(db, env, rule, key, alert, lately);
+  for (const { rule, key, alert } of judging) await judgeOne(db, env, sql, rule, key, alert, lately);
   return { rules: rules.length, judged: judging.length };
 }
 
+// The clients and hosts whose calls logged the error a candidate is about, most calls first: the error logs that start
+// like the longest text in its labels and detail (a rule's kinds have numbers taken out as `#`), joined by trace to the
+// `mcp` span of the call, which names the client (`mcp.client.name`) and the host it ran on. None where no log reads
+// like it or the query fails: the judge is then told nothing of callers.
+async function callers(sql: Sql, alert: Alert): Promise<Caller[]> {
+  const text = [alert.detail, ...Object.values(alert.labels)].filter((t): t is string => !!t).sort((a, b) => b.length - a.length)[0] ?? "";
+  if (text.length < 20) return [];
+  const pattern = text.replaceAll("'", "''").replaceAll(/\\|…/g, "").replaceAll("#", "%");
+  const seconds = now() - alert.since + 300;
+  try {
+    const rows = (
+      await sql(`SELECT t."span_attributes.mcp.client.name" AS client, t."resource_attributes.host.name" AS host, count(DISTINCT l.trace_id) AS calls
+FROM opentelemetry_logs l JOIN opentelemetry_traces t ON t.trace_id = l.trace_id
+WHERE l.severity_number >= 17 AND l.body LIKE '${pattern}%' AND l.timestamp > now() - INTERVAL '${seconds} seconds'
+  AND t.timestamp > now() - INTERVAL '${seconds} seconds' AND t."span_attributes.mcp.client.name" IS NOT NULL
+GROUP BY client, host ORDER BY calls DESC LIMIT 5`)
+    ).results[0]?.rows ?? [];
+    return rows.map(([client, host, calls]) => ({ client: String(client), host: String(host), calls: Math.trunc(number(calls) ?? 0) }));
+  } catch {
+    return [];
+  }
+}
+
 // A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the candidate kept.
-async function judgeOne(db: ActorStorage, env: Events, rule: RuleRow, key: string, alert: Alert, lately: readonly number[]) {
+async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: RuleRow, key: string, alert: Alert, lately: readonly number[]) {
   const firing: Firing[] = all(db, "select rule, alert from alert_instances")
     .map((r) => ({ rule: r.rule as string, alert: JSON.parse(r.alert as string) as Alert }))
     .filter((r) => r.alert.state === "firing")
     .map((r) => ({ rule: r.rule, labels: r.alert.labels, detail: r.alert.detail, kind: r.alert.kind }));
   const verdict = await ask(
     env,
-    { rule: rule.name, description: rule.description, labels: alert.labels, value: alert.value, detail: alert.detail, since: alert.since, rose: alert.rose },
+    {
+      rule: rule.name,
+      description: rule.description,
+      labels: alert.labels,
+      value: alert.value,
+      detail: alert.detail,
+      since: alert.since,
+      rose: alert.rose,
+      callers: sql ? await callers(sql, alert) : [],
+    },
     { firing, releases: lately, now: now() },
     modelOf(db),
   );

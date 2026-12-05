@@ -69,6 +69,7 @@ const NOISE: Record<string, Question> = {
     "One person's own setup",
     "Not one person's setup",
   ],
+  test_calls: ["an agent's own test", "Did an agent's own testing, probing or comparing of the network make this error? Yes where the calls that logged it came from a client that is a test or check tool, not a coding assistant or app doing someone's work (a client named like a test, probe or answer-comparison tool), or the error is about test data (an address at example.com, a made-up name like nobody or alice). No where no callers are given and the error reads like a real failure.", "An agent's own test or dry run", "Not a test"],
   one_user: [
     "one user, device or call",
     "Is this limited to one named user, one device, or a single stray call?",
@@ -88,6 +89,14 @@ export interface Candidate {
   detail?: string | null;
   since: number;
   rose?: number;
+  callers?: readonly Caller[];
+}
+
+/** A client and the host it called from, with how many of its calls logged what a candidate is about. */
+export interface Caller {
+  client: string;
+  host: string;
+  calls: number;
 }
 
 export interface Firing {
@@ -172,7 +181,9 @@ const questions = () =>
 const textOf = (c: Candidate) =>
   `A candidate alert from a One App network's telemetry, found by a rule.
 Rule: ${c.rule}. ${c.description}
-This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}`;
+This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}${
+    c.callers?.length ? `\nThe calls that logged it came from: ${c.callers.map((k) => `client ${k.client} on host ${k.host} (${k.calls} calls)`).join("; ")}` : ""
+  }`;
 
 /**
  * The verdict on `candidate` given what's `firing` and the `model` (null for the default): where each question's

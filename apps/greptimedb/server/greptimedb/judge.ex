@@ -63,6 +63,8 @@ defmodule GreptimeDB.Judge do
       {"one person's own setup",
        "Is this about an app or feature on one person's own device being set up, signed out, or misconfigured?",
        "One person's own setup", "Not one person's setup"},
+    test_calls:
+      {"an agent's own test", "Did an agent's own testing, probing or comparing of the network make this error? Yes where the calls that logged it came from a client that is a test or check tool, not a coding assistant or app doing someone's work (a client named like a test, probe or answer-comparison tool), or the error is about test data (an address at example.com, a made-up name like nobody or alice). No where no callers are given and the error reads like a real failure.", "An agent's own test or dry run", "Not a test"},
     one_user:
       {"one user, device or call", "Is this limited to one named user, one device, or a single stray call?",
        "Limited to one user, device or call", "Not limited to one"}
@@ -179,9 +181,14 @@ defmodule GreptimeDB.Judge do
     String.trim("""
     A candidate alert from a One App network's telemetry, found by a rule.
     Rule: #{candidate["rule"]}. #{candidate["description"]}
-    This candidate: #{labels(candidate)}; value #{candidate["value"]}#{if candidate["detail"] not in [nil, ""], do: "; detail: #{candidate["detail"]}"}
+    This candidate: #{labels(candidate)}; value #{candidate["value"]}#{if candidate["detail"] not in [nil, ""], do: "; detail: #{candidate["detail"]}"}#{callers(candidate)}
     """)
   end
+
+  defp callers(%{"callers" => [_ | _] = callers}),
+    do: "\nThe calls that logged it came from: " <> Enum.map_join(callers, "; ", &"client #{&1["client"]} on host #{&1["host"]} (#{&1["calls"]} calls)")
+
+  defp callers(_candidate), do: ""
 
   defp labels(alert), do: Enum.map_join(alert["labels"] || %{}, "; ", fn {k, v} -> "#{k}: #{v}" end)
 

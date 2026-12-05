@@ -136,7 +136,7 @@ defmodule GreptimeDB.Rules do
     judging =
       for {rule, rows} <- queried ++ built_in, judge <- evaluated(call, rows, rule, now, releases), do: judge
 
-    for {rule, key, alert} <- judging, do: judged(call, rule, key, alert, releases)
+    for {rule, key, alert} <- judging, do: judged(call, sql, rule, key, alert, releases)
     Events.deliver(call)
     %{rules: length(rules), judged: length(judging)}
   end
@@ -200,6 +200,45 @@ defmodule GreptimeDB.Rules do
       []
   end
 
+  # The clients and hosts whose calls logged the error a candidate is about, as `[%{"client", "host", "calls"}]`, most
+  # calls first: the error logs that start like the longest text in its labels and detail (a rule's kinds have numbers
+  # taken out as `#`), joined by trace to the `mcp` span of the call, which names the client (`mcp.client.name`) and
+  # the host it ran on. None where no log reads like it or the query fails: the judge is then told nothing of callers.
+  defp callers(nil, _alert), do: []
+
+  defp callers(sql, alert) do
+    text =
+      [alert["detail"] | Map.values(alert["labels"] || %{})]
+      |> Enum.reject(&is_nil/1)
+      |> Enum.max_by(&String.length/1, fn -> "" end)
+
+    if String.length(text) < 20 do
+      []
+    else
+      pattern = text |> String.replace("'", "''") |> String.replace(["\\", "…"], "") |> String.replace("#", "%")
+      seconds = System.system_time(:second) - alert["since"] + 300
+
+      %{"results" => [%{"rows" => rows} | _]} =
+        sql.("""
+        SELECT t."span_attributes.mcp.client.name" AS client, t."resource_attributes.host.name" AS host, count(DISTINCT l.trace_id) AS calls
+        FROM opentelemetry_logs l JOIN opentelemetry_traces t ON t.trace_id = l.trace_id
+        WHERE l.severity_number >= 17 AND l.body LIKE '#{pattern}%' AND l.timestamp > now() - INTERVAL '#{seconds} seconds'
+          AND t.timestamp > now() - INTERVAL '#{seconds} seconds' AND t."span_attributes.mcp.client.name" IS NOT NULL
+        GROUP BY client, host ORDER BY calls DESC LIMIT 5
+        """)
+
+      for [client, host, calls] <- rows, do: %{"client" => client, "host" => host, "calls" => trunc(number(calls))}
+    end
+  rescue
+    error ->
+      Logger.warning("Which clients' calls logged a candidate wasn't read: #{Exception.message(error)}")
+      []
+  catch
+    :exit, why ->
+      Logger.warning("Which clients' calls logged a candidate wasn't read: #{inspect(why)}")
+      []
+  end
+
   # One rule's evaluation, of what `rows` gives: its alerts moved on, and those that resolved said, in one transaction.
   # Gives each candidate to judge.
   defp evaluated(call, rows, rule, now, releases) do
@@ -243,13 +282,14 @@ defmodule GreptimeDB.Rules do
 
   # A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the event it
   # implies and the candidate kept.
-  defp judged(call, rule, key, alert, releases) do
+  defp judged(call, sql, rule, key, alert, releases) do
     {settings, context} = transaction(call, &{settings(&1), context(&1)})
 
     candidate =
       Map.merge(Map.take(alert, ["labels", "value", "detail", "since", "rose"]), %{
         "rule" => rule["name"],
-        "description" => rule["description"]
+        "description" => rule["description"],
+        "callers" => callers(sql, alert)
       })
 
     verdict =
