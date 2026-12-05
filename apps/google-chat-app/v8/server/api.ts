@@ -24,7 +24,11 @@ export const READ_SCOPE = "https://www.googleapis.com/auth/chat.app.messages.rea
 
 const FALLBACK = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD";
 
-type ApiEnv = Env<"FETCH" | "ENVIRONMENT">;
+type ApiEnv = Env<"FETCH" | "ENVIRONMENT" | "DB">;
+
+// Google's own libraries keep an access token until shortly before its `expires_in`; so does this, per scope, in the
+// Actor's database, where every call on every thread finds it.
+const EXPIRY_SKEW_MS = 5 * 60 * 1000;
 
 async function signAssertion(email: string, pem: string, scope: string): Promise<string> {
   return new SignJWT({ scope })
@@ -83,6 +87,8 @@ function refuseOrThrow(config: Record<string, string>, scope: string, method: st
 }
 
 async function fetchToken(env: ApiEnv, config: Record<string, string>, scope: string): Promise<string> {
+  const kept = env.DB.sql.exec<{ token: string }>("select token from tokens where scope = ? and expires_at > ?", scope, Date.now()).toArray()[0];
+  if (kept) return kept.token;
   const { client_email, private_key } = parseServiceAccount(env);
   const assertion = await signAssertion(client_email, private_key, scope);
   const form = new URLSearchParams({ grant_type: GRANT, assertion }).toString();
@@ -93,8 +99,13 @@ async function fetchToken(env: ApiEnv, config: Record<string, string>, scope: st
   });
   const body = await res.text();
   if (res.status === 200) {
-    const token = (JSON.parse(body) as { access_token?: unknown }).access_token;
-    if (typeof token === "string" && token) return token;
+    const given = JSON.parse(body) as { access_token?: unknown; expires_in?: unknown };
+    const token = given.access_token;
+    if (typeof token === "string" && token) {
+      const lasts = typeof given.expires_in === "number" ? given.expires_in * 1000 - EXPIRY_SKEW_MS : 0;
+      if (lasts > 0) env.DB.sql.exec("insert or replace into tokens (scope, token, expires_at) values (?, ?, ?)", scope, token, Date.now() + lasts);
+      return token;
+    }
     throw new Error("Google gave Google Chat App no access token.");
   }
   const msg = errorReason(body);
@@ -116,12 +127,18 @@ function buildUrl(base: string, query?: Record<string, string | number | boolean
 }
 
 async function rawFetch(env: ApiEnv, config: Record<string, string>, scope: string, method: string, url: string, json?: unknown): Promise<{ status: number; body: string }> {
-  const tok = await fetchToken(env, config, scope);
-  const res = await env.FETCH(url, {
-    method,
-    headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" },
-    body: json !== undefined ? JSON.stringify(json) : undefined,
-  });
+  const send = async () =>
+    env.FETCH(url, {
+      method,
+      headers: { authorization: `Bearer ${await fetchToken(env, config, scope)}`, "content-type": "application/json" },
+      body: json !== undefined ? JSON.stringify(json) : undefined,
+    });
+  let res = await send();
+  // A kept token Google no longer accepts (revoked, or the key rotated) is dropped once, and the call made again.
+  if (res.status === 401) {
+    env.DB.sql.exec("delete from tokens where scope = ?", scope);
+    res = await send();
+  }
   return { status: res.status, body: await res.text() };
 }
 

@@ -140,7 +140,7 @@ function answers(w: World) {
   return {
     fetch: {
       answer: ({ url, method, body }: { url: string; method: string; body?: string }) => {
-        if (url === TOKEN) return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ access_token: "t" }) };
+        if (url === TOKEN) return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ access_token: "t", expires_in: 3600 }) };
         const res = googleDone(w, method.toUpperCase(), new URL(url), body);
         return { status: res.status, headers: { "content-type": "application/json" }, body: JSON.stringify(res.body) };
       },
