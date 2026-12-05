@@ -136,7 +136,7 @@ export const read = query({
       account,
       presentationId: {
         type: "string",
-        description: "The presentation's id, or its address, like https://docs.google.com/presentation/d/1AbC.../edit. google-drive_files_list finds presentations",
+        description: "The presentation's id, or its address, like https://docs.google.com/presentation/d/1AbC.../edit. google-drive_files_list finds presentations (q mimeType = 'application/vnd.google-apps.presentation' and name contains '...')",
       },
     },
     required: ["presentationId"],
