@@ -315,12 +315,17 @@ part=client
 getting_dev_builds() {
   local network home
   while IFS= read -r network; do
-    home=$(grep -lFm1 "\"address\":\"$(git -C "$network" show origin/main:app/address)\"" "$HOME"/.local/share/*/network "$HOME"/*/client/network 2>/dev/null | head -1 | xargs dirname) || return 1
+    { home=$(grep -lFm1 "\"address\":\"$(git -C "$network" show origin/main:app/address)\"" "$HOME"/.local/share/*/network "$HOME"/*/client/network 2>/dev/null | head -1 | xargs dirname) &&
     ONE_HOME=$home one software-update dev_builds | jq -c --argjson builds "$(ONE_HOME=$home one builds)" '
       [.devices[] | . as $device
        | {name, on, target: ([$builds.devices[] | select(.device == $device.id) | .target][0]),
           server: any($builds.servers[]; .device == $device.id)}] as $devices
-      | [$devices[] | select(.server | not)] + [$builds.servers[] | select(.target) | {name, on: true, target}]' || return 1
+      | [$devices[] | select(.server | not)] + [$builds.servers[] | select(.target) | {name, on: true, target}]'
+    } 2>/dev/null || {
+      # A network that doesn't answer, as PTC's servers asleep, can't say which devices get dev builds: every kind of machine does, which sign-off and local builds make cheap.
+      echo "$(basename "$network") didn't say which devices get dev builds: it gets every kind of client" >&2
+      echo '[{"name":"every kind","on":true,"target":"linux-x86_64"},{"name":"every kind","on":true,"target":"macos-aarch64"},{"name":"every kind","on":true,"target":"windows-x86_64"}]'
+    }
   done < <(network_repos) | jq -sc '
     add as $all
     | ([$all[] | select(.on and .target)] | unique_by(.target)) as $on
@@ -516,7 +521,7 @@ survey() {
   # looks again every 30 s, and each look asked every network, so a slow ptcau.app ended a server release after
   # 1195 s with nothing released (4 Dec).
   [[ " ${wanted[*]} " != *" client "* || -n ${getting:-} ]] || getting=$(getting_dev_builds) ||
-    { echo "The network didn't say which devices get dev builds, so nothing was released: run it again" >&2 && exit 1; }
+    { echo "Which devices get dev builds wasn't worked out, so nothing was released: run it again" >&2 && exit 1; }
   git fetch -q origin main
   # What's asked for, by name. A desktop or the CLI is built for each kind of machine a device of the network's is, and
   # Android's app always, as each network's installer is made from it; an iPhone's is built from the network's repo.
