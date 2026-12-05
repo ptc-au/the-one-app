@@ -9716,6 +9716,7 @@ dependencies = [
  "serde_yaml_ng",
  "sha2 0.10.9",
  "stateright",
+ "subtle",
  "swc_common",
  "swc_ts_fast_strip",
  "tar",

@@ -26,6 +26,8 @@ aes-gcm = "0.10"
 encryption_client = { path = "../../apps/encryption/client/native", default-features = false }
 base64 = "0.22"
 hex = "0.4"
+# Comparing a secret in constant time, as `one-origin` is.
+subtle = "2"
 ciborium = "0.2"
 # RFC 8785 canonical JSON, which the runtime-neutral hashes are of.
 serde_json_canonicalizer = "0.3"

@@ -760,7 +760,11 @@ impl Server {
     fn origin(&self, request: &tiny_http::Request) -> bool {
         let Some(token) = &self.config.origin_token else { return false };
         let want = hex::encode(Sha256::digest(format!("one-origin\n{token}")));
-        request.headers().iter().any(|h| h.field.equiv("one-origin") && h.value.as_str() == want)
+        // In constant time, so how long a refusal takes says nothing of how much of the hash a guess had right.
+        request.headers().iter().any(|h| {
+            h.field.equiv("one-origin")
+                && bool::from(subtle::ConstantTimeEq::ct_eq(h.value.as_str().as_bytes(), want.as_bytes()))
+        })
     }
 
     fn respond(self: &Arc<Self>, mut request: tiny_http::Request) {
