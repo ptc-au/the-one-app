@@ -510,6 +510,75 @@ export interface ThisDevice {
   open(sealed: string, handle: string): Promise<string>;
 }
 
+/** An app as `env.RUNTIME` finds it for a subject: the build a server has of it. */
+export interface RuntimeApp {
+  /** The artifact the app was deployed from, `<owner>/made/<app>`; who may deploy it is who may look into it. */
+  readonly artifact: string;
+  /** The build that server has, `<commit>.<generation>`, or `null` where it's only described there. */
+  readonly build: string | null;
+  readonly trusted: boolean;
+  /** Whether the app says it's `sensitive`: what it's given and keeps are secrets. */
+  readonly sensitive: boolean;
+}
+
+/**
+ * `env.RUNTIME`: the runtime's own view of an app's calls on a server, as observer_cli, Logger and `recon_trace` were of
+ * the BEAM's. It shows only calls running for `subject` (what a call was given is its subject's); the caller's right
+ * to look is the app's to check first. `server` is a server's name or key; left out, one that runs the app, and the
+ * answer says which. An untrusted app's isolate is in its own process, and these look into it there.
+ */
+export interface Runtime {
+  /** The app `name` as `subject` has it (its own, else its group's or the network's), or `null`. */
+  app(name: string, subject: Subject): Promise<RuntimeApp | null>;
+  /** The app's isolates running for `subject`, the top by `sort`, each with the calls in flight, and the databases they hold. */
+  isolates(options: {
+    readonly app: string;
+    readonly subject: Subject;
+    readonly server?: string;
+    readonly sort: "memory" | "cpu" | "queued";
+    readonly top: number;
+  }): Promise<{
+    readonly server: string;
+    readonly count: number;
+    readonly isolates: readonly {
+      readonly id: string;
+      /** The Actor class or the app's module it runs, if any. */
+      readonly name: string | null;
+      /** Heap bytes. */
+      readonly memory: number;
+      /** Milliseconds of CPU it has used. */
+      readonly cpu: number;
+      /** Calls in flight, and turns waiting behind them. */
+      readonly calls: number;
+      readonly queued: number;
+      /** `<module>.<function>` of the call that's running, as the app wrote them. */
+      readonly current_function: string | null;
+    }[];
+    readonly databases: readonly { readonly subject: Subject; readonly holder: string; readonly size: number }[];
+  }>;
+  /** Follows what the app's calls for `subject` say to `console`, every level from debug up. One follow for each follower and app. */
+  follow(options: {
+    readonly app: string;
+    readonly subject: Subject;
+    readonly server?: string;
+    readonly follower: Subject;
+    readonly minutes: number;
+    readonly lines: number;
+    readonly wait: number;
+    readonly stop?: boolean;
+  }): Promise<{ readonly server: string; readonly lines: readonly string[]; readonly ended: string | null; readonly until: string | null }>;
+  /** Traces calls of `module`'s exported `function` (or all of the module's), for `calls` calls or `seconds`: arguments, and the answer or what it threw. */
+  trace(options: {
+    readonly app: string;
+    readonly subject: Subject;
+    readonly server?: string;
+    readonly module: string;
+    readonly function?: string;
+    readonly calls: number;
+    readonly seconds: number;
+  }): Promise<{ readonly server: string; readonly lines: readonly string[]; readonly calls: number; readonly ended: string | null }>;
+}
+
 export interface Bindings<D extends Actor<any> = Actor> {
   // Anywhere.
   readonly DB: Database<D>;
@@ -526,6 +595,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly DEVICES: Devices;
   readonly WEBHOOKS: Webhooks;
   readonly NETWORK: Network;
+  readonly RUNTIME: Runtime;
   // Devices only.
   readonly INSPECTOR: Inspector;
   readonly SHELL: Shell;
@@ -534,7 +604,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK";
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME";
 export type DeviceBinding = "INSPECTOR" | "SHELL" | "FILES" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
