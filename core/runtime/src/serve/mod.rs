@@ -294,6 +294,10 @@ impl Server {
                     c["device"] = json!(device);
                 }
                 let (client, x_wing) = security::client(meta, meta["one/iroh"] == true, trusted, meta["device"].as_str());
+                // Their agent, where the program they called from names itself and isn't the One App, its web app or
+                // `one` in a terminal, as One Core's Vault tells them apart (`Vault.SignIns.began/1`).
+                let named = client["name"].as_str();
+                c["agent"] = json!(named.is_some_and(|n| !["one-app", "one-web", "one-cli"].contains(&n)));
                 c["client"] = client;
                 if let Some(x_wing) = x_wing {
                     c["xWing"] = json!(x_wing);
@@ -477,15 +481,19 @@ impl Server {
             return self.opened(&app, route, name, args, show);
         }
         let given = args.as_object().cloned().unwrap_or_default();
+        // What a tool that says `noStore` answers, refusals too, says no device may keep it, as HTTP's
+        // `Cache-Control: no-store` does: what an encrypted item holds.
+        let no_store = app.tool(&tool).is_some_and(|t| t["noStore"] == true);
+        let unkept = |result: &mut Value| {
+            if no_store {
+                mcp::meta(result).insert("noStore".into(), json!(true));
+            }
+        };
         match self.call(&app, &tool, args, who, false).await {
             Ok(answer) => {
                 let refresh = answer["refresh"].as_f64().filter(|r| *r > 0.0);
                 let mut result = mcp::answered(answer);
-                // What a tool that says `noStore` answered says no device may keep it, as HTTP's
-                // `Cache-Control: no-store` does: what an encrypted item holds.
-                if app.tool(&tool).is_some_and(|t| t["noStore"] == true) {
-                    mcp::meta(&mut result).insert("noStore".into(), json!(true));
-                }
+                unkept(&mut result);
                 let widget = app.widget(&tool);
                 if route.is_none() && widget.is_none() {
                     return result;
@@ -510,10 +518,14 @@ impl Server {
                 }
                 result
             }
-            Err(why) => match serde_json::from_str::<Value>(&why) {
-                Ok(v) if v["name"] == "InvalidInput" => mcp::invalid(v["message"].as_str().unwrap_or_default()),
-                _ => mcp::failure(&why),
-            },
+            Err(why) => {
+                let mut result = match serde_json::from_str::<Value>(&why) {
+                    Ok(v) if v["name"] == "InvalidInput" => mcp::invalid(v["message"].as_str().unwrap_or_default()),
+                    _ => mcp::failure(&why),
+                };
+                unkept(&mut result);
+                result
+            }
         }
     }
 
