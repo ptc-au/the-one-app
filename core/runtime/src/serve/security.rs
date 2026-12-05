@@ -84,6 +84,7 @@ impl Server {
                         let given = match given {
                             Value::String(value) => json!({ "value": value }),
                             given if given["random"] == 32 => json!({ "random": 32 }),
+                            given if given["from"].is_string() => json!({ "sealed": given["sealed"], "artifact": given["from"] }),
                             given => json!({ "sealed": given["sealed"] }),
                         };
                         (field.clone(), given)
