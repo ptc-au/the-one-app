@@ -98,12 +98,14 @@ async function owner(ctx: CallContext, artifact: string) {
 }
 
 /**
- * The device a call names, where it can hold a key: any but the one the call came from without an X-Wing key, which is
- * a browser or an assistant, named by a hash of its session or token (`apps/sign-in/edge/auth.ts`): no key anything
- * can be encrypted to, so it holds none.
+ * The device a call names, where it can hold a key: any but the one a call through the web came from without an X-Wing
+ * key, which is a browser or an assistant, named by a hash of its session or token (`apps/sign-in/edge/auth.ts`): no
+ * key anything can be encrypted to, so it holds none. A device that reached its server itself is one of the app's,
+ * whose read says no X-Wing key, as only a write does (`core/client/src/rpc.rs`).
  */
 function holder(ctx: CallContext, device: string) {
-  return ctx.caller.kind === "person" && ctx.caller.device === device && !ctx.caller.xWing ? null : device;
+  const browser = ctx.caller.kind === "person" && ctx.caller.client?.web && !ctx.caller.xWing;
+  return browser && ctx.caller.device === device ? null : device;
 }
 
 // ---- Who holds what ----

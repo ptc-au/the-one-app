@@ -10,8 +10,9 @@ pub enum Runs {
 }
 
 impl Runs {
+    /// What `said` says it runs: One Core's only where it says so, as a network the runtime set up says nothing.
     pub fn of(said: &serde_json::Value) -> Runs {
-        if said["runs"] == "runtime" { Runs::Runtime } else { Runs::Elixir }
+        if said["runs"] == "elixir" { Runs::Elixir } else { Runs::Runtime }
     }
 
     pub fn name(self) -> &'static str {

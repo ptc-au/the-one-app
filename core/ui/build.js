@@ -21,8 +21,7 @@ const text = (path) => readFileSync(here(path), "utf8")
 const into = process.argv[2]
 const client = into ?? here("dist/client")
 
-// What it's built from (`inputs`): dist keeps their hash (`.inputs`), and it's built again only where they changed, as
-// `tooling/code_reloader.exs` has it. Vite empties dist/client, so a build that stopped partway has no hash, and is built
+// What it's built from (`inputs`): dist keeps their hash (`.inputs`), and it's built again only where they changed. Vite empties dist/client, so a build that stopped partway has no hash, and is built
 // again.
 const built = into ? "" : inputs()
 if (!into && existsSync(here("dist/.inputs")) && text("dist/.inputs") === built && existsSync(here("dist/client"))) process.exit()

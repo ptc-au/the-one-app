@@ -7,8 +7,7 @@
 //
 // `pages` builds again, in place, the pages a local network's edge (`dev`, on that port) is serving: the web client's files and
 // page, and each app's edge function's own pages (`files/`), which `wrangler dev` serves as they change on disk. What
-// isn't a page, a Worker's code or the renderer's WebAssembly, is built as `dev` starts, and so is the UI library, which
-// a local network's code reloader builds again (`tooling/code_reloader.exs`).
+// isn't a page, a Worker's code or the renderer's WebAssembly, is built as `dev` starts, and so is the UI library.
 //
 // A build is the edge as `deployer/deploy.ts` deploys it, with nothing of the repo: each Worker bundled, as Wrangler bundles
 // it, and the web client's files. `tooling/release` ships it in `server-code`, so each server has the edge of the

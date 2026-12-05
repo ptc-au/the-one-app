@@ -318,6 +318,7 @@ impl Server {
     /// release of its apps to every network, with nothing told which networks there are. Each is decided on the
     /// listing it's then written over, so one deployed meanwhile, by a person or another server, isn't written over.
     pub async fn update_core_apps(self: &Arc<Self>) -> Result<(), String> {
+        let _updating = self.updating.lock().await;
         let build = self.build_name();
         // A network being built runs a build with no commit.
         let Some(short) = build.split_once('+').and_then(|(_, m)| m.split('.').nth(1)).map(String::from) else {
@@ -356,6 +357,25 @@ impl Server {
         };
         let _ = std::fs::remove_dir_all(&copy);
         result
+    }
+
+    /// Deploys each app of a network being built's checkout, every folder of `apps`, for the network as its files are
+    /// there, as their author publishes them with `one deploy --files-from`.
+    pub(super) async fn deploy_folders(self: &Arc<Self>, apps: &Path) -> anyhow::Result<()> {
+        let mut names: Vec<String> = std::fs::read_dir(apps)?
+            .filter_map(|entry| entry.ok().filter(|e| e.path().is_dir())?.file_name().into_string().ok())
+            .collect();
+        names.sort();
+        for name in names {
+            let folder = apps.join(&name);
+            let source = tokio::task::spawn_blocking(move || folder_zip(&folder)).await?.map_err(anyhow::Error::msg)?;
+            let app = self.listed_app("network", &name).map_err(anyhow::Error::msg)?;
+            match self.go_live("network", &name, source, true, app).await {
+                Ok(()) => eprintln!("{name} is deployed for the network"),
+                Err(why) => eprintln!("{name} wasn't deployed for the network: {why}"),
+            }
+        }
+        Ok(())
     }
 
     /// Deploys the core's app `name` for the network at `commit` of the core's repo cloned at `copy`, where it's behind
@@ -525,13 +545,10 @@ fn icon_data(folder: &Path, path: &str) -> Option<String> {
 
 /// A network being built is sent an app's files: each one's text, or `{base64}` for one that isn't, as a zip.
 fn files_zip(files: &Value, from: &Value) -> Result<Source, String> {
-    use std::io::Write;
     if files.as_object().is_none_or(|f| f.is_empty()) {
         return Err("An app's files are text by their paths".into());
     }
-    let mut out = std::io::Cursor::new(Vec::new());
-    let mut zip = zip::ZipWriter::new(&mut out);
-    let mut hash = Sha256::new();
+    let mut each = vec![];
     for (path, data) in files.as_object().into_iter().flatten() {
         let bytes = match data["base64"].as_str() {
             Some(b64) => {
@@ -539,6 +556,32 @@ fn files_zip(files: &Value, from: &Value) -> Result<Source, String> {
             }
             None => data.as_str().unwrap_or_default().as_bytes().to_vec(),
         };
+        each.push((path.clone(), bytes));
+    }
+    zipped(each, from)
+}
+
+/// An app's folder in a checkout, as `one deploy --files-from` sends it: the files git has or would have there.
+fn folder_zip(folder: &Path) -> Result<Source, String> {
+    let listed = git(folder, &[], &["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "."])?;
+    let mut each = vec![];
+    for path in listed.split(|b| *b == 0).filter(|p| !p.is_empty()) {
+        let path = String::from_utf8_lossy(path).into_owned();
+        // One git has that was deleted since.
+        if let Ok(bytes) = std::fs::read(folder.join(&path)) {
+            each.push((path, bytes));
+        }
+    }
+    zipped(each, &Value::Null)
+}
+
+/// The files `each`, by their paths, as a zip, from `from`: its commit, where it names one, and a hash of them.
+fn zipped(each: Vec<(String, Vec<u8>)>, from: &Value) -> Result<Source, String> {
+    use std::io::Write;
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    let mut hash = Sha256::new();
+    for (path, bytes) in each {
         hash.update(path.as_bytes());
         hash.update(&bytes);
         zip.start_file(path, zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;

@@ -180,8 +180,8 @@ pub async fn first(address: &str, owner: &str) -> Result<String> {
             record.subject = Some("network".to_owned());
         })?;
         let builds = released().await?;
-        // A new network has no `network/server` yet, so its first server is One Core's.
-        let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None, Runs::Elixir).await?;
+        // A new network's first server is the runtime's, which sets it up (`core/runtime/src/serve/network.rs`).
+        let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None, Runs::Runtime).await?;
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
         here.change(joining(ServerMembershipStage::Installing))?;
         // Said only to the first start: `serve run` writes the system's registration again without it.

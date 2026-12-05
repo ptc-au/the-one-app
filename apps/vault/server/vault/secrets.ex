@@ -25,7 +25,7 @@ defmodule Vault.Secrets do
   def ask!(what, body) do
     address = Application.get_env(:one_core, :address) || raise "The Vault keeps its secrets at the network's edge, and this network has none."
     path = "/vault/secrets/" <> what
-    # A network being built has its outside services emulated (`tooling/network.ex`), which its edge alone believes.
+    # A network being built has its outside services emulated (`tooling/network`), which its edge alone believes.
     # A nonce of its own, which the edge spends once, so whoever sees the request can't send it again.
     nonce = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
 

@@ -1,5 +1,5 @@
 // Starts the outside services a local network's apps reach, as emulators (https://emulate.dev, Apache-2.0), and
-// says where they are in `<folder>/outside.json`, which the network's server reads (`tooling/network.ex`): a request
+// says where they are in `<folder>/outside.json`, which the network's servers read (`serve`'s `ONE_OUTSIDE`): a request
 // to one of `rewrite`'s addresses is sent to its emulator instead, so no app changes. Run by `tooling/network`.
 //
 //     bun start.ts <folder> <gateway port>

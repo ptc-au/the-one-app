@@ -8,6 +8,7 @@ use super::{Principal, Server};
 use crate::database::bucket::{BucketStore, WriteStatus};
 use iroh::EndpointAddr;
 use serde_json::{Value, json};
+use std::sync::Arc;
 
 const NETWORK: &str = "network";
 
@@ -114,16 +115,35 @@ impl Server {
         })
     }
 
-    /// Tells the apps that hook `owner` who the network's first owner is (`network/owner`), as One Core does each time
-    /// the network is set up, so Permissions' tuple that makes them its owner is there.
-    pub(super) async fn tell_owner(&self) -> anyhow::Result<()> {
-        let Value::String(who) = self.network_owner().await.map_err(anyhow::Error::msg)? else { return Ok(()) };
+    /// Sets the network up as its first server starts, as One Core's `Lifecycle.found/1` did: given its first owner
+    /// where it has none yet, its apps are deployed for the network (a network being built's from its checkout, any
+    /// other's the core's at this build) and the owner is written (`network/owner`, once). Then, as at each start, the
+    /// apps that hook `owner` are told who it is, so Permissions' tuple that makes them its owner is there. A collect
+    /// leaves out an app that couldn't answer, as One Core's does (`OneCore.Hooks.collect`): one whose database another
+    /// server holds, as the network's fallback does while it's active, is told at the next start. Gives its first owner.
+    pub(super) async fn set_up(self: &Arc<Self>) -> anyhow::Result<Value> {
+        if let Some(owner) = &self.config.first_owner
+            && self.network_owner().await.map_err(anyhow::Error::msg)?.is_null()
+        {
+            match &self.config.apps {
+                Some(apps) => self.deploy_folders(apps).await?,
+                None => self.update_core_apps().await.map_err(anyhow::Error::msg)?,
+            }
+            let (bucket, owner) = (self.config.bucket.clone(), owner.clone());
+            tokio::task::spawn_blocking(move || bucket.write_if_absent("network/owner", owner.as_bytes())).await??;
+        }
+        let who = self.network_owner().await.map_err(anyhow::Error::msg)?;
+        if who.is_null() {
+            return Ok(who);
+        }
         let network = Principal {
             actor: None,
             subject: Some(NETWORK.into()),
             caller: json!({ "kind": "housekeeping", "permissions": [] }),
         };
-        self.hook("collect", "owner", json!({ "who": who }), &network).await.map_err(anyhow::Error::msg)?;
-        Ok(())
+        if let Err(why) = self.hook("collect", "owner", json!({ "who": who }), &network).await {
+            eprintln!("Couldn't tell every app who the network's first owner is, so it's told at the next start: {why}");
+        }
+        Ok(who)
     }
 }

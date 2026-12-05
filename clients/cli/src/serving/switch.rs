@@ -5,8 +5,8 @@
 //!
 //! Each server says which it's starting in `servers/<key>/runs`, `{"runs": ..., "at": <ms>}`, before it reads
 //! `network/server` again and looks at the others': so of two starting at once on either side of a switch, the later
-//! sees the earlier's (the bucket reads what was written, strongly), and waits for it to be gone (`proceeds`). A server
-//! that says nothing is One Core's, from before this. Checked in `checks/switch.rs`.
+//! sees the earlier's (the bucket reads what was written, strongly), and waits for it to be gone (`proceeds`). A network
+//! or a server that says nothing runs the runtime's (`Runs::of`). Checked in `checks/switch.rs`.
 
 use super::*;
 use super::runs::{Other, Runs, proceeds};
@@ -134,7 +134,7 @@ impl Asking {
         Ok(others)
     }
 
-    /// Which server the network runs, as `network/server` says, One Core's where it says none, once this server may
+    /// Which server the network runs, as `network/server` says, the runtime's where it says none, once this server may
     /// start it (`proceeds`). A server can't start without its network's edge, so one that can't be asked yet is
     /// asked again, as the server would wait for it.
     pub(super) async fn chosen(&self) -> Runs {
@@ -150,8 +150,8 @@ impl Asking {
             match chosen.await {
                 Ok((runs, true, _)) => return runs,
                 // A server the network doesn't list yet, as one `one serve on` is adding, is refused the rest of it, and
-                // reads which server the network runs as this machine's device (`Client::network_server`): none lists
-                // none in a new network's first, which One Core's server lets in (`OneCore.Servers.joined?/2`).
+                // reads which server the network runs as this machine's device (`Client::network_server`): none in a new
+                // network's first, which the runtime's server lets in and sets the network up (`Server::set_up`).
                 Err(error) if error.is::<Unlisted>() => match self.client.network_server().await {
                     Ok(said) => return Runs::of(&said),
                     Err(error) => println!("Couldn't ask the network's edge which server it runs, so it's asked again: {error:#}"),

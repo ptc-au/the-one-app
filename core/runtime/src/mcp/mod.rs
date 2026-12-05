@@ -397,6 +397,12 @@ pub fn error(id: &Value, code: i64, why: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why, "data": status(status_code, why, reason) } })
 }
 
+/// A JSON-RPC error saying the device that asked is nobody's (`DEVICE_NOT_SIGNED_IN`, as `OneCore.Status` has it),
+/// which a client asked so signs in after (`client::status::nobody`).
+pub fn nobody(id: &Value, why: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": why, "data": status(16, why, Some("DEVICE_NOT_SIGNED_IN")) } })
+}
+
 /// A JSON-RPC error saying what was asked for isn't there (`NOT_FOUND`).
 pub fn missing(id: &Value, why: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": why, "data": status(5, why, Some("NOT_FOUND")) } })

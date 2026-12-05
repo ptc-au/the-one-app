@@ -58,6 +58,11 @@ pub struct Config {
     pub development: bool,
     /// The network's owners, `users/<name>`.
     pub owners: Vec<String>,
+    /// The person a new network is set up for as its first server starts, `users/<name>` (`set_up`).
+    pub first_owner: Option<String>,
+    /// The apps a network being built is set up with: a checkout's `apps/`, each folder of which is deployed for the
+    /// network as it is. Otherwise they're the core's repo's at this server's build (`update_core_apps`).
+    pub apps: Option<PathBuf>,
     /// The network's public address, as `env.NETWORK.address`.
     pub address: Option<String>,
     /// This server's key (the public half of its work folder's `key`), as the network's list of servers names it.
@@ -138,6 +143,9 @@ impl Served {
     }
 }
 
+/// Why a request by a device that's nobody's is refused (`Server::principal`).
+const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
+
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
 pub const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
 
@@ -208,6 +216,8 @@ pub struct Server {
     pub active: std::sync::Mutex<Option<(Option<String>, i64)>>,
     /// What it tells the clients watching, which the browsers listening through the edge hear (`listen`).
     pub told: tokio::sync::broadcast::Sender<String>,
+    /// Held while the core's apps are taken to this build, so a second run decides on what the first listed.
+    pub updating: tokio::sync::Mutex<()>,
 }
 
 impl Server {
@@ -248,6 +258,7 @@ impl Server {
             network_update: tokio::sync::watch::channel(Value::Null).0,
             active: Default::default(),
             told: tokio::sync::broadcast::channel(listen::TOLD).0,
+            updating: Default::default(),
         });
         server.tell_updates();
         let _ = me.set(Arc::downgrade(&server));
@@ -385,7 +396,7 @@ impl Server {
             // Whose device a request is by, as the network's edge says (`whose_request`).
             Some(user.to_string())
         } else {
-            return Err("This device isn't signed in here. Sign in on it, or approve it from a device of yours.".into());
+            return Err(NOBODY.into());
         };
         // A sharing link's holder runs as itself, as `OneCore.Mcp.Principal` has it: what it reaches is what the link
         // shares, never its owner's or the network's. A tool that says `byLink` and has checked the link may run for its
@@ -532,6 +543,7 @@ impl Server {
         }
         let who = match self.principal(meta, trusted) {
             Ok(who) => who,
+            Err(why) if why == NOBODY => return Some(mcp::nobody(&id, &why)),
             Err(why) => return Some(mcp::error(&id, -32001, &why)),
         };
         if let Err(why) = self.acts(&who).await {

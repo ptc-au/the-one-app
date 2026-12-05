@@ -55,11 +55,8 @@ defmodule OneCore.MixProject do
     ]
   end
 
-  # The program is One Core. On a developer's machine it's also `mix network`, which `tooling/network` runs, at the repo's
-  # root.
   # `OneCore.App.Manifest`, `OneCore.Redact` and `OneCore.Nif` are compiled by an untrusted app's VM too, which has none of the server's
   # code, so it's where that VM finds them, in `priv/sandbox`.
-  defp elixirc_paths(:dev), do: elixirc_paths(:prod) ++ [Path.expand("../../tooling/network.ex", __DIR__)]
   defp elixirc_paths(_env), do: ["lib", "priv/sandbox/manifest.ex", "priv/sandbox/redact.ex", "priv/sandbox/nif.ex"]
 
   # One Core is in layers, as `mix xref graph --format cycles` shows them: what's low never calls up into what's
