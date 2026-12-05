@@ -21,7 +21,7 @@ const says = (e: Emulator) => (e.state === "stopped" && e.why ? "Couldn't start"
 // What its menu offers in each state: none while it's being removed.
 const ACTIONS: Record<State, ("start" | "stop" | "remove")[]> = { stopped: ["start", "remove"], starting: ["stop", "remove"], running: ["stop", "remove"], stopping: ["remove"], removing: [] };
 
-const open = (emulator?: string) => navigate(emulator ? "android-emulator_emulator" : "android-emulator_index", emulator ? { emulator } : {});
+const open = (emulator?: string) => navigate(emulator ? `/${encodeURIComponent(emulator)}` : "/");
 
 function Detail(props: { emulator: Emulator; again: () => void }) {
   const e = () => props.emulator;
