@@ -8,7 +8,7 @@
 //  - a pair of duplicate receipts (`a`, `b`, `keep`) and the list of pairs (`duplicates`) are in the order of their random ids, so
 //    each is put in the order of what it says, with its ids and times left out.
 // Everything else, the order of a list included, has to match.
-const ID = /(?<![A-Za-z0-9_-])(?:[a-v0-9]{26}|[a-z]{2,8}_[A-Za-z0-9_-]{10,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|r-\d{12,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32}|group-[a-z0-9]{8})(?![A-Za-z0-9_-])/g;
+const ID = /(?<![A-Za-z0-9_-])(?:[a-v0-9]{26}|[a-z]{2,8}_[A-Za-z0-9_-]{10,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|r-\d{12,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32}|group-[a-z0-9]{8}|(?=[A-Za-z0-9_-]{0,11}[0-9])(?=[A-Za-z0-9_-]{0,11}[A-Za-z])[A-Za-z0-9_-]{12})(?![A-Za-z0-9_-])/g;
 const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)\b/g;
 const TIME_KEY = /(?:_at|_until|_by|at|until|expires|expiry|deadline|time|timestamp|due)$/i;
 const SECRET_KEY = /^(?:token|secret|password|key|requestId|link)$/i;
