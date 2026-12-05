@@ -68,7 +68,7 @@ fn main() -> Result<()> {
         development: flags.contains_key("development"),
         owners: list("owners"),
         address: flag("address"),
-        key: flag("key").unwrap_or_else(|| "runtime".into()),
+        key: client::key(&std::path::PathBuf::from(needed("work")?).join("key"))?.public().to_string(),
         bucket,
         prefix: flag("prefix").unwrap_or_else(|| "runtime/".into()),
         outside,

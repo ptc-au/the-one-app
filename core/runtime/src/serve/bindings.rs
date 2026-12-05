@@ -206,7 +206,7 @@ impl Server {
     }
 
     /// This server's key, kept in its work folder as its endpoint's (`iroh`), which it signs what it asks the edge with.
-    fn secret(&self) -> Result<::iroh::SecretKey, String> {
+    pub(super) fn secret(&self) -> Result<::iroh::SecretKey, String> {
         client::key(&self.config.work.join("key")).map_err(|e| format!("{e:#}"))
     }
 

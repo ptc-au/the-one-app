@@ -427,6 +427,7 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
       active: () => platform("network.active"),
       firstOwner: () => platform("network.firstOwner"),
       setOwner: (change, owner) => platform("network.setOwner", { change, owner }),
+      edge: () => platform("network.edge"),
     }),
     ...deviceBindings(app, placement),
   };
@@ -440,6 +441,16 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
 function serverBindings(app) {
   const declared = app?.environment ?? {};
   return {
+    // The network's edge, asked as this server, which it believes as one of the network's own; never asked again by itself.
+    EDGE: Object.freeze({
+      async fetch(path, init = {}) {
+        const { status, body } = await platform("edge.fetch", { path, body: typeof init.body === "string" ? init.body : "" });
+        return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      },
+    }),
+    USERS: Object.freeze({
+      firstOwner: () => platform("users.firstOwner"),
+    }),
     RUNTIME: Object.freeze({
       app: (name, subject) => platform("runtime.app", { name, subject }),
       isolates: (options) => platform("runtime.isolates", options),

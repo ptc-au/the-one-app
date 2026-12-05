@@ -73,6 +73,9 @@ impl Server {
         if let Some(device) = who.caller["device"].as_str() {
             meta["device"] = json!(device);
         }
+        if who.caller["client"].is_object() {
+            meta["client"] = who.caller["client"].clone();
+        }
         let message = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": { "name": format!("{app}_{tool}"), "arguments": args, "_meta": meta },

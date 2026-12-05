@@ -8,6 +8,7 @@ pub mod iroh;
 pub mod network;
 pub mod platform;
 pub mod reach;
+pub mod security;
 pub mod timer;
 
 use crate::apps::{self, Built, Route};
@@ -36,7 +37,7 @@ pub struct Config {
     pub owners: Vec<String>,
     /// The network's public address, as `env.NETWORK.address`.
     pub address: Option<String>,
-    /// This server's key, as `env.NETWORK.servers()` lists it.
+    /// This server's key (the public half of its work folder's `key`), as the network's list of servers names it.
     pub key: String,
     /// The network's bucket, under the prefix this server keeps its data in.
     pub bucket: Arc<crate::database::bucket::S3Bucket>,
@@ -291,6 +292,11 @@ impl Server {
                 let mut c = json!({ "kind": "person", "user": user });
                 if let Some(device) = meta["device"].as_str() {
                     c["device"] = json!(device);
+                }
+                let (client, x_wing) = security::client(meta, meta["one/iroh"] == true, trusted, meta["device"].as_str());
+                c["client"] = client;
+                if let Some(x_wing) = x_wing {
+                    c["xWing"] = json!(x_wing);
                 }
                 c
             }
@@ -595,7 +601,13 @@ impl Server {
                 let mut body = vec![];
                 let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
                 match serde_json::from_slice::<Value>(&body) {
-                    Ok(message) => self.rt.block_on(self.handle(&message, trusted)).map(|a| (200, a.to_string())),
+                    Ok(mut message) => {
+                        // Only a request over iroh says it came that way (`over_iroh`).
+                        if let Some(meta) = message["params"]["_meta"].as_object_mut() {
+                            meta.remove("one/iroh");
+                        }
+                        self.rt.block_on(self.handle(&message, trusted)).map(|a| (200, a.to_string()))
+                    }
                     Err(e) => Some((400, mcp::error(&Value::Null, -32700, &e.to_string()).to_string())),
                 }
             }

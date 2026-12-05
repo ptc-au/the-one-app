@@ -110,7 +110,6 @@ impl Server {
                 plain(self.hook(call.what.trim_start_matches("hooks."), &hook, args["about"].clone(), &who).await?)
             }
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
-            "network.servers" => plain(json!([{ "key": self.config.key, "device": null }])),
             "devices.list" => plain(self.devices_list(&who, args["user"].as_str())?),
             "devices.call" => {
                 // One of the app's own functions that run on a device, by its export, or else one of the device's
@@ -123,6 +122,7 @@ impl Server {
             }
             what if what.starts_with("blobs.") => self.blobs(&call, &who).await,
             what if super::bindings::answers(what) => self.bindings(&call, &who).await,
+            what if super::security::answers(what) => self.security(&call, &who).await,
             what => Err(format!("this server has no {what}")),
         }
     }

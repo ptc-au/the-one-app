@@ -80,6 +80,7 @@ impl Server {
         let meta = message["params"]["_meta"].clone();
         let device = device(from, &meta);
         message["params"]["_meta"]["device"] = json!(device);
+        message["params"]["_meta"]["one/iroh"] = json!(true);
         // A device that asks anything is in use: the one its person used last is where a function runs for them
         // when nothing says which (`device_for`).
         if let Some(watching) = self.devices.lock().unwrap().get_mut(&device) {
