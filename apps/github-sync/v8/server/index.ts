@@ -16,7 +16,7 @@
 //
 // Who pushes is Git Repos' sharing, and this adds nothing to it.
 import { defineApp, mutation, onHook, query, RefusedError, schedule, webhook, type ActorStorage, type CallContext, type Database, type Env, type JsonObject } from "one";
-import { Repos } from "../../../git-repos/v8/server/locks.ts";
+import { inTurn, Repos } from "../../../git-repos/v8/server/locks.ts";
 import * as GitHub from "./github.ts";
 import { ZERO } from "./github.ts";
 
@@ -230,21 +230,17 @@ async function gitRepos(env: Env<"APPS">, args: JsonObject): Promise<Uint8Array>
 // would push them: each from where the network has it.
 async function pull(env: Bindings, tok: string, full: string, repo: string) {
   const network = GitHub.advertisement(await gitRepos(env, { repo, path: "info/refs?service=git-receive-pack" }));
-  const token = await lock(env).lock(`github:${full}`);
-  let commands: GitHub.Command[];
-  let pack: Uint8Array;
-  try {
+  const [commands, pack] = await inTurn(lock(env), `github:${full}`, async () => {
     const folder = await GitHub.mirror(env.PROGRAM, full, tok);
     const github = await GitHub.refs(env.PROGRAM, folder);
     const theirs = Object.fromEntries(Object.entries(network).filter(([ref]) => ref.startsWith("refs/heads/") || ref.startsWith("refs/tags/")));
-    commands = [...new Set([...Object.keys(github), ...Object.keys(theirs)])]
+    const commands: GitHub.Command[] = [...new Set([...Object.keys(github), ...Object.keys(theirs)])]
       .filter((ref) => github[ref] !== theirs[ref])
       .map((ref) => ({ old: theirs[ref] ?? ZERO, new: github[ref] ?? ZERO, ref }));
     const wants = [...new Set(commands.filter((c) => c.new !== ZERO).map((c) => c.new))];
-    pack = wants.length ? await GitHub.pack(env.PROGRAM, folder, wants, [...new Set(Object.values(network))]) : new Uint8Array();
-  } finally {
-    lock(env).unlock(`github:${full}`, token);
-  }
+    const pack = wants.length ? await GitHub.pack(env.PROGRAM, folder, wants, [...new Set(Object.values(network))]) : new Uint8Array();
+    return [commands, pack] as const;
+  });
   if (commands.length === 0) return;
   const body = GitHub.concat([
     ...commands.map((c, i) => GitHub.pkt(`${c.old} ${c.new} ${c.ref}${i === 0 ? "\0report-status" : ""}\n`)),

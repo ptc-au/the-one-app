@@ -14,13 +14,14 @@
 // Each repo on each server does its changes and brings the mirror up to date one at a time (`exclusively`), so the mirror's
 // packs are never removed from under a change. Reading runs beside it, once it's up to date.
 import { RefusedError, type Artifact, type Program } from "one";
+import { inTurn, type Locks } from "./locks.ts";
 
 export type Git = Program;
 
 /** What a mirror's work needs: git's program, and the lock of the repo's turn (`locks.ts`). */
 export interface Mirrors {
   readonly run: Git;
-  readonly locks: { lock(name: string): Promise<string>; unlock(name: string, token: string): void };
+  readonly locks: Locks;
 }
 
 export const ZERO = "0".repeat(40);
@@ -109,14 +110,7 @@ async function sha256(text: string) {
 export const folderOf = async (run: Git, name: string) => `${run.folder}/mirrors/${await sha256(name)}.git`;
 
 /** Runs `work` in the repo `name`'s turn, and gives its answer. */
-async function exclusively<T>(m: Mirrors, name: string, work: () => Promise<T>): Promise<T> {
-  const token = await m.locks.lock(name);
-  try {
-    return await work();
-  } finally {
-    m.locks.unlock(name, token);
-  }
-}
+const exclusively = <T>(m: Mirrors, name: string, work: () => Promise<T>) => inTurn(m.locks, name, work);
 
 export function absent(repo: Artifact): never {
   throw new RefusedError(
