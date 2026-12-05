@@ -350,6 +350,14 @@ export interface InstalledApp {
   readonly widgets?: readonly AppWidget[];
 }
 
+/** Where a deployed app's code came from: a repo's address (`one::users/alice/made/git-repos/notes`), the commit, and the app's folder and ref in it. */
+export interface DeploySource {
+  readonly source: string;
+  readonly commit: string;
+  readonly path?: string;
+  readonly ref?: string;
+}
+
 export interface DeployedApp {
   readonly app: string;
   readonly title: string;
@@ -364,6 +372,7 @@ export interface DeployedApp {
   readonly requires: Readonly<Record<string, string>>;
   readonly repo?: string | null;
   readonly fork?: string | null;
+  readonly from?: DeploySource | null;
   readonly runsFor: readonly Subject[];
 }
 
@@ -378,6 +387,8 @@ export interface Apps {
   list(options?: { readonly subject?: Subject }): Promise<readonly InstalledApp[]>;
   /** Every deployed app visible to the caller across the network, with who each runs for. */
   deployed(): Promise<readonly DeployedApp[]>;
+  /** Deploys the app `name` from `from`, as the caller does with `one deploy`; a `RefusedError` says why it wasn't. */
+  deploy(name: string, from: DeploySource): Promise<void>;
   /** Skills exposed by the apps visible to the caller (`skill://...`), and reading a resource's text by URI. */
   skills(): Promise<readonly AppSkill[]>;
   readSkill(uri: string): Promise<string | null>;
