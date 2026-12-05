@@ -360,7 +360,11 @@ function mapped(page, html) {
   for (const [name, to] of Object.entries(imports)) imports[name] = native[new URL(to, base).href] ?? new URL(to, base).href
   Object.assign(imports, native)
   document.head.append(Object.assign(document.createElement("script"), { type: "importmap", textContent: JSON.stringify({ imports }) }))
-  for (const module of [new URL(script, base).href, ...new Set(Object.values(imports).filter((to) => to.endsWith(".js")))]) document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href: module, crossOrigin: "anonymous" }))
+  // What its build says it loads (Vite's `modulepreload` links), and what the UI library's modules import by name, each
+  // fetched now beside the page's module, not once the module that imports it has loaded.
+  const preloaded = [...parsed.querySelectorAll('link[rel="modulepreload"][href]')].map((link) => new URL(/** @type {string} */ (link.getAttribute("href")), base).href)
+  const library = ["solid.js", "internal.js"].map((file) => new URL(`/ui/client/${file}`, base).href)
+  for (const module of new Set([new URL(script, base).href, ...preloaded, ...library, ...Object.values(imports).filter((to) => to.endsWith(".js"))])) document.head.append(Object.assign(document.createElement("link"), { rel: "modulepreload", href: module, crossOrigin: "anonymous" }))
   return { base, script }
 }
 
