@@ -5,7 +5,8 @@
 //!   `runtime/`, and read back and compared row for row. One Core's own data is only read, and an artifact's other
 //!   blobs stay where they are. Run again, it writes each database again from the start, until the network is
 //!   switched (`runtime/switched`). Says, of every table, how many rows it had and has, and exits 1 if anything
-//!   failed or was left (an encrypted database, which needs its keys from the edge).
+//!   failed or was left (an encrypted database, which needs its keys from the edge), but for one the edge holds no key
+//!   of, which is left in One Core's form for its owner's devices.
 //! - folder link tokens (`bucket/folder.ex:130,169`): `{folder, key, mode, until}` ETF -> URL-safe base64 JSON
 //! - runtime-neutral hashes (survey row 3): `version`, `asked`, `etag`, `skills` via RFC 8785 JCS + SHA-256.
 //!
@@ -130,7 +131,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let scratch = Scratch(vec![databases.clone(), work.join("elixir"), work.join("built"), work.join("back.sqlite")]);
     let runtime: Arc<dyn BucketStore> = Arc::new(Prefixed(s3.clone(), RUNTIME.into()));
     let host = ActorHost::new("cutover", &databases, runtime.clone());
-    let (mut written, mut failed, mut encrypted, mut handled) = (vec![], 0, vec![], BTreeSet::new());
+    let (mut written, mut failed, mut encrypted, mut sealed, mut handled) = (vec![], 0, vec![], vec![], BTreeSet::new());
     for app in &kept {
         let map = MAPS.iter().find(|(name, _)| *name == app.app).map(|(_, sql)| sql.to_string());
         for owner in owners.get(&app.app).into_iter().flatten() {
@@ -149,7 +150,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
                     (None, Codec::Plain)
                 } else if let Some((ref address, ref secret)) = edge_auth {
                     match rt.as_ref().unwrap().block_on(edge_codec(s3.as_ref(), address, secret, &enc_artifact)) {
-                        Ok((codec, _epoch)) => {
+                        Ok(Some((codec, _epoch))) => {
                             let rebuilt = file("elixir");
                             match rebuild_encrypted_elixir_db(
                                 s3.as_ref(),
@@ -166,6 +167,13 @@ fn cmd_network(args: &[String]) -> Result<()> {
                                     continue;
                                 }
                             }
+                        }
+                        // Sealed only to its owner's devices, as a group's Vault whose members never gave the edge
+                        // its key: no server can open it, so it's left in One Core's form for them, and not failed.
+                        Ok(None) => {
+                            println!("{enc_prefix}: left as it is, as the edge holds none of its keys");
+                            sealed.push(enc_prefix);
+                            continue;
                         }
                         Err(e) => {
                             println!("{enc_prefix}: couldn't get keys from edge: {e}");
@@ -376,6 +384,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
         started.elapsed()
     );
     encrypted.iter().for_each(|prefix| println!("  encrypted: {prefix}"));
+    sealed.iter().for_each(|prefix| println!("  left, the edge holding none of its keys: {prefix}"));
     drop(scratch);
     if failed > 0 || !encrypted.is_empty() {
         std::process::exit(1);

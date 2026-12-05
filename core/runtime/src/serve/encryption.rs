@@ -506,13 +506,14 @@ impl Server {
 }
 
 /// Fetches `artifact`'s keys from the network's edge as the server `own` (`/encryption/keys/edge`, then
-/// `/encryption/keys/open`), for `convert network` converting encrypted databases on a server.
+/// `/encryption/keys/open`), for `convert network` converting encrypted databases on a server: none where the edge
+/// holds no key of the artifact's, which only its owner's devices then do.
 pub async fn edge_codec(
     bucket: &dyn BucketStore,
     address: &str,
     own: &iroh::SecretKey,
     artifact: &str,
-) -> Result<(Codec, u32), String> {
+) -> Result<Option<(Codec, u32)>, String> {
     let owner = owner_of(artifact).ok_or_else(|| format!("{artifact} has no owner"))?;
     let (status, edge_ans) = edge::ask(address, "/encryption/keys/edge", "{}".into(), own, "network").await?;
     let edge_key = match (status, edge_ans["edge"].as_str()) {
@@ -525,8 +526,7 @@ pub async fn edge_codec(
         .ok_or_else(|| format!("{artifact}/keys/chosen is absent"))?
         .0;
     let chosen: Chosen = serde_json::from_slice(&chosen_bytes).map_err(|e| format!("bad keys/chosen: {e}"))?;
-    let slot =
-        chosen.slots.get(&edge_key).ok_or_else(|| format!("edge {edge_key} has no slot in {artifact}/keys/chosen"))?;
+    let Some(slot) = chosen.slots.get(&edge_key) else { return Ok(None) };
     let keyed_owner = bucket
         .read(&format!("{owner}/made/encryption/key/name"))
         .ok()
@@ -549,7 +549,7 @@ pub async fn edge_codec(
     let sealed = open_ans["sealed"].as_str().ok_or("edge /encryption/keys/open missing sealed")?;
     let server_key = own.public().to_string();
     let keys = open_sealed_keys(own, &server_key, &keyed_artifact, sealed)?;
-    Ok((codec_from_keys(keys, owner, &keyed_owner), chosen.epoch))
+    Ok(Some((codec_from_keys(keys, owner, &keyed_owner), chosen.epoch)))
 }
 
 /// Rebuilds an encrypted One Core (Elixir) SQLite database at `prefix` (e.g. `users/alice/made/vault/items/`) into
