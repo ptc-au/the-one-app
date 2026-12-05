@@ -28,3 +28,4 @@ __pycache__/
 /clients/web/dist/
 /www/app-directory/seed.sql
 /apps/images/v8/server/raster.wasm
+/apps/*/v8/.built

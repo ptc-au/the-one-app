@@ -165,7 +165,7 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
 /// Worker's URL lead where they did.
 pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let root = checkout(repo, commit, work)?;
-    bundle(&root.join("apps").join(app).join("v8"), commit, app, work)
+    bundle(&root.join("apps").join(app).join("v8"), &root.join("apps/images/v8"), commit, app, work)
 }
 
 /// Builds `app` deployed from another repo (`env.APPS.deploy`): its folder `path` there (the repo itself where none),
@@ -187,31 +187,39 @@ pub fn build_from(repo: &Path, commit: &str, path: &str, app: &str, work: &Path)
         anyhow::ensure!(tar.wait()?.success(), "unpacking the app's code failed");
         std::fs::rename(&writing, &root)?;
     }
-    bundle(&root.join("v8"), commit, app, work)
+    // Images' raster code, which an app imports as `images`, is this runtime's own checkout's.
+    bundle(&root.join("v8"), &runtime_dir().join("../../apps/images/v8"), commit, app, work)
 }
 
-/// An app's `v8/` folder built: its packages installed, its server bundled, its screens listed.
-fn bundle(folder: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
-    let folder = folder.to_path_buf();
-    let server = folder.join("server");
-    anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
+/// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed and its `build` script run,
+/// once, as npm's deploys do (Images builds its WebAssembly so).
+fn prepare(folder: &Path, app: &str, work: &Path) -> Result<()> {
     let manifest: Value =
         std::fs::read(folder.join("package.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let has_dependencies = manifest["dependencies"].as_object().is_some_and(|d| !d.is_empty());
     if has_dependencies && !folder.join("node_modules").is_dir() {
         run(
-            Command::new("bun").args(["install", "--production", "--ignore-scripts"]).current_dir(&folder),
+            Command::new("bun").args(["install", "--production", "--ignore-scripts"]).current_dir(folder),
             &format!("{app}'s packages"),
         )?;
     }
     let built = folder.join(".built");
     if manifest["scripts"]["build"].is_string() && !built.is_file() {
         run(
-            Command::new("bun").args(["run", "build"]).env("CARGO_TARGET_DIR", work.join("cargo")).current_dir(&folder),
+            Command::new("bun").args(["run", "build"]).env("CARGO_TARGET_DIR", work.join("cargo")).current_dir(folder),
             &format!("{app}'s build"),
         )?;
         std::fs::write(&built, "")?;
     }
+    Ok(())
+}
+
+/// An app's `v8/` folder built: its packages installed, its server bundled, its screens listed.
+fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
+    let folder = folder.to_path_buf();
+    let server = folder.join("server");
+    anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
+    prepare(&folder, app, work)?;
     let runtime = runtime_dir();
     let out = work.join(format!("{commit}-{app}"));
     let mut entries = vec!["index.ts".to_string()];
@@ -237,9 +245,22 @@ fn bundle(folder: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> 
                 "--log-level=warning",
                 "--legal-comments=none",
             ])
+            .arg(format!("--alias:images={}", images.join("server/index.ts").display()))
             .arg(format!("--outdir={}", out.display())),
         &format!("bundling {app}"),
     )?;
+    // An app that imports Images' raster code (`images`) starts its Worker beside its own code, as Images does.
+    let rastered = app != "images" && std::fs::read_to_string(out.join("index.js"))?.contains("raster.worker.ts");
+    if rastered {
+        prepare(images, "images", work)?;
+        run(
+            Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
+                .arg(images.join("server/raster.worker.ts"))
+                .args(["--bundle", "--format=esm", "--platform=neutral", "--external:*.wasm", "--log-level=warning", "--legal-comments=none"])
+                .arg(format!("--outdir={}", out.display())),
+            "bundling Images' raster code",
+        )?;
+    }
     let routes =
         run(Command::new("bun").arg(runtime.join("check/routes.ts")).arg(&folder), &format!("{app}'s screens"))?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
@@ -252,6 +273,10 @@ fn bundle(folder: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> 
     }
     for name in wasm {
         files.insert(format!("server/{name}"), std::fs::read(server.join(&name))?);
+    }
+    if rastered {
+        files.insert("server/raster.worker.ts".into(), std::fs::read(out.join("raster.worker.js"))?);
+        files.insert("server/raster.wasm".into(), std::fs::read(images.join("server/raster.wasm"))?);
     }
     Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server/index.ts".into(), routes, bindings, folder })
 }
