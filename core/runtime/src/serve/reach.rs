@@ -66,9 +66,7 @@ impl Server {
     /// Whether whoever asked may ask for whoever else the request is for: a member of the group or the network.
     pub async fn acts(&self, who: &Principal) -> Result<(), String> {
         match (&who.actor, &who.subject) {
-            (Some(actor), Some(subject)) if actor != subject => {
-                self.reaches(actor, "member", subject).await
-            }
+            (Some(actor), Some(subject)) if actor != subject => self.reaches(actor, "member", subject).await,
             _ => Ok(()),
         }
     }
