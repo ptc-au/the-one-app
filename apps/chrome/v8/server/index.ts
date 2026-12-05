@@ -105,7 +105,7 @@ export const drive = mutation({
   internal: true,
   placement: "device",
   args: { type: "object", required: ["session", "tool", "args"], properties: { session: sessionArg, tool: { type: "string" }, args: { type: "object" } } },
-  handler: (args, env: Env<"CHROME" | "ASSETS">) => act(env, cdpOf(env, args.session), args.tool, { ...(args.args as JsonObject), session: args.session }),
+  handler: (args, env: Env<"CHROME">) => act(cdpOf(env, args.session), args.tool, { ...(args.args as JsonObject), session: args.session }),
 });
 
 /** One of a browser's screen's actions, by pixels. */

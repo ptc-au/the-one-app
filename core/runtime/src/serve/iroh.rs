@@ -101,8 +101,8 @@ impl Server {
                 let mut devices = self.devices.lock().unwrap();
                 match serde_json::from_value::<EndpointAddr>(params["address"].clone()) {
                     Ok(address) => {
-                        let was = devices.get(&device).cloned();
-                        let (name, os) = was.map(|w| (w.name, w.os)).unwrap_or_default();
+                        let was = devices.get(&device).map(|w| (w.name.clone(), w.os.clone()));
+                        let (name, os) = was.or_else(|| self.named.lock().unwrap().get(&device).cloned()).unwrap_or_default();
                         devices.insert(device, Watching { user, address, name, os, seen: Instant::now() });
                     }
                     Err(_) => {
@@ -112,10 +112,12 @@ impl Server {
                 json!({})
             }
             "one/device" => {
+                let said = (params["name"].as_str().unwrap_or_default().to_string(), params["os"].as_str().unwrap_or_default().to_string());
+                // The device's two messages come on streams of their own, so this can come before it's said it's watching.
+                self.named.lock().unwrap().insert(device.clone(), said.clone());
                 let mut devices = self.devices.lock().unwrap();
                 if let Some(w) = devices.get_mut(&device).filter(|w| w.user == user) {
-                    w.name = params["name"].as_str().unwrap_or_default().to_string();
-                    w.os = params["os"].as_str().unwrap_or_default().to_string();
+                    (w.name, w.os) = said;
                 }
                 json!({})
             }

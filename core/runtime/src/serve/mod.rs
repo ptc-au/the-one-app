@@ -164,6 +164,8 @@ pub struct Server {
     /// key, and the connection open to each it reached.
     pub endpoint: OnceLock<::iroh::Endpoint>,
     pub devices: std::sync::Mutex<BTreeMap<String, iroh::Watching>>,
+    /// What each device said it is (`one/device`), by key, which a device that says it's watching later is given.
+    pub named: std::sync::Mutex<BTreeMap<String, (String, String)>>,
     pub reached: std::sync::Mutex<std::collections::HashMap<String, Arc<client::Reached>>>,
     /// The databases this server holds, and those whose alarm is ringing here (`timer`).
     pub actors: Arc<crate::actor::ActorHost>,
@@ -198,6 +200,7 @@ impl Server {
             config,
             endpoint: OnceLock::new(),
             devices: Default::default(),
+            named: Default::default(),
             reached: Default::default(),
             actors,
             ringing: Default::default(),

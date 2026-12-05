@@ -1,7 +1,7 @@
 // What each browser tool does to a page, over the Chrome DevTools Protocol, run on the device beside Chrome (a call to
 // each command from a server would take a round trip each). An element is its `target`: a ref from `snapshot`, like e12,
 // which `snapshot` wrote on the element as `data-one-ref`, or a CSS selector that matches one.
-import type { Env, JsonObject } from "one";
+import type { JsonObject } from "one";
 import { mask } from "./secrets.ts";
 
 /** A DevTools command to the session's page. */
@@ -59,8 +59,8 @@ async function loaded(cdp: Cdp): Promise<void> {
   }
 }
 
-const said = async (env: Env<"ASSETS">, cdp: Cdp, result?: string) =>
-  ({ text: await mask(env, [result === undefined ? "" : `### Result\n${result}\n`, await where(cdp)].filter(Boolean).join("\n")) });
+const said = async (cdp: Cdp, result?: string) =>
+  ({ text: await mask([result === undefined ? "" : `### Result\n${result}\n`, await where(cdp)].filter(Boolean).join("\n")) });
 
 // An element by its `target`, as the remote object DevTools names it.
 async function resolve(cdp: Cdp, target: string): Promise<string> {
@@ -238,22 +238,22 @@ async function tree(cdp: Cdp, options: { target?: string; depth?: number; boxes?
 
 type Args = JsonObject & { readonly session: string };
 
-async function snapshot(env: Env<"ASSETS">, cdp: Cdp, args: Args) {
+async function snapshot(cdp: Cdp, args: Args) {
   const hidden = (await evaluate(cdp, `(${HIDDEN})()`)) as string[];
   const yaml = await tree(cdp, { target: args.target as string | undefined, depth: args.depth as number | undefined, boxes: args.boxes === true });
   const blotted = hidden.reduce((text, value) => text.replaceAll(value, "••••••"), yaml);
-  return { text: await mask(env, `### Page\n${(await where(cdp)).replace("### Page\n", "")}\n### Snapshot\n\`\`\`yaml\n${blotted}\n\`\`\``) };
+  return { text: await mask(`### Page\n${(await where(cdp)).replace("### Page\n", "")}\n### Snapshot\n\`\`\`yaml\n${blotted}\n\`\`\``) };
 }
 
 /** What a tool does to the session's page, and what it says. A picture is `{ png }`, base64. */
-export async function act(env: Env<"ASSETS">, cdp: Cdp, tool: string, args: Args): Promise<JsonObject> {
+export async function act(cdp: Cdp, tool: string, args: Args): Promise<JsonObject> {
   const target = (args.target as string | undefined) ?? "";
   switch (tool) {
     case "navigate": {
       const done = await cdp("Page.navigate", { url: args.url as string });
       if (done.errorText) throw new Error(`Couldn't open ${args.url}: ${done.errorText}`);
       await loaded(cdp);
-      return said(env, cdp);
+      return said(cdp);
     }
     case "navigate_back": {
       const history = await cdp("Page.getNavigationHistory");
@@ -261,10 +261,10 @@ export async function act(env: Env<"ASSETS">, cdp: Cdp, tool: string, args: Args
       if (!before) throw new Error("There's no page before this one in the history.");
       await cdp("Page.navigateToHistoryEntry", { entryId: before.id });
       await loaded(cdp);
-      return said(env, cdp);
+      return said(cdp);
     }
     case "snapshot":
-      return snapshot(env, cdp, args);
+      return snapshot(cdp, args);
     case "click":
     case "hover": {
       const point = await centre(cdp, await resolve(cdp, target));
@@ -272,11 +272,11 @@ export async function act(env: Env<"ASSETS">, cdp: Cdp, tool: string, args: Args
       if (tool === "hover") await mouse(cdp, "mouseMoved", point.x, point.y);
       else await clickAt(cdp, point.x, point.y, (args.button as string | undefined) ?? "left", args.doubleClick === true ? 2 : 1, bits);
       await sleep(150);
-      return said(env, cdp);
+      return said(cdp);
     }
     case "type":
       await typeInto(cdp, target, args.text as string, args.slowly === true, args.submit === true);
-      return said(env, cdp);
+      return said(cdp);
     case "fill_form":
       for (const field of args.fields as { target: string; name: string; type: string; value: string }[]) {
         if (field.type === "textbox") await typeInto(cdp, field.target, field.value, false, false);
@@ -291,14 +291,14 @@ export async function act(env: Env<"ASSETS">, cdp: Cdp, tool: string, args: Args
           }
         }
       }
-      return said(env, cdp);
+      return said(cdp);
     case "select_option":
       await select(cdp, target, args.values as string[]);
-      return said(env, cdp);
+      return said(cdp);
     case "press_key":
       await pressKey(cdp, args.key as string);
       await sleep(100);
-      return said(env, cdp);
+      return said(cdp);
     case "wait_for": {
       const text = args.text as string | undefined;
       const gone = args.textGone as string | undefined;
@@ -311,7 +311,7 @@ export async function act(env: Env<"ASSETS">, cdp: Cdp, tool: string, args: Args
           await sleep(200);
         }
       }
-      return said(env, cdp);
+      return said(cdp);
     }
     case "evaluate": {
       const fn = args.function as string;
@@ -319,7 +319,7 @@ export async function act(env: Env<"ASSETS">, cdp: Cdp, tool: string, args: Args
         ? cdp("Runtime.evaluate", { expression: `(${fn})()`, returnByValue: true, awaitPromise: true })
         : resolve(cdp, target).then((objectId) => cdp("Runtime.callFunctionOn", { objectId, functionDeclaration: `function () { return (${fn})(this) }`, returnByValue: true, awaitPromise: true })));
       if (done.exceptionDetails) throw new Error(done.exceptionDetails.exception?.description ?? done.exceptionDetails.text);
-      return said(env, cdp, JSON.stringify(done.result.value ?? null));
+      return said(cdp, JSON.stringify(done.result.value ?? null));
     }
     case "take_screenshot": {
       const format = (args.type as string | undefined) ?? "png";
@@ -344,11 +344,11 @@ export async function act(env: Env<"ASSETS">, cdp: Cdp, tool: string, args: Args
       }
       await sleep(100);
       const tabs = await targets();
-      return { text: await mask(env, tabs.map((t, i) => `- ${i}:${i === 0 ? " (current)" : ""} [${t.title}] (${t.url})`).join("\n")) };
+      return { text: await mask(tabs.map((t, i) => `- ${i}:${i === 0 ? " (current)" : ""} [${t.title}] (${t.url})`).join("\n")) };
     }
     case "handle_dialog":
       await cdp("Page.handleJavaScriptDialog", { accept: args.accept === true, ...(args.promptText === undefined ? {} : { promptText: args.promptText as string }) });
-      return said(env, cdp);
+      return said(cdp);
     default:
       throw new Error(`There's no browser tool ${tool}.`);
   }

@@ -6,7 +6,7 @@
 // `source` names) as JSON, since an app has no TOML parser. A rule is applied as Gitleaks does: only where one of its
 // keywords is in the text, and what its regex matches, in its `secretGroup` (else its first group, else the whole match),
 // is a secret unless its entropy is under the rule's or an allowlist's regex matches it. Each secret becomes `••••••`.
-import type { Env } from "one";
+import gitleaks from "./gitleaks.json";
 
 interface Rule {
   readonly id: string;
@@ -61,8 +61,8 @@ function merge(ranges: [number, number][]): [number, number][] {
 }
 
 /** `text` with each secret in it as `••••••`. */
-export async function mask(env: Env<"ASSETS">, text: string): Promise<string> {
-  const file = (await (await env.ASSETS.fetch("server/gitleaks.json")).json()) as Rules;
+export async function mask(text: string): Promise<string> {
+  const file = gitleaks as Rules;
   const lower = text.toLowerCase();
   const found: [number, number][] = [];
   for (const rule of [...file.rules, MORE]) {
