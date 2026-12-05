@@ -18,6 +18,14 @@
 #     install tooling/rustc-wrapper ~/.local/bin/
 #     [build]
 #     rustc-wrapper = "/home/<you>/.local/bin/rustc-wrapper"
+#     [env]
+#     CC_x86_64_unknown_linux_gnu = "sccache cc"
+#     CXX_x86_64_unknown_linux_gnu = "sccache c++"
+#
+# The `[env]` lines are for build scripts' C (aws-lc-sys twice, zstd-sys), which `cc` sends through sccache only when
+# `RUSTC_WRAPPER`'s file is named sccache, as this isn't: without them a worktree compiled them again each time, 13 s at
+# rest and over a minute under load, where it now takes 2 s (6 Dec). They name the machine's own target, so a cross
+# build keeps the compiler `cc` finds for its target.
 #
 # Without a mount namespace (a Mac, a container that allows none), the workspace's crates just run rustc.
 case ${CARGO_MANIFEST_DIR-} in
