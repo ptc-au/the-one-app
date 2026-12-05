@@ -24,6 +24,16 @@ pub struct Watching {
 /// as it reconnects, and a server that can't reach it finds out as it asks.
 const THERE: Duration = Duration::from_secs(600);
 
+/// How long a device that was woken has to say it's watching.
+const WAKES: Duration = Duration::from_secs(20);
+
+/// Why a device wasn't asked or didn't answer: `Unreached` where waking it may mend that.
+enum Asked {
+    Unreached(String),
+    Failed(String),
+}
+use Asked::{Failed, Unreached};
+
 /// The key of the device a request over a connection from `from` is by: the device whose `one/run/1` attestation
 /// of `from` it carries, as `OneCore.User.device/2` checks one, or `from` itself.
 fn device(from: &iroh::PublicKey, meta: &Value) -> String {
@@ -111,6 +121,7 @@ impl Server {
                         let was = devices.get(&device).map(|w| (w.name.clone(), w.os.clone()));
                         let (name, os) = was.or_else(|| self.named.lock().unwrap().get(&device).cloned()).unwrap_or_default();
                         devices.insert(device, Watching { user, address, name, os, seen: Instant::now() });
+                        self.watching.notify_waiters();
                     }
                     Err(_) => {
                         devices.remove(&device);
@@ -235,11 +246,6 @@ impl Server {
     /// refusal for what it couldn't do, as it said (`{error}` as the old device tools say it, or a failure as
     /// `js/runtime.js` writes one).
     pub(super) async fn device_call(&self, device: &str, tool: &str, args: Value, who: &Principal, timeout: Duration) -> Result<Value, String> {
-        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
-        let Some((_, watching)) = self.reachable(who).into_iter().find(|(id, _)| id == device) else {
-            return Err(refused(format!("{device} isn't a device of yours that's online.")));
-        };
-        let reached = self.reach(device, &watching.address).await.map_err(refused)?;
         let message = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
@@ -248,16 +254,19 @@ impl Server {
                 "_meta": { "timeout": timeout.as_millis() as u64 },
             },
         });
-        let asked = tokio::time::timeout(timeout, reached.ask(message.to_string().as_bytes(), |_| {})).await;
+        // A device that can't be reached is woken by the apps that can (the hook `wake`, as Notifications does by a push)
+        // and asked again once it watches, as One Core's `Server.ask_device/3` does.
+        let mut asked = self.ask_device(device, who, &message, timeout).await;
+        if matches!(asked, Err(Unreached(_)))
+            && self.wake(device, who).await
+        {
+            asked = self.ask_device(device, who, &message, timeout).await;
+        }
         let answer = match asked {
-            Err(_) => return Err(json!({ "name": "StatusError", "code": "deadline_exceeded", "reason": "DEVICE_DIDNT_ANSWER", "message": format!("{} didn't answer in time.", watching.name) }).to_string()),
-            Ok(Err(e)) => {
-                self.reached.lock().unwrap().remove(device);
-                return Err(json!({ "name": "StatusError", "code": "unavailable", "reason": "DEVICE_UNREACHABLE", "message": format!("{} can't be reached: {e:?}", watching.name) }).to_string());
-            }
-            Ok(Ok(answer)) => answer,
+            Ok(answer) => answer,
+            Err(Unreached(why) | Failed(why)) => return Err(why),
         };
-        let answer: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
+        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
         if let Some(error) = answer.get("error") {
             return Err(refused(error["message"].as_str().unwrap_or("the device refused").to_string()));
         }
@@ -280,6 +289,49 @@ impl Server {
             }
             v => v.clone(),
         })
+    }
+
+    /// `message` asked of `device`: its answer, or why it couldn't be asked (`Unreached`, which waking it may mend) or
+    /// answered (`Failed`).
+    async fn ask_device(&self, device: &str, who: &Principal, message: &Value, timeout: Duration) -> Result<Value, Asked> {
+        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
+        let Some((_, watching)) = self.reachable(who).into_iter().find(|(id, _)| id == device) else {
+            return Err(Unreached(refused(format!("{device} isn't a device of yours that's online."))));
+        };
+        let reached = self.reach(device, &watching.address).await.map_err(|why| Unreached(refused(why)))?;
+        match tokio::time::timeout(timeout, reached.ask(message.to_string().as_bytes(), |_| {})).await {
+            Err(_) => Err(Failed(json!({ "name": "StatusError", "code": "deadline_exceeded", "reason": "DEVICE_DIDNT_ANSWER", "message": format!("{} didn't answer in time.", watching.name) }).to_string())),
+            Ok(Err(e)) => {
+                self.reached.lock().unwrap().remove(device);
+                Err(Unreached(json!({ "name": "StatusError", "code": "unavailable", "reason": "DEVICE_UNREACHABLE", "message": format!("{} can't be reached: {e:?}", watching.name) }).to_string()))
+            }
+            Ok(Ok(answer)) => serde_json::from_slice(&answer).map_err(|e| Failed(e.to_string())),
+        }
+    }
+
+    /// Has the apps that can wake `device` wake it, and waits for it to say it's watching again: whether it did within
+    /// `WAKES`. Housekeeping for the network, which the apps that run for it answer.
+    async fn wake(&self, device: &str, who: &Principal) -> bool {
+        // Subscribed before it's woken, so a device that watches at once isn't missed.
+        let watching = self.watching.notified();
+        tokio::pin!(watching);
+        watching.as_mut().enable();
+        let network = Principal { actor: None, subject: Some("network".into()), caller: json!({ "kind": "housekeeping", "permissions": [] }) };
+        let Ok(woken) = self.hook("collect", "wake", json!({ "device": device }), &network).await else { return false };
+        if !woken.as_object().is_some_and(|parts| parts.values().any(|part| part["woken"] == true)) {
+            return false;
+        }
+        let back = async {
+            loop {
+                if self.reachable(who).iter().any(|(id, _)| id == device) {
+                    return;
+                }
+                watching.as_mut().await;
+                watching.set(self.watching.notified());
+                watching.as_mut().enable();
+            }
+        };
+        tokio::time::timeout(WAKES, back).await.is_ok()
     }
 
     /// A connection to the device or server `key` at `address`: the open one, or a new one.

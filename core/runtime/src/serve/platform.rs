@@ -114,7 +114,7 @@ impl Server {
                 let who = self.for_subject(&who, args["subject"].as_str()).await?;
                 plain(self.hook(call.what.trim_start_matches("hooks."), &hook, args["about"].clone(), &who).await?)
             }
-            "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
+            "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()).await)),
             "devices.list" => plain(self.devices_list(&who, args["user"].as_str()).await?),
             "devices.call" => {
                 // One of the app's own functions that run on a device, by its export, or else one of the device's
@@ -144,10 +144,13 @@ impl Server {
         Ok(Principal { subject: Some(subject.to_string()), ..who.clone() })
     }
 
-    /// `ctx.owns(subject)`: whether whoever called is `subject`, or one of the network's owners asking for it.
-    fn owns(&self, who: &Principal, subject: &str) -> bool {
+    /// `ctx.owns(subject)`: whether whoever called is `subject`, or its owner: one of the network's owners for the
+    /// network, or whom the apps that validate `reach` say owns a group (`OneCore.Call.owns?/1`).
+    async fn owns(&self, who: &Principal, subject: &str) -> bool {
         let Some(actor) = who.actor.as_deref() else { return who.caller["kind"] == "housekeeping" };
-        actor == subject || (subject == "network" && self.config.owners.iter().any(|o| o == actor))
+        actor == subject
+            || (subject == "network" && self.config.owners.iter().any(|o| o == actor))
+            || self.reaches(actor, "owner", subject).await.is_ok()
     }
 
     /// Another app's query or mutation, as the same subject: one this server runs, or else one of One Core's
