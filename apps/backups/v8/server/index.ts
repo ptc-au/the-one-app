@@ -165,7 +165,7 @@ export const app = defineApp({
     },
   ],
   // Backups is a section of Settings, for the network's owners, who alone see and change them.
-  settings: [{ in: "settings", name: "Backups", component: "backups", icon: "icon.svg", group: "system", order: 1, badge: "badge", owner: true }],
+  settings: [{ in: "settings", name: "Backups", component: "backups", icon: "client/icon.svg", group: "system", order: 1, badge: "badge", owner: true }],
 });
 
 type Db = Env<"DB" | "ENVIRONMENT" | "FETCH" | "ARTIFACTS">;

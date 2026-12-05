@@ -29,7 +29,7 @@ export const app = defineApp({
         "it made keeps it true from it. Each move waits for the answers.",
     },
   ],
-  settings: [{ in: "settings", name: "Recently Deleted", component: "deleted", icon: "icon.svg", group: "system", order: 2 }],
+  settings: [{ in: "settings", name: "Recently Deleted", component: "deleted", icon: "client/icon.svg", group: "system", order: 2 }],
 });
 
 type Bound = Env<"DB" | "ARTIFACTS" | "HOOKS">;
