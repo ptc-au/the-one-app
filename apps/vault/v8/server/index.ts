@@ -362,7 +362,14 @@ export const badge = query({
   description: "How many requests wait for their person, the red count on Vault in Settings",
   args: { type: "object", properties: {} },
   returns: { type: "object", properties: { count: { type: "integer" } }, required: ["count"] },
-  handler: (_args, env: Env<"DB">) => ({ count: env.DB.sql.exec<{ n: number }>("select count(*) as n from requests where state = 'waiting'").one().n }),
+  handler: (_args, env: Env<"DB">) => {
+    try {
+      return { count: env.DB.sql.exec<{ n: number }>("select count(*) as n from requests where state = 'waiting'").one().n };
+    } catch (why) {
+      if (why instanceof StatusError && why.reason === "KEY_NOT_SET_UP") return { count: 0 };
+      throw why;
+    }
+  },
 });
 
 export const set = mutation({
@@ -396,7 +403,7 @@ export const set = mutation({
     // Only a field that's there is replaced: one the item lacks is added whenever the item changed.
     if (there && args.if_unmodified_since !== undefined && field(there, args.field) && there.changed > args.if_unmodified_since)
       refuse(`${args.item} was changed in the Vault after ${args.if_unmodified_since}, so ${args.field} isn't replaced.`);
-    if (there && field(there, args.field)) await replaced(env, ctx, there, args.field, "replaced");
+    if (there && field(there, args.field) && !(await holds(there, args.field, args.value, secret, []))) await replaced(env, ctx, there, args.field, "replaced");
     const id = there?.id ?? random(9);
     const made = password(given);
     const more = there ? await resealed(env, there, artifact(ctx, id), given) : { hosts: made.hosts, fields: [] };
@@ -1114,8 +1121,8 @@ export const oauth_callback = mutation({
 
 // What an app's own code calls, which acts for it alone: the module functions of the Elixir Vault.
 
-const kept = (env: Env<"DB">, ctx: CallContext, name: string, f: string) => {
-  const there = may(found(env.DB, name), { app: forApp(ctx, "jwt") });
+const kept = (env: Env<"DB">, ctx: CallContext, tool: string, name: string, f: string) => {
+  const there = may(found(env.DB, name), { app: forApp(ctx, tool) });
   const k = field(there, f) ?? refuse(`${there.name} has no field named ${f}.`);
   return { there, k };
 };
@@ -1125,7 +1132,7 @@ export const value = query({
   description: "For an app's code: a field that isn't secret (an AI provider's `url`) of an item switched on for it. A secret one is used where it goes.",
   args: { type: "object", properties: { item, field: { type: "string" } }, required: ["item", "field"] },
   handler: (args, env: Env<"DB">, ctx) => {
-    const { there, k } = kept(env, ctx, args.item, args.field);
+    const { there, k } = kept(env, ctx, "value", args.item, args.field);
     if (k.secret) refuse(`${args.field} of ${there.name} is secret, so no app's code reads it: the edge uses it where it goes.`);
     return { value: k.value };
   },
@@ -1136,7 +1143,7 @@ export const jwt = mutation({
   description: "For an app's code: a JSON Web Token with `claims`, signed with RS256 by the private key `field` of an item switched on for it, as a GitHub App's are. The key goes nowhere.",
   args: { type: "object", properties: { item, field: { type: "string" }, claims: { type: "object" } }, required: ["item", "field", "claims"] },
   handler: async (args, env: Env<"DB" | "SECRETS" | "APPS">, ctx) => {
-    const { there, k } = kept(env, ctx, args.item, args.field);
+    const { there, k } = kept(env, ctx, "jwt", args.item, args.field);
     if (!k.sealed) refuse(`${args.field} of ${there.name} isn't a secret key.`);
     const key = { item: artifact(ctx, there.id), field: k.name, sealed: k.sealed };
     return { jwt: await away(env, ctx, there, () => env.SECRETS.jwt(key, args.claims as JsonObject)) };
@@ -1152,7 +1159,7 @@ const crypted = (what: "encrypt" | "decrypt") =>
         : "For an app's code: what `encrypt` gave, opened by the item's key `field` where it's bound to `aad`.",
     args: { type: "object", properties: { item, field: { type: "string" }, data: { type: "string", contentEncoding: "base64" }, aad: { type: "string" } }, required: ["item", "field", "data", "aad"] },
     handler: async (args, env: Env<"DB" | "SECRETS" | "APPS">, ctx) => {
-      const { there, k } = kept(env, ctx, args.item, args.field);
+      const { there, k } = kept(env, ctx, what, args.item, args.field);
       if (!k.sealed) refuse(`${args.field} of ${there.name} isn't a secret key.`);
       const key = { item: artifact(ctx, there.id), field: k.name, sealed: k.sealed };
       const data = Uint8Array.from(atob(args.data), (c) => c.charCodeAt(0)).buffer;
@@ -1184,7 +1191,7 @@ export const keep = mutation({
     const all = there ? [...new Set([...there.hosts, ...made.hosts])] : made.hosts;
     const k = Object.keys(values).length === 0 ? {} : await env.SECRETS.seal(artifact(ctx, id), values, all);
     const fields = Object.entries(k).map(([name, s]) => ({ name, secret: true, value: null, sealed: s.sealed, length: s.length, sha256: s.sha256 }));
-    write(env.DB, id, args.item, made, { fields });
+    write(env.DB, id, args.item, made, { fields, ...(made.hosts.length > 0 ? { hosts: made.hosts } : {}) });
     return {};
   },
 });
@@ -1263,7 +1270,7 @@ export const contents_keep = mutation({
   },
 });
 
-export const contents_read = query({
+export const contents_read = mutation({
   internal: true,
   description: "For an app's code: where the contents `name` of the item `item` are, `{artifact, key}`, or null where there are none yet.",
   args: { type: "object", properties: { item, name: { type: "string" }, with: withApps }, required: ["item", "name"] },
@@ -1303,6 +1310,11 @@ export const moved = onHook<{ artifact: string; to: "deleted" | "active" | "purg
     ctx.changed();
     return null;
   },
+});
+
+export const encryptedArtifacts = onHook({
+  hook: "encryption.artifacts",
+  handler: (_about, _env, ctx) => [`${whose(ctx)}/made/vault/items`],
 });
 
 export const privacy = onHook({

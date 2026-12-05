@@ -11,7 +11,8 @@ import { ALICE, call, vault, world, type World } from "./world.ts";
 
 const STATE = `${btoa(ALICE).replaceAll("=", "")}.state`;
 const BROWSER = "b".repeat(32);
-const LINK = { kind: "link", link: `links/${ALICE}/${STATE}` };
+const linkHash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${ALICE}/${STATE}`)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const LINK = { kind: "link", link: `${ALICE}/links/${linkHash}` };
 
 async function begun(): Promise<World> {
   const w = world();

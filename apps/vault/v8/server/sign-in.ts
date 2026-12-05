@@ -107,7 +107,7 @@ export async function callback(env: SignInEnv, ctx: CallContext, inputs: { state
   } catch {
     owner = null;
   }
-  const byLink = ctx.caller.kind === "link" && ctx.caller.link === `links/${owner}/${inputs.state}`;
+  const byLink = ctx.caller.kind === "link" && owner !== null && ctx.caller.link === `${owner}/links/${await hashed(`${owner}/${inputs.state}`)}`;
   if (owner === null || ctx.subject !== owner || !(byLink || (ctx.caller.kind === "person" && ctx.caller.user === owner)))
     throw new RefusedError("This sign-in isn't one this network began.");
   const signIn = settled(env.DB, row(env.DB, inputs.state) ?? refuse("This sign-in isn't waiting any more. Start it again."));
@@ -119,12 +119,13 @@ export async function callback(env: SignInEnv, ctx: CallContext, inputs: { state
   return returned(env, ctx, signIn, inputs);
 }
 
-/** How a sign-in is going, for the page that shows it: `started`, or how it ended. */
+/** How a sign-in is going, for the page that shows it: `started`, or how it ended. Pure read, for `sign_in_state`. */
 export function state(db: Db, state: string) {
-  const signIn = settled(db, row(db, state) ?? refuse("This sign-in isn't waiting any more. Start it again."));
+  const signIn = row(db, state) ?? refuse("This sign-in isn't waiting any more. Start it again.");
   const name = (JSON.parse(signIn.service) as Service).name;
-  if (signIn.ending === null) return stale(signIn) ? { service: name, status: "failed", problem: WAITED } : { service: name, status: "started" };
-  const { service: s, status, account, problem } = ending(signIn, JSON.parse(signIn.ending) as Ending);
+  const ended = settledEnding(db, signIn);
+  if (ended === null) return stale(signIn) ? { service: name, status: "failed", problem: WAITED } : { service: name, status: "started" };
+  const { service: s, status, account, problem } = ending(signIn, ended);
   return { service: s, status, ...(account ? { account } : {}), ...(problem ? { problem } : {}) };
 }
 
@@ -196,12 +197,22 @@ const tokenFields = (kept: Readonly<Record<string, SealedSecret>>): Field[] =>
     return k ? [{ name, secret: true, value: null, sealed: k.sealed, length: k.length, sha256: k.sha256 }] : [];
   });
 
+// A sign-in's ending without writing: one whose tokens its item kept ended `ok`, even if the server stopped before recording it.
+function settledEnding(db: Db, signIn: Row): Ending | null {
+  if (signIn.ending !== null) return JSON.parse(signIn.ending) as Ending;
+  if (signIn.ended === null && signIn.kept !== null) {
+    const ended = JSON.parse(signIn.kept) as Ending;
+    const item = ended.item ? find(db, ended.item) : null;
+    if (item?.oauth?.sign_in === signIn.state) return ended;
+  }
+  return null;
+}
+
 // A sign-in as it ended: one whose tokens its item kept ended `ok`, as it was about to write when its server stopped.
 function settled(db: Db, signIn: Row): Row {
   if (signIn.ended !== null || signIn.kept === null) return signIn;
-  const ended = JSON.parse(signIn.kept) as Ending;
-  const item = ended.item ? find(db, ended.item) : null;
-  if (item?.oauth?.sign_in !== signIn.state) return signIn;
+  const ended = settledEnding(db, signIn);
+  if (!ended) return signIn;
   move(db, signIn, ended);
   return row(db, signIn.state) ?? signIn;
 }

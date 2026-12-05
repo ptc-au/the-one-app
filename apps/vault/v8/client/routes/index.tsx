@@ -1,5 +1,5 @@
 import type { RouteSectionProps } from "one";
-import { navigate } from "ui";
+import { ListStyle, navigate } from "ui";
 import Accounts from "../accounts.tsx";
 
 export const description = "The Vault: your accounts, passwords and keys, what apps keep here, the requests waiting for you, and Security";
@@ -21,5 +21,9 @@ export const args = {
 } as const;
 
 export default function Vault(props: RouteSectionProps<typeof args>) {
-  return <Accounts inputs={props.params} show={(inputs = {}, options) => navigate("/", inputs as Record<string, unknown>, options)} />;
+  return (
+    <ListStyle value="insetGrouped">
+      <Accounts inputs={props.params} show={(inputs = {}, options) => navigate("/", inputs as Record<string, unknown>, options)} />
+    </ListStyle>
+  );
 }
