@@ -132,7 +132,8 @@ impl Server {
                 if looked.insert((app.name.clone(), export.clone()), due) == Some(due) {
                     continue;
                 }
-                let (me, name, permissions) = (self.clone(), app.name.clone(), trigger["permissions"].clone());
+                let (me, name, permissions, owner) =
+                    (self.clone(), app.name.clone(), trigger["permissions"].clone(), app.owner.clone());
                 self.rt.spawn_blocking(move || {
                     let mark = |tx: &mut crate::database::storage::SqlTx<'_>| {
                         let rows = tx.exec("select at from scheduled where export = ?1", &[json!(export)], false)?;
@@ -150,48 +151,20 @@ impl Server {
                         Ok((false, _)) | Err(crate::database::storage::StorageError::HeldBy(_)) => return,
                         Err(e) => return eprintln!("{name}'s schedule {export}: {e:?}"),
                     }
-                    // One with `permissions` is housekeeping: once, as nobody. One without runs for each subject that keeps
-                    // something with the app, as `OneCore.Jobs` asks for each owner (an app whose data is the network's: once).
-                    let (subjects, caller) = if permissions.is_null() {
-                        let own = me.served(&name).is_some_and(|s| s.described["app"]["own"] == "network");
-                        match me.subjects(&name, own) {
-                            Ok(subjects) => (subjects, json!({ "kind": "housekeeping", "permissions": [] })),
-                            Err(e) => return eprintln!("{name}'s schedule {export}: who keeps something with it: {e}"),
-                        }
+                    // One with `permissions` is housekeeping: once, as nobody. One without runs once, as the app's
+                    // owner (the network, a group or a person), as `OneCore.Jobs` runs it for who it was deployed for.
+                    let (subject, caller) = if permissions.is_null() {
+                        (Some(owner), json!({ "kind": "housekeeping", "permissions": [] }))
                     } else {
-                        (vec![None], json!({ "kind": "housekeeping", "permissions": permissions }))
+                        (None, json!({ "kind": "housekeeping", "permissions": permissions }))
                     };
-                    for subject in subjects {
-                        let args = Value::Object(Default::default());
-                        let (_task, answer) = me.node.call_as(&name, &export, &args, subject.as_deref(), Some(&caller));
-                        if let Err(why) = me.rt.block_on(answer) {
-                            eprintln!("{name}'s schedule {export}{}: {why}", subject.map(|s| format!(" for {s}")).unwrap_or_default());
-                        }
+                    let args = Value::Object(Default::default());
+                    let (_task, answer) = me.node.call_as(&name, &export, &args, subject.as_deref(), Some(&caller));
+                    if let Err(why) = me.rt.block_on(answer) {
+                        eprintln!("{name}'s schedule {export}{}: {why}", subject.map(|s| format!(" for {s}")).unwrap_or_default());
                     }
                 });
             }
         }
-    }
-
-    /// Who keeps something with `app`, for its schedules to run for: the network, if the app's data is the network's or
-    /// it keeps any, and each user it has data of (`users/<name>/own/<app>/`).
-    fn subjects(&self, app: &str, own_network: bool) -> anyhow::Result<Vec<Option<String>>> {
-        use crate::database::bucket::BucketStore;
-        let bucket = super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone());
-        let mut who = vec![];
-        if own_network || !bucket.list(&format!("network/own/{app}/"))?.is_empty() {
-            who.push(Some("network".to_string()));
-        }
-        if !own_network {
-            let within = format!("/own/{app}/");
-            let mut users = std::collections::BTreeSet::new();
-            for key in bucket.list("users/")? {
-                if let Some(at) = key.find(&within) {
-                    users.insert(key[..at].to_string());
-                }
-            }
-            who.extend(users.into_iter().map(Some));
-        }
-        Ok(who)
     }
 }
