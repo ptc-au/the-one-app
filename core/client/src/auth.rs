@@ -305,6 +305,13 @@ async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: S
 /// How long a request asked of the edge (`Client::held`) is waited for: past the 28 s the edge holds one for a server.
 const HELD: Duration = Duration::from_secs(35);
 
+/**
+ * How long a request that isn't in the background is asked of the edge again, each time it says no server took it, for
+ * the network's fallback server it woke to start (`Client::held`): a cold wake takes longer than the edge's hold, and PTC's
+ * took over a minute on 6 Dec. The edge says it only where no server took the request, so asking again is safe.
+ */
+const WAKE: Duration = Duration::from_secs(300);
+
 /// How far this device's clock is from the edge's, in milliseconds, as the edge last said (`ask`).
 static SKEW: AtomicI64 = AtomicI64::new(0);
 
@@ -603,16 +610,24 @@ impl Client {
         let url = format!("{}/mcp", address.trim_end_matches('/'));
         // Longer than the edge holds it, as the request's own timeout ends it first (`rpc`).
         // Not asked at all, it's unanswered as it was over iroh, as a device that's offline is.
-        let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, HELD)
-            .await
-            .map_err(|_| crate::rpc::unanswered())?;
-        let none = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NO_SERVER_ANSWERED"));
-        // The edge reached and no server on: for a request in the background, which it neither holds nor wakes one
-        // for, that's the network asleep.
-        let asleep = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"));
-        if none || asleep {
-            return Err(if background { crate::rpc::asleep() } else { crate::rpc::unanswered() }.into());
-        }
+        let began = std::time::Instant::now();
+        let response = loop {
+            let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, HELD)
+                .await
+                .map_err(|_| crate::rpc::unanswered())?;
+            let none = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NO_SERVER_ANSWERED"));
+            // The edge reached and no server on: for a request in the background, which it neither holds nor wakes one
+            // for, that's the network asleep.
+            let asleep = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"));
+            // One that woke the fallback server waits for it: the edge held it for a server and none took it yet.
+            if none && !background && began.elapsed() < WAKE {
+                continue;
+            }
+            if none || asleep {
+                return Err(if background { crate::rpc::asleep() } else { crate::rpc::unanswered() }.into());
+            }
+            break response;
+        };
         Ok(serde_json::to_vec(&response)?)
     }
 
