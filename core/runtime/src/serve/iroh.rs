@@ -60,8 +60,13 @@ impl Server {
         let address = client::address(&endpoint, network.as_ref())?;
         let _ = self.endpoint.set(endpoint.clone());
         self.join(&endpoint.id().to_string(), &address).await?;
-        // Once it's on the network's list, which the edge asks of what Sign-In's hook asks it.
-        anyhow::Context::context(self.tell_owner().await, "telling the apps who the network's first owner is")?;
+        // Once it's on the network's list, which the edge asks of what Sign-In's hook asks it. A collect leaves out an
+        // app that couldn't answer, as One Core's does (`OneCore.Hooks.collect`): one whose database another server
+        // holds, as the network's fallback does while it's active, is told at the next start, and a server that
+        // stopped for it would never be ready for the fallback to step aside.
+        if let Err(why) = self.tell_owner().await {
+            eprintln!("Couldn't tell every app who the network's first owner is, so it's told at the next start: {why:#}");
+        }
         let me = self.clone();
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
