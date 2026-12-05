@@ -474,6 +474,17 @@ function serverBindings(app) {
     USERS: Object.freeze({
       firstOwner: () => platform("users.firstOwner"),
     }),
+    // The Vault's secrets, which only the network's edge opens: each answers what it made, never a secret.
+    SECRETS: Object.freeze({
+      seal: (item, fields, hosts) => platform("secrets.seal", { item, fields, hosts }),
+      handOver: (secret, to) => platform("secrets.handOver", { secret, to }),
+      jwt: (key, claims) => platform("secrets.jwt", { key, claims }),
+      async crypt(what, key, data, aad) {
+        const answer = await platform("secrets.crypt", { what, key, data: bytesBase64(new Uint8Array(data)), aad });
+        return Uint8Array.from(base64.atob(answer), (c) => c.charCodeAt(0)).buffer;
+      },
+      token: (item, request) => platform("secrets.token", { item, request }),
+    }),
     RUNTIME: Object.freeze({
       app: (name, subject) => platform("runtime.app", { name, subject }),
       isolates: (options) => platform("runtime.isolates", options),

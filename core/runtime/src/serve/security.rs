@@ -1,15 +1,21 @@
 //! What the security apps (Sign-In, Encryption, the Vault) are given beyond every app's bindings: the network's edge,
 //! asked as this server (`env.EDGE`, `env.NETWORK.edge()`), the network's servers by name (`env.NETWORK.servers()`),
-//! its first owner (`env.USERS`), and who called by the program they called from (`ctx.caller.client`, `xWing`).
+//! its first owner (`env.USERS`), who called by the program they called from (`ctx.caller.client`, `xWing`), and the
+//! Vault's secrets, which only the network's edge opens (`env.SECRETS`).
 use super::{Principal, Server};
 use crate::bindings::{PlatformAnswer, PlatformCall};
 use crate::database::bucket::BucketStore;
 use crate::bindings::edge;
 use serde_json::{Value, json};
 
+/// What the call that asks shows of its person's asking: what their device signed, which the edge checks.
+fn signed(who: &Principal) -> Value {
+    who.caller["client"]["signed"].clone()
+}
+
 /// The bindings this module answers.
 pub fn answers(what: &str) -> bool {
-    ["network.edge", "network.servers", "edge.fetch", "users.firstOwner"].contains(&what)
+    ["network.edge", "network.servers", "edge.fetch", "users.firstOwner"].contains(&what) || what.starts_with("secrets.")
 }
 
 fn refused(why: impl Into<String>) -> String {
@@ -42,7 +48,7 @@ pub fn client(meta: &Value, iroh: bool, trusted: bool, device: Option<&str>) -> 
 }
 
 impl Server {
-    pub(super) async fn security(&self, call: &PlatformCall, _who: &Principal) -> PlatformAnswer {
+    pub(super) async fn security(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
         let answer = match call.what.as_str() {
             "network.servers" => self.servers().await?,
@@ -63,9 +69,92 @@ impl Server {
                 let (status, body) = self.ask_edge(path, args["body"].as_str().unwrap_or_default().to_string()).await?;
                 json!({ "status": status, "body": body })
             }
+            "secrets.seal" => {
+                // Each field given as its value, as one sealed already (`from` another item of its owner's, as a
+                // sign-in's tokens move), or as a key made at the edge.
+                let fields: serde_json::Map<String, Value> = args["fields"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(field, given)| {
+                        let given = match given {
+                            Value::String(value) => json!({ "value": value }),
+                            given if given["random"] == 32 => json!({ "random": 32 }),
+                            given => json!({ "sealed": given["sealed"] }),
+                        };
+                        (field.clone(), given)
+                    })
+                    .collect();
+                if fields.is_empty() {
+                    return Ok((json!({}), None));
+                }
+                let body = json!({ "artifact": args["item"], "fields": fields, "hosts": args["hosts"], "signed": signed(who) });
+                self.vault("seal", body).await?["sealed"].take()
+            }
+            "secrets.handOver" => {
+                let (secret, to) = (&args["secret"], &args["to"]);
+                let to = json!({ "device": to["device"], "x_wing": to["xWing"], "about": to["handle"] });
+                let artifact = secret["item"].as_str().ok_or_else(|| refused("Only a Vault item's secret is handed to a device"))?;
+                let body = json!({ "artifact": artifact, "field": secret["field"], "sealed": secret["sealed"], "to": to, "signed": signed(who) });
+                self.vault("open", body).await?["sealed"].take()
+            }
+            "secrets.jwt" => {
+                let key = &args["key"];
+                let body = json!({ "artifact": key["item"], "field": key["field"], "sealed": key["sealed"], "claims": args["claims"], "signed": signed(who) });
+                self.vault("jwt", body).await?["jwt"].take()
+            }
+            "secrets.crypt" => {
+                let (what, key) = (args["what"].as_str().unwrap_or_default(), &args["key"]);
+                if !matches!(what, "encrypt" | "decrypt") {
+                    return Err(refused(format!("A key encrypts or decrypts, not {what}")));
+                }
+                let body = json!({
+                    "artifact": key["item"], "field": key["field"], "key": { "sealed": key["sealed"] },
+                    "data": args["data"], "aad": args["aad"], "signed": signed(who),
+                });
+                self.vault(what, body).await?["data"].take()
+            }
+            "secrets.token" => {
+                let asked = &args["request"];
+                let secret: serde_json::Map<String, Value> =
+                    asked["secret"].as_object().into_iter().flatten().map(|(field, kept)| (field.clone(), json!({ "sealed": kept["sealed"] }))).collect();
+                let body = json!({
+                    "artifact": args["item"], "url": asked["url"], "form": asked["form"], "secret": secret,
+                    "hosts": asked["hosts"], "signed": signed(who),
+                });
+                let answer = self.vault("token", body).await?;
+                let mut given = json!({ "status": answer["status"] });
+                for (from, to) in [("error", "error"), ("sealed", "sealed"), ("expires_in", "expiresIn"), ("claims", "claims")] {
+                    if !answer[from].is_null() {
+                        given[to] = answer[from].clone();
+                    }
+                }
+                given
+            }
             what => return Err(format!("this server has no {what}")),
         };
         Ok((answer, None))
+    }
+
+    /// Asks the Vault's edge to do `what` with an item's secrets (`apps/vault/edge/secrets.ts`), signed as this server,
+    /// with a nonce it spends once, as One Core's `Vault.Secrets.ask!/2`: its answer, or what it refused, which never
+    /// holds a secret. One it refused for want of a call its person's device signed, or a grant of theirs, is
+    /// `VAULT_AWAY`.
+    async fn vault(&self, what: &str, mut body: Value) -> Result<Value, String> {
+        let mut nonce = [0u8; 16];
+        getrandom::fill(&mut nonce).map_err(|e| e.to_string())?;
+        body["nonce"] = json!(hex::encode(nonce));
+        if !self.config.outside.is_empty() {
+            body["outside"] = json!(self.config.outside);
+        }
+        match self.ask_edge(&format!("/vault/secrets/{what}"), body.to_string()).await? {
+            (200, answer) => Ok(answer),
+            (422, answer) => Err(match answer["unproven"].as_str() {
+                Some(why) => json!({ "name": "StatusError", "code": "permission_denied", "reason": "VAULT_AWAY", "message": why }).to_string(),
+                None => refused(answer["error"].as_str().unwrap_or("The network's edge refused that")),
+            }),
+            (status, _) => Err(format!("The network's edge couldn't do that with the Vault's secrets ({status}).")),
+        }
     }
 
     /// POSTs `body` to the network's edge at `path`, signed as this server, which it believes as one of the network's
