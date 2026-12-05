@@ -3,7 +3,7 @@
 //! caller owns a subject (`ctx.owns`), and a fetch with a Vault item (`env.FETCH(url, { vault })`).
 use super::{Principal, Served, Server};
 use crate::bindings::{Platform, PlatformAnswer, PlatformCall};
-use crate::database::bucket::{BucketStore, S3Bucket, WriteStatus};
+use crate::database::bucket::{BucketStore, List, Page, S3Bucket, WriteStatus};
 use anyhow::Result;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -35,9 +35,20 @@ impl BucketStore for Prefixed {
     fn write(&self, key: &str, data: &[u8]) -> Result<()> {
         self.0.write(&self.key(key), data)
     }
-    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+    fn page(&self, list: &List) -> Result<Page> {
         let ours = self.1.len();
-        Ok(self.0.list(&self.key(prefix))?.into_iter().map(|k| k[ours..].to_string()).collect())
+        let mut page = self.0.page(&List {
+            prefix: self.key(&list.prefix),
+            start_after: list.start_after.as_deref().map(|k| self.key(k)),
+            ..list.clone()
+        })?;
+        for object in &mut page.objects {
+            object.key.drain(..ours);
+        }
+        for prefix in &mut page.prefixes {
+            prefix.drain(..ours);
+        }
+        Ok(page)
     }
     fn remove(&self, key: &str) -> Result<()> {
         self.0.remove(&self.key(key))
@@ -537,36 +548,31 @@ impl Server {
                 // A page of them, as R2's `list`: after `startAfter` or `cursor`, at most `limit`, and with `delimiter`
                 // the keys' prefixes up to it, as folders.
                 let base = self.blob_key(call, &artifact, "")?;
-                let within = args["prefix"].as_str().unwrap_or_default().to_string();
-                let full = format!("{base}{within}");
-                let keys = tokio::task::spawn_blocking(move || bucket.list(&full))
+                let text = |name: &str| args[name].as_str().filter(|s| !s.is_empty()).map(str::to_string);
+                let list = List {
+                    prefix: format!("{base}{}", text("prefix").unwrap_or_default()),
+                    start_after: text("startAfter").map(|after| format!("{base}{after}")),
+                    cursor: text("cursor"),
+                    limit: Some(args["limit"].as_u64().map_or(1000, |l| l.clamp(1, 1000)) as usize),
+                    delimiter: text("delimiter"),
+                };
+                let page = tokio::task::spawn_blocking(move || bucket.page(&list))
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| e.to_string())?;
                 let skip = base.len();
-                let after = args["cursor"].as_str().or(args["startAfter"].as_str()).unwrap_or_default().to_string();
-                let limit = args["limit"].as_u64().map_or(1000, |l| l.clamp(1, 1000)) as usize;
-                let delimiter = args["delimiter"].as_str().filter(|d| !d.is_empty());
-                let (mut objects, mut folders, mut last) = (vec![], std::collections::BTreeSet::new(), None);
-                let mut keys = keys.iter().map(|k| &k[skip..]).filter(|k| *k > after.as_str()).peekable();
-                while objects.len() + folders.len() < limit {
-                    let Some(key) = keys.next() else { break };
-                    last = Some(key.to_string());
-                    match delimiter
-                        .and_then(|d| key[within.len()..].find(d).map(|at| &key[..within.len() + at + d.len()]))
-                    {
-                        Some(folder) => {
-                            folders.insert(folder.to_string());
-                        }
-                        None => objects.push(json!({ "key": key })),
-                    }
+                let objects: Vec<Value> = page
+                    .objects
+                    .iter()
+                    .map(|o| json!({ "key": &o.key[skip..], "etag": o.etag, "size": o.size }))
+                    .collect();
+                let folders: Vec<&str> = page.prefixes.iter().map(|p| &p[skip..]).collect();
+                let mut answer =
+                    json!({ "objects": objects, "truncated": page.cursor.is_some(), "delimitedPrefixes": folders });
+                if let Some(cursor) = page.cursor {
+                    answer["cursor"] = json!(cursor);
                 }
-                let truncated = keys.peek().is_some();
-                let mut page = json!({ "objects": objects, "truncated": truncated, "delimitedPrefixes": folders });
-                if truncated {
-                    page["cursor"] = json!(last);
-                }
-                return Ok((page, None));
+                return Ok((answer, None));
             }
             "delete" => {
                 let keys: Vec<String> = args["keys"]

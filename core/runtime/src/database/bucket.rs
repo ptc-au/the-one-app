@@ -10,6 +10,34 @@ pub enum WriteStatus {
     Exists,
 }
 
+/// What a page of a listing asks for: ListObjectsV2's `prefix`, `start-after`, `continuation-token`, `max-keys` and
+/// `delimiter`.
+#[derive(Clone, Debug, Default)]
+pub struct List {
+    pub prefix: String,
+    pub start_after: Option<String>,
+    pub cursor: Option<String>,
+    pub limit: Option<usize>,
+    pub delimiter: Option<String>,
+}
+
+/// An object as a listing gives it.
+#[derive(Clone, Debug)]
+pub struct Listed {
+    pub key: String,
+    pub etag: String,
+    pub size: u64,
+}
+
+/// A page of a listing: its objects, the prefixes up to the delimiter (as folders), and the cursor of the next page
+/// where there's more.
+#[derive(Clone, Debug, Default)]
+pub struct Page {
+    pub objects: Vec<Listed>,
+    pub prefixes: Vec<String>,
+    pub cursor: Option<String>,
+}
+
 /// Minimal object-store interface required by `DatabaseStorage` (`Database.Log`):
 /// conditional write-if-absent, conditional update-if-match, unconditional write, read with ETag, list, remove.
 pub trait BucketStore: Send + Sync {
@@ -17,8 +45,23 @@ pub trait BucketStore: Send + Sync {
     fn write_if_absent(&self, key: &str, data: &[u8]) -> Result<WriteStatus>;
     fn write_if_match(&self, key: &str, data: &[u8], etag: Option<&str>) -> Result<WriteStatus>;
     fn write(&self, key: &str, data: &[u8]) -> Result<()>;
-    fn list(&self, prefix: &str) -> Result<Vec<String>>;
+    /// A page of the keys under `prefix`, as S3's ListObjectsV2 gives one.
+    fn page(&self, list: &List) -> Result<Page>;
     fn remove(&self, key: &str) -> Result<()>;
+
+    /// Every key under `prefix`, in order.
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let mut keys = Vec::new();
+        let mut list = List { prefix: prefix.to_string(), ..List::default() };
+        loop {
+            let page = self.page(&list)?;
+            keys.extend(page.objects.into_iter().map(|o| o.key));
+            match page.cursor {
+                Some(cursor) => list.cursor = Some(cursor),
+                None => return Ok(keys),
+            }
+        }
+    }
 
     /// Atomically updates `key` with `f(current_bytes) -> new_bytes` using conditional writes (for `log/floor`).
     fn update(&self, key: &str, f: &dyn Fn(Option<&[u8]>) -> Vec<u8>) -> Result<Vec<u8>> {
@@ -162,34 +205,43 @@ impl BucketStore for S3Bucket {
         }
     }
 
-    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+    fn page(&self, list: &List) -> Result<Page> {
         use rusty_s3::S3Action;
-        let mut keys = Vec::new();
-        let mut token: Option<String> = None;
-        loop {
-            let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
-            action.with_prefix(prefix);
-            if let Some(ref t) = token {
-                action.with_continuation_token(t);
-            }
-            let url = action.sign(Duration::from_secs(60));
-            let req = ureq::http::Request::get(url.as_str()).body(())?;
-            let mut res = self.agent.run(req)?;
-            if res.status().as_u16() != 200 {
-                bail!("S3 ListObjectsV2 {prefix} returned {}", res.status().as_u16());
-            }
-            let xml = res.body_mut().read_to_string()?;
-            let parsed = rusty_s3::actions::ListObjectsV2::parse_response(&xml).context("parse S3 list XML")?;
-            for obj in parsed.contents {
-                keys.push(obj.key);
-            }
-            if parsed.next_continuation_token.is_none() {
-                break;
-            }
-            token = parsed.next_continuation_token;
+        let mut action = self.bucket.list_objects_v2(Some(&self.credentials));
+        action.with_prefix(list.prefix.as_str());
+        if let Some(after) = &list.start_after {
+            action.with_start_after(after.as_str());
         }
-        keys.sort();
-        Ok(keys)
+        if let Some(cursor) = &list.cursor {
+            action.with_continuation_token(cursor.as_str());
+        }
+        if let Some(limit) = list.limit {
+            action.with_max_keys(limit);
+        }
+        if let Some(delimiter) = &list.delimiter {
+            action.with_delimiter(delimiter.as_str());
+        }
+        let url = action.sign(Duration::from_secs(60));
+        let req = ureq::http::Request::get(url.as_str()).body(())?;
+        let mut res = self.agent.run(req)?;
+        if res.status().as_u16() != 200 {
+            bail!("S3 ListObjectsV2 {} returned {}", list.prefix, res.status().as_u16());
+        }
+        let xml = res.body_mut().read_to_string()?;
+        let parsed = rusty_s3::actions::ListObjectsV2::parse_response(&xml).context("parse S3 list XML")?;
+        Ok(Page {
+            objects: parsed
+                .contents
+                .into_iter()
+                .map(|o| Listed {
+                    key: o.key,
+                    etag: o.etag.unwrap_or_default().trim_matches('"').to_string(),
+                    size: o.size.unwrap_or_default(),
+                })
+                .collect(),
+            prefixes: parsed.common_prefixes.into_iter().map(|p| p.prefix).collect(),
+            cursor: parsed.next_continuation_token,
+        })
     }
 
     fn remove(&self, key: &str) -> Result<()> {
