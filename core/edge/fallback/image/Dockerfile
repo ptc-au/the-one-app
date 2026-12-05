@@ -1,5 +1,5 @@
 # What the network's fallback server runs in (`../worker.ts`), a Cloudflare Container. It holds no build of the One App:
-# each deploy adds the core's latest release to it as a layer of its own (`deploy.js`), so it starts with nothing to
+# each deploy adds the core's latest release to it in layers (`deploy.js`: the runtime and the programs once each, the build's code each time, at `/data/seed/build`, where the build's name is a link to it), so it starts with nothing to
 # download, and from then on the network's own update takes it to each new build, as any server's, so a release never
 # rebuilds this. Ubuntu
 # 24.04 has the glibc (2.35 or newer) and OpenSSL 3 the server's builds need. What a server runs beside One Core is
