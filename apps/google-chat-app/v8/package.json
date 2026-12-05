@@ -1,0 +1,7 @@
+{
+  "name": "google-chat-app",
+  "private": true,
+  "dependencies": {
+    "jose": "^6.1.0"
+  }
+}
