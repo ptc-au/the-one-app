@@ -186,7 +186,10 @@ pub async fn take(work: &Path, booted: &Tools, build: &Value) -> Result<Code> {
         ];
         for (from, to) in installed {
             if from.is_dir() {
+                #[cfg(unix)]
                 std::os::unix::fs::symlink(fs::canonicalize(&from)?, &to)?;
+                #[cfg(windows)]
+                std::os::windows::fs::symlink_dir(fs::canonicalize(&from)?, &to)?;
             }
         }
         fs::write(to.join("runtime"), &runtime)?;
