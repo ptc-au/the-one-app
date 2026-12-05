@@ -28,11 +28,8 @@ const routes: Route[] = [
   },
 ]
 
-/// The gallery opens a scene by its name, where an app is opened by a path: this one is at its first screen.
-const App = () => {
-  navigate("/", {}, { replace: true })
-  return <View style={look.phone}><Router routes={routes} /></View>
-}
+/// The gallery opens a scene by its name, not a path, so the Router starts at its first screen.
+const App = () => <View style={look.phone}><Router routes={routes} /></View>
 
 export default {
   "Routes/The first screen": { render: () => <App /> },

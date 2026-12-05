@@ -13,9 +13,10 @@ export function Router(props: { routes: Route[] }): JSX.Element {
   register(props.routes)
   onCleanup(() => register(undefined))
   const shown = createMemo(() => {
-    const at = where()
-    const found = at && match(props.routes, at.path)
-    if (!at || !found) throw new Error(`No route at ${at?.path ?? "this link"}`)
+    // A page opened with no path, as by its app's name, is at its first screen.
+    const at = where() ?? { path: "/", query: {} }
+    const found = match(props.routes, at.path)
+    if (!found) throw new Error(`No route at ${at.path}`)
     return { found, query: at.query }
   })
   const draw = (found: Matched[], query: Record<string, unknown>): JSX.Element => {
