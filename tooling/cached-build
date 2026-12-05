@@ -61,10 +61,12 @@ if ! kept; then
     # What they list: `<program>: <file> <file>…`, a space in a name escaped, and a rule a file (`file:`), whose target
     # isn't one; a folder is every file in it (a build script's `rerun-if-changed`), and `#` starts rustc's note of the
     # environment it read. What a build script made (its `OUT_DIR`) is made from the rest, and a file no longer there
-    # isn't read.
+    # isn't read. A file of a registry's crate (deno_web's JavaScript, which the runtime embeds) is named by its version,
+    # which the key has.
+    registry=$(realpath -m --relative-to="$root" "${CARGO_HOME:-$HOME/.cargo}/registry")
     inputs=$(cat "${depinfos[@]}" | sed -e '/^#/d' -e 's/\\ /\x00/g' | tr '\n' ' ' | tr ' ' '\n' | tr '\0' ' ' |
       sed -e '/^$/d' -e '/:$/d' -e '/^\\$/d' | xargs -r -d '\n' realpath -ms --relative-to="$root" |
-      awk -v built="$built/" 'index($0, built) != 1' | while read -r file; do [[ -e $file ]] && echo "$file"; done |
+      awk -v built="$built/" -v registry="$registry/" 'index($0, built) != 1 && index($0, registry) != 1' | while read -r file; do [[ -e $file ]] && echo "$file"; done |
       xargs -r -d '\n' -I{} find {} -type f | LC_ALL=C sort -u)
     # Nothing it read, or a file outside the repo: it can't be checked, so it's this worktree's.
     if [[ -z $inputs ]] || grep -q '^\.\./' <<<"$inputs"; then
