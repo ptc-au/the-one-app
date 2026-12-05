@@ -534,7 +534,9 @@ async function forward(
   const streams = "id" in call && (typeof token === "string" || typeof token === "number") && headers?.get("accept")?.includes("text/event-stream");
   if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(forwarded, call.id, token);
   const reached = await forwarded;
-  if (!("answer" in reached)) return refuse(503, reached.why, Code.UNAVAILABLE, "NO_SERVER_ANSWERED");
+  // None answering a request nobody waits on is the network asleep, which the next thing a person does wakes: not an
+  // outage, as a device the edge answered isn't offline (`Client::request` in core/client).
+  if (!("answer" in reached)) return refuse(503, reached.why, Code.UNAVAILABLE, background ? "NETWORK_ASLEEP" : "NO_SERVER_ANSWERED");
   // A notification has no answer.
   if (reached.answer === "") return new Response(null, { status: 202 });
   // From MCP's 2026-07-28, a version or method a server doesn't have is said in the status too.

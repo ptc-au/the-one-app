@@ -148,6 +148,18 @@ pub(crate) fn unanswered() -> Status {
     Status::new(code::UNAVAILABLE, "NETWORK_UNREACHABLE", UNANSWERED)
 }
 
+/// What a request in the background (`background`) is answered where the edge answered and none of the network's servers
+/// is on: the network is asleep, which the next thing its person does wakes (`NETWORK_ASLEEP`, `core/edge/mcp/mcp.ts`).
+/// The device isn't offline, as it reached the edge.
+pub(crate) fn asleep() -> Status {
+    Status::new(code::UNAVAILABLE, "NETWORK_ASLEEP", "Your network is asleep. It wakes when you next use it.")
+}
+
+/// Whether `why` is that the network is asleep (`asleep`).
+fn is_asleep(why: &anyhow::Error) -> bool {
+    why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"))
+}
+
 /// Whether `why` is that no server could be reached (`unanswered`).
 fn unreached(why: &anyhow::Error) -> bool {
     why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_UNREACHABLE"))
@@ -317,15 +329,13 @@ impl Client {
                     // No server answers over iroh, as when the machine they run on is off or its network dropped: the
                     // edge holds the request and wakes the network's fallback, which answers it. Not one for a server it
                     // names, which nothing else answers, nor one asked in the background (`background`), which nobody
-                    // waits on, so a sleeping fallback isn't woken for it. The device's relay connection says nothing
-                    // here, as the relay is run by one of those servers (`Client::offline`).
-                    Err(why)
-                        if unreached(&why)
-                            && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string() && !background(request)) =>
-                    {
+                    // waits on, so a sleeping fallback isn't woken for it: the edge is asked all the same, and says whether
+                    // the network is asleep (`asleep`), which the device being offline can't (`held`). The device's relay
+                    // connection says nothing here, as the relay is run by one of those servers (`Client::offline`).
+                    Err(why) if unreached(&why) && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {
                         *reached.lock().expect("no ask panics") = "edge";
                         let held = said.as_ref().map_or_else(|| message.to_vec(), |request| request.to_string().into_bytes());
-                        return self.held(&held).await;
+                        return self.held(&held, said.as_ref().is_some_and(background)).await;
                     }
                     Err(why) => return Err(why),
                 };
@@ -374,6 +384,11 @@ impl Client {
         // offline when no server could be reached, not when one call wasn't answered: a server that went away while it
         // ran one (`SERVER_STOPPED`) leaves a client that was online so, as the next call reaches another.
         self.moved(|now| match &response {
+            // The edge answered that the network is asleep: the device reached it, so it's online.
+            Err(why) if is_asleep(why) => now.with(match now.connection() {
+                Connection::Behind(why) => Connection::Behind(why),
+                _ => Connection::Online,
+            }),
             Err(why) if !unreached(why) && now.connection().answers() => None,
             // One asked in the background that no server answered wasn't asked of the edge (`held`), which would have
             // woken the network's sleeping fallback for a call: it says nothing of whether the network answers, unless

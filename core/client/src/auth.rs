@@ -597,7 +597,7 @@ impl Client {
     /// server takes it (`HOLD` in `core/edge/origin.ts`), and wakes the network's fallback server for it, which then
     /// answers it. Unanswered (`unanswered`) where the edge found none within its hold or couldn't be asked, or this
     /// network has no edge.
-    pub(crate) async fn held(&self, message: &[u8]) -> Result<Vec<u8>> {
+    pub(crate) async fn held(&self, message: &[u8], background: bool) -> Result<Vec<u8>> {
         let Some(address) = self.address.as_deref() else { return Err(crate::rpc::unanswered().into()) };
         let url = format!("{}/mcp", address.trim_end_matches('/'));
         // Longer than the edge holds it, as the request's own timeout ends it first (`rpc`).
@@ -606,8 +606,11 @@ impl Client {
             .await
             .map_err(|_| crate::rpc::unanswered())?;
         let none = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NO_SERVER_ANSWERED"));
-        if none {
-            return Err(crate::rpc::unanswered().into());
+        // The edge reached and no server on: for a request in the background, which it neither holds nor wakes one
+        // for, that's the network asleep.
+        let asleep = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"));
+        if none || asleep {
+            return Err(if background { crate::rpc::asleep() } else { crate::rpc::unanswered() }.into());
         }
         Ok(serde_json::to_vec(&response)?)
     }

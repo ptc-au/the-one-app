@@ -190,8 +190,11 @@ async function mcp(method, params = {}) {
     location.replace(to)
     throw new Error(why ?? "Sign in again.")
   }
-  answered(response.status !== 503)
-  const { result, error } = await response.json()
+  const { result, error } = await response.json().catch(() => (response.ok ? Promise.reject(new Error("Not JSON")) : {}))
+  // The edge answered that the network is asleep, as it does a request in the background that finds no server on (it
+  // neither holds nor wakes one for it): this browser reached the edge, so it's online. The next thing its person does wakes it.
+  const asleep = response.status === 503 && error?.data?.details?.some((/** @type {{ reason?: string }} */ detail) => detail.reason === "NETWORK_ASLEEP")
+  answered(response.status !== 503 || !!asleep)
   for (const [key, number] of Object.entries(result?._meta?.session ?? {})) {
     if (typeof number === "number" && !(seen[key] >= number)) seen[key] = number
   }
@@ -322,7 +325,8 @@ function tryAgain(now = false) {
       again = Math.min(again * 2, MOST)
       connected("reconnecting")
       // A ping that fails is the connection still out (`answered`), reported once it's back.
-      if (apps) mcp("ping").catch(() => {})
+      // In the background (`_meta.background`), so a sleeping network isn't woken for it, nor taken for offline.
+      if (apps) mcp("ping", { _meta: { background: true } }).catch(() => {})
       else opened()
     },
     now ? 0 : again * (0.5 + Math.random() / 2),
