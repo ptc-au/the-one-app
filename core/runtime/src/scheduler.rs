@@ -9,9 +9,10 @@
 //! running too long, aborts every binding it waits on, so no binding's answer reaches it and none goes on working for
 //! it, and fails it. A version of an app's code is held by each task running on it and by each actor instance made
 //! from it, and dropped once it's no app's newest and nothing holds it: running calls finish on the code they started
-//! on. An actor takes one message at a time; an instance on old code is forgotten as a new version loads (or, if it's
-//! mid-message, when that message ends), and made again on the new code at its next message, as a Durable Object
-//! rebuilds from its storage.
+//! on. An actor's messages run at once, each to its next `await` in turn, as a Durable Object's do, so one that waits
+//! long never holds up the rest (its own `blockConcurrencyWhile` holds them where it must). As a Durable Object resets
+//! when its code is updated, a new version forgets the app's instances and fails the messages they're running, and an
+//! instance is made again on the new code at its next message, from its storage.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// A call, or one message to an actor.
@@ -36,8 +37,8 @@ pub struct Actor {
     pub app: App,
     /// The code its instance was made from, while it has one.
     pub code: Option<Code>,
-    pub mailbox: VecDeque<Task>,
-    pub busy: Option<Task>,
+    /// Its messages started and not yet ended.
+    pub running: BTreeSet<Task>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -60,8 +61,11 @@ pub enum Why {
     RanOver,
     /// Its isolate reached its heap limit and was made again.
     OutOfMemory,
-    /// Its next step was dropped with another task's that ran over.
+    /// Its next step was dropped with another task's that ran over, or its actor's instance as another message on it
+    /// stopped.
     Stopped,
+    /// A new version of its app's code loaded while it ran on its actor's instance, which a new version resets.
+    Updated,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -133,14 +137,8 @@ impl Scheduler {
             }
             Event::Message { task, actor, app } => {
                 self.tasks.insert(task, TaskState { app, actor: Some(actor), code: None, waits: BTreeSet::new() });
-                let a =
-                    self.actors.entry(actor).or_insert(Actor { app, code: None, mailbox: VecDeque::new(), busy: None });
-                if a.busy.is_none() && a.mailbox.is_empty() {
-                    a.busy = Some(task);
-                    self.queue.push_back(task);
-                } else {
-                    a.mailbox.push_back(task);
-                }
+                self.actors.entry(actor).or_insert(Actor { app, code: None, running: BTreeSet::new() });
+                self.queue.push_back(task);
                 vec![]
             }
             Event::Next => self.next(),
@@ -173,38 +171,32 @@ impl Scheduler {
                 let Some(t) = self.tasks.get(&task) else { return vec![] };
                 let mut out: Vec<Action> = t.waits.iter().map(|&binding| Action::Abort { binding }).collect();
                 let started = t.code.is_some();
-                let actor = t.actor;
-                if !started {
-                    self.queue.retain(|&q| q != task);
-                    if let Some(a) = actor.and_then(|a| self.actors.get_mut(&a)) {
-                        a.mailbox.retain(|&q| q != task);
-                    }
-                } else if let Some(actor) = actor {
-                    // Cut off mid-message, its instance may be half-changed: it's made again at the next message.
-                    out.extend(self.evict(actor));
-                }
-                out.push(Action::Answer { task, killed: Some(why) });
-                if started || actor.is_some_and(|a| self.actors.get(&a).is_some_and(|a| a.busy == Some(task))) {
+                let actor = t.actor.filter(|_| started);
+                out.push(Action::Answer { task, killed: Some(why.clone()) });
+                if started {
                     out.extend(self.end(task));
                 } else {
+                    self.queue.retain(|&q| q != task);
                     self.tasks.remove(&task);
+                }
+                // Stopped mid-message, its instance may be half-changed, or wait on what never comes: it's made again
+                // at the next message, and the messages running on it now go with it.
+                if let Some(actor) = actor.filter(|a| self.actors.get(a).is_some_and(|a| a.code.is_some())) {
+                    out.extend(self.reset(actor, Why::Stopped));
                 }
                 out
             }
             Event::Load { app, code } => {
                 let old = self.current.insert(app, code);
                 let mut out = vec![];
-                let idle: Vec<ActorId> = self
+                let instances: Vec<ActorId> = self
                     .actors
                     .iter()
-                    .filter(|(_, a)| {
-                        a.app == app && a.busy.is_none_or(|t| self.tasks.get(&t).is_some_and(|t| t.code.is_none()))
-                    })
-                    .filter(|(_, a)| a.code.is_some_and(|c| c != code))
+                    .filter(|(_, a)| a.app == app && a.code.is_some_and(|c| c != code))
                     .map(|(&id, _)| id)
                     .collect();
-                for actor in idle {
-                    out.extend(self.evict(actor));
+                for actor in instances {
+                    out.extend(self.reset(actor, Why::Updated));
                 }
                 // Unless evicting its last instance dropped it already.
                 if let Some(drop) = old.filter(|&old| old != code).and_then(|old| self.unless_held(old))
@@ -239,6 +231,7 @@ impl Scheduler {
         let mut out = vec![];
         if let Some(actor) = t.actor {
             let a = self.actors.get_mut(&actor).expect("a message's actor is known");
+            a.running.insert(task);
             if a.code != Some(code) {
                 let old = a.code.replace(code);
                 *self.held.entry(code).or_default() += 1;
@@ -252,21 +245,21 @@ impl Scheduler {
         out
     }
 
-    /// A started task is done: its code is released, and its actor takes its next message.
+    /// A started task is done: its code is released.
     fn end(&mut self, task: Task) -> Vec<Action> {
         let t = self.tasks.remove(&task).expect("an ending task is known");
-        let mut out = t.code.map(|c| self.release(c)).unwrap_or_default();
-        if let Some(actor) = t.actor
-            && let Some(a) = self.actors.get_mut(&actor)
-        {
-            a.busy = a.mailbox.pop_front();
-            if let Some(next) = a.busy {
-                self.queue.push_back(next);
-            }
-            // Its instance is on old code: made again on the new at its next message.
-            if a.code.is_some_and(|c| Some(&c) != self.current.get(&a.app)) {
-                out.extend(self.evict(actor));
-            }
+        if let Some(a) = t.actor.and_then(|a| self.actors.get_mut(&a)) {
+            a.running.remove(&task);
+        }
+        t.code.map(|c| self.release(c)).unwrap_or_default()
+    }
+
+    /// Forgets the actor's instance, failing the messages running on it, as a Durable Object resets.
+    fn reset(&mut self, actor: ActorId, why: Why) -> Vec<Action> {
+        let mut out = self.evict(actor);
+        let running: Vec<Task> = self.actors.get(&actor).map(|a| a.running.iter().copied().collect()).unwrap_or_default();
+        for task in running {
+            out.extend(self.step(Event::Kill { task, why: why.clone() }));
         }
         out
     }

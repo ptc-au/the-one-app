@@ -465,7 +465,8 @@ fn why(why: &Why) -> &'static str {
         Why::Killed => "killed",
         Why::RanOver => "ran past its time without an await, and was stopped",
         Why::OutOfMemory => "its isolate reached its heap limit",
-        Why::Stopped => "stopped with another call's JavaScript that ran past its time",
+        Why::Stopped => "stopped with another call that was stopped as it ran",
+        Why::Updated => "stopped as its app was updated, which makes its database's instance again",
     }
 }
 

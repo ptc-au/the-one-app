@@ -49,6 +49,8 @@ struct World {
     instance: Option<Code>,
     /// The code each actor message ran on, in the order they started.
     messages: Vec<(Task, Code)>,
+    /// A message answered while another to the same actor waited on a binding.
+    answered_beside: bool,
     /// Calls that finished on code that was no longer the newest.
     finished_old: bool,
     /// A queued (unstarted) task survived an isolate restart.
@@ -82,6 +84,8 @@ impl World {
     }
 
     fn apply(&mut self, actions: Vec<Action>) {
+        // A message stopped as it ran may leave its instance half-changed, or waiting on what never comes.
+        let mut stopped_running = false;
         for a in actions {
             match a {
                 Action::Construct { actor, code } => {
@@ -100,9 +104,6 @@ impl World {
                     if is_message(task) {
                         if self.instance != Some(code) {
                             self.wrong(format!("{task} started on {code} with an instance of {:?}", self.instance));
-                        }
-                        if self.js.keys().any(|&t| is_message(t)) {
-                            self.wrong(format!("{task} started while the actor ran another message"));
                         }
                         if self.messages.last().is_some_and(|(t, _)| *t > task) {
                             self.wrong(format!("{task} started after a later message"));
@@ -149,6 +150,13 @@ impl World {
                     if *n > 1 {
                         self.wrong(format!("{task} answered twice"));
                     }
+                    if is_message(task)
+                        && killed.is_none()
+                        && self.js.iter().any(|(&t, (js, _))| t != task && is_message(t) && matches!(js, Js::Waiting(_)))
+                    {
+                        self.answered_beside = true;
+                    }
+                    stopped_running |= killed.is_some() && is_message(task) && self.js.contains_key(&task);
                     if let Some((_, code)) = self.js.remove(&task)
                         && killed.is_none()
                         && self.sched.current[&APP] != code
@@ -178,6 +186,9 @@ impl World {
         if self.js.keys().any(|&t| is_message(t)) && self.instance.is_none() {
             self.wrong("actor evicted mid-message".into());
         }
+        if stopped_running && self.instance.is_some() {
+            self.wrong("a message stopped as it ran left its instance".into());
+        }
     }
 
     fn quiet(&self) -> bool {
@@ -206,6 +217,7 @@ impl Model for Tasks {
             killed_waiting: false,
             instance: None,
             messages: vec![],
+            answered_beside: false,
             finished_old: false,
             survived_restart: false,
             dropped: BTreeSet::new(),
@@ -350,6 +362,9 @@ impl Model for Tasks {
             }),
             Property::sometimes("the actor moves to new code between messages", |_, w: &World| {
                 w.messages.len() == 2 && w.messages[0].1 == 1 && w.messages[1].1 == 2
+            }),
+            Property::sometimes("the actor answers a message while another waits on a binding", |_, w: &World| {
+                w.answered_beside
             }),
             Property::sometimes("a queued task survives an isolate restart and finishes", |_, w: &World| {
                 w.survived_restart
