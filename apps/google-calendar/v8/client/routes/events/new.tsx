@@ -4,6 +4,7 @@ import type { RouteSectionProps } from "one";
 import { Button, Field, Input, leave, Metadata, open, Problem, reason, type RpcStatus, Screen, Section, Status, Switch, Textarea } from "ui";
 import { create_event } from "../../../server/index.ts";
 
+export const tool = "create_event";
 export const description = "A form to add an event to Google Calendar, prefilled from its inputs";
 export const args = {
   type: "object",
