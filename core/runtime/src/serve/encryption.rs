@@ -1,7 +1,7 @@
 //! Encrypted artifacts and databases: opening an artifact's keys from the network's edge (`/encryption/keys/open`)
 //! for one call and letting go of them with the call (`Codec::Encrypted`).
 use super::{Principal, Server};
-use crate::database::bucket::{BucketStore, Codec};
+use crate::database::bucket::{BucketStore, Codec, WriteStatus};
 use base64::Engine as _;
 use encryption_client::cipher;
 use serde::{Deserialize, Serialize};
@@ -57,6 +57,41 @@ pub fn open_sealed_keys(
     let about = cipher::for_server(keyed_artifact, server_key);
     let joined = cipher::open(own, &about, &sealed).map_err(|e| format!("{e:#}"))?;
     cipher::split(&joined).map_err(|e| format!("{e:#}"))
+}
+
+/// Re-encrypts every blob under `bucket_prefix` (whose AAD name is `<aad_prefix><rel>`) encrypted under an epoch
+/// older than `epoch`, skipping `keys/` and replacing conditionally on the read ETag so concurrent writes aren't
+/// overwritten and removed blobs aren't written back (`Encryption.reencrypted/3`).
+pub fn reencrypt_blobs(
+    bucket: &dyn BucketStore,
+    bucket_prefix: &str,
+    aad_prefix: &str,
+    codec: &Codec,
+    epoch: u32,
+) -> Result<u64, String> {
+    let keys = bucket.list(bucket_prefix).map_err(|e| e.to_string())?;
+    let mut count = 0u64;
+    for full in keys {
+        let Some(rel) = full.strip_prefix(bucket_prefix) else { continue };
+        if rel.starts_with("keys/") {
+            continue;
+        }
+        let Some((raw, etag)) = bucket.read(&full).map_err(|e| e.to_string())? else { continue };
+        if raw.len() < 5 || raw[0] != 1 {
+            continue;
+        }
+        let was = u32::from_be_bytes(raw[1..5].try_into().unwrap());
+        if was >= epoch {
+            continue;
+        }
+        let aad = format!("{aad_prefix}{rel}");
+        let Ok(plaintext) = codec.open(&aad, &raw) else { continue };
+        let sealed = codec.seal(&aad, &plaintext).map_err(|e| e.to_string())?;
+        if matches!(bucket.write_if_match(&full, &sealed, Some(&etag)).map_err(|e| e.to_string())?, WriteStatus::Ok) {
+            count += 1;
+        }
+    }
+    Ok(count)
 }
 
 /// Builds a `Codec::Encrypted` from keys opened for `owner` (whose key was made under `keyed_owner`).
@@ -225,6 +260,47 @@ impl Server {
         };
         let artifact = format!("{}/{rel}", subject.trim_end_matches('/'));
         self.open_encrypted_sync(&artifact, subject, caller)
+    }
+
+    /// `Artifact.reencrypt()`: encrypts again with the newest epoch's keys each blob of `artifact` (and any encrypted
+    /// database backed by `artifact`) that was encrypted under an older epoch, skipping `keys/` and conditional on ETag.
+    pub(super) async fn reencrypt_artifact(&self, artifact: &str, who: &Principal) -> Result<Value, String> {
+        let (codec, epoch) = self.open_encrypted(artifact, who).await?;
+        let bucket = self.config.bucket.clone();
+        let prefix = self.config.prefix.clone();
+        let owner = owner_of(artifact).unwrap_or_default().to_string();
+        // Find any served app whose encrypted database uses this artifact's keys (e.g. vault -> made/vault/items).
+        let db_prefixes: Vec<(String, String)> = self
+            .apps
+            .read()
+            .unwrap()
+            .values()
+            .filter_map(|served| {
+                let rel = match &served.described["app"]["encrypted"] {
+                    Value::Bool(true) => format!("own/{}", served.name),
+                    Value::String(s) => s.clone(),
+                    _ => return None,
+                };
+                if format!("{owner}/{rel}") == artifact {
+                    let aad = format!("{owner}/own/{}/", served.name);
+                    Some((format!("{prefix}{aad}"), aad))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let blob_prefix = format!("{prefix}blobs/{artifact}/");
+        let aad_prefix = format!("{artifact}/");
+        let blobs = tokio::task::spawn_blocking(move || -> Result<u64, String> {
+            let mut total = reencrypt_blobs(&*bucket, &blob_prefix, &aad_prefix, &codec, epoch)?;
+            for (db_bucket_prefix, db_aad_prefix) in db_prefixes {
+                total += reencrypt_blobs(&*bucket, &db_bucket_prefix, &db_aad_prefix, &codec, epoch)?;
+            }
+            Ok(total)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        Ok(json!({ "epoch": epoch, "blobs": blobs }))
     }
 
     /// The codec for a blob `key` of `artifact`: `Codec::Plain` for `keys/*` or unencrypted artifacts,

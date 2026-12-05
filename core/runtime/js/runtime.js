@@ -277,6 +277,7 @@ function artifact(name, of = "blobs") {
     },
     delete: async (keys) => void (await platform(`${of}.delete`, { artifact: name, keys: Array.isArray(keys) ? keys : [keys] })),
     list: (options = {}) => platform(`${of}.list`, { artifact: name, ...options }),
+    reencrypt: () => platform(`${of}.reencrypt`, { artifact: name }),
     link: (key, options = {}) => platform(`${of}.link`, { artifact: name, key, ...options }),
   });
 }

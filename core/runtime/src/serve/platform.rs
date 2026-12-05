@@ -503,6 +503,10 @@ impl Server {
                 return Ok((json!({ "name": format!("{subject}/made/{}/{id}", call.app) }), None));
             }
             "open" => return self.blobs_open(call, who).await,
+            "reencrypt" => {
+                let base = self.blob_artifact(call, &artifact);
+                return Ok((self.reencrypt_artifact(&base, who).await?, None));
+            }
             "move" => {
                 let at = format!("{prefix}blobs/");
                 let to_path = |p: &str| format!("{at}{}/", p.trim_end_matches('/'));
