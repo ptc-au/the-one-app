@@ -60,7 +60,7 @@ type World = {
   alarms: number;
 };
 
-type Setup = { name: string; builds: number; fails: number; late?: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean; clearsLate?: boolean };
+type Setup = { name: string; builds: number; edgeOnly?: boolean; fails: number; late?: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean; clearsLate?: boolean };
 
 function machine(setup: Setup): Machine<World> {
   const presence = (world: World): Record<string, Presence> =>
@@ -88,7 +88,10 @@ function machine(setup: Setup): Machine<World> {
       let updater = world.updater;
       // The rule before 4 Dec: a newer build dropped the deploy under way.
       if (setup.clearsOnNewer && updater.edge_update?.status === "deploying") updater = { ...updater, edge_update: null };
-      out.push([`${build} published`, tell({ ...world, updater, published: world.published + 1 }, { published: build, latest: { "server-code": build }, serving: { "server-code": build } })]);
+      out.push([`${build} published`, tell({ ...world, updater, published: world.published + 1 }, setup.edgeOnly
+        // A release of only the edge: no server's build moves, so no server updates.
+        ? { published: BUILDS[0], latest: { "server-code": BUILDS[0], edge: build }, serving: { "server-code": BUILDS[0] } }
+        : { published: build, latest: { "server-code": build, edge: build }, serving: { "server-code": build } })]);
     }
     // The servers take the network's build, as `update.ts` checks they do.
     const build = world.updater.build;
@@ -150,7 +153,7 @@ function machine(setup: Setup): Machine<World> {
     breaks: setup.outlives || setup.clearsOnNewer || setup.clearsLate,
     init: [
       {
-        updater: { ...initial(), build: BUILDS[0], serving: { "server-code": BUILDS[0] }, latest: { "server-code": BUILDS[0] }, edge: BUILDS[0] },
+        updater: { ...initial(), build: BUILDS[0], serving: { "server-code": BUILDS[0] }, latest: { "server-code": BUILDS[0], edge: BUILDS[0] }, edge: BUILDS[0] },
         reported: Object.fromEntries(KEYS.map((key) => [key, { version: BUILDS[0], installed: true, name: key, server_update_status: "up_to_date" }])),
         builds: Object.fromEntries(KEYS.map((key) => [key, BUILDS[0]])),
         deploy: null,
@@ -180,7 +183,7 @@ function machine(setup: Setup): Machine<World> {
         return `time passes while the update waits on ${waiting.build}'s deploy, which has ended`;
       const failed = before.updater.edge_update;
       const retried = after.updater.edge_update;
-      if (label.endsWith(" s pass") && failed?.status === "failed" && failed.retry_at! <= after.now && retried?.status === "failed" && retried.build === after.updater.build && after.updater.network_update_status === "up_to_date")
+      if (label.endsWith(" s pass") && failed?.status === "failed" && failed.retry_at! <= after.now && retried?.status === "failed" && retried.build === after.updater.latest?.edge && after.updater.network_update_status === "up_to_date")
         return `time passed to ${failed.build}'s retry, and no deploy started`;
       if (label.endsWith("a step after it fails") && !(after.updater.edge_update?.status === "failed" && after.updater.edge_update.build === after.live))
         return `${after.live} is live, a step after it failed, and the update says ${after.updater.edge_update?.status ?? "nothing"}`;
@@ -196,6 +199,7 @@ function machine(setup: Setup): Machine<World> {
 }
 
 export const machines: Machine<World>[] = [
+  machine({ name: "newer edges, with no server build moving", builds: 3, edgeOnly: true, fails: 1, crashes: 0, lies: 0, alarms: 4 }),
   machine({ name: "newer builds as a deploy runs", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4 }),
   machine({ name: "a newer build, and a deploy failing its check", builds: 2, fails: 1, crashes: 0, lies: 0, alarms: 4 }),
   machine({ name: "a newer build, and the deployer's Workflow erring", builds: 2, fails: 0, crashes: 1, lies: 0, alarms: 4 }),

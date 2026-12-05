@@ -6,7 +6,7 @@
 // Its one Durable Object (`EdgeDeploy`) runs a deploy as a Workflow (`EdgeDeployWorkflow`, `deploy.ts`'s steps), one at
 // a time, as it's told, and asks it how it's going by its alarm until it ends or its time is up, when it stops it, then
 // tells the network's updater how it went (`edge_deploy`), through the relay's Durable Object, as everything the updater
-// hears comes. The Workflow deploys the edge in the core's release of the build (`server-code`'s `edge/`, which
+// hears comes. The Workflow deploys the edge in the core's release of the build (its part `edge`, which
 // `tooling/release` packs), taken only as the platform signed it (`RELEASE_KEY`), as `one` takes a build.
 import { DurableObject, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { hexToBytes } from "@noble/hashes/utils.js";
@@ -98,11 +98,11 @@ export class EdgeDeployWorkflow extends WorkflowEntrypoint<DeployerEnv, Asked> {
 async function released(build: string, prefix: string) {
   const listed = await fetch(`${RELEASES}/linux-x86_64.json?${Date.now()}`);
   if (!listed.ok) throw new Error(`The core's release didn't answer (${listed.status})`);
-  const code = ((await listed.json()) as Record<string, { build: string; sha256: string; signature: string; link: { url: string } }>)["server-code"];
-  if (code?.build !== build) throw new Error(`The core's release has ${code?.build ?? "no server-code"}, not ${build}: a newer build's deploy follows`);
+  const code = ((await listed.json()) as Record<string, { build: string; sha256: string; signature: string; link: { url: string } }>).edge;
+  if (code?.build !== build) throw new Error(`The core's release has ${code?.build ?? "no edge"}, not ${build}: a newer build's deploy follows`);
   const key = await crypto.subtle.importKey("raw", hexToBytes(RELEASE_KEY), "Ed25519", false, ["verify"]);
   const signature = Uint8Array.from(atob(code.signature), (char) => char.charCodeAt(0));
-  const signed = await crypto.subtle.verify("Ed25519", key, signature, new TextEncoder().encode(`server-code ${build} ${code.sha256}`));
+  const signed = await crypto.subtle.verify("Ed25519", key, signature, new TextEncoder().encode(`edge ${build} ${code.sha256}`));
   const fetched = await fetch(code.link.url);
   if (!signed || !fetched.ok || !fetched.body) throw new Error(`The core's release of ${build} isn't as the platform signed it, so nothing was deployed`);
   const [hashed, read] = fetched.body.tee();

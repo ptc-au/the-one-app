@@ -393,7 +393,7 @@ function machine(setup: Setup): Machine<World> {
     }
     if (world.published < setup.builds) {
       const build = BUILDS[world.published + 1];
-      out.push([`${build} is published`, tell({ ...world, published: world.published + 1 }, { published: build, latest: { "server-code": build }, serving: { "server-code": build } })]);
+      out.push([`${build} is published`, tell({ ...world, published: world.published + 1 }, { published: build, latest: { "server-code": build, edge: build }, serving: { "server-code": build } })]);
     }
     // Time passes to when the alarm is due, but never past when a server restarting is back or gone back, nor while
     // one is going, as `one serve` stops it within `STOP`, 20 s (`clients/cli/src/serving.rs`), and its connection

@@ -28,15 +28,16 @@
 // under way takes the next server only once it's back, or its time is up.
 //
 // The edge has an update of its own beside it (`edge_update`), which never holds the servers': once they're all up to
-// date on a build the edge is older than, the edge deploys that build's edge itself (`deploy`, which the updater hands
+// date, with none under way, and the edge is older than the newest edge published (`latest.edge`, its own part of a
+// release: a release of only the edge moves no server), the edge deploys that edge itself (`deploy`, which the updater hands
 // the network's deployer, `core/edge/deployer/`), from the core's release, as the release key signed it, never from a
-// server: no server holds a token that can change the edge. It's tried once for each build, and Update Now tries again.
+// server: no server holds a token that can change the edge. It's tried once for each edge build, and Update Now tries again.
 // One deploys at a time, whatever build each is of: a deploy rolls back to what was live as it began, so two at once
 // undid each other (both networks, 3 Dec, a newer build's deploy starting while the one before still ran). So a deploy
 // is under way until the deployer says it ended (`edge_deploy`), or its time is up (`until`), by which `../deployer/deploy.ts` has
 // stopped, as it's given that time:
 //
-//     (none) ──the servers are up to date on a build the edge is older than──► deploying
+//     (none) ──the servers are up to date, and the edge is older than the newest edge published──► deploying
 //     deploying ──the deploy ended, live──► deployed, until the edge says it runs the build, or a newer build
 //     deploying ──the deployer can't, as it has no token──► needs_setup, said once
 //     deploying ──the deploy went back, or its time is up, or its Container stopped──► failed, said once, and tried again
@@ -521,8 +522,8 @@ function finish(state: State, { now }: Heard) {
 }
 
 /**
- * Moves the edge's own update on (`edge_update`), which never holds the servers': only once they're all up to date
- * on a build the edge is older than, and no deploy is under way, the edge deploys it, once for that build: gives the
+ * Moves the edge's own update on (`edge_update`), which never holds the servers': only once they're all up to date,
+ * and the edge is older than the newest edge published, and no deploy is under way, the edge deploys it, once for that build: gives the
  * deploy to start (`deploy`), where it starts one. How the deployer says it ended (`ended`) is kept, and said once.
  */
 function updateEdge(state: State, { now, said }: Heard, ended: { build: string; why?: string; setup?: boolean } | undefined): { build: string; until: number } | undefined {
@@ -539,7 +540,7 @@ function updateEdge(state: State, { now, said }: Heard, ended: { build: string; 
   // One under way is waited for, whatever's newer, until it ends or its time is up (`expire`): two at once undo each
   // other, and the edge says it's on the build as soon as its code is, while its deploy still checks it.
   if (state.edge_update?.status === "deploying") return undefined;
-  const build = state.latest?.["server-code"] ?? state.build;
+  const build = state.latest?.edge;
   // A deploy of this build that failed stays failed though the edge is already on it: the edge goes live part way
   // through a deploy, and a step after that (the fallback server, the Logpush job, the deployer) may fail, which a
   // retry of the whole makes whole. Cleared as the edge is on the build, it showed as success (personal and PTC, 5 Dec:
@@ -553,7 +554,7 @@ function updateEdge(state: State, { now, said }: Heard, ended: { build: string; 
   // A newer build starts it afresh, once the servers are on it, and so does a deploy that failed once it's due to try again.
   if (state.edge_update && state.edge_update.build !== build) state.edge_update = null;
   const retry = state.edge_update?.status === "failed" && (state.edge_update.retry_at ?? Infinity) <= now;
-  if ((state.edge_update && !retry) || state.network_update_status !== "up_to_date" || state.build !== build) return undefined;
+  if ((state.edge_update && !retry) || state.network_update_status !== "up_to_date") return undefined;
   state.edge_update = { build, status: "deploying", until: now + DEPLOYING_EDGE, ...(state.edge_update?.tries && { tries: state.edge_update.tries }) };
   return { build, until: state.edge_update.until! };
 }

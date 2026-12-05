@@ -52,6 +52,8 @@ export async function followCore(env: Env): Promise<string | undefined> {
   const serving: Record<string, string> = {};
   for (const [target, list] of lists) {
     if (list["server-code"]) latest["server-code"] = serving["server-code"] = list["server-code"].build;
+    // The edge's own build is not a server's: it moves `latest` alone, so a release of only the edge restarts no server.
+    if (list.edge) latest.edge = list.edge.build;
     for (const what of ["one", "one-cli"]) {
       if (!list[what]) continue;
       // A network's own app is its installer's build, and no other until its network has one: a client told of the
