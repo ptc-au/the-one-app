@@ -93,6 +93,12 @@ export const assumptions = [
     rulesOut: "an edge deploy still running when the network's update, at its `until`, has the next start (`checks/edge-deploys.ts` takes a deploy as stopped by then)",
   },
   {
+    id: "container-sigterm",
+    says: "`destroy()` stops a Container immediately, with no graceful shutdown period; `signal(15)` sends SIGTERM, after which `monitor()` settles once it has stopped.",
+    doc: "https://developers.cloudflare.com/containers/api/durable-object-container/#destroy",
+    rulesOut: "an app's container, GreptimeDB's, stopped by its server with no time to flush its tables, losing what it held only in its write-ahead log (PTC, 5 Dec: 09:32 to 11:20Z)",
+  },
+  {
     id: "container-max-instances",
     says: "A Container's start that would take its application past `max_instances` fails, and says so only to `monitor()`, as `start()` returns before the Container is up; a Container that's being stopped is still one of them until it's stopped. Seen on 4 Dec, both networks: six deploys' starts, each within 2 s of the Container of the deploy before being destroyed, with `max_instances` 1, failed with \"There is no container instance that can be provided to this Durable Object, try again later\", and the deployer, finding its Container not running 15 s later, said it \"stopped without saying how it went\".",
     doc: "https://developers.cloudflare.com/workers/wrangler/configuration/#containers, https://developers.cloudflare.com/containers/platform-details/durable-object-methods/",

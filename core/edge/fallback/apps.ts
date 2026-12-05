@@ -26,6 +26,8 @@ const UP = 120_000;
  * 2 GiB ran on 4 (4 Dec).
  */
 const instance = (memory: number) => ({ vcpu: 1, memoryMib: Math.ceil(memory / 1024 ** 2), diskMb: 8000 });
+/** How long a container has to stop once it's asked to: GreptimeDB flushes its tables and saves its metadata. */
+const STOP = 60_000;
 /** The most memory a container on Cloudflare has. */
 const MOST = 12 * 1024 ** 3;
 
@@ -81,8 +83,17 @@ export class AppContainer extends DurableObject<FallbackEnv> {
     return await up(container, port, ended);
   }
 
+  /**
+   * Has the container stop as the system stops one (SIGTERM, which GreptimeDB's flushes its tables on), and stops it
+   * outright after `STOP`: `destroy()` alone is a kill with no time to stop (`container-sigterm` in
+   * `checks/assumptions.ts`).
+   */
   async stop() {
-    if (this.ctx.container?.running) await this.ctx.container.destroy();
+    const container = this.ctx.container;
+    if (!container?.running) return;
+    container.signal(15);
+    await Promise.race([container.monitor().then(() => {}, () => {}), scheduler.wait(STOP)]);
+    if (container.running) await container.destroy();
   }
 
   async running() {
