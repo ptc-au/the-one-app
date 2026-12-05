@@ -9,6 +9,7 @@
 // `who(request)` (`apps/sign-in/edge/worker.ts`). With no such app, only devices signing with their key come in.
 import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
+import type { Request as Asked } from "../fallback/decide.ts";
 import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
 import { networkApp } from "../presigner/presigner.ts";
 import { SPEAKS } from "../relay/common.ts";
@@ -353,6 +354,12 @@ const LIMIT = 1_048_576;
 const WEBHOOK_WAIT = 10_000;
 /** How long a webhook is held for a server to take it, in milliseconds, where none is on: within `WEBHOOK_WAIT`. */
 const WEBHOOK_HOLD = 7_000;
+/**
+ * What an address that says `?background` is for: a service whose delivery may wait for the next time the network's
+ * server is on, as GitHub's push for a mirror that syncs hourly anyway. It is passed to a server that's on, and wakes
+ * none that sleeps (`fallback/decide.ts`). The app doesn't see it in its request's query.
+ */
+const BACKGROUND = "background";
 /** What's said of a webhook's address that isn't one. */
 const WEBHOOKS_ARE = "A webhook's address is /webhooks/<owner>/<app>/<token>, where owner is users/<name>, groups/<name> or network";
 
@@ -381,6 +388,9 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
   const body = new Uint8Array(await request.arrayBuffer());
   if (body.byteLength > LIMIT) return problem(413, "A webhook's body is 1 MB or less");
   const at = `${of}${app}/${token}`;
+  const background = url.searchParams.has(BACKGROUND);
+  const query = new URLSearchParams(url.searchParams);
+  query.delete(BACKGROUND);
   const message = JSON.stringify({
     jsonrpc: "2.0",
     id: 1,
@@ -393,7 +403,7 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
       request: {
         method: request.method,
         path: rest.length ? `/${rest.join("/")}` : "",
-        query: url.search.slice(1),
+        query: background ? query.toString() : url.search.slice(1),
         // Fetch says a header's name in lowercase, as an app gets it, and each of the same name is kept.
         headers: [...request.headers],
         body: base64(body),
@@ -404,7 +414,7 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
   // One no server took is answered 503, which a service sends again later, as Google's Pub/Sub does for 7 days.
   const signal = AbortSignal.timeout(WEBHOOK_WAIT);
   const gaveUp = new Promise<null>((done) => signal.addEventListener("abort", () => done(null), { once: true }));
-  const answering = forward(env, message, { webhook: at }, undefined, undefined, { signal, hold: WEBHOOK_HOLD }).catch((error) => {
+  const answering = forward(env, message, { webhook: at }, undefined, undefined, background ? { signal, hold: 0, request: "background" } : { signal, hold: WEBHOOK_HOLD }).catch((error) => {
     // Never log the token: it's the secret in the webhook's address.
     console.log(JSON.stringify({ telemetry: { attributes: { "one.webhook": `${of}${app}` }, error: String(error) } }));
     return null;
@@ -471,7 +481,7 @@ async function forward(
   from: { device: string } | { link: string } | { webhook: string },
   headers?: Headers,
   mode?: string,
-  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number },
+  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked },
 ) {
   let call: Call;
   try {
@@ -508,7 +518,7 @@ async function forward(
   // wakes no sleeping server (`fallback/decide.ts`), and a device keeps what it couldn't tell for next time
   // (`core/client/src/telemetry.rs`).
   const notification = !("id" in call);
-  const forwarded = notification ? relayed(env, message, 0, client?.signal, "notification") : relayed(env, message, client?.hold, client?.signal);
+  const forwarded = notification ? relayed(env, message, 0, client?.signal, "notification") : relayed(env, message, client?.hold, client?.signal, client?.request);
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.

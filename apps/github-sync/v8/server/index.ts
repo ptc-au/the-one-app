@@ -98,12 +98,14 @@ async function token(db: ActorStorage, env: Env<"APPS" | "FETCH">, a: App) {
 }
 
 // The GitHub App's webhook, pointed at this app's, once: GitHub sends it only the events the app subscribes to, which are
-// chosen in the app's settings on GitHub: `push`.
+// chosen in the app's settings on GitHub: `push`. A push may wait for the next hourly sync while the server sleeps, so its
+// address says `?background` (the edge's `mcp.ts`): it doesn't wake one. An app hooked before that (`hooked = 1`) is
+// pointed at a new address.
 async function hooked(db: ActorStorage, env: Env<"APPS" | "FETCH" | "WEBHOOKS">, a: App) {
-  if (a.hooked) return;
+  if (a.hooked === 2) return;
   const { url } = await env.WEBHOOKS.create("github");
-  await GitHub.hook(env, await jwt(env, a.github_id), url);
-  db.sql.exec("update app set hooked = 1");
+  await GitHub.hook(env, await jwt(env, a.github_id), `${url}?background`);
+  db.sql.exec("update app set hooked = 2");
 }
 
 type Bindings = Env<"DB" | "APPS" | "FETCH" | "PROGRAM">;

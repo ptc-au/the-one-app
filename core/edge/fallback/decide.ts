@@ -62,10 +62,10 @@ export type Tunnel = "answered" | "empty";
 /**
  * What the edge asks the network's servers (`origin.ts`, `relay/relay.ts`): a call, held until a server takes it; a
  * client listening for what they say (`GET /mcp`); the app's connection to the relay and iroh's probe of how far away
- * it is (`/relay`, `/ping`), which run on the relay's own tunnel; and the edge's own notification to them, as of a
- * server that came or went.
+ * it is (`/relay`, `/ping`), which run on the relay's own tunnel; the edge's own notification to them, as of a
+ * server that came or went; and a webhook that may wait for a server to be on (`/webhooks/…?background`).
  */
-export const REQUESTS = ["call", "listen", "relay", "ping", "notification"] as const;
+export const REQUESTS = ["call", "listen", "relay", "ping", "notification", "background"] as const;
 export type Request = (typeof REQUESTS)[number];
 
 /**

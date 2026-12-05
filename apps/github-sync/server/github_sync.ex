@@ -212,13 +212,14 @@ defmodule GitHubSync do
 
   # The GitHub App's webhook, pointed at this app's, once: its address is kept with the app (`app.json`), where a new one
   # is made only for an app that has none yet. GitHub sends it only the events the app subscribes to, which are chosen in
-  # the app's settings on GitHub: `push`.
-  defp hooked(_call, %{"hook" => _}), do: :ok
+  # the app's settings on GitHub: `push`. A push may wait for the next hourly sync while the server sleeps, so its address
+  # says `?background` (the edge's `mcp.ts`): it doesn't wake one. An app hooked before that is pointed at a new address.
+  defp hooked(_call, %{"hook" => "background"}), do: :ok
 
   defp hooked(call, app) do
-    url = Application.fetch_env!(:one_core, :address) <> Call.webhook(call, "github")
+    url = Application.fetch_env!(:one_core, :address) <> Call.webhook(call, "github") <> "?background"
     GitHub.hook(call, app["id"], signer(%{call | actor: nil, subject: call.for}), url)
-    Artifact.update(call.own, "app.json", fn _ -> JSON.encode!(Map.put(app, "hook", true)) end)
+    Artifact.update(call.own, "app.json", fn _ -> JSON.encode!(Map.put(app, "hook", "background")) end)
   end
 
   # Whether GitHub's refs of `full` moved since it last synced, `was` being its record (`GitHub.moved/4`): `:unchanged`,
