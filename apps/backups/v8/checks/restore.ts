@@ -11,7 +11,7 @@ import { Bucket, sql } from "../../../soft-delete/v8/checks/fakes.ts";
 import { Store } from "./fakes.ts";
 
 const { check, MIGRATIONS, restore, Run } = await import("../server/run.ts");
-const { split } = await import("../server/lists.ts");
+const { split } = await import("../server/lists.worker.ts");
 
 const note = "users/alice/made/notes/7/";
 const aside = "users/alice/made/soft-delete/i1/0/";

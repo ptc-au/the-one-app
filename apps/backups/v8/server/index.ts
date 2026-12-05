@@ -41,7 +41,7 @@ export class Backups extends Actor<Bound> {
       // Off this thread: the list of a whole bucket takes longer to parse than a step may run.
       split: (data, page) =>
         new Promise((resolve, reject) => {
-          const worker = new Worker(new URL("./lists.ts", import.meta.url), { type: "module" });
+          const worker = new Worker(new URL("./lists.worker.ts", import.meta.url), { type: "module" });
           worker.onmessage = (event) => (worker.terminate(), resolve(event.data));
           worker.onerror = (event) => (worker.terminate(), reject(new Error(event.message)));
           worker.postMessage({ data, page });

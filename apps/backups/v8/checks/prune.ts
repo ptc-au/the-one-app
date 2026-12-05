@@ -14,7 +14,7 @@ import { Bucket, sql } from "../../../soft-delete/v8/checks/fakes.ts";
 import { Store } from "./fakes.ts";
 
 const { MIGRATIONS, Run } = await import("../server/run.ts");
-const { split } = await import("../server/lists.ts");
+const { split } = await import("../server/lists.worker.ts");
 
 type World = { db: ReturnType<typeof sql>; bucket: Bucket; store: Store };
 const holder = ({ db, bucket, store }: World, server = "s1") =>

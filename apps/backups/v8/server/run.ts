@@ -76,7 +76,7 @@ export interface Reach {
   /** This server, where a backup runs. */
   readonly server: string;
   progress(message: string): void;
-  /** A backup's list of blobs (its bytes) as pages of `page` blobs in JSON, how many and their size (`lists.ts`'s `split`). */
+  /** A backup's list of blobs (its bytes) as pages of `page` blobs in JSON, how many and their size (`lists.worker.ts`'s `split`). */
   split(data: Uint8Array, page: number): Promise<{ pages: string[]; blobs: number; bytes: number }>;
 }
 
