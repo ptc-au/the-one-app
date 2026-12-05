@@ -491,12 +491,17 @@ impl Server {
         Ok((json!({ "name": name }), None))
     }
 
+    /// Whose `app`'s own things are, for a call for `subject`: the network's, whoever calls, for an app that keeps the
+    /// network's (`own: "network"`), else the subject's.
+    pub(super) fn owner_of(&self, app: &str, subject: Option<&str>) -> String {
+        let network = self.served(app).is_some_and(|app| app.described["app"]["own"] == "network");
+        if network { "network" } else { subject.unwrap_or("network") }.to_string()
+    }
+
     /// The artifact name an `env.BLOBS` call targets: the app's own for its subject (`""`), or one it made or opened.
     pub(super) fn blob_artifact(&self, call: &PlatformCall, artifact: &str) -> String {
         if artifact.is_empty() {
-            let network = self.served(&call.app).is_some_and(|app| app.described["app"]["own"] == "network");
-            let owner = if network { "network" } else { call.subject.as_deref().unwrap_or("network") };
-            format!("{owner}/own/{}", call.app)
+            format!("{}/own/{}", self.owner_of(&call.app, call.subject.as_deref()), call.app)
         } else {
             artifact.to_string()
         }

@@ -221,11 +221,11 @@ impl Server {
         client::key(&self.config.work.join("key")).map_err(|e| format!("{e:#}"))
     }
 
-    /// `env.RUNTIME.app`: the app as a subject has it, here every app is the network's.
+    /// `env.RUNTIME.app`: the app of that name this server serves, one of a name whoever's it is.
     fn runtime_app(&self, name: &str) -> Value {
         let Some(app) = self.served(name) else { return Value::Null };
         json!({
-            "artifact": format!("network/apps/{name}"),
+            "artifact": format!("{}/apps/{name}", app.owner),
             "build": format!("{}.1", app.commit),
             "trusted": app.untrusted.is_none(),
             "sensitive": app.described["app"]["sensitive"] == true,
@@ -374,14 +374,15 @@ impl Server {
     }
 
     /// `env.WEBHOOKS.create`: the address outside services post to, which the app's `webhook` named `name` answers
-    /// for whoever the call is for: `<address>/webhooks/<owner>/<app>/<token>`, the same each time it's asked.
+    /// for whose the app's own things are (`owner_of`): `<address>/webhooks/<owner>/<app>/<token>`, the same each time
+    /// it's asked.
     async fn webhook(&self, app: &str, name: &str, who: &Principal) -> Result<Value, String> {
         let address = self
             .config
             .address
             .as_deref()
             .ok_or_else(|| refused("This network has no address for a webhook to be at"))?;
-        let owner = who.subject.clone().unwrap_or_else(|| "network".into());
+        let owner = self.owner_of(app, who.subject.as_deref());
         let bucket = self.config.bucket.clone();
         let (prefix, named) = (self.config.prefix.clone(), Self::named_key(&owner, app, name));
         let found = bucket.read(&format!("{prefix}{named}")).map_err(|e| e.to_string())?;
@@ -405,7 +406,7 @@ impl Server {
 
     /// `env.WEBHOOKS.delete`: the webhook's address leads nowhere from now on.
     async fn unhook(&self, app: &str, name: &str, who: &Principal) -> Result<(), String> {
-        let owner = who.subject.clone().unwrap_or_else(|| "network".into());
+        let owner = self.owner_of(app, who.subject.as_deref());
         let (bucket, prefix) = (self.config.bucket.clone(), self.config.prefix.clone());
         let named = format!("{prefix}{}", Self::named_key(&owner, app, name));
         if let Some((token, _)) = bucket.read(&named).map_err(|e| e.to_string())? {
