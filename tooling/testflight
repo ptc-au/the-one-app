@@ -142,6 +142,9 @@ profile() {
   fi
   base64 -d <<<"$content" | grep -qaF "group.$identifier" ||
     { echo "$1's App Store profile has no App Group: its owner ticks group.$identifier on its App ID on the website (Certificates, Identifiers & Profiles), and this makes the profile again" >&2 && return 1; }
+  # The runtime's V8 reserves its heap at launch with Extended Virtual Addressing, which only the app's own profile needs.
+  [[ $1 != "$identifier" ]] || base64 -d <<<"$content" | grep -qaF "com.apple.developer.kernel.extended-virtual-addressing" ||
+    { echo "$1's App Store profile has no Extended Virtual Addressing, without which the app stops as it opens: its owner ticks it on its App ID on the website, which the API can't, and this makes the profile again" >&2 && return 1; }
   echo "$content"
 }
 
@@ -181,7 +184,7 @@ find "$plain" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} +
   if [[ ! -f $plain/$commit/iphone.zip ]]; then
     echo "Building $build for iPhone, plain"
     tooling/on-mac iphone.yml iphone.zip "$plain/$commit" \
-      'cd clients/app && export ONE_BUILD=$(../../tooling/version) APPLE_DEVELOPMENT_TEAM='"$team"' && eval "$(../../tooling/rusty-v8-ios aarch64-apple-ios)" && gen/apple/generate &&
+      'cd clients/app && export ONE_BUILD=$(../../tooling/version) APPLE_DEVELOPMENT_TEAM='"$team"' && gen/apple/generate &&
         cargo tauri ios build --archive-only --no-sign && at=$(mktemp -d) && mkdir "$at/Payload" &&
         cp -R gen/apple/build/app_iOS.xcarchive/Products/Applications/*.app "$at/Payload/" &&
         (cd "$at" && zip -qry - Payload) >../../iphone.zip && rm -rf "$at"' \
