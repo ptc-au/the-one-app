@@ -294,7 +294,8 @@ function artifacts() {
     list: async (options) =>
       typeof options === "string" ? (await list({ prefix: options })).objects.map((o) => o.key) : list(options),
     move: (from, to) => platform("artifacts.move", { from, to }),
-    remade: Object.freeze([]),
+    // What One Core's `Bucket.remade/0` is: the compile cache and the apps' container images, which the servers make again.
+    remade: Object.freeze(["cache/", "containers/"]),
   });
 }
 
