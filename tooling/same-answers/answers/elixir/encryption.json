@@ -1,0 +1,603 @@
+{
+ "app": "encryption",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "encryption_key",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/owner/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      },
+      {
+       "artifact": "users/owner/made/chrome/profiles",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "asking": [],
+     "check": "11b6e095c20ba77c0044a8a404682c5fa06742333319bf9b0b3f80c26f303b1f",
+     "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+     "devices": [
+      {
+       "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+       "name": "This client"
+      }
+     ],
+     "owner": "users/owner",
+     "slot": "ZHoAAQACKngvhAcIDtGJY2+ptRz/YVdCyk8M5NcFYU3C5M0lSTKXipz691ERJQ92sc6zHuuXePkdjwWuhrofM49nIXj9MgMav4eXppigCWN69tv5XgzByHBQW2tSY3tqfmj/m5eb1bK/SbX59W98U+h/5Sy+P6lPzjzUjbiO1cmkFSuGgRZ290GX4bH8vVHeRLq+vJrSw0JxEz8r4329vcDnACBzZ6EWOFwN+XDaYlyXeEK9wXCc/cR62ZMPq13xCL5LVPeyPD9mfFSxq5j3oUYeQDPlFFP6FNLi4lKSp+a5N4SGIiIi4a61PAXA+U8TnrjILB8Q5lg3f9qnBnIWUsHm9ZbnK74vmM++BGb0/5CrG0i1/anOTLT94kPp2T3/PRZ+cqCrAtxRX8Zrdfl3r0GyaE4XZYH9Dp4EXZorcZAxpi9B4oJrzAvGBpnkIauB18ASd9whKCKgVxqT8gZEOrzYQu073AujbmJmZgeHAAmLjRLY5NLef74fC3ufxO7/xsebrOUysCIYBqliHVXBm8iKThK0XWCW3E3g3dUa8UOqsoYbFzRO7JNd8ynqRBnqtk2qivYm0JWV4AWJAsCkBPEfDmG3ArauMzxMPydZN4RImYHw5jTsWW8XECLvR6T+0Oxpvun+2afFOh1udk+UhFj3OinRiVTsJuuiS399rHW53ygLlAiwmcRW4CtEpjPKriLAIvRtSXIb5GyhzrJrvh4JAdXUCsUD7ic4pKRGUyIwT3DM8wkEl4g+tuCdDmuEYU3rlPZ9Ia9XSGN4FdtVy+JrwJLaoWEP5B9dxK+Kqal+AUb5Kjd1zP191xsV+EOUZJ91xU1t2kWnYUiz3SIlrEEPSEDafEhroBhEGEK1qPVx2fwYjv0lZd6Y2nHGZDS2ThDibSyx7skBbjVb2L4E20knonYUS8+hAdfxkhD+wR7wFakno3mwzwKpqH59Zbhg/oOaJ6YIc0tvdwRXsxZVSnx5U9ljtgNmoY2/uqVEcV6UwikFgangjasFAVe3VN1Bvh6Px2GhnmaFDDs2cTdlmGES6K2OpfA3tHJhuHGZe/qnCq2I2v8q5KzDFKuwUpBPqT6gLESZ+5Eqc48/NEFRimS2aytwqYF2cPlfOTh1HPZRrGo1kqLSkQGm+DseWTUXQtkIQ4jk9qyBcJDWXYzitGUfKmkh06YMxNZtH52gT2/IhpNJ7xTBeF0kR7H25A7L1trbr8xpkSbtTwWfqfgho12F8UD0wpNa7nMkw9YmiKyVLovQ2YdJHRJyQfyWoIcDCkKcsNN4arZG+1HX0LK8y3vhl6XbONhw9SZ3d9d9goB54s4LgUKJ+dULnmOVx9jVIoAyaZn7en5r2hBDnieAkmi8ny6pzQ/xTuAyA72zVuT5JFuX4NrHmUl30W81NigaSRkzuIxKbiSX3Orz5rCzCVDFH1MBnpJBIPDpPOVsjnJIsgTMG2Y5x3ZxPWvHr/yh2n9UrS2fTOVPTkBhDFAl4cZjvHE+RbRfaKLVvdJxbZ0/zKA67Gb8upsltPYI7l2vzONoTDOD7QZ0vsNTvRXraJ0G/Q/xfg==",
+     "wrapped": null
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "encryption_key",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/owner/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      },
+      {
+       "artifact": "users/owner/made/chrome/profiles",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "asking": [],
+     "check": "11b6e095c20ba77c0044a8a404682c5fa06742333319bf9b0b3f80c26f303b1f",
+     "device": "0000000000000000000000000000000000000000000000000000000000000000",
+     "devices": [
+      {
+       "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+       "name": "This client"
+      }
+     ],
+     "owner": "users/owner",
+     "slot": null,
+     "wrapped": null
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "encryption_reencrypt",
+   "answer": {
+    "structuredContent": {
+     "artifacts": [
+      {
+       "artifact": "users/owner/made/vault/items",
+       "blobs": 0,
+       "epoch": 1
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "encryption_check",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/owner/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "wraps": {
+      "x25519": 0,
+      "x_wing": 2
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "alice",
+   "tool": "encryption_key",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/alice/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      },
+      {
+       "artifact": "users/alice/made/chrome/profiles",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "asking": [],
+     "check": "ce952e95f560fc471447302a2b4efc09576c547a7d8e42ada61eb8038979e9ca",
+     "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+     "devices": [
+      {
+       "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+       "name": "This client"
+      }
+     ],
+     "owner": "users/alice",
+     "slot": "ZHoAAQAC1rmRvYOCW8W8sfrQAGt/ABIjUs2MNrvyhFZ9sdsRuCB1MJmxGBu7RJ0UpE14Sd0SrW07HHmDVMYchIL4ujy/dJxTmTnNi7Vy2Bmrl8Z+hfqMKUnSkR0w7MhXfjhBK/jw2z8XEJ9nrJbLL4Kw2Cp0atWjKJ9mJcnRHQeRJ4DaxEMsQt0Gg174Z+mwLDhzVWwa4B45b0VvPFwHOxrK9IjvJAWZJes4bAnOhk9xOyw2uTsv2pXPKs0DhlIMc1Q8o0xW56IYan502KuaNbVmiy6TVlJAMWxujx/zsrZqyiYQojyQogb5WAIKRc+cYvnIzbKN+FJpPd9ONyB7yWslSEY7ZLIp8IgDNn2XujutDhvioNM6lJPMhwUg4s43HshJxwuAFYgpPS1IYUAGs8MhZGFpFg5y3DDWas1QmxCe7QGrBag37wJ4GKBMZbcoEuJnMdL2JusHKQRFKTgJ6Kt6fZWH2s/UynCWEtx4hv8hlho7UQmTL76wsrR1bKbpslq6ka/U9G5s7el5EJvaHivQH+1CBtgAPXFBY71xqkJDHw3boYo+TTEjXv7Kgo66gZFcIjhjEjGKfyhAnmQqptPFjo4xZAWwoSo5jwq5/uWNBMAdWpd+VDhTiVMT7zyY4LpF1wEQxEdP28wvTEiDb9RdTFL7+tRDJtNxSoy4VADbLMh0Ao2S/vQmCVk7czNoJWZRc5mOqsiseCvMt0iNBkc1ozxlRSC/m3+HdBxGPgvnYZJN2appWwUm0zo0r5FzQ/uwZMBvqcukI5rU2VBAGEwc4lH9kSxI2bc50OZA3m9QtPJ7sxLJwlS/VOD87OHM7vxdiPxGY2pklMp68iaBlXnfG8C/UaxfzViqB84kF2XR3miEorcQ7YHzj8QfPGEkcJHyl7UyAE2gfEnSkS+4JY3V4J0TSFvVsGUS8sn9NizAcr89epPUTEpP258eKfXvZSt+5Al5QejB4aeNfjVfapIjetzy0Ffbgmp073Q/XT2rcdO4nx9T6sGsc2fC/sWML16K0dnBbdZ2xL0xvsaYhAEdgwFC2z5AUPzERDQQEm3dHa8fgiDC+pTPsrkfbgH9nc7xAHCxaL+UrIxZDZfk07sNFxUmmAqegtY3hVFoNeQ7Cc/18t+lFIfNJFqfg/XtYipy01eZx7s0EcZ2mSipGbfipVBmmrLnpZpQcf1ZuIu7mS2k62dYpvCsHh2CbzBpWR93jK0+XmQqzU2jEJa3of1bRcYHyutKG1NBMrCMU8JQoJBQUmdAWcMx1yROL4BUSzv5Z8AUEi06psyeVC/7ppdFV075cJkbKWn9hfQtc/UjDIa7ZYsrmxcQKbqoTXAAw07hBA9/80ZMlyQ9FHZZZUWZZL59hD8DfAPwkZJZNhyS/eA1dJ4Q1EZxe7bqTwbHob8W5ufik2Io6n6PSV5U/yq1jG92Iwp2vxc1eGVs4iz4UykAXd1WTWj9JLS/rP4mSygNFLndKQTQMYNHL8nexmoJcGqZNquC0RbaxHbgSFfU9hA2QnzypAL1YDMq6NtCSeIejOBGqTIkGH2iYNX1LWkaSNBq1Q==",
+     "wrapped": null
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "alice",
+   "tool": "encryption_key",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/alice/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      },
+      {
+       "artifact": "users/alice/made/chrome/profiles",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "asking": [],
+     "check": "ce952e95f560fc471447302a2b4efc09576c547a7d8e42ada61eb8038979e9ca",
+     "device": "0000000000000000000000000000000000000000000000000000000000000000",
+     "devices": [
+      {
+       "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+       "name": "This client"
+      }
+     ],
+     "owner": "users/alice",
+     "slot": null,
+     "wrapped": null
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "alice",
+   "tool": "encryption_reencrypt",
+   "answer": {
+    "structuredContent": {
+     "artifacts": [
+      {
+       "artifact": "users/alice/made/vault/items",
+       "blobs": 0,
+       "epoch": 1
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 7,
+   "as": "alice",
+   "tool": "encryption_check",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/alice/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "wraps": {
+      "x25519": 0,
+      "x_wing": 2
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "bob",
+   "tool": "encryption_key",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/bob/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      },
+      {
+       "artifact": "users/bob/made/chrome/profiles",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "asking": [],
+     "check": "2578f74f185f6b8d40d0a0411ee87eb5ff8b9c63aa4b234aec6b5643ca7fd50d",
+     "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+     "devices": [
+      {
+       "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+       "name": "This client"
+      }
+     ],
+     "owner": "users/bob",
+     "slot": "ZHoAAQACKkmQTIUYh6Wmtn7vOr8KrNZ5fCL97yf9KVeQvOmjcK5Qxcen70gtMPeUbYBLNlSysJOqNRqfIT9P7zjILc1VRwNFeohmcvSk6+ioVs79wXOW679cbSwbt37beBwa3ML1ZmtInYpFXrthQOum088/MfZClmlYDblfwTyZAkfyRRvSVzp25T542N07nmAmAmrFykYy2EprRy5VDZsh98Ob8cnpyByF00EL1YLshQcndiq77K94BsR8unX/KliSYsjhzF9kpXD/nZNN3MNKTX/FdHLelInrISTt2X+DqsNEyu17oKWVhQ+IxtSnT1rZfIipQSf8LG/THozHf3ttqDqtuTmeiRX1JyYXFjKj21HHy18loYY6O9qQiYVmyoQ8HO7tSNIbIvnk3p3ue1toiH75DX1mmeGzc8cY902CZ1O7ukutoOvUDp/OmTU7KLKbsx81ee6XugX3F2skkmlMckwu14c6Ja2elaUJzLTqXJRsiRrCt/Fi4S3o+3I3gdkmCkbMJ9uVYZD8JFoK9v1EUNgU7/qG9YPcvFOF2I0eWCnrqDqzAtgvDhdyaxqGwmAK79lI8GImnFUm5Awq7NMs9jJk2UszwWBORoSihvU6g54b9Zo49TQrYRB6yCOmTAQTmemg6Uzn42mtVOTAYhtYRrtSi/jwXdI/ewuVhmUU4rkTVtd3/o44AGNV0buNR3cwhLQUYLhClcJCIP46S2aWwtzcXTJ+1NuoLKEu9nawLt7NYKa/ml8l1oFbfa8lJw1PqULHeLtWIe6yxbX7uilrlDi+u2lIL1yrdyUnzro5SEynPopEI2IYE5xJYjeZMQqbfd/TW+C9C2XK1M7r9dk4w6gwwQGOXUgMIM9VX0NOrC/4OzMVFcxsu72HXUv1PWzKryPkK+ixJHmLQ/U2cgEeUWNIiK9SiO5BMr8TazmzcvyCuBGEcqRCn39qln7WsUXchsUZMTT5ayynSwwkcuaBUrQiyF5Bi39556ESK0fEQs4ZXGYQmlJWFwQ20ta2FLSy2N5bsJe08a5P/qiQGA4TAq+az+i0VX6y+aWYJdeZP9fCTi7BLxSXvOyFF5e7D8mWt/NCY+idiqdnw3vEENh1V0y2gXn2o5LJC5BQj/vmrgKuxUVjxebNC9IE82TQOjvNBJtWhP5X4of6oLUqutmyN6Ovk4e795p86ubMHSVAGUzuI0jUN7CmJc3u1U6cPRfavtCG4FTtaCzzlrqcmQKeHm03Vt7NgAjmLksQbtzHRk9VQ76Ris39Oa3U/3oh69bMc0mG1pNNgB5HijmW9Lj50XySBvGmuboYFPU35RMnlilWo32/x5SZXdhlNBdm9pE7AXu+/jPGLDsty0creK54jnI90c/1oyv+Aqehdxuw7o0stfSOFKzfbmSshft7KPME0N0un58vYtXzXcDB5PjLKZjU/gEC2EwQ8KMmo+JvHGS3nuY9W1rA5L2h5Ujq/AS9x/QRMkKcx42ZyIRfE2Tkk690KZvfCEyGH4HbwOQYPVqsear7uuZl709FGgzzvn5pUygZyOUdUs6Ltc21938as1e6hw==",
+     "wrapped": null
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "bob",
+   "tool": "encryption_key",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/bob/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      },
+      {
+       "artifact": "users/bob/made/chrome/profiles",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "asking": [],
+     "check": "2578f74f185f6b8d40d0a0411ee87eb5ff8b9c63aa4b234aec6b5643ca7fd50d",
+     "device": "0000000000000000000000000000000000000000000000000000000000000000",
+     "devices": [
+      {
+       "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+       "name": "This client"
+      }
+     ],
+     "owner": "users/bob",
+     "slot": null,
+     "wrapped": null
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "bob",
+   "tool": "encryption_reencrypt",
+   "answer": {
+    "structuredContent": {
+     "artifacts": [
+      {
+       "artifact": "users/bob/made/vault/items",
+       "blobs": 0,
+       "epoch": 1
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "bob",
+   "tool": "encryption_check",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/bob/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "wraps": {
+      "x25519": 0,
+      "x_wing": 2
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "encryption_hand_over",
+   "answer": {
+    "error": {
+     "code": -32000,
+     "message": "That device's app is too old to hold your key. Update it, then scan its code again."
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "encryption_ask",
+   "answer": {
+    "isError": true,
+    "text": "A device asks for your key from itself: in the app there, or with `one` on it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2db02a445ab06a98d22277d1f90c3de6"
+       }
+      ],
+      "message": "A device asks for your key from itself: in the app there, or with `one` on it."
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "encryption_ask",
+   "answer": {
+    "structuredContent": {
+     "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "encryption_revoke",
+   "answer": {
+    "structuredContent": {
+     "device": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "alice",
+   "tool": "encryption_revoke",
+   "answer": {
+    "structuredContent": {
+     "device": "0000000000000000000000000000000000000000000000000000000000000000"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "encryption_store",
+   "answer": {
+    "structuredContent": {
+     "artifacts": [],
+     "device": null,
+     "wrapped": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 18,
+   "as": "bob",
+   "tool": "encryption_key",
+   "answer": {
+    "structuredContent": {
+     "access": [
+      {
+       "artifact": "users/bob/made/vault/items",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      },
+      {
+       "artifact": "users/bob/made/chrome/profiles",
+       "epoch": 1,
+       "extra": [],
+       "missing": [],
+       "problems": [],
+       "servers": [
+        {
+         "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+         "name": "The network's edge",
+         "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+        }
+       ]
+      }
+     ],
+     "asking": [],
+     "check": "2578f74f185f6b8d40d0a0411ee87eb5ff8b9c63aa4b234aec6b5643ca7fd50d",
+     "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+     "devices": [
+      {
+       "device": "f762727db24dcb6b99300fa88b8480c146bd4236baa8931a24e00bf60477897e",
+       "name": "This client"
+      }
+     ],
+     "owner": "users/bob",
+     "slot": "ZHoAAQACKkmQTIUYh6Wmtn7vOr8KrNZ5fCL97yf9KVeQvOmjcK5Qxcen70gtMPeUbYBLNlSysJOqNRqfIT9P7zjILc1VRwNFeohmcvSk6+ioVs79wXOW679cbSwbt37beBwa3ML1ZmtInYpFXrthQOum088/MfZClmlYDblfwTyZAkfyRRvSVzp25T542N07nmAmAmrFykYy2EprRy5VDZsh98Ob8cnpyByF00EL1YLshQcndiq77K94BsR8unX/KliSYsjhzF9kpXD/nZNN3MNKTX/FdHLelInrISTt2X+DqsNEyu17oKWVhQ+IxtSnT1rZfIipQSf8LG/THozHf3ttqDqtuTmeiRX1JyYXFjKj21HHy18loYY6O9qQiYVmyoQ8HO7tSNIbIvnk3p3ue1toiH75DX1mmeGzc8cY902CZ1O7ukutoOvUDp/OmTU7KLKbsx81ee6XugX3F2skkmlMckwu14c6Ja2elaUJzLTqXJRsiRrCt/Fi4S3o+3I3gdkmCkbMJ9uVYZD8JFoK9v1EUNgU7/qG9YPcvFOF2I0eWCnrqDqzAtgvDhdyaxqGwmAK79lI8GImnFUm5Awq7NMs9jJk2UszwWBORoSihvU6g54b9Zo49TQrYRB6yCOmTAQTmemg6Uzn42mtVOTAYhtYRrtSi/jwXdI/ewuVhmUU4rkTVtd3/o44AGNV0buNR3cwhLQUYLhClcJCIP46S2aWwtzcXTJ+1NuoLKEu9nawLt7NYKa/ml8l1oFbfa8lJw1PqULHeLtWIe6yxbX7uilrlDi+u2lIL1yrdyUnzro5SEynPopEI2IYE5xJYjeZMQqbfd/TW+C9C2XK1M7r9dk4w6gwwQGOXUgMIM9VX0NOrC/4OzMVFcxsu72HXUv1PWzKryPkK+ixJHmLQ/U2cgEeUWNIiK9SiO5BMr8TazmzcvyCuBGEcqRCn39qln7WsUXchsUZMTT5ayynSwwkcuaBUrQiyF5Bi39556ESK0fEQs4ZXGYQmlJWFwQ20ta2FLSy2N5bsJe08a5P/qiQGA4TAq+az+i0VX6y+aWYJdeZP9fCTi7BLxSXvOyFF5e7D8mWt/NCY+idiqdnw3vEENh1V0y2gXn2o5LJC5BQj/vmrgKuxUVjxebNC9IE82TQOjvNBJtWhP5X4of6oLUqutmyN6Ovk4e795p86ubMHSVAGUzuI0jUN7CmJc3u1U6cPRfavtCG4FTtaCzzlrqcmQKeHm03Vt7NgAjmLksQbtzHRk9VQ76Ris39Oa3U/3oh69bMc0mG1pNNgB5HijmW9Lj50XySBvGmuboYFPU35RMnlilWo32/x5SZXdhlNBdm9pE7AXu+/jPGLDsty0creK54jnI90c/1oyv+Aqehdxuw7o0stfSOFKzfbmSshft7KPME0N0un58vYtXzXcDB5PjLKZjU/gEC2EwQ8KMmo+JvHGS3nuY9W1rA5L2h5Ujq/AS9x/QRMkKcx42ZyIRfE2Tkk690KZvfCEyGH4HbwOQYPVqsear7uuZl709FGgzzvn5pUygZyOUdUs6Ltc21938as1e6hw==",
+     "wrapped": null
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  }
+ ]
+}
