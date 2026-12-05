@@ -3,7 +3,8 @@
 //! listening through the network's edge as server-sent events (`GET /server/listen`, `core/edge/origin.ts`).
 use super::{Principal, Server, is_link, led};
 use serde_json::{Value, json};
-use std::io::Read;
+use futures::{Stream, StreamExt, stream};
+use std::convert::Infallible;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use tokio::sync::broadcast;
@@ -95,34 +96,18 @@ impl Server {
 
     /// What this server tells from now on, as the body of a server-sent events response: a comment at once, so whoever
     /// listens knows it's open, and every `KEEP` it says nothing.
-    pub fn events(self: &Arc<Self>) -> Events {
-        Events { told: self.told.subscribe(), rt: self.rt.clone(), pending: b": listening\n\n".to_vec(), at: 0 }
-    }
-}
-
-pub struct Events {
-    told: broadcast::Receiver<String>,
-    rt: tokio::runtime::Handle,
-    pending: Vec<u8>,
-    at: usize,
-}
-
-impl Read for Events {
-    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
-        if self.at == self.pending.len() {
-            let next = self.rt.block_on(async { tokio::time::timeout(KEEP, self.told.recv()).await });
-            self.pending = match next {
+    pub fn events(&self) -> impl Stream<Item = Result<Vec<u8>, Infallible>> + Send + 'static {
+        let first = stream::once(async { Ok(b": listening\n\n".to_vec()) });
+        let rest = stream::unfold(self.told.subscribe(), |mut told| async move {
+            let chunk = match tokio::time::timeout(KEEP, told.recv()).await {
                 Ok(Ok(message)) => format!("event: message\ndata: {message}\n\n").into_bytes(),
                 // One that fell behind missed some, as one that connects again does: it's told nothing of it.
                 Ok(Err(broadcast::error::RecvError::Lagged(_))) => b": behind\n\n".to_vec(),
-                Ok(Err(broadcast::error::RecvError::Closed)) => return Ok(0),
+                Ok(Err(broadcast::error::RecvError::Closed)) => return None,
                 Err(_) => b": listening\n\n".to_vec(),
             };
-            self.at = 0;
-        }
-        let n = out.len().min(self.pending.len() - self.at);
-        out[..n].copy_from_slice(&self.pending[self.at..self.at + n]);
-        self.at += n;
-        Ok(n)
+            Some((Ok(chunk), told))
+        });
+        first.chain(rest)
     }
 }

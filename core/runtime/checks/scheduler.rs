@@ -1,7 +1,8 @@
 //! A thread's calls and actors, checked with Stateright in every interleaving the engine allows: calls and messages to
 //! an actor arriving, tasks starting, asking for a binding, its answer coming back (even after the task was killed),
-//! tasks settling, cut off for running too long or killed wherever they are, a new version of the app's code loaded
-//! mid-call, and the isolate made again after running out of heap. What decides is the real `Scheduler::step`; the
+//! tasks settling, cut off for running too long or killed wherever they are (as a call is when whoever asked goes away,
+//! its HTTP request or iroh stream dropped), a new version of the app's code loaded mid-call, and the isolate made
+//! again after running out of heap. What decides is the real `Scheduler::step`; the
 //! engine is the environment, bound only by what our engine (`src/engine.rs`) does:
 //!
 //! - it starts a task only when the scheduler says `Start`, and hands a binding's answer to JS only on `Resume`;

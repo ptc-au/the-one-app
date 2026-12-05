@@ -21,9 +21,6 @@ use runtime::serve::{Config, Server, switch};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The threads it answers HTTP on.
-const WORKERS: usize = 8;
-
 fn main() -> Result<()> {
     let mut flags: HashMap<String, String> = HashMap::new();
     let mut args = std::env::args().skip(1);
@@ -111,7 +108,7 @@ fn main() -> Result<()> {
     eprintln!("server {}", config.key);
     let origin = std::env::var("ONE_ORIGIN_PORT").ok().filter(|_| daemon.is_some()).map_or("0".into(), |p| p);
     let listen = flag("listen").unwrap_or_else(|| format!("127.0.0.1:{}", if daemon.is_some() { origin } else { "4100".into() }));
-    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
+    let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     if let Some(daemon) = &daemon {
         daemon.read(rt.handle().clone());
         let convert = std::env::current_exe()?.with_file_name("convert");
@@ -135,29 +132,22 @@ fn main() -> Result<()> {
     if let Some(daemon) = &daemon {
         rt.block_on(daemon.take_over());
     }
-    let http = Arc::new(tiny_http::Server::http(&listen).map_err(|e| anyhow::anyhow!("listening at {listen}: {e}"))?);
+    let http = rt.block_on(tokio::net::TcpListener::bind(&listen)).with_context(|| format!("listening at {listen}"))?;
     let address = rt.block_on(server.listen(flag("iroh").map(|p| p.parse()).transpose()?.unwrap_or(0)))?;
     if let Some(servers) = flag("servers") {
         std::fs::write(servers, serde_json::to_vec(&[address])?)?;
     }
-    let Some(daemon) = daemon else { return server.serve(http, WORKERS) };
-    let origin = http.server_addr().to_ip().map_or(0, |a| a.port());
+    let Some(daemon) = daemon else { return rt.block_on(server.serve(http, std::future::pending())) };
+    let origin = http.local_addr()?.port();
     let tunnel = Tunnel::new(server.config.address.as_deref().unwrap_or_default(), origin, &work);
     let lifecycle = Lifecycle::new(server.clone(), daemon.clone(), tunnel)?;
     daemon.say(&Said::Running { key: server.config.key.clone(), switches: false });
     let reporting = rt.spawn(lifecycle.run());
-    let serving = { let (server, http) = (server.clone(), http.clone()); std::thread::spawn(move || server.serve(http, WORKERS)) };
     // Its input closed, it stops: it leaves the network's tunnel and says so (`Lifecycle::run`), then takes nothing
     // new and finishes what it took.
     let mut stopping = daemon.stopping.subscribe();
-    rt.block_on(async {
+    rt.block_on(server.serve(http, async move {
         let _ = stopping.wait_for(|stopping| *stopping).await;
         let _ = reporting.await;
-    });
-    // Each worker's `recv` is unblocked in turn.
-    for _ in 0..WORKERS {
-        http.unblock();
-    }
-    let _ = serving.join();
-    Ok(())
+    }))
 }

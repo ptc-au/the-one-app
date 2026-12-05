@@ -35,6 +35,11 @@ use crate::apps::{self, Built, Route};
 use crate::mcp;
 use crate::node::Node;
 use anyhow::{Context, Result};
+use axum::body::{Body, Bytes};
+use axum::extract::State;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -865,111 +870,91 @@ impl Server {
         Some(out)
     }
 
-    /// Serves HTTP from `http` on `workers` threads until it's unblocked (`tiny_http::Server::unblock`), each
-    /// finishing the request it took.
-    pub fn serve(self: &Arc<Self>, http: Arc<tiny_http::Server>, workers: usize) -> Result<()> {
-        eprintln!("READY http://{}", http.server_addr());
-        let threads: Vec<_> = (0..workers)
-            .map(|_| {
-                let (http, me) = (http.clone(), self.clone());
-                std::thread::spawn(move || {
-                    while let Ok(request) = http.recv() {
-                        me.respond(request);
-                    }
-                })
-            })
-            .collect();
-        for t in threads {
-            let _ = t.join();
-        }
+    /// Serves HTTP from `listener` until `stop` ends, then takes nothing new and finishes the requests it took. Each
+    /// request is a future on the server's runtime, so a call that waits (a timer, a device, a fetch) is parked until its
+    /// isolate answers and holds no thread. One whose caller goes away is dropped, and its call killed with it, as one
+    /// over iroh is (`KillOnDrop`).
+    pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener, stop: impl Future<Output = ()> + Send + 'static) -> Result<()> {
+        eprintln!("READY http://{}", listener.local_addr()?);
+        let (stopped, stopping) = tokio::sync::watch::channel(false);
+        let stop = async move {
+            stop.await;
+            let _ = stopped.send(true);
+        };
+        // A request's body is read whole however big, as an upload's or a webhook's may be.
+        let app = axum::Router::new()
+            .fallback(Self::respond)
+            .layer(axum::extract::DefaultBodyLimit::disable())
+            .with_state((self, stopping));
+        axum::serve(listener, app).with_graceful_shutdown(stop).await?;
         Ok(())
     }
 
-    fn origin(&self, request: &tiny_http::Request) -> bool {
+    fn origin(&self, headers: &HeaderMap) -> bool {
         let Some(token) = &self.config.origin_token else { return false };
         let want = hex::encode(Sha256::digest(format!("one-origin\n{token}")));
         // In constant time, so how long a refusal takes says nothing of how much of the hash a guess had right.
-        request.headers().iter().any(|h| {
-            h.field.equiv("one-origin")
-                && bool::from(subtle::ConstantTimeEq::ct_eq(h.value.as_str().as_bytes(), want.as_bytes()))
-        })
+        headers
+            .get_all("one-origin")
+            .iter()
+            .any(|v| bool::from(subtle::ConstantTimeEq::ct_eq(v.as_bytes(), want.as_bytes())))
     }
 
-    fn respond(self: &Arc<Self>, mut request: tiny_http::Request) {
-        let path = request.url().split('?').next().unwrap_or_default().to_string();
-        let trusted = self.origin(&request);
-        let method = request.method().clone();
-        let answer = match (&method, path.as_str()) {
-            (tiny_http::Method::Post, "/server/call" | "/mcp") => {
-                let mut body = vec![];
-                let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
-                match serde_json::from_slice::<Value>(&body) {
-                    Ok(mut message) => {
-                        // Only a request over iroh says it came that way (`over_iroh`), and only the edge which device
-                        // one through it is by (`whose_request`).
-                        if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(|m| m.as_object_mut()) {
-                            meta.remove("one/iroh");
-                            meta.remove("one/user");
-                        }
-                        self.rt.block_on(async {
-                            match if trusted { self.whose_request(&mut message).await } else { Ok(()) } {
-                                Ok(()) => self.handle(&message, trusted).await,
-                                Err(why) => message.get("id").map(|id| mcp::error(id, -32001, &why)),
-                            }
-                        })
-                        .map(|a| (200, a.to_string()))
+    async fn respond(
+        State((me, mut stopping)): State<(Arc<Self>, tokio::sync::watch::Receiver<bool>)>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let trusted = me.origin(&headers);
+        let json_response = |status: StatusCode, body: String| (status, [(CONTENT_TYPE, "application/json")], body).into_response();
+        match (&method, uri.path()) {
+            (&Method::POST, "/server/call" | "/mcp") => match serde_json::from_slice::<Value>(&body) {
+                Ok(mut message) => {
+                    // Only a request over iroh says it came that way (`over_iroh`), and only the edge which device one
+                    // through it is by (`whose_request`).
+                    if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(|m| m.as_object_mut()) {
+                        meta.remove("one/iroh");
+                        meta.remove("one/user");
                     }
-                    Err(e) => Some((400, mcp::error(&Value::Null, -32700, &e.to_string()).to_string())),
+                    let answer = match if trusted { me.whose_request(&mut message).await } else { Ok(()) } {
+                        Ok(()) => me.handle(&message, trusted).await,
+                        Err(why) => message.get("id").map(|id| mcp::error(id, -32001, &why)),
+                    };
+                    match answer {
+                        Some(answer) => json_response(StatusCode::OK, answer.to_string()),
+                        None => json_response(StatusCode::ACCEPTED, String::new()),
+                    }
                 }
+                Err(e) => json_response(StatusCode::BAD_REQUEST, mcp::error(&Value::Null, -32700, &e.to_string()).to_string()),
+            },
+            // A stream stays open as long as whoever listens does, and ends as the server stops, which waits for it.
+            (&Method::GET, "/server/listen") if trusted => {
+                let stopped = async move {
+                    let _ = stopping.wait_for(|stopped| *stopped).await;
+                };
+                let events = futures::StreamExt::take_until(me.events(), stopped);
+                let headers = [(CONTENT_TYPE, "text/event-stream"), (CACHE_CONTROL, "no-store")];
+                (headers, Body::from_stream(events)).into_response()
             }
-            (tiny_http::Method::Get, "/server/listen") if trusted => {
-                let mut events = self.events();
-                // A stream stays open as long as whoever listens does, so it has a thread of its own, not a worker. It's
-                // written as it comes, which a response's body isn't (tiny_http flushes it at its end), and ends as the
-                // connection does.
-                std::thread::spawn(move || {
-                    use std::io::{Read, Write};
-                    let mut out = request.into_writer();
-                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\nconnection: close\r\n\r\n";
-                    if out.write_all(head.as_bytes()).and_then(|()| out.flush()).is_err() {
-                        return;
-                    }
-                    let mut chunk = [0u8; 8192];
-                    while let Ok(n @ 1..) = events.read(&mut chunk) {
-                        if out.write_all(&chunk[..n]).and_then(|()| out.flush()).is_err() {
-                            return;
-                        }
-                    }
-                });
-                return;
-            }
-            (tiny_http::Method::Get, "/server/listen") => Some((403, String::new())),
+            (&Method::GET, "/server/listen") => StatusCode::FORBIDDEN.into_response(),
             (_, at) if at.starts_with("/webhooks/") => {
-                let mut body = vec![];
-                let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
-                let headers: serde_json::Map<String, Value> = request
-                    .headers()
+                let given: serde_json::Map<String, Value> = headers
                     .iter()
-                    .map(|h| (h.field.to_string().to_lowercase(), json!(h.value.as_str())))
+                    .map(|(k, v)| (k.as_str().to_string(), json!(v.to_str().unwrap_or_default())))
                     .collect();
-                let (status, headers, body) =
-                    self.rt.block_on(self.webhooked(at, &method.to_string(), Value::Object(headers), body));
-                let mut response = tiny_http::Response::from_data(body).with_status_code(status);
-                for (k, v) in headers.as_object().into_iter().flatten() {
-                    if let Ok(h) =
-                        tiny_http::Header::from_bytes(k.as_bytes(), v.as_str().unwrap_or_default().as_bytes())
-                    {
-                        response.add_header(h);
+                let (status, said, body) = me.webhooked(at, method.as_str(), Value::Object(given), body.to_vec()).await;
+                let mut response = (StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR), body).into_response();
+                for (k, v) in said.as_object().into_iter().flatten() {
+                    if let (Ok(k), Ok(v)) = (HeaderName::try_from(k.as_str()), HeaderValue::try_from(v.as_str().unwrap_or_default())) {
+                        response.headers_mut().append(k, v);
                     }
                 }
-                let _ = request.respond(response);
-                return;
+                response
             }
-            _ => Some((404, json!({ "error": "not found" }).to_string())),
-        };
-        let (status, body) = answer.unwrap_or((202, String::new()));
-        let header = tiny_http::Header::from_bytes("content-type", "application/json").expect("a header");
-        let _ = request.respond(tiny_http::Response::from_string(body).with_status_code(status).with_header(header));
+            _ => json_response(StatusCode::NOT_FOUND, json!({ "error": "not found" }).to_string()),
+        }
     }
 }
 

@@ -42,7 +42,8 @@ bytes = "1"
 futures = "0.3"
 rusty-s3 = "0.11"
 url = "2"
-tiny_http = "0.12"
+# The HTTP its server answers on, each request a future on its runtime.
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 # A runtime is a client of its network as every device program is: its key, reaching and being reached over iroh
 # (`one/mcp/1`), and what the Vault seals to a device (`src/device.rs`, `src/serve/device.rs`).
 client = { path = "../client", features = ["relay"] }
