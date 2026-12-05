@@ -172,8 +172,11 @@ pub struct Host {
     pub files: HashMap<Code, Loaded>,
     /// Each app's database: whose it is and its migrations, from its manifest.
     pub databases: HashMap<String, bindings::DatabaseOf>,
-    /// The database each task has a transaction open in, this turn: it commits as the turn ends.
-    pub open: HashMap<Task, crate::actor::ActorId>,
+    /// The one database this thread has a transaction open in, and the task whose turn opened it: it commits as that
+    /// turn ends (`commit_open`).
+    pub open: Option<(Task, crate::actor::ActorId)>,
+    /// Turns whose writes the bucket refused, for the engine to fail their tasks.
+    pub unkept: Vec<(Task, String)>,
     /// What the server gives that the runtime doesn't: `env.APPS`, `env.BLOBS`, a Vault item's `env.FETCH` and more.
     pub platform: Option<Arc<dyn bindings::Platform>>,
     /// What `env.RUNTIME` sees of the calls.
@@ -496,7 +499,8 @@ impl Engine {
             forward: None,
             files: HashMap::new(),
             databases: HashMap::new(),
-            open: HashMap::new(),
+            open: None,
+            unkept: vec![],
             platform: options.platform.clone(),
             observe: options.observe.clone(),
         }));
@@ -967,7 +971,7 @@ impl Engine {
                 ],
             )
         });
-        self.end_turn(task);
+        self.end_turn(self.watchdog.fired().then_some(task));
         match r {
             Ok(Some(_)) => Ok(()),
             Ok(None) => self.ran_over(task),
@@ -979,21 +983,20 @@ impl Engine {
         }
     }
 
-    /// A task's turn ended: what it wrote to its database commits together, or none of it where the turn was cut
-    /// off. A turn that threw keeps what it wrote, as a Durable Object's does: what has to go together goes in
-    /// `transactionSync`. A commit the bucket refused fails the task.
-    fn end_turn(&mut self, task: Task) {
-        let Some(id) = self.host.borrow_mut().open.remove(&task) else { return };
-        let actors = self.host.borrow().actors.clone().expect("a database was opened");
-        if self.watchdog.fired() {
-            actors.rollback(&id);
-            return;
+    /// The turn that has a transaction open ended: what it wrote to its database commits together, or none of it where
+    /// it's the turn cut off (`cut`). A turn that threw keeps what it wrote, as a Durable Object's does: what has to go
+    /// together goes in `transactionSync`. A commit the bucket refused fails the task.
+    fn end_turn(&mut self, cut: Option<Task>) {
+        let open = self.host.borrow().open.as_ref().map(|(task, _)| *task);
+        if open.is_some() && open == cut {
+            let (_, id) = self.host.borrow_mut().open.take().expect("a transaction is open");
+            self.host.borrow().actors.clone().expect("a database was opened").rollback(&id);
+        } else {
+            commit_open(&self.host);
         }
-        if let Err(e) = actors.commit(&id) {
-            let why = format!(
-                "{{\"name\":\"Error\",\"message\":\"Couldn't keep what it wrote: {}\"}}",
-                e.to_string().replace('"', "'")
-            );
+        let unkept = std::mem::take(&mut self.host.borrow_mut().unkept);
+        for (task, e) in unkept {
+            let why = format!("{{\"name\":\"Error\",\"message\":\"Couldn't keep what it wrote: {}\"}}", e.replace('"', "'"));
             let mut h = self.host.borrow_mut();
             match h.settled.iter_mut().find(|(t, _)| *t == task) {
                 Some(settled) => settled.1 = Err(why),
@@ -1081,11 +1084,10 @@ impl Engine {
             anyhow::bail!("{e}");
         }
         // A task's JavaScript that the event loop ran (once a WebCrypto promise or a timer settled), not a binding's
-        // answer, ended its turn in this poll too: what it wrote commits, as a binding-resumed turn's does.
-        let open: Vec<Task> = self.host.borrow().open.keys().copied().collect();
-        for task in open {
-            self.end_turn(task);
-        }
+        // answer, ended its turn in this poll too: what it wrote commits, as a binding-resumed turn's does, unless it's the
+        // turn cut off (or no turn's to blame, when what's open may be the one).
+        let open = self.host.borrow().open.as_ref().map(|(task, _)| *task);
+        self.end_turn(if fired { blamed.or(open) } else { None });
         let replied: Vec<_> = std::mem::take(&mut self.host.borrow_mut().replied);
         for (task, result) in replied {
             self.replies.insert(task, result.clone());
@@ -1160,7 +1162,7 @@ impl Engine {
                 };
                 (resume, vec![number(scope, binding), v8::Integer::new(scope, kind).into(), value])
             });
-            self.end_turn(task);
+            self.end_turn(self.watchdog.fired().then_some(task));
             match r {
                 Ok(Some(_)) => {}
                 Ok(None) => self.ran_over(task)?,
@@ -1254,6 +1256,16 @@ fn uint8<'s>(scope: &mut v8::PinScope<'s, '_>, bytes: Vec<u8>) -> v8::Local<'s, 
 }
 
 /// A Uint8Array's bytes.
+/// Commits the transaction open on this thread for the turn that opened it, which has ended, as another task runs or
+/// the engine takes over again. One the bucket refused is kept in `unkept`, for the engine to fail its task.
+pub fn commit_open(host: &Shared) {
+    let Some((task, id)) = host.borrow_mut().open.take() else { return };
+    let actors = host.borrow().actors.clone().expect("a database was opened");
+    if let Err(e) = actors.commit(&id) {
+        host.borrow_mut().unkept.push((task, e.to_string()));
+    }
+}
+
 pub fn bytes(v: v8::Local<v8::Value>) -> anyhow::Result<Vec<u8>> {
     let a: v8::Local<v8::ArrayBufferView> = v.try_into()?;
     let mut out = vec![0; a.byte_length()];

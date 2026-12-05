@@ -538,11 +538,15 @@ fn database(host: &Shared, task: Task) -> Result<(Arc<crate::actor::ActorHost>, 
             (None, false) => running.log.subject.clone().unwrap_or_else(|| "network".into()),
         };
         let id = crate::actor::ActorId::new(running.app_name.clone(), key);
-        let open = h.open.get(&task) == Some(&id);
+        let open = h.open.as_ref().is_some_and(|(t, open)| *t == task && *open == id);
         let cached_codec = running.codecs.get(&id).cloned();
         (actors, id, of, open, cached_codec, h.platform.clone(), running.app_name.clone(), running.caller.clone())
     };
     if !open {
+        // Another task's turn that opened a database ended before this one ran: what it wrote commits first, so a thread
+        // holds one transaction at a time, which another thread's turn may wait on (`ActorHost::begin`) but which never
+        // waits on one itself.
+        crate::engine::commit_open(host);
         let codec = match (&of.encrypted, cached_codec) {
             (None, _) => crate::database::bucket::Codec::Plain,
             (Some(_), Some(codec)) => codec,
@@ -558,7 +562,7 @@ fn database(host: &Shared, task: Task) -> Result<(Arc<crate::actor::ActorHost>, 
         };
         let schema: Vec<&str> = of.migrations.iter().map(String::as_str).collect();
         actors.begin(&id, &codec, &schema).map_err(|e| e.to_string())?;
-        host.borrow_mut().open.insert(task, id.clone());
+        host.borrow_mut().open = Some((task, id.clone()));
     }
     Ok((actors, id))
 }
