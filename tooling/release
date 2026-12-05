@@ -30,10 +30,14 @@
 # as the network's latest: it keeps its build, which `one --version` says, rather than being built again for a version
 # it wouldn't differ in. A client's `inputs` are what `client_inputs` says, kept with it as a runtime's are.
 #
+# The network's edge (`core/edge`, the web client, the apps' edge functions) is a part of its own, `edge`, which a
+# release builds only when what it's made of changed (`edge_inputs`), and the network's deployer deploys by itself, in
+# about 20 s, with no server built or restarted. A server's code is the rest.
+#
 # A server is the runtime (`core/runtime`), which needs nothing else on its machine: its binaries `serve`, `isolate`
 # and `convert` in `v8/`, built for glibc 2.35 (Ubuntu 22.04) or newer, with the Bun it builds apps with (`v8/bun`),
 # its bundler (`v8/bundle`), route lister (`v8/check`), code mode's interpreter, bundled (`v8/codemode.js`), the UI
-# library (`ui/`) and the network's edge (`edge/`), which the network's deployer deploys. `runtime` is the file naming
+# library (`ui/`). `runtime` is the file naming
 # the build's runtime part. What only a deploy runs (the bundler, the route lister, the UI library's builder) is
 # installed with its production dependencies alone.
 # The builds are in
@@ -456,7 +460,7 @@ bun_line() {
 # as SHA-256s of the commit checked out, for the kinds `$@`. A runtime is its Bun, `assemble`, which puts it together,
 # and the runtime's binaries, by what they're built from (`tooling/input-hash`). `server-code` is that, for every
 # kind, and the files a server's code is made of: the UI library's, the runtime's bundler, route lister and code mode,
-# and the edge's, with the web client and the apps' edge functions, which the edge is built with, less their checks. So a server build that would be built from the same as the one published is that
+# less their checks; the edge is a part of its own (`edge_inputs`). So a server build that would be built from the same as the one published is that
 # one: published again, it restarted every server for nothing (5 Dec: 47 of 106 releases changed nothing a server runs).
 server_inputs() {
   local kind runtime_inputs
@@ -475,8 +479,7 @@ server_inputs() {
   done
   code_inputs=$({
     for kind in $(printf '%s\n' "$@" | sort); do echo "$kind ${inputs_of[$kind]}"; done &&
-      git ls-files -s -- core clients/web clients/app/page clients/app/tauri.conf.json ':(glob)apps/*/edge/**' ':(exclude,glob)core/**/checks/**' &&
-      tooling/input-hash clients/web/renderer wasm32-unknown-unknown
+      git ls-files -s -- core ':(exclude,glob)core/edge/**' ':(exclude,glob)core/**/checks/**'
   } | sha256sum | cut -d' ' -f1) || { echo "What the server's code is built from wasn't worked out, so nothing was released" >&2 && exit 1; }
   inputs_at="$(git rev-parse HEAD) $*"
 }
@@ -746,11 +749,10 @@ assemble() {
   echo "Building the server for $kind"
   release=$target/release-builds/$kind
   rm -rf "$release" && mkdir -p "$release/v8"
-  # What it ships with: the UI library's build, which it builds apps against and serves, and the network's edge.
+  # What it ships with: the UI library's build, which it builds apps against and serves.
   cp -R core/ui/dist "$release/ui"
   (cd core/runtime && tar -c --exclude=node_modules bundle check) | tar -x -C "$release/v8"
   cp core/runtime/codemode/dist/codemode.js "$release/v8/codemode.js"
-  cp -R "$out/edge" "$release/edge"
 
   if [[ -z ${runtime_of[$kind]} ]]; then
     # The runtime's binaries for that machine, for glibc 2.35 or newer.
@@ -776,7 +778,7 @@ assemble() {
   fi
   if [[ $kind == "$code_kind" ]]; then
     echo "$code_inputs" >"$out/server-code.inputs"
-    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude=node_modules ./ui ./edge ./v8/bundle ./v8/check ./v8/codemode.js &
+    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude=node_modules ./ui ./v8/bundle ./v8/check ./v8/codemode.js &
     packs+=($!)
   fi
   for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done
@@ -791,11 +793,9 @@ if [[ " ${mine[*]} " == *" edge "* ]]; then
 fi
 
 if ((${#servers[@]})); then
-  # The network's edge as this build has it, which a server's code carries until the network's deployer reads it as its
-  # own part (`edge`, above); and with it the UI library, which a server ships with and builds apps against;
-  # code mode's interpreter is bundled while it's built.
-  (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) &
-  edge=$!
+  # The UI library, which a server ships with and builds apps against, and code mode's interpreter, bundled.
+  (cd core/ui && bun install --frozen-lockfile >/dev/null && bun build.js >/dev/null) &
+  ui=$!
   (cd core/runtime/codemode && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null) &
   codemode=$!
 
@@ -809,8 +809,8 @@ if ((${#servers[@]})); then
     [[ -n $code_kind || -n ${runtime_of[$kind]} ]] || code_kind=$kind
   done
   : "${code_kind:=${servers[0]}}"
-  wait "$edge" || { echo "The edge wasn't built." >&2 && exit 1; }
-  echo "The edge and the UI library are built"
+  wait "$ui" || { echo "The UI library wasn't built." >&2 && exit 1; }
+  echo "The UI library is built"
   wait "$codemode" || { echo "Code mode's interpreter wasn't bundled." >&2 && exit 1; }
 
   # Each kind is put together at once with the others; one whose runtime is the one published only for the code.
