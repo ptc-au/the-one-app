@@ -1,198 +1,447 @@
-//! Converts Erlang-term bucket data to the runtime-neutral format and recomputes JCS hashes:
-//! - `log/<16-digit>`: Erlang `term_to_binary(entry, [:compressed])` (`eetf`) -> CBOR + zstd (`LogEntry`)
-//! - `snapshot/<16-digit>`: raw SQLite file -> streaming zstd snapshot
+//! Moves a network's data from One Core (Elixir) to the runtime, and converts what else One Core kept in Erlang's terms:
+//! - `network`: each app's database, for every person, group and the network, rebuilt from One Core's log and
+//!   snapshots in the bucket, made the runtime version's (its migrations; each table both have copied column by
+//!   column; then the app's map, `tooling/cutover/<app>.sql`, for what moved), written as the runtime writes it under
+//!   `runtime/`, and read back and compared row for row. One Core's own data is only read, and an artifact's other
+//!   blobs stay where they are. Run again, it writes each database again from the start, until the network is
+//!   switched (`runtime/switched`). Says, of every table, how many rows it had and has, and exits 1 if anything
+//!   failed or was left (an encrypted database, which needs its keys from the edge).
 //! - folder link tokens (`bucket/folder.ex:130,169`): `{folder, key, mode, until}` ETF -> URL-safe base64 JSON
 //! - runtime-neutral hashes (survey row 3): `version`, `asked`, `etag`, `skills` via RFC 8785 JCS + SHA-256.
 //!
-//! Usage:
-//!   convert bucket --from <src-dir> --to <dst-dir> [--dry-run]
+//! Usage (the bucket from `BUCKET`, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`, as `serve`'s):
+//!   convert network --repo <checkout> --work <folder> [--commit <rev>] [--apps a,b] [--maps <folder>]
 //!   convert token <base64-erlang-token>
 //!   convert hash <version|asked|etag|skills> [json-file]
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD}};
 use eetf::Term;
-use runtime::database::bucket::{BucketStore, S3Bucket};
+use runtime::actor::{ActorHost, ActorId};
+use runtime::apps;
+use runtime::database::bucket::{BucketStore, Codec, S3Bucket};
 use runtime::database::format::{
-    FolderToken, LogEntry, SQLITE_MAGIC, ZSTD_MAGIC, encode_snapshot, parse_numbered_key,
-    skills_fingerprint_hash, tools_etag_hash, version_code_hash, writes_asked_hash,
+    FolderToken, LogEntry, SQLITE_MAGIC, decode_snapshot, log_key, parse_numbered_key, skills_fingerprint_hash,
+    snapshot_key, tools_etag_hash, version_code_hash, writes_asked_hash,
 };
+use runtime::database::lease::Seen;
+use runtime::database::storage::{apply_entries, migrate};
+use runtime::node::Node;
+use runtime::serve::platform::Prefixed;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
-        Some("bucket") => cmd_bucket(&args[1..]),
+        Some("network") => cmd_network(&args[1..]),
         Some("token") => cmd_token(&args[1..]),
         Some("hash") => cmd_hash(&args[1..]),
         _ => {
             eprintln!(
-                "Usage:\n  convert bucket --from <src-dir> --to <dst-dir> [--dry-run]\n  convert token <base64-erlang-token>\n  convert hash <version|asked|etag|skills> [json-file]"
+                "Usage:\n  convert network --repo <checkout> --work <folder> [--commit <rev>] [--apps a,b] [--maps <folder>]\n  convert token <base64-erlang-token>\n  convert hash <version|asked|etag|skills> [json-file]"
             );
             std::process::exit(2);
         }
     }
 }
 
-#[derive(Default, Debug)]
-struct Stats {
-    logs_converted: u64,
-    logs_already_new: u64,
-    logs_skipped: u64,
-    snapshots_converted: u64,
-    snapshots_already_zstd: u64,
-    copied_other: u64,
-    bytes_before: u64,
-    bytes_after: u64,
+/// One app of the checkout whose runtime version keeps a database: its migrations, and whether it keeps the network's
+/// data alone (`own: "network"`).
+struct Kept {
+    app: String,
+    network: bool,
+    migrations: Vec<String>,
 }
 
-fn cmd_bucket(args: &[String]) -> Result<()> {
-    let mut from: Option<PathBuf> = None;
-    let mut from_s3: Option<String> = None;
-    let mut prefix = String::new();
-    let mut to: Option<PathBuf> = None;
-    let mut dry_run = false;
-    let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--from" => {
-                i += 1;
-                from = args.get(i).map(PathBuf::from);
-            }
-            "--from-s3" => {
-                i += 1;
-                from_s3 = args.get(i).cloned();
-            }
-            "--prefix" => {
-                i += 1;
-                prefix = args.get(i).cloned().unwrap_or_default();
-            }
-            "--to" => {
-                i += 1;
-                to = args.get(i).map(PathBuf::from);
-            }
-            "--dry-run" => dry_run = true,
-            other => bail!("unknown flag: {other}"),
-        }
-        i += 1;
-    }
-    let to = if dry_run { to } else { Some(to.ok_or_else(|| anyhow!("missing --to <dst-dir>"))?) };
+/// A database One Core kept, as it is in the bucket: none, its file rebuilt here, or encrypted.
+enum Old {
+    None,
+    Plain(PathBuf),
+    Encrypted,
+}
 
-    let mut stats = Stats::default();
-    if let Some(url) = from_s3 {
-        let access_key = std::env::var("AWS_ACCESS_KEY_ID").context("AWS_ACCESS_KEY_ID env var required for --from-s3")?;
-        let secret_key = std::env::var("AWS_SECRET_ACCESS_KEY").context("AWS_SECRET_ACCESS_KEY env var required for --from-s3")?;
-        let s3 = S3Bucket::new(&url, &access_key, &secret_key)?;
-        for key in s3.list(&prefix)? {
-            let Some((raw, _)) = s3.read(&key)? else { continue };
-            let dst_path = to.as_deref().map(|r| r.join(&key));
-            convert_blob(&key, &raw, dst_path.as_deref(), dry_run, &mut stats)?;
+/// What one of its databases came to.
+#[derive(Default)]
+struct Converted {
+    lines: Vec<String>,
+    failed: bool,
+    /// When One Core's next timer of it was due (`database_timers`), which the Actor's alarm takes over.
+    alarm: Option<i64>,
+    /// Whether it has no rows at all, so nothing need be written.
+    empty: bool,
+}
+
+fn cmd_network(args: &[String]) -> Result<()> {
+    let mut flags = std::collections::HashMap::new();
+    for pair in args.chunks(2) {
+        let [flag, value] = pair else { bail!("{} takes a value", pair[0]) };
+        flags.insert(flag.trim_start_matches("--").to_string(), value.clone());
+    }
+    let repo = PathBuf::from(flags.get("repo").context("--repo is needed")?);
+    let work = PathBuf::from(flags.get("work").context("--work is needed")?);
+    let commit = flags.get("commit").cloned().unwrap_or_else(|| "HEAD".into());
+    let env = |name: &str| std::env::var(name).with_context(|| format!("{name} is needed in the environment"));
+    let s3 = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
+    if s3.read(&format!("{RUNTIME}switched"))?.is_some() {
+        bail!("This network runs on the runtime already ({RUNTIME}switched): converting again would lose what was written since");
+    }
+    let names: Vec<String> = match flags.get("apps") {
+        Some(list) => list.split(',').map(String::from).collect(),
+        None => {
+            let mut names: Vec<String> = fs::read_dir(repo.join("apps"))?
+                .filter_map(|e| e.ok())
+                // An app's server, not a library of its v8 folder (Google Account's, which the Google apps import).
+                .filter(|e| e.path().join("v8/server/index.ts").is_file())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
         }
-    } else {
-        let from = from.ok_or_else(|| anyhow!("missing --from <src-dir> or --from-s3 <url>"))?;
-        walk_and_convert(&from, &from, to.as_deref(), dry_run, &mut stats)?;
+    };
+    let kept = kept(&repo, &commit, &names, &work)?;
+    let maps = flags.get("maps").map(PathBuf::from).unwrap_or_else(|| repo.join("tooling/cutover"));
+
+    // Every key of the bucket but the runtime's own, once: a network's few hundred thousand fit in memory.
+    let started = std::time::Instant::now();
+    let keys: BTreeSet<String> = s3.list("")?.into_iter().filter(|k| !k.starts_with(RUNTIME)).collect();
+    eprintln!("listed {} keys in {:?}", keys.len(), started.elapsed());
+    let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for key in &keys {
+        if let Some((owner, app)) = owner_and_app(key) {
+            owners.entry(app.to_string()).or_default().insert(owner);
+        }
     }
 
-    println!(
-        "logs converted: {}, already new: {}, skipped (e.g. encrypted/non-ETF): {}",
-        stats.logs_converted, stats.logs_already_new, stats.logs_skipped
-    );
-    println!(
-        "snapshots converted: {}, already zstd: {}",
-        stats.snapshots_converted, stats.snapshots_already_zstd
-    );
-    println!("other files copied: {}", stats.copied_other);
-    println!(
-        "converted bytes: {} -> {} ({:.1}%)",
-        stats.bytes_before,
-        stats.bytes_after,
-        if stats.bytes_before > 0 {
-            (stats.bytes_after as f64 / stats.bytes_before as f64) * 100.0
+    let databases = work.join("databases");
+    let _ = fs::remove_dir_all(&databases);
+    fs::create_dir_all(work.join("elixir"))?;
+    fs::create_dir_all(work.join("built"))?;
+    let runtime: Arc<dyn BucketStore> = Arc::new(Prefixed(s3.clone(), RUNTIME.into()));
+    let host = ActorHost::new("cutover", &databases, runtime.clone());
+    let (mut written, mut failed, mut encrypted, mut handled) = (vec![], 0, vec![], BTreeSet::new());
+    for app in &kept {
+        let map = fs::read_to_string(maps.join(format!("{}.sql", app.app))).ok();
+        for owner in owners.get(&app.app).into_iter().flatten() {
+            let prefix = format!("{owner}/own/{}/", app.app);
+            let file = |folder: &str| work.join(folder).join(format!("{}_{}.sqlite", owner.replace('/', "_"), app.app));
+            handled.insert(prefix.clone());
+            let old = elixir(&s3, &keys, &prefix, &file("elixir"))?;
+            if matches!(old, Old::Encrypted) {
+                encrypted.push(prefix);
+                continue;
+            }
+            let old = match old {
+                Old::Plain(path) => Some(path),
+                _ => None,
+            };
+            // Of an app that keeps the network's data alone, a person's or group's database has nowhere to go.
+            if app.network && owner != "network" {
+                if old.is_some() {
+                    println!("{prefix}: not converted, as the app keeps only the network's data now");
+                    failed += 1;
+                }
+                continue;
+            }
+            let uses_blobs = map.as_deref().is_some_and(|m| m.contains("blobs"));
+            if old.is_none() && !uses_blobs {
+                continue;
+            }
+            let blobs = || -> Result<Vec<(String, Vec<u8>)>> {
+                let made = format!("{owner}/made/{}/", app.app);
+                let theirs = |k: &&String| {
+                    (k.starts_with(&prefix) && !k[prefix.len()..].starts_with("log/") && !k[prefix.len()..].starts_with("snapshot/"))
+                        || k.starts_with(&made)
+                };
+                keys.iter().filter(theirs).map(|k| Ok((k.clone(), s3.read(k)?.map(|b| b.0).unwrap_or_default()))).collect()
+            };
+            let built = file("built");
+            let alarm = match build(app, old.as_deref(), map.as_deref(), blobs, &built) {
+                Ok(Converted { empty: true, .. }) => continue,
+                Ok(Converted { lines, failed: wrong, alarm, .. }) => {
+                    println!("{prefix}");
+                    lines.iter().for_each(|line| println!("  {line}"));
+                    if wrong {
+                        failed += 1;
+                        continue;
+                    }
+                    alarm
+                }
+                Err(e) => {
+                    println!("{prefix}: couldn't convert: {e:#}");
+                    failed += 1;
+                    continue;
+                }
+            };
+            // Written again from the start, so running again replaces what an earlier run wrote.
+            for stale in runtime.list(&prefix)?.into_iter().chain(runtime.list(&format!("alarms/{}/{owner}/", app.app))?) {
+                runtime.remove(&stale)?;
+            }
+            let schema: Vec<&str> = app.migrations.iter().map(String::as_str).collect();
+            let id = ActorId::new(app.app.clone(), owner.clone());
+            match host.call(&id, &Codec::Plain, &schema, Seen::Any, |tx| {
+                tx.copy_from(&built)?;
+                if alarm.is_some() {
+                    tx.set_alarm(alarm)?;
+                }
+                Ok(())
+            }) {
+                Ok(_) => written.push((prefix, built)),
+                Err(e) => {
+                    println!("{prefix}: couldn't write it: {e}");
+                    failed += 1;
+                }
+            }
+        }
+    }
+    // Every other database of One Core's, in an app's own artifact or one it made (the Vault's `items`): of an app of
+    // this checkout, its data goes nowhere, unless it's encrypted, and of another checkout's, it's only said.
+    let elsewhere: BTreeSet<&str> = keys
+        .iter()
+        .filter_map(|k| k.find("/log/").or_else(|| k.find("/snapshot/")).map(|at| &k[..=at]))
+        .filter(|prefix| !handled.contains(*prefix))
+        .collect();
+    let mut others = BTreeSet::new();
+    for prefix in elsewhere {
+        let named = format!("{prefix}log/0");
+        let Some((_, app)) = owner_and_app(&named) else { continue };
+        if !names.iter().any(|n| n == app) {
+            others.insert(app.to_string());
+        } else if let Old::Encrypted = elixir(&s3, &keys, prefix, &work.join("elixir/other.sqlite"))? {
+            encrypted.push(prefix.to_string());
         } else {
-            100.0
+            println!("{prefix}: not converted, as nothing maps it to the app's runtime version");
+            failed += 1;
         }
+    }
+    if !others.is_empty() && !flags.contains_key("apps") {
+        println!("Apps of another checkout, with databases this one doesn't convert: {others:?}");
+    }
+
+    // Each lease handed on, so the runtime's first server takes it at once.
+    host.stop(false);
+
+    // Read back as the runtime will, from its own log and snapshot, and compared row for row with what was built.
+    let mut same = 0;
+    for (prefix, built) in &written {
+        let back = work.join("back.sqlite");
+        read_back(runtime.as_ref(), prefix, &back)?;
+        if rows(&back)? == rows(built)? {
+            same += 1;
+        } else {
+            println!("{prefix}: what the runtime reads isn't what was built");
+            failed += 1;
+        }
+    }
+    println!(
+        "{same} databases converted and read back the same, {failed} failed, {} encrypted not converted, in {:?}",
+        encrypted.len(),
+        started.elapsed()
     );
-    Ok(())
-}
-
-fn walk_and_convert(dir: &Path, root: &Path, dst_root: Option<&Path>, dry_run: bool, stats: &mut Stats) -> Result<()> {
-    for entry in fs::read_dir(dir).with_context(|| format!("read dir {}", dir.display()))? {
-        let entry = entry?;
-        let path = entry.path();
-        if path.is_dir() {
-            walk_and_convert(&path, root, dst_root, dry_run, stats)?;
-            continue;
-        }
-        let rel = path.strip_prefix(root)?;
-        let rel_str = rel.to_string_lossy().replace('\\', "/");
-        let dst_path = dst_root.map(|r| r.join(rel));
-
-        let raw = fs::read(&path)?;
-        convert_blob(&rel_str, &raw, dst_path.as_deref(), dry_run, stats)?;
+    encrypted.iter().for_each(|prefix| println!("  encrypted: {prefix}"));
+    if failed > 0 || !encrypted.is_empty() {
+        std::process::exit(1);
     }
     Ok(())
 }
 
-fn convert_blob(rel_str: &str, raw: &[u8], dst_path: Option<&Path>, dry_run: bool, stats: &mut Stats) -> Result<()> {
-    if is_log_entry(rel_str) {
-        if raw.starts_with(&ZSTD_MAGIC) && LogEntry::decode(raw).is_ok() {
-            stats.logs_already_new += 1;
-            write_if_not_dry(dst_path, dry_run, raw)?;
-        } else if let Ok(log_entry) = decode_erlang_log_entry(raw) {
-            let encoded = log_entry.encode()?;
-            stats.logs_converted += 1;
-            stats.bytes_before += raw.len() as u64;
-            stats.bytes_after += encoded.len() as u64;
-            write_if_not_dry(dst_path, dry_run, &encoded)?;
-        } else {
-            stats.logs_skipped += 1;
-            write_if_not_dry(dst_path, dry_run, raw)?;
-        }
-    } else if is_snapshot(rel_str) {
-        if raw.len() >= 4 && raw[..4] == ZSTD_MAGIC {
-            stats.snapshots_already_zstd += 1;
-            write_if_not_dry(dst_path, dry_run, raw)?;
-        } else if raw.len() >= SQLITE_MAGIC.len() && &raw[..SQLITE_MAGIC.len()] == SQLITE_MAGIC {
-            let mut out = Vec::new();
-            encode_snapshot(Cursor::new(raw), &mut out)?;
-            stats.snapshots_converted += 1;
-            stats.bytes_before += raw.len() as u64;
-            stats.bytes_after += out.len() as u64;
-            write_if_not_dry(dst_path, dry_run, &out)?;
-        } else {
-            stats.copied_other += 1;
-            write_if_not_dry(dst_path, dry_run, raw)?;
-        }
-    } else {
-        stats.copied_other += 1;
-        write_if_not_dry(dst_path, dry_run, raw)?;
+/// Where the runtime keeps its databases in the network's bucket, beside One Core's.
+const RUNTIME: &str = "runtime/";
+
+/// Whose and which app's an artifact's blob is: `network`, `users/<name>` or `groups/<name>`, then `own/<app>/` or
+/// `made/<app>/`.
+fn owner_and_app(key: &str) -> Option<(String, &str)> {
+    let parts: Vec<&str> = key.splitn(5, '/').collect();
+    let (owner, rest) = match parts.first()? {
+        &"network" => ("network".to_string(), parts.get(1..)?),
+        &"users" | &"groups" => (format!("{}/{}", parts[0], parts.get(1)?), parts.get(2..)?),
+        _ => return None,
+    };
+    match rest {
+        [kind, app, _, ..] if *kind == "own" || *kind == "made" => Some((owner, app)),
+        _ => None,
     }
-    Ok(())
 }
 
-fn write_if_not_dry(dst: Option<&Path>, dry_run: bool, bytes: &[u8]) -> Result<()> {
-    if !dry_run
-        && let Some(dp) = dst
-    {
-        if let Some(p) = dp.parent() {
-            fs::create_dir_all(p)?;
+/// The apps among `names` whose runtime version keeps a database, each built at `commit` and loaded for its manifest.
+fn kept(repo: &Path, commit: &str, names: &[String], work: &Path) -> Result<Vec<Kept>> {
+    apps::install_tools()?;
+    let commit = apps::commit(repo, commit)?;
+    let builds = work.join("builds");
+    fs::create_dir_all(&builds)?;
+    let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
+    let node = Node::start(1, 1, Default::default());
+    let mut kept = vec![];
+    for app in names {
+        let built = apps::build(repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
+        let described: Value = serde_json::from_str(&rt.block_on(node.load(app, built.files, &built.entry))?)?;
+        let migrations: Vec<String> = described["app"]["migrations"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|m| m.as_str().map(String::from))
+            .collect();
+        if !migrations.is_empty() {
+            kept.push(Kept { app: app.clone(), network: described["app"]["own"] == "network", migrations });
         }
-        fs::write(dp, bytes)?;
     }
-    Ok(())
+    Ok(kept)
 }
 
-fn is_log_entry(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split('/').collect();
-    parts.len() >= 2 && parts[parts.len() - 2] == "log" && parse_numbered_key(rel).is_some()
+/// One Core's database at `prefix`, rebuilt into `file` from its newest snapshot and the log after it.
+fn elixir(bucket: &S3Bucket, keys: &BTreeSet<String>, prefix: &str, file: &Path) -> Result<Old> {
+    let numbers = |kind: &str| -> Vec<u64> {
+        let at = format!("{prefix}{kind}/");
+        keys.range(at.clone()..).take_while(|k| k.starts_with(&at)).filter_map(|k| parse_numbered_key(k)).collect()
+    };
+    let (snapshots, logs) = (numbers("snapshot"), numbers("log"));
+    let _ = fs::remove_file(file);
+    let from = snapshots.iter().max().copied().unwrap_or(0);
+    if from > 0 {
+        let (raw, _) = bucket.read(&snapshot_key(prefix, from))?.context("its snapshot was removed as it was read")?;
+        if !raw.starts_with(SQLITE_MAGIC) {
+            return Ok(Old::Encrypted);
+        }
+        fs::write(file, &raw)?;
+    }
+    let mut entries = vec![];
+    for number in logs.into_iter().filter(|n| *n > from) {
+        let Some((raw, _)) = bucket.read(&log_key(prefix, number))? else { continue };
+        match decode_erlang_log_entry(&raw) {
+            Ok(entry) => entries.push(entry),
+            Err(_) => return Ok(Old::Encrypted),
+        }
+    }
+    if entries.iter().any(|e| e.size.is_some()) {
+        apply_entries(&entries, file)?;
+    }
+    Ok(if file.exists() { Old::Plain(file.to_path_buf()) } else { Old::None })
 }
 
-fn is_snapshot(rel: &str) -> bool {
-    let parts: Vec<&str> = rel.split('/').collect();
-    parts.len() >= 2 && parts[parts.len() - 2] == "snapshot" && parse_numbered_key(rel).is_some()
+/// The runtime's database for `app`, built into `file`: its migrations, then each table One Core's database has too
+/// copied column by column, but those the app's map (`tooling/cutover/<app>.sql`) inserts into itself, then the map.
+/// The map runs with One Core's database attached as `old` and, where it names them, the artifact's other blobs in
+/// `blobs (name, body)`. Says, of each of One Core's tables, how many rows it had and how many its namesake has now.
+fn build(
+    app: &Kept,
+    old: Option<&Path>,
+    map: Option<&str>,
+    blobs: impl FnOnce() -> Result<Vec<(String, Vec<u8>)>>,
+    file: &Path,
+) -> Result<Converted> {
+    let _ = fs::remove_file(file);
+    let db = rusqlite::Connection::open(file)?;
+    let schema: Vec<&str> = app.migrations.iter().map(String::as_str).collect();
+    migrate(&db, &schema)?;
+    db.execute("attach database ?1 as old", [old.map_or(":memory:".into(), |p| p.to_string_lossy().into_owned())])?;
+    let mapped: BTreeSet<String> = regex::Regex::new(r#"(?i)insert\s+(?:or\s+\w+\s+)?into\s+(?:main\.)?"?(\w+)"#)?
+        .captures_iter(map.unwrap_or_default())
+        .map(|c| c[1].to_string())
+        .collect();
+    let (new, was) = (tables(&db, "main")?, tables(&db, "old")?);
+    for table in new.iter().filter(|t| was.contains(*t) && !mapped.contains(*t)) {
+        let columns = |schema: &str| -> Result<BTreeSet<String>> {
+            let mut stmt = db.prepare(&format!("select name from pragma_table_info(?1, ?2)"))?;
+            Ok(stmt.query_map([table.as_str(), schema], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+        };
+        let both: Vec<String> = columns("main")?.intersection(&columns("old")?).map(|c| format!("\"{c}\"")).collect();
+        let both = both.join(", ");
+        // What a migration put in a table (Agent Board's schemas, say) gives way to what the network had.
+        db.execute_batch(&format!("insert or replace into main.\"{table}\" ({both}) select {both} from old.\"{table}\""))
+            .with_context(|| format!("copying {table}"))?;
+    }
+    if let Some(map) = map {
+        if map.contains("blobs") {
+            db.execute_batch("create temp table blobs (name text primary key, body blob)")?;
+            let mut insert = db.prepare("insert into temp.blobs values (?1, ?2)")?;
+            for (name, body) in blobs()? {
+                insert.execute(rusqlite::params![name, body])?;
+            }
+        }
+        db.execute_batch(map).context("running the map")?;
+    }
+    let count = |schema: &str, table: &str| -> Result<i64> {
+        Ok(db.query_row(&format!("select count(*) from {schema}.\"{table}\""), [], |r| r.get(0))?)
+    };
+    let mut converted = Converted::default();
+    for table in &was {
+        let had = count("old", table)?;
+        if new.contains(table) {
+            let has = count("main", table)?;
+            converted.lines.push(format!("{table}: {had} -> {has}"));
+            // A table copied as it was has every row; one the map makes may have fewer, as it says why.
+            converted.failed |= has != had && !mapped.contains(table);
+        } else if had > 0 {
+            converted.lines.push(format!("{table}: {had} -> nowhere"));
+        }
+    }
+    for table in new.iter().filter(|t| !was.contains(*t)) {
+        let has = count("main", table)?;
+        if has > 0 {
+            converted.lines.push(format!("{table}: made, {has}"));
+        }
+    }
+    let mut total = 0;
+    for table in &new {
+        total += count("main", table)?;
+    }
+    converted.empty = total == 0 && old.is_none();
+    if was.contains("database_timers") {
+        converted.alarm = db.query_row("select min(at) from old.database_timers", [], |r| r.get(0))?;
+    }
+    db.execute("detach database old", [])?;
+    Ok(converted)
 }
 
+/// A database's tables, but SQLite's own, and the runtime's alarm and One Core's: its timers become the alarm, a
+/// schedule's last run is the runtime's own (`serve/timer.rs`), and the events log the runtime has no use for.
+fn tables(db: &rusqlite::Connection, schema: &str) -> Result<BTreeSet<String>> {
+    let sql = format!(
+        "select name from {schema}.sqlite_schema where type = 'table' and name not like 'sqlite_%' and name not in ('actor_alarm', 'database_alarm', 'database_timers', 'database_scheduled', 'events_log')"
+    );
+    Ok(db.prepare(&sql)?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The runtime's database at `prefix`, from its newest snapshot and the log after it, into `file`.
+fn read_back(bucket: &dyn BucketStore, prefix: &str, file: &Path) -> Result<()> {
+    let numbers = |kind: &str| -> Result<Vec<u64>> {
+        let mut n: Vec<u64> = bucket.list(&format!("{prefix}{kind}/"))?.iter().filter_map(|k| parse_numbered_key(k)).collect();
+        n.sort();
+        Ok(n)
+    };
+    let _ = fs::remove_file(file);
+    let from = numbers("snapshot")?.last().copied().unwrap_or(0);
+    if from > 0 {
+        let (raw, _) = bucket.read(&snapshot_key(prefix, from))?.context("its snapshot is gone")?;
+        decode_snapshot(raw.as_slice(), fs::File::create(file)?)?;
+    }
+    let mut entries = vec![];
+    for number in numbers("log")?.into_iter().filter(|n| *n > from) {
+        let (raw, _) = bucket.read(&log_key(prefix, number))?.context("a log entry is gone")?;
+        entries.push(LogEntry::decode(&raw)?);
+    }
+    apply_entries(&entries, file)
+}
+
+/// Every table's rows, each as its values, sorted: two databases with the same are the same.
+fn rows(file: &Path) -> Result<BTreeMap<String, Vec<String>>> {
+    let db = rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let mut all = BTreeMap::new();
+    for table in tables(&db, "main")? {
+        let mut stmt = db.prepare(&format!("select * from \"{table}\""))?;
+        let width = stmt.column_count();
+        let mut rows: Vec<String> = stmt
+            .query_map([], |r| (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>())?
+            .map(|row| row.map(|values| format!("{values:?}")))
+            .collect::<rusqlite::Result<_>>()?;
+        rows.sort();
+        all.insert(table, rows);
+    }
+    Ok(all)
+}
 /// Decodes an Erlang External Term Format database log entry (`Database.Log.write/3`):
 /// `%{server: binary | nil, size: integer, pages: [{integer, binary}]}`.
 pub fn decode_erlang_log_entry(bytes: &[u8]) -> Result<LogEntry> {
