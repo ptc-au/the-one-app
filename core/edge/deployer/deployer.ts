@@ -13,7 +13,7 @@ import { hexToBytes } from "@noble/hashes/utils.js";
 import { here } from "../relay/common.ts";
 import type { Presence } from "../relay/presence.ts";
 import { RELEASE_KEY, RELEASES } from "../updater/releases.ts";
-import { deploy, untar } from "./deploy.ts";
+import { deploy, made, untar } from "./deploy.ts";
 
 interface DeployerEnv {
   DEPLOY: DurableObjectNamespace<EdgeDeploy>;
@@ -32,6 +32,8 @@ interface Asked {
   bucket: string;
 }
 
+/** Its Workflow, as `wrangler.jsonc` names it. */
+const WORKFLOW = { name: "network-edge-deploy", class_name: "EdgeDeployWorkflow", script_name: "network-deployer" };
 /** How often it asks the Workflow how the deploy's going. */
 const LOOK = 5_000;
 /** How long before its `until` a deploy is stopped here: the Workflow starts no step a minute before (`deploy.ts`'s `MARGIN`). */
@@ -54,6 +56,8 @@ export class EdgeDeploy extends DurableObject<DeployerEnv> {
       // One left from a deploy before, whose time is up, is stopped: two at once undo each other.
       const before = await this.ctx.storage.get<string>("instance");
       if (before) await (await this.env.DEPLOYS.get(before)).terminate().catch(() => {});
+      // Its Workflow is made first, where a deploy before this one didn't make it, as it runs the deploy that would.
+      await made(this.env.CLOUDFLARE_API_TOKEN, this.env.ADDRESS, WORKFLOW);
       const instance = await this.env.DEPLOYS.create({ params: asked });
       await this.ctx.storage.put({ started: instance.id, instance: instance.id });
       return this.ctx.storage.setAlarm(Date.now() + LOOK);

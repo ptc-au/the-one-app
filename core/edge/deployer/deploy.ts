@@ -187,14 +187,38 @@ class Cloudflare {
   }
 }
 
-/** Reads the build, the account and what's live, checks a deploy may go ahead, and makes the network's tunnels. */
-async function planned(deploy: Deploy, api: Cloudflare, at: URL): Promise<Plan> {
-  // Deployed to the account of the zone the address is on, as Cloudflare says to the token, and nowhere the token can't
-  // see the zone: a token taken for another network's once deployed one network's Workers in place of another's (20 Nov).
+/** The zone `at` is on, as Cloudflare says to the token, with the account it's in. */
+async function zoneOf(api: Cloudflare, at: URL) {
   const labels = at.hostname.split(".");
   let zone: { id: string; name: string; account: { id: string; name: string } } | undefined;
   for (let from = 0; !zone && from < labels.length - 1; from++) zone = (await api.ask(`/zones?name=${labels.slice(from).join(".")}`).catch(() => []))[0];
   if (!zone) throw new Error(`The Cloudflare token for ${at.hostname} reaches no zone it's on, so nothing was deployed: it's another network's token, or it can't read the zone`);
+  return zone;
+}
+
+/** A Workflow as a Worker's config names it, which a binding to it doesn't make. */
+export interface Workflow {
+  name: string;
+  class_name: string;
+  script_name: string;
+}
+
+/** Makes `workflow` in the account of `address`'s zone, or leaves it as it is, as Wrangler does at each deploy. */
+export async function made(token: string, address: string, workflow: Workflow) {
+  const api = new Cloudflare(token);
+  const { account } = await zoneOf(api, new URL(address));
+  await workflowMade(api, account.id, workflow);
+}
+
+async function workflowMade(api: Cloudflare, account: string, { name, class_name, script_name }: Workflow) {
+  await api.ask(`/accounts/${account}/workflows/${name}`, { method: "PUT", body: JSON.stringify({ class_name, script_name }) });
+}
+
+/** Reads the build, the account and what's live, checks a deploy may go ahead, and makes the network's tunnels. */
+async function planned(deploy: Deploy, api: Cloudflare, at: URL): Promise<Plan> {
+  // Deployed to the account of the zone the address is on, as Cloudflare says to the token, and nowhere the token can't
+  // see the zone: a token taken for another network's once deployed one network's Workers in place of another's (20 Nov).
+  const zone = await zoneOf(api, at);
   const built = JSON.parse(decoded((await deploy.files("workers.json")).get("workers.json"))!) as { version: string; releases: string; workers: Built[] };
   // Two deploys at once, from builds apart, left a network's web clients on an older renderer (22 Nov): a deploy reads
   // the build the edge says it is (its window page's update, `edge.js` writes it) before it deploys anything.
@@ -304,6 +328,9 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     bindings: [
       ...Object.entries({ ...config.vars, ...vars }).map(([key, value]) => (typeof value === "string" ? { name: key, type: "plain_text", text: value } : { name: key, type: "json", json: value })),
       ...Object.entries(secrets).map(([key, text]) => ({ name: key, type: "secret_text", text })),
+      // Each secret it needs and isn't given here is the live one's, as Wrangler asks (`secrets.required`): a Worker with
+      // none fails its upload, where `keep_bindings` alone took them from the newest version uploaded, which may have none.
+      ...((config.secrets?.required ?? []) as string[]).filter((key) => !(key in secrets)).map((key) => ({ name: key, type: "inherit" })),
       ...durable.filter(({ script_name }) => !missing(script_name)).map(({ name, class_name, script_name }) => ({ name, type: "durable_object_namespace", class_name, ...(script_name && { script_name }) })),
       ...(config.workflows ?? []).map(({ binding, name, class_name, script_name }: Record<string, string>) => ({ type: "workflow", name: binding, workflow_name: name, class_name, ...(script_name && { script_name }) })),
       ...(config.services ?? []).filter(({ service }: { service: string }) => !missing(service)).map(({ binding, service, entrypoint, props }: Record<string, unknown>) => ({ name: binding, type: "service", service, ...(entrypoint ? { entrypoint } : {}), ...(props ? { props } : {}) })),
@@ -342,8 +369,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   if (kind === "edge") await api.ask(`/accounts/${account}/workers/domains`, { method: "PUT", body: JSON.stringify({ hostname: at.hostname, service: name, environment: "production", zone_id: plan.zone.id }) });
   if (containers) await applications(api, account, name, containers);
   // Its Workflows, as Wrangler makes them once the script that runs them is up: a binding names one, and doesn't make it.
-  for (const { name: workflow, class_name, script_name } of config.workflows ?? [])
-    await api.ask(`/accounts/${account}/workflows/${workflow}`, { method: "PUT", body: JSON.stringify({ class_name, script_name: script_name ?? name }) });
+  for (const { name: workflow, class_name, script_name } of config.workflows ?? []) await workflowMade(api, account, { name: workflow, class_name, script_name: script_name ?? name });
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, once it's deployed.
   for (const database of d1) await migrated(api, account, database, files, folder);
   return { deployed: true, without };
