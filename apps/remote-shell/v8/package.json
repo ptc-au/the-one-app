@@ -1,0 +1,7 @@
+{
+  "name": "remote-shell",
+  "private": true,
+  "dependencies": {
+    "mime": "^4.0.7"
+  }
+}
