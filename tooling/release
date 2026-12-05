@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds server and client builds from the commit checked out, which is on main, and publishes them as the core's
-# release, which every network takes them from (`publish`): its servers by themselves, as its update
+# release on GitHub, which every network takes them from (`publish`): its servers by themselves, as its update
 # (`core/edge/updater/updater.ts`) says, and a device with `one update`. A release of servers ends, with its exit status,
 # once the network has them (`live`): every server that's on runs a build with its changes, said in its last line, so
 # nothing waits for it after. Run again after it was cut off, it does what's left and says what was done already:
@@ -22,21 +22,14 @@
 # says is latest, which is the core's release's. Linux builds every server, which runs on Linux, from one set of NIFs
 # (`tooling/nifs`), so each ships its apps as the same files, and Linux builds Linux's `one` and Windows', with the
 # MSVC toolchain cargo-xwin downloads. A Mac's `one` needs
-# its system's frameworks: from Linux, it's built on a Mac (`tooling/on-mac`: GitHub's runner, or the owner's), from
-# the same commit with the same Rust, and published with the rest. A server release and a client release run at once,
-# each in a checkout of its own, and one that asks for both publishes what both built as one update; a second of the
-# same kind waits for the first to build and publish, not for the network to take it, and then releases main as it is
-# then, so every release waiting with it is covered by its build. One published while the network's
-# update of the one before is under way takes its place there. A build the network has published from this commit, or
-# from a newer one, which has this one's changes, covers it: it's left as it is, so a release that finishes late
-# doesn't undo a newer one (and `publish` leaves out of a list any build older than the one in it, by the count in its name, for one that
-# was covered by none when it began and by one that published while it built), and one of this commit is published again, so a network that didn't hear of it does. That's
-# the first thing a release looks at, and a release waiting for another looks again as it waits, and ends at once, with
-# the exit status 0, when the one it waits for is of a commit that has its changes, once the network has that one
-# (`live`): only a release whose commit nothing covers waits to publish. So is a client built from
-# the same as the network's latest: it keeps its build, which `one --version` says, rather than being built again for
-# a version it wouldn't differ in. A client's `inputs` are what
-# `client_inputs` says, kept with it as a runtime's are.
+# its system's frameworks: from Linux, it's built on GitHub's macOS runner (`on_github`), from the same commit with
+# the same Rust, and published with the rest. A server release and a client release run at once, each in a checkout of
+# its own, and each publishes its own release, so neither waits for the other; a second of the same kind on a machine
+# waits for the first to build and publish, not for the network to take it, and then releases main as it is then. A
+# build the network has published from this commit, or from a newer one, which has this one's changes, covers it:
+# it's left as it is, and the release ends once the network has that one (`live`). So is a client built from the same
+# as the network's latest: it keeps its build, which `one --version` says, rather than being built again for a version
+# it wouldn't differ in. A client's `inputs` are what `client_inputs` says, kept with it as a runtime's are.
 #
 # A server is an Erlang release of One Core (`core/server/mix.exs`) that needs nothing else on its machine: the VM
 # and OTP as Hex builds them for each kind of machine (Ubuntu 22.04's, so glibc 2.35 and OpenSSL 3 or newer), or as
@@ -92,120 +85,14 @@ done
 # a PKCS#8 DER in base64 (resolved via `.env.schema` with `varlock`), whose public half, `key`, is built into `one`,
 # which takes no build without it (`clients/cli/src/serving.rs`), as Tauri's updater and Sparkle take theirs.
 key=3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d2f2
-# The core's own release, which every network takes its builds from (`publish`).
-repo=ptc-au/the-one-app tag=builds
+# The core's repo, whose releases every network takes its builds from (`publish`).
+repo=ptc-au/the-one-app
 # Without BUILD_SIGNING_KEY in the environment, it's resolved from `.env.schema` via `varlock`, into this process only.
 [[ -n $dry || -n ${BUILD_SIGNING_KEY:-} ]] ||
   BUILD_SIGNING_KEY=$(varlock printenv --path "$root" BUILD_SIGNING_KEY) || exit 1
 export BUILD_SIGNING_KEY
 [[ -n $dry ]] || [[ $(base64 -d <<<"${BUILD_SIGNING_KEY:-}" 2>/dev/null | openssl pkey -inform DER -pubout -outform DER 2>/dev/null |
   tail -c 32 | xxd -p -c 64) == "$key" ]] || { echo "BUILD_SIGNING_KEY isn't the platform's build signing key." >&2 && exit 1; }
-
-# Publishes the builds in each of the folders given as the core's release, `builds` on GitHub, which every network
-# takes its builds from (`OneCore.Builds`), its edge telling its updater within five minutes (`core/edge/updater/core.ts`),
-# and a new network's first server is installed from (`one serve on --address`): each file by its SHA-256, and for each
-# kind of machine, `<target>.json`, the latest of each name for it, `server-code` in every one, with its link there.
-# A `one` keeps `serving`, the build that first had what a server runs of it (`serves`), so one that changed only the
-# app around `one serve run` restarts no server. No file is deleted, as the lists of the release per tag (`released`)
-# link to them.
-# A server and a client release publish one at a time, each reading the lists as the one before left them, by GitHub's
-# API: at once, or reading them by their links, which give them a minute or more old, each wrote lists from before the
-# other published, so the other's builds went from them, and its files with them (20 Nov: server-code back from 0.34.18
-# to 0.34.12, and a Mac's download 404).
-publish() {
-  echo "Publishing to the core's release, $repo $tag"
-  gh release view "$tag" -R "$repo" >/dev/null 2>&1 ||
-    gh release create "$tag" -R "$repo" --latest=false --title "The latest builds" \
-      --notes "What every network's servers and devices take, and a new network's first server is installed from: \`one serve on --address <address> --owner <name>\` (core/edge/README.md)." >/dev/null
-  REPO=$repo TAG=$tag BUILD=$build flock "${XDG_CACHE_HOME:-$HOME/.cache}/the-one-app/publish.lock" bun -e '
-    const { REPO, TAG, BUILD, BUILD_SIGNING_KEY } = process.env;
-    const { readdirSync, mkdtempSync, copyFileSync, writeFileSync, rmSync } = require("node:fs");
-    const { tmpdir } = require("node:os");
-    const { createPrivateKey, sign } = require("node:crypto");
-    const run = (args) => {
-      const ran = Bun.spawnSync(["gh", ...args], { stderr: "inherit" });
-      if (ran.exitCode !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed`);
-      return ran.stdout.toString();
-    };
-    const gh = (...args) => run([...args, "-R", REPO]);
-    const api = (...args) => run(["api", ...args]);
-    const release = JSON.parse(api(`repos/${REPO}/releases/tags/${TAG}`)).id;
-    // Every asset, by the API, page by page, as a release lists only some of them.
-    const listAssets = () => JSON.parse(api("--paginate", "--slurp", `repos/${REPO}/releases/${release}/assets?per_page=100`)).flat();
-    const key = createPrivateKey({ key: Buffer.from(BUILD_SIGNING_KEY, "base64"), format: "der", type: "pkcs8" });
-    const files = process.argv.slice(1).flatMap((out) => readdirSync(out).filter((file) => /\.(gz|exe)$/.test(file)).map((file) => `${out}/${file}`));
-    const builds = await Promise.all(files.map(async (path) => {
-      const bytes = await Bun.file(path).bytes();
-      const [, what, kind] = path.split("/").pop().match(/^(server-runtime|server-code|server|one-setup|one-cli|one)-?(.*?)(\.tar\.gz|\.gz|\.exe)$/);
-      // A runtime and a client are told by what they were built from, and a `one` by what a server runs of it.
-      const said = async (ext) => { const file = Bun.file(path.replace(/(\.tar\.gz|\.gz|\.exe)$/, ext)); return (await file.exists()) ? (await file.text()).trim() : undefined; };
-      const bundle = JSON.parse((await said(".bundle")) ?? "null") ?? undefined;
-      const name = kind ? `${what}/${kind}` : what;
-      const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
-      const signature = sign(null, Buffer.from(`${name} ${BUILD} ${sha256}`), key).toString("base64");
-      return { path, what, kind, name, build: BUILD, inputs: await said(".inputs"), serves: await said(".serves"), bundle, sha256, signature, size: bytes.length };
-    }));
-    const at = `https://github.com/${REPO}/releases/download/${TAG}`;
-    const TARGETS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64", "android-aarch64"];
-    // Read by the GitHub API, as each list by its link (`${at}/<target>.json`) is a minute or more old. A list being
-    // replaced is uploaded first as `next-<target>.json` and renamed once the one before is deleted (below), so where
-    // a publish stopped between the two, the list is that one.
-    const assets = listAssets();
-    const asset = Object.fromEntries(assets.map((one) => [one.name, one]));
-    const have = new Set(assets.map(({ name }) => name));
-    const read = (name) => JSON.parse(api("-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${asset[name].id}`));
-    const before = Object.fromEntries(TARGETS.map((target) => [target, asset[`${target}.json`] ? read(`${target}.json`) : asset[`next-${target}.json`] ? read(`next-${target}.json`) : null]));
-    const lists = structuredClone(before);
-    // A build older than the one a list has is left out of it, whatever order releases end in: the commit counts in
-    // builds names (`+5721.`) only grow on main, as the updater tells a newer one by (`core/edge/updater/updater.ts`).
-    const count = (build) => Number(/\+(\d+)\./.exec(build)?.[1] ?? 0);
-    const published = new Set();
-    for (const { name, what, kind, build, inputs, serves, bundle, sha256, signature, size } of builds) {
-      for (const target of kind ? [kind] : TARGETS.filter((target) => lists[target] || builds.some((other) => other.kind === target))) {
-        const list = (lists[target] ??= {});
-        const was = list[what];
-        if (was && count(was.build) > count(build)) continue;
-        published.add(name);
-        list[what] = { build, sha256, size, signature, ...(inputs && { inputs }), ...(serves && { serves }), ...(bundle && { bundle }), link: { method: "GET", url: `${at}/${sha256}`, headers: {} } };
-        // Servers run on Linux only, so on any other kind of machine every `one` serves as well as the first: an app from
-        // before 0.42 still kept a server there, and waited on it to take each build of its `one` whose `serving` was
-        // newer than its own, which it never did, as that server could not start (James-X16, 4 Dec).
-        if (serves) list[what].serving = !target.startsWith("linux-") ? "0.0.0" : was?.serves === serves ? (was.serving ?? was.build) : build;
-      }
-    }
-    const out = mkdtempSync(`${tmpdir()}/release-`);
-    try {
-      // In one call, which gh uploads the files of at once.
-      const uploads = builds.filter(({ name, sha256 }) => published.has(name) && !have.has(sha256)).map(({ path, sha256 }) => {
-        copyFileSync(path, `${out}/${sha256}`);
-        have.add(sha256);
-        return `${out}/${sha256}`;
-      });
-      if (uploads.length) gh("release", "upload", TAG, ...uploads);
-      // A list is never deleted before the one replacing it is up: `--clobber` deletes the asset and then uploads, so
-      // an upload GitHub answered 502 left no lists, and the publish run again wrote them anew with its own builds
-      // alone, and deleted the files of every other build (5 Dec). Each is uploaded beside it, and replaces it only
-      // while that is still the one this read, as another publish (on another machine) may have replaced it since.
-      const changed = TARGETS.filter((target) => lists[target] && (!asset[`${target}.json`] || JSON.stringify(lists[target]) !== JSON.stringify(before[target])));
-      for (const target of changed) {
-        if (asset[`next-${target}.json`]) api("-X", "DELETE", `repos/${REPO}/releases/assets/${asset[`next-${target}.json`].id}`);
-        writeFileSync(`${out}/next-${target}.json`, JSON.stringify(lists[target], null, 2));
-      }
-      if (changed.length) gh("release", "upload", TAG, ...changed.map((target) => `${out}/next-${target}.json`));
-      const now = Object.fromEntries(listAssets().map((one) => [one.name, one]));
-      const moved = changed.filter((target) => now[`${target}.json`]?.id !== asset[`${target}.json`]?.id);
-      if (moved.length) throw new Error(`${moved.join(", ")} changed since this publish read them: run it again`);
-      for (const target of changed) {
-        if (now[`${target}.json`]) api("-X", "DELETE", `repos/${REPO}/releases/assets/${now[`${target}.json`].id}`);
-        api("-X", "PATCH", `repos/${REPO}/releases/assets/${now[`next-${target}.json`].id}`, "-f", `name=${target}.json`);
-      }
-    } finally {
-      rmSync(out, { recursive: true, force: true });
-    }
-    for (const { name, size } of builds) console.log(published.has(name) ? `${name}  ${BUILD}  ${(size / 1e6).toFixed(1)} MB` : `${name}  ${BUILD} is older than the build published, which stays`);
-  ' "$@"
-  released "$@"
-}
 
 # Publishes the builds in each of the folders given as a GitHub Release of their own, tagged `server-v<build>` where
 # it has a server's and `client-v<build>` where it has only clients', which is never edited once it's published, and
@@ -217,7 +104,7 @@ publish() {
 # a draft, which no one reads, its files uploaded, and published once it's whole: a run cut off leaves the draft, which
 # the run again fills in. Two releases publishing in the same second may leave the second's lists without the
 # first's builds: it says so, and the next release of either carries both.
-released() {
+publish() {
   REPO=$repo BUILD=$build COMMIT=$commit bun -e '
     const { REPO, BUILD, COMMIT, BUILD_SIGNING_KEY } = process.env;
     const { readdirSync, mkdtempSync, writeFileSync, rmSync } = require("node:fs");
@@ -249,13 +136,12 @@ released() {
     // The newest 100 releases, drafts too, by the API, which lists them newest first.
     const releases = () => JSON.parse(api(`repos/${REPO}/releases?per_page=100`));
     const asset = (one) => JSON.parse(api("-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${one.id}`));
-    // The newest published server and client releases, and where there are none yet, the lists `publish` keeps.
+    // The newest published server and client releases.
     const newest = (all) => ["server-v", "client-v"].map((prefix) =>
       all.filter((one) => !one.draft && one.tag_name.startsWith(prefix)).sort((a, b) => count(b.tag_name) - count(a.tag_name))[0]).filter(Boolean);
     const read = (from) => {
       const lists = Object.fromEntries(TARGETS.map((target) => [target, null]));
-      const sources = from.length ? from : [JSON.parse(api(`repos/${REPO}/releases/tags/builds`))];
-      for (const source of sources) for (const target of TARGETS) {
+      for (const source of from) for (const target of TARGETS) {
         const listed = source.assets.find(({ name }) => name === `${target}.json`);
         if (!listed) continue;
         const list = (lists[target] ??= {});
@@ -373,38 +259,18 @@ live() {
   echo "Live after $(((SECONDS - begun) / 60)) min $(((SECONDS - begun) % 60)) s: every server that's on runs a build with $build's changes (\`one builds\`)."
 }
 
-# Servers and clients share nothing but the release they publish to, so each is its own release, with its own lock and
-# checkout (below), and one that asks for both builds the two at once. What they build is published together, as one
-# update, so a server takes the server build and the `one` that runs it as one pair: published apart, a server took the
-# new `one` alone, put in place beside the one running it, and then the server build as though its `one` hadn't changed
-# (19 Nov). Each says where its builds are once they're built (`ONE_RELEASE_PAIR`), and says nothing where it built none.
+# Servers and clients share nothing, so each is its own release, with its own checkout (below), and one that asks for
+# both runs the two at once, each publishing its own, so a server release never waits on the clients.
 want_servers=() want_clients=()
 for want in "${wanted[@]}"; do
   case $want in server | server/*) want_servers+=("$want") ;; *) want_clients+=("$want") ;; esac
 done
 if ((${#want_servers[@]} && ${#want_clients[@]})); then
-  pair=$(mktemp -d) && trap 'rm -rf "$pair"' EXIT
-  git fetch -q origin main && export ONE_RELEASE_COMMIT=$(git rev-parse origin/main)
-  ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_servers[@]}" > >(sed -u 's/^/server: /') 2>&1 &
+  "$0" ${dry:+--dry-run} "${want_servers[@]}" > >(sed -u 's/^/server: /') 2>&1 &
   server=$!
-  ONE_RELEASE_PAIR=$pair "$0" ${dry:+--dry-run} "${want_clients[@]}" > >(sed -u 's/^/client: /') 2>&1 &
+  "$0" ${dry:+--dry-run} "${want_clients[@]}" > >(sed -u 's/^/client: /') 2>&1 &
   client=$!
-  # Each has built once it says where, or has ended; the iPhone's app goes on to TestFlight after.
-  for part in server client; do
-    pid=${!part}
-    until [[ -e $pair/$part ]] || ! kill -0 "$pid" 2>/dev/null; do sleep 1; done
-  done
-  # A part that built nothing wrote no file, so only the parts that built are read.
-  built=($(cat "$pair"/server "$pair"/client 2>/dev/null || :))
   status=0
-  if ((${#built[@]})); then
-    build=$(basename "${built[0]}")
-    publish "${built[@]}" || status=1
-    # While the client part goes on to the installers and TestFlight.
-    if ((status)); then :
-    elif ((${#want_servers[@]})); then live "$(count "$build")" || status=1
-    else echo "A device takes the clients by itself, or with \`one update\`."; fi
-  fi
   wait "$server" || status=1
   wait "$client" || status=1
   exit $status
@@ -500,14 +366,11 @@ commit=$(git rev-parse HEAD)
 here="$(uname -s | sed -e s/Linux/linux/ -e s/Darwin/macos/)-$(uname -m | sed s/arm64/aarch64/)"
 
 # One release of each part on a machine at a time, as each builds in the checkout kept for its part (below): a second
-# waits for the first, and then finds what the network has published since. The lock is a flock every process the
-# release starts holds, so it's held until the last of them ends, even when the release is stopped and they aren't;
-# a pid file, released as the script ended, let a release start over the builds of one stopped before it, and two
-# releases take a lock released between their looks at it (18 Nov). A daemon a build starts would hold it too, as long
-# as it runs: the compiler cache's, sccache (`~/.cargo/config.toml`), is started before it's taken. The release lets it
-# go once it has published (`unlock`), before it waits for the network to take its build. A release looks at
-# what the network has before it waits, and as it waits, and ends at once, as a covered one does, when the release it
-# waits for, or one published since, is of a commit that has its changes.
+# waits for the first to publish, and then finds what the network has then. The lock is a flock every process the
+# release starts holds, so it's held until the last of them ends, even when the release is stopped and they aren't. A
+# daemon a build starts would hold it too, as long as it runs: the compiler cache's, sccache (`~/.cargo/config.toml`),
+# is started before it's taken. The release lets it go once it has published (`unlock`), before it waits for the
+# network to take its build.
 kept=${XDG_CACHE_HOME:-$HOME/.cache}/the-one-app/release-$part
 
 triple() {
@@ -617,7 +480,7 @@ survey() {
   # `one builds` lists the builds for the kinds of machine the network runs, which has no Android. Its APK's, built for
   # every network's own (`tooling/installers`), is read from the core's release: without it every release built the
   # APK again, and every network's installer from it (574 s of Gradle and apktool, 28 Nov).
-  android=$(gh release download "$tag" -R "$repo" -p android-aarch64.json -O - 2>/dev/null | jq -c '{"one/android-aarch64": .one} | with_entries(select(.value))') || android='{}'
+  android=$(curl -fsSL "https://github.com/$repo/releases/latest/download/android-aarch64.json?$(date +%s%N)" 2>/dev/null | jq -c '{"one/android-aarch64": .one} | with_entries(select(.value))') || android='{}'
   [[ -n $android ]] || android='{}'
   builds=$(jq -c --argjson android "$android" '.latest += $android' <<<"$builds")
   # Read once, by the first look, and only for a client, which is all it decides: a release waiting for the lock
@@ -698,30 +561,10 @@ covered() {
   exit
 }
 
-# Whether the release holding the lock is of a commit with this one's changes, for each build this one has left, so
-# its wait is for nothing: it says so, and this one ends as a covered one does. The holder keeps what it releases
-# beside the lock for as long as it holds it.
-holding() {
-  local held held_commit held_wanted name want ok
-  held=$(cat "$kept.releasing" 2>/dev/null) && read -r held_build held_commit held_wanted <<<"$held" || return 1
-  [[ $commit == "$held_commit" ]] || { git cat-file -e "$held_commit^{commit}" 2>/dev/null && git merge-base --is-ancestor "$commit" "$held_commit"; } || return 1
-  for name in "${mine[@]}"; do
-    ok=
-    for want in $held_wanted; do
-      [[ $want == "$name" || ($want == server && $name == server/*) || ($want == client && $name != server/*) ]] && ok=yes
-    done
-    [[ -n $ok ]] || return 1
-  done
-  echo "$held_build from ${held_commit:0:12}, which has $build's changes, is publishing now."
-}
-
 # Lets the machine's lock go, once what needs its checkout (building and publishing) is done, so the next release
-# starts while this one waits for the network to take its build (`live`): it held it through that too, which was most
-# of each release's time, and releases queued behind each other for 40 minutes (4 Dec). What it releases goes first,
-# so no release waiting reads it as this one's once another holds the lock.
+# starts while this one waits for the network to take its build (`live`).
 unlock() {
-  [[ -n ${locked:-} ]] || return 0
-  rm -f "$kept.releasing" && flock -u 9 && locked=
+  flock -u 9 2>/dev/null || :
 }
 
 survey && covered
@@ -729,31 +572,12 @@ if [[ -z $dry ]]; then
   mkdir -p "$(dirname "$kept")"
   ! command -v sccache >/dev/null || sccache --show-stats >/dev/null
   exec 9>>"$kept.lock"
-  # It waits 30 s at a time, to look again at what the network has and what the holder releases, which is what it
-  # waits for the end of.
-  while ! flock -n 9; do
-    # A client release it covers makes every network's installers as it ends too, once the holder has published, from
-    # what that published: made at once, they were made from the builds before it, so a network whose installers the
-    # holder didn't get to stayed a build behind until an agent made them (4 Dec: PTC's on 0.49.9 while personal's were
-    # on 0.49.26).
-    if holding; then
-      if [[ $part == server ]]; then live "$(count "$held_build")"; else flock 9 && flock -u 9; fi
-      exit
-    fi
-    holder=$(cat "$kept.lock")
-    [[ $holder == "${said:-}" ]] || echo "Waiting for the $part release of $holder on this machine to build and publish"
-    said=$holder
-    flock -w 30 9 || { survey && covered; }
-  done
-  # What a release stopped by SIGKILL left beside the lock isn't this one's.
-  rm -f "$kept.releasing"
-  locked=yes
+  flock -n 9 || { echo "Waiting for the $part release of $(cat "$kept.lock") on this machine to build and publish" && flock 9; }
   trap 'status=$?; unlock; iphone_done $status' EXIT
   # It releases main as it is now, which has the changes of every release that waited for this one and of each since
-  # whose commit is on main, so they end as covered, and the next ones wait for this one alone. Both parts of a release
-  # of both build the same commit (`ONE_RELEASE_COMMIT`).
+  # whose commit is on main, so they end as covered, and the next ones wait for this one alone.
   git fetch -q origin main
-  commit=${ONE_RELEASE_COMMIT:-$(git rev-parse origin/main)}
+  commit=$(git rev-parse origin/main)
   # It builds in one checkout kept for releasing each part on this machine, put at the commit released, so each
   # release builds, downloads and installs only what changed since the one before, rather than all of it again in
   # each new worktree (most of a server's build, 17 Nov). A server's and a client's don't touch, so they build at once.
@@ -767,7 +591,6 @@ if [[ -z $dry ]]; then
   root=$kept && cd "$root"
   build=$(tooling/version)
   echo "$build, pid $$" >"$kept.lock"
-  echo "$build $commit ${wanted[*]}" >"$kept.releasing"
   # What the release before this one published, and what main has now.
   survey && covered
 fi
@@ -801,7 +624,7 @@ mac_bundle_signed() {
 # `one`, which is the app too, and on Linux `one-cli`, the same without its window, for a machine with no screen,
 # which has no GTK or WebKitGTK; `one update` keeps each on its own. Building it for another kind of machine needs
 # that machine's system libraries, so each kind builds its own. Each builds at once, beside the servers, in a target
-# folder of its own: cargo holds one folder for one build at a time. A Mac's is built on a Mac (`tooling/on-mac`), with
+# folder of its own: cargo holds one folder for one build at a time. A Mac's is built on GitHub's macOS runner, with
 # this machine's Rust, so it's what `client_inputs` says it's built from.
 target=${CARGO_TARGET_DIR:-$root/target}
 
@@ -845,14 +668,26 @@ android() {
     gzip -9 -c clients/app/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk >"$out/$file.gz" &&
     client_inputs "${1#*/}" >"$out/$file.inputs"
 }
+# Builds `$2` with GitHub's workflow `$1`, from the commit released and with this machine's Rust, so it's what
+# `client_inputs` says, into `$out`: GitHub's macOS runner builds what only a Mac builds, and nothing races it. `gh run
+# watch` ends at the first of GitHub's API calls that fails, as some do while many releases watch at once (18 Nov), so
+# it watches again until the run is completed.
+on_github() {
+  local run
+  run=$(gh workflow run "$1" -R "$repo" --ref main -f commit="$commit" -f rust="$(rustc -V | cut -d' ' -f2)" 2>&1 |
+    grep -o 'https://github.com/.*/actions/runs/[0-9]*') || { echo "GitHub wasn't asked to run $1." >&2 && return 1; }
+  until [[ $(gh run view "${run##*/}" -R "$repo" --json status --jq .status) == completed ]]; do
+    gh run watch "${run##*/}" -R "$repo" --interval 30 >/dev/null 2>&1 || :
+  done
+  [[ $(gh run view "${run##*/}" -R "$repo" --json conclusion --jq .conclusion) == success ]] ||
+    { echo "$1 failed on GitHub: gh run view ${run##*/} -R $repo --log-failed" >&2 && return 1; }
+  gh run download "${run##*/}" -R "$repo" -n "${2%.gz}" -D "$out"
+}
 clients=()
 for name in "${mine[@]}"; do
   file=$(tr / - <<<"$name")
   if [[ $name == one/macos-* && $here != macos-* ]]; then
-    (echo "Building $name on a Mac" &&
-      tooling/on-mac mac-client.yml "$file.gz" "$out" \
-        'export RUSTUP_TOOLCHAIN=$RUST && cargo build --release -p one && gzip -9 -c target/release/one >'"$file.gz" \
-        -f rust="$(rustc -V | cut -d' ' -f2)" &&
+    (echo "Building $name on GitHub's macOS runner" && on_github mac-client.yml "$file.gz" &&
       mac_bundle_signed "$out/$file.gz" && client_inputs "${name#*/}" >"$out/$file.inputs" && serve_inputs "${name#*/}" >"$out/$file.serves" ||
       { echo "$name wasn't built." >&2 && exit 1; }) &
     clients+=($!)
@@ -1016,12 +851,6 @@ fi
 
 for client in "${clients[@]}"; do wait "$client" || { echo "A client wasn't built." >&2 && exit 1; }; done
 
-# Publishes what was built, or with the other part's, says where it is for the release that asked for both.
-if [[ -n ${ONE_RELEASE_PAIR:-} ]]; then
-  ! ((${#mine[@]})) || { echo "$out" >"$ONE_RELEASE_PAIR/$part.writing" && mv "$ONE_RELEASE_PAIR/$part.writing" "$ONE_RELEASE_PAIR/$part"; }
-  echo "Built: published with the $([[ $part == server ]] && echo clients || echo server) as one update"
-else
-  ! ((${#mine[@]})) || publish "$out"
-  unlock
-  if [[ $part == server ]]; then live "$(count "$build")"; else echo "A device takes the clients by itself, or with \`one update\`."; fi
-fi
+! ((${#mine[@]})) || publish "$out"
+unlock
+if [[ $part == server ]]; then live "$(count "$build")"; else echo "A device takes the clients by itself, or with \`one update\`."; fi

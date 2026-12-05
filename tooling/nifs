@@ -80,7 +80,7 @@ for kind in "${kinds[@]}"; do
     done
 
     # The server the core's release has for that kind, which every network takes (`tooling/release`).
-    published=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/download/builds/$kind.json" | jq -c '.["server-runtime"] // empty')
+    published=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/$kind.json?$(date +%s%N)" | jq -c '.["server-runtime"] // empty')
     if [[ -n $(changed) && -n $published ]]; then
       unpacked=$(mktemp -d -p "$target")
       curl -fsSL -o "$unpacked.tar.gz" "$(jq -r .link.url <<<"$published")"

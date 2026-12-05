@@ -175,12 +175,19 @@ chose the same: an app's code on a server is free, and which servers act for who
   tag, publishes them to GitHub Releases with shell, PowerShell, MSI, Homebrew or npm installers, and its updater reads
   them from there. Ours is mostly what it has no place for: a server that's an Erlang release with its NIFs, Bun, the
   UI library and MinGit, split into code and a runtime published only as its inputs change; builds published to the
-  network's bucket, each with the platform's Ed25519 signature that `one` checks; a Mac's client from whichever of
-  GitHub's macOS runner and the Mac is first; TestFlight; a server and a client published as one update; and a build
-  left alone where the network has one from this commit or a newer. Windows' signing there is SSL.com's alone, not
-  jsign with Artifact Signing, and its installer is MSI, not ours with NSIS. It would take over only the client's
-  cross-builds, about 40 lines, and move them from this machine's kept checkout and compiler cache to CI. Nothing in
-  ours is worth consolidating meanwhile: `tooling/on-mac` is the one race, which `nifs` and `release` share already.
+  network's bucket, each with the platform's Ed25519 signature that `one` checks; TestFlight; and a build left alone
+  where the network has one from this commit or a newer. Windows' signing there is SSL.com's alone, not jsign with
+  Artifact Signing, and its installer is MSI, not ours with NSIS. It would take over only the client's cross-builds,
+  about 40 lines, and move them from this machine's kept checkout and compiler cache to CI. Looked at again on 6
+  December 2026, with a GitHub Release per tag as dist makes them (`server-v<build>`, `client-v<build>`): still no
+  fit, as a dist release is made by its own workflow on a tag push, building every target on GitHub's runners, where
+  ours builds Linux and Windows here, cached, and only a Mac's `one` on GitHub. `tooling/release` makes the release
+  itself with `gh`.
+- **tauri-action and Tauri's updater** (6 December 2026, from reading): tauri-action builds the app's bundles on each
+  OS's runner and uploads them with `latest.json`, which Tauri's updater reads from the repo's latest release. Our app
+  updates through its network, to its network's own build (`tooling/installers`, `core/edge/updater/core.ts`), never
+  from the core's repo directly, so `latest.json` there would skip each network's own app; and its builds are the
+  same `one` the CLI and servers take, signed with the platform's key. No fit.
 - **Hex packages for an app's server code** (20 November 2026), for the three apps thought to hand-roll what a
   package does. None does, or no package fits:
   - Telemetry decodes OTLP with the protobuf modules OpenTelemetry's exporter brings already
