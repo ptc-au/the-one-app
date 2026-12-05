@@ -9,8 +9,8 @@
 // caller, with the action's inputs added. So who may use a screen is the app's to decide, and nothing here checks it again.
 //
 // The devices are those `env.DEVICES.list()` gives: the caller's own, and for a network's owner, every one. What a
-// computer's or a phone's screen was last used for, by whom, is kept on that device, written by the action that used it,
-// so a query only reads.
+// computer's or a phone's screen was last used for, by whom, is kept on that device, written by the action that used it;
+// another app's, in this app's database, written by an action (a mutation), so a query only reads.
 import { defineApp, mutation, query, RefusedError, ToolResult, type CallContext, type Env, type JsonObject, type JsonSchema } from "one";
 import * as Desktop from "./desktop.ts";
 
@@ -22,12 +22,14 @@ export const app = defineApp({
   category: "Agent tools",
   icon: "icon.svg",
   requires: { webrtc: "to show a computer's screen live" },
+  // What another app's screen was last used for here, by whom, as its actions note it.
+  migrations: ["create table used (app text not null, name text not null, by text, doing text, at integer not null, primary key (app, name))"],
   hooks: [
     {
       name: "screens",
       kind: "collect",
       description:
-        "The screens the caller may use. It's about nothing. An app with screens answers `{ screens, failed }`: its list of them, and why each of its machines that couldn't list its own couldn't, by the machine's name (`failed` is `{}` where none). Each screen is an object of its `name`, what it is (`description`, a few words), its `width` and `height` in pixels, `used` if the app itself knows when it was used (an object of `at`, in ms since 1970, which counts where the app's own tools used it), and how it's acted on: the app's `tool` and the `inputs` that name the screen to it. That tool is then called as the caller, with those inputs and an `action`: `screenshot` (answered with a PNG as a picture), `click` (x, y, button: left, right or middle), `double_click` (x, y), `move` (x, y), `drag` (path: a list of {x, y}), `scroll` (x, y, direction: up, down, left or right, amount: steps), `type` (text) or `key` (keys, as xdotool names them: ctrl+l, Return; space between presses one after another). It answers anything but a screenshot as `{ done }`, what it did in a few words. A screen that a person's app can show as live video over WebRTC takes `stream` too: with no `offer`, it answers the ICE servers to connect with (WebRTC's `ice_servers`); with the app's whole SDP `offer`, `{ answer }`.",
+        "The screens the caller may use. It's about nothing. An app with screens answers `{ screens, failed }`: its list of them, and why each of its machines that couldn't list its own couldn't, by the machine's name (`failed` is `{}` where none). Each screen is an object of its `name`, what it is (`description`, a few words), its `width` and `height` in pixels, `used` if the app itself knows when it was used (an object of `at`, in ms since 1970, which counts where the app's own tools used it), and how it's acted on: the app's `tool` and the `inputs` that name the screen to it. That tool is then called as the caller, with those inputs and an `action`: `screenshot` (answered with a PNG as a picture), `click` (x, y, button: left, right or middle), `double_click` (x, y), `move` (x, y), `drag` (path: a list of {x, y}), `scroll` (x, y, direction: up, down, left or right, amount: steps), `type` (text) or `key` (keys, as xdotool names them: ctrl+l, Return; space between presses one after another). It answers anything but a screenshot as `{ done }`, what it did in a few words. A screen that a person's app can show as live video over WebRTC takes `stream` too: with no `offer`, it answers the ICE servers to connect with (WebRTC's `ice_servers`); with the app's whole SDP `offer`, `{ answer }`. A screen may say `look` too: a query of the app's that takes the same `inputs` and answers a screenshot, which Computer Use's looks, which only read, call instead.",
     },
   ],
 });
@@ -128,10 +130,30 @@ interface Screen {
   readonly kind?: "desktop" | "phone";
   readonly os?: string;
   readonly tool?: string;
+  readonly look?: string;
   readonly inputs?: JsonObject;
 }
 
-type Dependencies = Env<"DEVICES" | "HOOKS" | "APPS">;
+type Dependencies = Env<"DEVICES" | "HOOKS" | "APPS" | "DB">;
+
+type Used = NonNullable<Screen["used"]>;
+
+// The later of a screen's use noted here and the use its app says (a browser is used by its own tools too).
+const latest = (noted: Used | undefined, said: Screen["used"]): Screen["used"] => (!noted ? said : !said || noted.at >= said.at ? noted : said);
+
+function notedUses(env: Dependencies): Map<string, Used> {
+  const rows = env.DB.sql.exec<{ app: string; name: string; by: string | null; doing: string | null; at: number }>("select app, name, by, doing, at from used").toArray();
+  return new Map(rows.map((r) => [`${r.app}/${r.name}`, { by: r.by, doing: r.doing, at: r.at }]));
+}
+
+// Writes who uses another app's screen and for what, when that changed or was last written a while ago.
+function note(env: Dependencies, s: Screen, use: Use) {
+  const was = notedUses(env).get(`${s.app}/${s.name}`);
+  const now = Date.now();
+  const doing = use.doing ?? (was?.by === use.by ? (was?.doing ?? null) : null);
+  if (!was || was.by !== use.by || was.doing !== doing || now - was.at > WRITTEN_EVERY_MS)
+    env.DB.sql.exec("insert or replace into used (app, name, by, doing, at) values (?, ?, ?, ?, ?)", s.app, s.name, use.by, doing, now);
+}
 
 const within = <T>(ms: number, why: string, promise: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -307,14 +329,23 @@ async function use(env: Dependencies, ctx: CallContext, screenName: string, acti
     const done = await env.DEVICES.call<{ png?: string; done?: string }>(s.device!, "phoneAct", { action, inputs, ...(used && { used }) });
     return action === "screenshot" ? picture(done.png!) : { done: done.done ?? did(action, inputs) };
   }
-  // Another app's screen, acted on by its own tool, as the same caller.
-  const answer = await env.APPS.call<JsonObject & { structuredContent?: JsonObject; images?: { data: string }[] }>(s.app, s.tool!, { ...inputs, ...s.inputs, action });
+  // Another app's screen, acted on by its own tool, as the same caller. Its use is noted by an action, which is a
+  // mutation; a look (a query) only reads.
+  if (used && !LOOKS.includes(action)) note(env, s, used);
   if (action === "screenshot") {
-    const png = answer.images?.[0]?.data;
-    if (!png) throw new Error(`${s.app} gave no picture for ${s.name}`);
-    return picture(png);
+    const answer = await env.APPS.call<unknown>(s.app, s.look ?? s.tool!, s.look ? { ...s.inputs } : { ...inputs, ...s.inputs, action });
+    if (answer instanceof ToolResult && answer.images[0]) return picture(answer.images[0].data);
+    if (answer instanceof Response) return picture(base64(new Uint8Array(await answer.arrayBuffer())));
+    throw new Error(`${s.app} gave no picture for ${s.name}`);
   }
-  return answer.structuredContent ?? answer;
+  const answer = await env.APPS.call<JsonObject>(s.app, s.tool!, { ...inputs, ...s.inputs, action });
+  return answer instanceof ToolResult ? answer.structuredContent : answer;
+}
+
+function base64(bytes: Uint8Array): string {
+  let text = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(text);
 }
 
 const screenArg = { type: "string", description: "the screen, as `screens` names it" } as const;
@@ -387,8 +418,16 @@ const listed = {
 
 async function listScreens(env: Dependencies) {
   const { screens, failed } = await everyScreen(env, true);
+  const noted = notedUses(env);
   return {
-    screens: screens.map((s) => ({ name: s.name, description: s.description, width: s.width, height: s.height, app: s.app, used: s.used ?? null })),
+    screens: screens.map((s) => ({
+      name: s.name,
+      description: s.description,
+      width: s.width,
+      height: s.height,
+      app: s.app,
+      used: (s.kind ? s.used : latest(noted.get(`${s.app}/${s.name}`), s.used)) ?? null,
+    })),
     failed,
   };
 }
@@ -435,7 +474,7 @@ const drive = (action: string) => (args: { screen: string; doing?: string } & Js
 
 export const screenshot = query({
   description:
-    "A picture of the screen as it is now, or with `pid` and `window_id` of one window of a computer's own screen, taken in the background as it is behind whatever is in front. Its pixels are what the other tools' x and y count.",
+    "A picture of the screen as it is now, or with `pid` and `window_id` of one window of a computer's own screen, taken in the background as it is, behind whatever is in front. Its pixels are what the other tools' x and y count.",
   args: act(window),
   returns: screenshotOut,
   handler: drive("screenshot"),
