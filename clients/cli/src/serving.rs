@@ -247,6 +247,13 @@ mod system {
         notify("READY=1")
     }
 
+    /// Tells systemd a start that said it's waiting (`Said::Waiting`) has `within` from now, as the program gives it
+    /// (`Server::started`), where its unit's `TimeoutStartSec` would stop it part-way: moving a network's data to the
+    /// runtime takes minutes.
+    pub fn waiting(within: Duration) {
+        notify(&format!("EXTEND_TIMEOUT_USEC={}", within.as_micros())).ok();
+    }
+
     /// Tells systemd something (`sd_notify`), where it runs this as a unit that's told.
     fn notify(message: &str) -> Result<()> {
         use std::os::linux::net::SocketAddrExt;
@@ -271,6 +278,7 @@ mod system {
     const NONE: &str = "A network's servers run on Linux: this device runs the One App, which its servers reach.";
     pub async fn start(_: &client::system::Program) -> Result<()> { bail!(NONE) }
     pub fn ready() -> Result<()> { bail!(NONE) }
+    pub fn waiting(_: Duration) {}
     pub async fn synchronised() {}
     pub fn log(_: &str) -> String { NONE.to_owned() }
 }

@@ -300,7 +300,10 @@ impl Server {
                     Some(Said::Standby) if standby => return Ok(()),
                     Some(Said::Running { switches, .. }) => (running, self.switches) = (true, switches),
                     Some(Said::Reported { build }) if build == pair.build => reported = true,
-                    Some(Said::Waiting { .. }) => deadline = Instant::now() + START,
+                    Some(Said::Waiting { .. }) => {
+                        deadline = Instant::now() + START;
+                        system::waiting(START);
+                    }
                     _ => {}
                 }
                 if running && reported {
