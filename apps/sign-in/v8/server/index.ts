@@ -527,7 +527,7 @@ export const people = query({
     properties: {
       users: {
         type: "array",
-        items: { type: "string" },
+        items: { type: "string", pattern: USER },
         description: "Who: users/<name>. You, if left out",
       },
     },
@@ -558,7 +558,6 @@ export const people = query({
     const who = asking(ctx);
     const users = args.users ?? (who?.startsWith("users/") ? [who] : null);
     if (!users) throw new RefusedError("This is a person's to ask: name the `users` you want, as no person is asking.");
-    if (users.some((user) => !new RegExp(USER).test(user))) throw new RefusedError("Each of `users` is users/<name>.");
     if (users.some((user) => user !== who)) await refuseOutsiders(env, ctx, "Only a member of the network sees who's in it.");
     const pictures = await kept(env, users);
     return {
