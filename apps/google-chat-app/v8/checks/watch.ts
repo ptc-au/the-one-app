@@ -1,13 +1,13 @@
 // Watching a space as Google Chat App, in every interleaving: `bun tooling/explore/explore.ts apps/google-chat-app/v8/checks/watch.ts`.
 //
-// Port of `apps/google-chat-app/server/checks/watch.exs`, driving the real `apps/google-chat-app/v8/server/index.ts` over
-// real SQLite (`bun:sqlite`) and a fake of Google Workspace Events, Google Chat and Pub/Sub.
-import { SqliteActorStorage } from "../../../google-chat/v8/checks/shim.ts";
+// Port of `apps/google-chat-app/server/checks/watch.exs`, running Google Chat App on the runtime, its Actor real, with
+// Google Workspace Events, Google Chat and Pub/Sub as the scenario answers its requests.
 import { ask, clock, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { runtime, type Asker } from "../../../../tooling/explore/runtime.ts";
 
-const chatApp = await import("../server/index.ts");
+const rt = runtime(new URL("..", import.meta.url).pathname);
 
-// Generate a real RS256 PKCS#8 service-account key once at module load so api.ts runs its real JWT signing code.
+// A real RS256 PKCS#8 service-account key, made once, so the app signs its token request as it does.
 const pair = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
 const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
 let bin = "";
@@ -44,13 +44,13 @@ interface KeptEvent {
 }
 
 interface World {
-  db: SqliteActorStorage;
   subs: Map<string, Sub>;
   msgs: Map<string, Msg>;
   pushes: Push[];
   events: KeptEvent[];
   seenEventKeys: Set<string>;
   seq: { made: number; posted: number; published: number };
+  wrong?: string | null;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -133,52 +133,39 @@ function googleDone(w: World, method: string, url: URL, bodyText?: string): { st
   throw new Error(`Unexpected Google request: ${method} ${url}`);
 }
 
-function makeEnv(w: World) {
+const TOKEN = "https://oauth2.googleapis.com/token";
+
+/** What the server answers Google Chat App's bindings with, Google's answers as `googleDone` gives them. */
+function answers(w: World) {
   return {
-    DB: w.db,
-    ENVIRONMENT: {
-      get: (name: string) => {
-        if (name === "GOOGLE_CHAT_APP_CREDENTIALS") return CREDENTIALS;
-        throw new Error(`Unknown env ${name}`);
+    fetch: {
+      answer: ({ url, method, body }: { url: string; method: string; body?: string }) => {
+        if (url === TOKEN) return { status: 200, headers: { "content-type": "application/json" }, body: JSON.stringify({ access_token: "t" }) };
+        const res = googleDone(w, method.toUpperCase(), new URL(url), body);
+        return { status: res.status, headers: { "content-type": "application/json" }, body: JSON.stringify(res.body) };
       },
+      label: ({ url, method }: { url: string; method: string }) => `${method.toUpperCase()} ${new URL(url).pathname}`,
+      touches: ({ method }: { method: string }) => (method.toUpperCase() === "GET" ? { reads: ["google"] } : { writes: ["google"] }),
+      // Google's token endpoint changes nothing, and a token not given fails the call before it asks Google anything.
+      now: ({ url }: { url: string }) => url === TOKEN,
     },
-    FETCH: async (input: string | URL | Request, init?: RequestInit) => {
-      const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
-      if (url.href === "https://oauth2.googleapis.com/token") {
-        return new Response(JSON.stringify({ access_token: "t" }), { status: 200, headers: { "content-type": "application/json" } });
-      }
-      const method = (init?.method ?? "GET").toUpperCase();
-      const reads = method === "GET";
-      const touches = reads ? { reads: ["google"] } : { writes: ["google"] };
-      const bodyText = typeof init?.body === "string" ? init.body : undefined;
-      const res = await ask(`${method} ${url.pathname}`, () => googleDone(w, method, url, bodyText), reads, touches);
-      return new Response(JSON.stringify(res.body), { status: res.status, headers: { "content-type": "application/json" } });
-    },
-    EVENTS: {
-      emit: async (event: string, payload: any, opts?: { subject?: string; idempotencyKey?: string }) => {
-        const target = opts?.subject ?? "network";
-        await ask(
-          `emit ${event}`,
-          () => {
-            const key = opts?.idempotencyKey ? `${target}:${event}:${opts.idempotencyKey}` : null;
-            if (key && w.seenEventKeys.has(key)) return;
-            if (key) w.seenEventKeys.add(key);
-            w.events.push({ subject: target, event, payload, idempotencyKey: opts?.idempotencyKey });
-          },
-          false,
-          { writes: ["events"] },
-        );
+    "events.emit": {
+      answer: ({ event, payload, idempotencyKey, subject }: { event: string; payload: any; idempotencyKey?: string; subject?: string }, asker: Asker) => {
+        const target = subject ?? asker.subject!;
+        const key = idempotencyKey ? `${target}:${event}:${idempotencyKey}` : null;
+        if (key && w.seenEventKeys.has(key)) return null;
+        if (key) w.seenEventKeys.add(key);
+        w.events.push({ subject: target, event, payload, idempotencyKey });
+        return null;
       },
+      label: ({ event }: { event: string }) => `emit ${event}`,
+      touches: () => ({ writes: ["events"] }),
     },
-  } as any;
+  };
 }
 
-const makeCtx = (subject: string, appCaller?: string) =>
-  ({
-    subject,
-    caller: { kind: "person", user: subject.startsWith("users/") ? subject : "users/alice", app: appCaller },
-    owns: async () => true,
-  }) as any;
+/** A person's call through Agent Board Google Chat Sync, or the network's own. */
+const as = (who: string, app?: string) => ({ subject: "network", caller: { kind: "person", user: who.startsWith("users/") ? who : "users/alice", app } });
 
 function postMessage(w: World, space: string, text: string): Push[] {
   const n = ++w.seq.posted;
@@ -208,18 +195,19 @@ function postMessage(w: World, space: string, text: string): Push[] {
 }
 
 async function deliverPush(w: World, push: Push) {
-  const res = await chatApp.events.handler(new Request("https://one.test/webhooks/network/google-chat-app/events", { method: "POST", body: push.body }), makeEnv(w), makeCtx("network"));
-  if (res.status === 200) push.acked = true;
+  // As the server hands a webhook its request, as the network's.
+  const request = { url: "https://one.example/webhooks/network/google-chat-app/events", method: "POST", headers: {}, body: push.body };
+  const res = await rt.call("events", request, { subject: "network", caller: { kind: "housekeeping", permissions: [] } });
+  if (res.$response.status === 200) push.acked = true;
   return res;
 }
 
 function makeWorld(mode: "nobody" | "watched" | "lapsed") {
   return async (): Promise<World> => {
-    const w: World = { db: new SqliteActorStorage(chatApp.app.migrations ?? []), subs: new Map(), msgs: new Map(), pushes: [], events: [], seenEventKeys: new Set(), seq: { made: 0, posted: 0, published: 0 } };
-    w.db.sql.exec("insert into config (name, value) values ('pubsub_topic', ?)", TOPIC);
-    if (mode !== "nobody") {
-      await chatApp.watch_space.handler({ space: SPACE }, makeEnv(w), makeCtx("users/alice", "agent-board-google-chat"));
-    }
+    const w: World = { subs: new Map(), msgs: new Map(), pushes: [], events: [], seenEventKeys: new Set(), seq: { made: 0, posted: 0, published: 0 } };
+    await rt.reset(answers(w), { GOOGLE_CHAT_APP_CREDENTIALS: CREDENTIALS });
+    await rt.sql("network", "insert into config (name, value) values ('pubsub_topic', ?)", TOPIC);
+    if (mode !== "nobody") await rt.call("watch_space", { space: SPACE }, as("users/alice", "agent-board-google-chat"));
     if (mode === "lapsed") {
       clock.jump(5 * HOUR);
       postMessage(w, SPACE, "in the lapse");
@@ -228,29 +216,21 @@ function makeWorld(mode: "nobody" | "watched" | "lapsed") {
   };
 }
 
-function checkSubscribed(w: World, moment: string): string | null {
-  const watchers = w.db.sql.exec<{ owner: string }>("select owner from watchers where space = ?", SPACE).toArray().map((r) => r.owner);
+async function checkSubscribed(w: World, moment: string): Promise<string | null> {
+  const watchers = (await rt.sql<{ owner: string }>("network", "select owner from watchers where space = ?", SPACE)).map((r) => r.owner);
   const held = liveSpaceSubs(w, SPACE).map((s) => s.name);
-  const named = w.db.sql.exec<{ name: string }>("select name from subscriptions where space = ? and name is not null", SPACE).toArray().map((r) => r.name);
+  const named = (await rt.sql<{ name: string }>("network", "select name from subscriptions where space = ? and name is not null", SPACE)).map((r) => r.name);
   if (watchers.length > 0 && held.length !== 1) return `${moment}, ${watchers.join(", ")} watch ${SPACE}, and Google holds ${held.length} subscriptions of it`;
   if (watchers.length > 0 && JSON.stringify(named) !== JSON.stringify(held)) return `${moment}, Google holds ${JSON.stringify(held)} of ${SPACE}, and the app says ${JSON.stringify(named)}`;
   if (watchers.length === 0 && held.length !== 0) return `${moment}, nobody watches ${SPACE}, and Google holds ${held.length} subscriptions of it`;
   return null;
 }
 
-const after = async (w: World) => {
-  for (const push of w.pushes.filter((p) => !p.acked)) await deliverPush(w, push);
-  for (let i = 0; i < 2; i++) {
-    clock.jump(3 * HOUR);
-    await chatApp.renew.handler(makeEnv(w), makeCtx("network"));
-  }
-};
-
-const always = (run: { results: Record<string, any>; world: World }): string | null => {
-  const w = run.world;
-  const subErr = checkSubscribed(w, "once the clock ran");
+/** What's wrong, once every push not acknowledged is delivered again and the clock has run twice. */
+async function wrong(w: World): Promise<string | null> {
+  const subErr = await checkSubscribed(w, "once the clock ran");
   if (subErr) return subErr;
-  const watchers = w.db.sql.exec<{ owner: string }>("select owner from watchers where space = ?", SPACE).toArray().map((r) => r.owner);
+  const watchers = (await rt.sql<{ owner: string }>("network", "select owner from watchers where space = ?", SPACE)).map((r) => r.owner);
   if (watchers.length > 0) {
     for (const msgName of w.msgs.keys()) {
       const count = w.events.filter((e) => e.event === "message_created" && e.payload?.message === msgName).length;
@@ -258,11 +238,22 @@ const always = (run: { results: Record<string, any>; world: World }): string | n
     }
   }
   return null;
+}
+
+const after = async (w: World) => {
+  for (const push of w.pushes.filter((p) => !p.acked)) await deliverPush(w, push);
+  for (let i = 0; i < 2; i++) {
+    clock.jump(3 * HOUR);
+    await rt.call("renew", {}, as("network"));
+  }
+  w.wrong = await wrong(w);
 };
 
-const watch = (who: string) => (w: World) => chatApp.watch_space.handler({ space: SPACE }, makeEnv(w), makeCtx(who, "agent-board-google-chat"));
-const unwatch = (who: string) => (w: World) => chatApp.unwatch_space.handler({ space: SPACE }, makeEnv(w), makeCtx(who, "agent-board-google-chat"));
-const renewClock = (w: World) => chatApp.renew_subscriptions.handler({}, makeEnv(w), makeCtx("network"));
+const always = ({ world }: { world: World }) => world.wrong ?? null;
+
+const watch = (who: string) => () => rt.call("watch_space", { space: SPACE }, as(who, "agent-board-google-chat"));
+const unwatch = (who: string) => () => rt.call("unwatch_space", { space: SPACE }, as(who, "agent-board-google-chat"));
+const renewClock = () => rt.call("renew_subscriptions", {}, as("network"));
 const post = async (w: World) => {
   const pushes = await ask("a person posts", () => postMessage(w, SPACE, "while watched"), false, { writes: ["google"] });
   for (const push of pushes) await deliverPush(w, push);

@@ -25,9 +25,13 @@ type Answer = (args: any, asker: Asker) => unknown;
  * What answers each binding, by what it is: what the server would give, or an error it would throw. One may say what
  * its step is called (`label`, a key, so a trace reads) and what it reads and writes (`touches`), so the model checker
  * runs only one order of two steps that touch nothing of each other's, and that the network never loses it (`kept`),
- * where an assumption of the app's says so (`checks/assumptions`): it's a step, not an ask.
+ * where an assumption of the app's says so (`checks/assumptions`): it's a step, not an ask. And one that changes nothing
+ * and whose loss only stops the call before its next step, as that step lost does, may be answered at once (`now`).
  */
-export type Answers = Record<string, Answer | { answer: Answer; label?: (args: any) => string; touches?: (args: any) => Touches; kept?: boolean }>;
+export type Answers = Record<
+  string,
+  Answer | { answer: Answer; label?: (args: any) => string; touches?: (args: any) => Touches; kept?: boolean; now?: (args: any) => boolean }
+>;
 
 /** An answer that reads and writes nothing of the world, such as a constant one. */
 export const alone = (answer: Answer) => ({ answer, touches: () => ({}) });
@@ -37,6 +41,9 @@ export const database = (app: string) => `database ${app}`;
 
 /** The bindings that only read, which the network may lose but never does twice. */
 const READS = /\.(get|head|list|open|collect)$|^(apps\.(list|deployed|skills|readSkill)|network\.(servers|active|firstOwner|edge)|devices\.(list|owner)|users\.firstOwner|assets\.fetch)$/;
+
+/** Whether a call only reads: a binding above, or a request by a safe method (https://www.rfc-editor.org/rfc/rfc9110#section-9.2.1). */
+const reads = (what: string, args: any) => READS.test(what) || (what === "fetch" && /^(GET|HEAD)$/i.test(args?.method ?? "GET"));
 
 /** Who made a call, as `ctx.caller` has it (`one.d.ts`'s `Caller`), and whose data it's for. */
 export type As = { subject?: string | null; caller?: Record<string, unknown> | null };
@@ -211,7 +218,7 @@ export class Runtime {
   #binding({ id, task, request, name, args, subject, caller }: { id: number; task: number; request: number | null; name: string; args: any } & Asker) {
     const what = name === "platform" ? args.what : name;
     const given = this.#answers[what];
-    const { answer, label, touches, kept } = typeof given === "function" ? { answer: given, label: undefined, touches: undefined, kept: false } : (given ?? {});
+    const { answer, label, touches, kept, now } = typeof given === "function" ? { answer: given } : (given ?? {});
     const called = label ? label(args) : what;
     // A timer touches nothing outside.
     const outside = touches ? touches(args) : name === "sleep" ? {} : undefined;
@@ -221,7 +228,13 @@ export class Runtime {
       return answer(args, { subject, caller });
     };
     const asked = () =>
-      name === "sleep" ? step(called, touched).then(() => null) : kept ? step(called, touched).then(answered) : ask(called, answered, READS.test(what), touched);
+      name === "sleep"
+        ? step(called, touched).then(() => null)
+        : now?.(args)
+          ? Promise.resolve().then(answered)
+          : kept
+            ? step(called, touched).then(answered)
+            : ask(called, answered, reads(what, args), touched);
     const who = request === null ? undefined : this.#who.get(request);
     (who === undefined ? asked() : actor.run(who, asked)).then(
       (value) => this.#send({ got: { id, task, got: { Value: value ?? null } } }),
