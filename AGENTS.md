@@ -49,6 +49,8 @@ saying why. This is what they can't.
 
 - Several threads on several machines push to `main` at once, each from its own worktree: commit each change once it
   works, and push it at once with `git fetch && git rebase origin/main && git push -u origin HEAD:main`.
+- A change ships only its own part: an app, the edge, the server and each client are released alone, and a part whose
+  inputs didn't change is left as it is, restarting nothing.
 - Make each change the smallest that goes live on its own, and put it live before the next. Change an interface by
   expand and contract (add the new beside the old, move its callers, then remove the old), so no change needs
   everything released together. A change to what crosses the wire between parts follows `core/protocol.json`
