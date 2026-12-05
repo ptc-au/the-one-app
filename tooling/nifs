@@ -13,8 +13,8 @@
 # `windows-x86_64.so`; a Mac's on a Mac, with its own toolchain and SDK. A build is kept by what it's built from
 # (`tooling/input-hash`), in this machine's cache, outside any worktree, so one whose inputs haven't changed is
 # the one built before, by any worktree, and only a crate that changed is built. A Mac's too: from Linux, it's built
-# on GitHub's macOS runner (`.github/workflows/nifs.yml`), from the same commit, which must be on GitHub, so what's
-# built is committed, with the same Rust. That takes minutes, so before that, One Core's is looked for in the latest
+# by `tooling/on-mac` (the owner's Mac if it answers, else GitHub's macOS runner, `.github/workflows/nifs.yml`), from the
+# same commit, which must be on GitHub, so what's built is committed, with the same Rust. That takes minutes, so before that, One Core's is looked for in the latest
 # server published for a Mac, whose `nifs` lists what each NIF was built from, as `$target/nifs/<kind>` does for the ones here,
 # which `tooling/release` puts in a server, and an app's where its `server/checksums.json` says it's published
 # (`tooling/publish-nifs`).

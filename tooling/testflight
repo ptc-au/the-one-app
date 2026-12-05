@@ -172,7 +172,7 @@ if [[ -n $latest && $(sed -n "s/^$latest //p" "$record" 2>/dev/null) == "$made" 
 fi
 
 # The commit's plain build, made once for every network's (`tooling/release` runs this for each at the same moment) and
-# kept here by its commit, also for a release tried again: whichever is first makes it, by `tooling/on-mac` (the Mac's
+# kept here by its commit, also for a release tried again: whichever is first makes it, by `tooling/on-mac` (the owner's Mac if it answers, else GitHub's; the Mac's
 # checkout builds only what changed, in a few minutes; GitHub's runner, from its cache, in 15), and the others wait on
 # its lock and take it. Its lock is the commit's alone, so a release of another commit, as one whose build waits on
 # GitHub, holds up none of this (4 Dec: 13 minutes). What's a day old goes.
