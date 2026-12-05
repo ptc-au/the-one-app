@@ -12,13 +12,15 @@
 # where there's none), which names its program, `ptc` for PTC's, and its network's address (`address`), which goes in its
 # `Contents/Resources/network`, read as it starts (`bundled` in core/client). The rest of its Info.plist is the One
 # App's (`clients/app/macos`), with the network's name for the One App's. It's signed with the Developer ID
-# (`tooling/developer-id-sign`). Its program is signed in it, so each update after takes the program of this app as its
+# (`rcodesign sign`). Its program is signed in it, so each update after takes the program of this app as its
 # network publishes it (`networks_program` in clients/cli), never the plain build, which macOS kills here, and its client
 # keeps its own folder, by its identifier, beside the One App's (`identifier` in core/client).
 set -euo pipefail
 (($# == 2)) && [[ $2 == *.app ]] || { echo "tooling/mac-app <the network's repo> <the network's app, a folder that ends in .app>" >&2 && exit 1; }
 network=$1 out=$2
 root=$(cd "$(dirname "$0")/.." && pwd)
+# Signs with the owner's Developer ID: `DEVELOPER_ID_P12` (the .p12 in base64) and its password, resolved from `.env.schema` by varlock.
+sign() { varlock run --path "$root" --filter 'DEVELOPER_ID_*' -- bash -c 'exec "$0" sign --p12-file <(base64 -d <<<"$DEVELOPER_ID_P12") --p12-password-file <(printf %s "$DEVELOPER_ID_P12_PASSWORD") "$@" >/dev/null' "$(mise -C "$root" which rcodesign)" "$@"; }
 work=$(mktemp -d) && trap 'rm -rf "$work"' EXIT
 
 git -C "$network" fetch -q origin main
@@ -65,5 +67,5 @@ else
   cp "$root/clients/app/macos/Contents/Resources/The One App.icns" "$out/Contents/Resources/AppIcon.icns"
 fi
 
-"$root/tooling/developer-id-sign" --entitlements-xml-path "$root/clients/app/macos.entitlements" "$out"
+sign --entitlements-xml-path "$root/clients/app/macos.entitlements" "$out"
 echo "$out: $name ($identifier, \`$command\`), on $(cat "$work/app/address"), $(jq -r .build <<<"$build")"

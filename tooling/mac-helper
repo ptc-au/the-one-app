@@ -4,7 +4,7 @@
 # server over stdio (`mcp_call`), so macOS asks its person for a permission in the helper's name and keeps what they
 # allow it (the Apple apps'). It's built on the
 # Mac `ssh mac` reaches, with the app's icon (`client/icon.svg`, or `icon.png` or `icon.svg` beside its SKILL.md) made
-# a helper's (`tooling/helper-icon`), and signed here with the owner's Developer ID (`tooling/developer-id-sign`), so
+# a helper's (`tooling/helper-icon`), and signed here with the owner's Developer ID (`rcodesign sign`), so
 # macOS keeps what's allowed through every build of it: an app that isn't signed by a developer is known by its build,
 # and asked for again with each. A developer's signature has the hardened runtime, under which macOS won't even ask
 # for calendars, contacts or control of another app (Automation) without the entitlement for it, so each helper's are
@@ -21,6 +21,8 @@ set -euo pipefail
 # Run from the checkout of the app's repo (this one, or the network's); the tools are this one's.
 tools=$(cd "$(dirname "$0")/.." && pwd)
 root=$(git rev-parse --show-toplevel)
+# Signs with the owner's Developer ID: `DEVELOPER_ID_P12` (the .p12 in base64) and its password, resolved from `.env.schema` by varlock.
+sign() { varlock run --path "$tools" --filter 'DEVELOPER_ID_*' -- bash -c 'exec "$0" sign --p12-file <(base64 -d <<<"$DEVELOPER_ID_P12") --p12-password-file <(printf %s "$DEVELOPER_ID_P12_PASSWORD") "$@" >/dev/null' "$(mise -C "$tools" which rcodesign)" "$@"; }
 cd "$root"
 source=${1%/}
 app=${source#apps/} && app=${app%%/*}
@@ -73,7 +75,7 @@ tar -c -C "$work" helper AppIcon.iconset build |
   ssh -o ConnectTimeout=15 mac 'd=$(mktemp -d) && trap "rm -r \"$d\"" EXIT && tar -x -C "$d" && nice -n 19 taskpolicy -d throttle bash "$d/build" "$d"' |
   tar -xz -C "$work/out"
 bundle=$(echo "$work"/out/*.app)
-"$tools/tooling/developer-id-sign" --code-signature-flags runtime --entitlements-xml-path "$(echo "$work"/helper/*.entitlements)" "$bundle"
+sign --code-signature-flags runtime --entitlements-xml-path "$(echo "$work"/helper/*.entitlements)" "$bundle"
 tar -czf "$build" -C "$work/out" "$(basename "$bundle")"
 
 repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)

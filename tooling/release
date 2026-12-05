@@ -412,7 +412,7 @@ triple() {
 client_inputs() {
   { echo "$key" && INPUT_HASH_EXCLUDE="clients/app/page clients/app/checks clients/app/renderer/tests clients/app/renderer/examples clients/app/renderer/checks" tooling/input-hash "clients/$([[ $1 == android-* ]] && echo app || echo one)" "$(triple "$1")" && sha256sum core/protocol.json &&
     { [[ $1 != macos-* ]] || { find clients/app/macos -type f -print0 | sort -z | xargs -0 sha256sum &&
-      cat tooling/developer-id-sign && sed -n '/^mac_bundle_signed() {$/,/^}$/p' tooling/release; }; } &&
+      sed -n '/^mac_bundle_signed() {$/,/^}$/p' tooling/release; }; } &&
     git ls-files -z core/ui/src/Allo-Variable.woff2 core/ui/package.json core/ui/bun.lock | xargs -0 sha256sum; } |
     sha256sum | cut -d' ' -f1
 }
@@ -647,7 +647,7 @@ servers=($(printf '%s\n' "${mine[@]}" | sed -n 's|^server/||p'))
 mac_bundle_signed() {
   local folder bundle
   folder=$(mktemp -d) && bundle=$folder/app.app && cp -R clients/app/macos "$bundle" && mkdir "$bundle/Contents/MacOS" &&
-    gunzip -c "$1" >"$bundle/Contents/MacOS/one" && chmod +x "$bundle/Contents/MacOS/one" && tooling/developer-id-sign --entitlements-xml-path clients/app/macos.entitlements "$bundle" &&
+    gunzip -c "$1" >"$bundle/Contents/MacOS/one" && chmod +x "$bundle/Contents/MacOS/one" && varlock run --filter 'DEVELOPER_ID_*' -- bash -c 'exec "$0" sign --p12-file <(base64 -d <<<"$DEVELOPER_ID_P12") --p12-password-file <(printf %s "$DEVELOPER_ID_P12_PASSWORD") "$@" >/dev/null' "$(mise which rcodesign)" --entitlements-xml-path clients/app/macos.entitlements "$bundle" &&
     { cmp -s "$bundle/Contents/_CodeSignature/CodeResources" clients/app/macos/Contents/_CodeSignature/CodeResources ||
       { echo "The Mac app's seal isn't clients/app/macos's: put rcodesign's in its place." >&2 && false; }; } &&
     gzip -9 -c "$bundle/Contents/MacOS/one" >"$1" && rm -r "$folder" &&

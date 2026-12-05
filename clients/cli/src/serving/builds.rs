@@ -294,7 +294,7 @@ fn bundle_files(one: &Value) -> Result<Vec<(&'static str, Vec<u8>)>> {
 }
 
 /// The platform's Apple Developer ID team, which signs every program it makes for a Mac, the One App's and each
-/// network's app's (`tooling/developer-id-sign`), as `KEY` is its key for every build: a program is put in a Mac's
+/// network's app's (`rcodesign sign`), as `KEY` is its key for every build: a program is put in a Mac's
 /// bundle only signed by it, for that bundle.
 #[cfg(target_os = "macos")]
 const TEAM: &str = "X96JC3HCV7";

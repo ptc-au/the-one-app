@@ -16,6 +16,8 @@ network=$1 out=$(realpath -m "$2")
 root=$(cd "$(dirname "$0")/.." && pwd)
 command -v mkfs.hfsplus >/dev/null || { echo "A Mac's disk image is made with mkfs.hfsplus: sudo apt install hfsprogs" >&2 && exit 1; }
 rcodesign=$(mise -C "$root" which rcodesign)
+# Signs with the owner's Developer ID: `DEVELOPER_ID_P12` (the .p12 in base64) and its password, resolved from `.env.schema` by varlock.
+sign() { varlock run --path "$root" --filter 'DEVELOPER_ID_*' -- bash -c 'exec "$0" sign --p12-file <(base64 -d <<<"$DEVELOPER_ID_P12") --p12-password-file <(printf %s "$DEVELOPER_ID_P12_PASSWORD") "$@" >/dev/null' "$(mise -C "$root" which rcodesign)" "$@"; }
 work=$(umask 077 && mktemp -d) && trap 'rm -rf "$work"' EXIT
 
 # Mozilla's libdmg-hfsplus, at the commit Firefox's builds use, built once.
@@ -37,7 +39,7 @@ notarised() { "$rcodesign" notary-submit --api-key-file "$work/key.json" --wait 
 
 # Apple notarises only a program signed with the hardened runtime, and a secure timestamp, which rcodesign adds. The
 # app and the image each have their ticket stapled, so a Mac that's offline opens either.
-"$root/tooling/developer-id-sign" --code-signature-flags runtime --entitlements-xml-path "$root/clients/app/macos.entitlements" "$work/stage/$name.app"
+sign --code-signature-flags runtime --entitlements-xml-path "$root/clients/app/macos.entitlements" "$work/stage/$name.app"
 notarised "$work/stage/$name.app"
 
 size=$(($(du -sm "$work/stage" | cut -f1) * 12 / 10 + 10))
@@ -46,7 +48,7 @@ mkfs.hfsplus -v "$name" "$work/volume" >/dev/null
 "$libdmg/build/hfs/hfsplus" "$work/volume" addall "$work/stage" >/dev/null
 "$libdmg/build/hfs/hfsplus" "$work/volume" symlink /Applications /Applications >/dev/null
 "$libdmg/build/dmg/dmg" build "$work/volume" "$work/installer.dmg" >/dev/null
-"$root/tooling/developer-id-sign" "$work/installer.dmg"
+sign "$work/installer.dmg"
 notarised "$work/installer.dmg"
 mv "$work/installer.dmg" "$out"
 echo "${said##*, }"
