@@ -227,11 +227,8 @@ histogram counts every call, so rates and percentiles stay exact when traces are
 
 ## Recording
 
-An app that runs in the server's VM records with OpenTelemetry's API, as any Elixir library does
-(`OpenTelemetry.Tracer`, `OpenTelemetryAPIExperimental.Histogram`, `Logger` for warnings and errors, and
-`Logger.info(name, record?: true, attributes: %{...})` for a record), and the server's SDK exports it with the rest. An
-untrusted app, in a VM of its own, uses `record`: `OneCore.Call.tool(call, "greptimedb", "record", %{"records" =>
-records})`. Each record has a `name`, in OpenTelemetry's dotted lowercase and following its conventions where it has
+An app records with `env.TELEMETRY.record(records)`, through the runtime's OpenTelemetry SDK, which exports it with
+the rest. Each record has a `name`, in OpenTelemetry's dotted lowercase and following its conventions where it has
 some (`gen_ai.client.token.usage`), and `attributes`: names, sizes and outcomes, never what anyone wrote, was given or
 answered, and never a secret. With a `value` it's a number, a histogram's by its name and attributes; with `took`, in
 milliseconds, it's something that ended now, a span under the call, with an `error` if it failed; and otherwise a log

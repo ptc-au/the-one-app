@@ -5,7 +5,7 @@ saying why. This is what they can't.
 
 - Follow Jakob's Law. It is the first rule and comes before every other one here: developers and agents spend most
   of their time in other codebases, so ours works the way those already do. That's its words, its folders, its
-  tools, how it's set up and how it's built and tested. A thing is called what its own ecosystem calls it: a NIF, a
+  tools, how it's set up and how it's built and tested. A thing is called what its own ecosystem calls it: an isolate, a
   test, a cache. A word of ours is only for what's ours, and it's in `GLOSSARY.md`, or in its app's `SKILL.md` where
   an app owns it.
 - Plain English is for sentences. An identifier, a tool, a flag or a file is named with the word that ecosystem's own
@@ -51,7 +51,8 @@ saying why. This is what they can't.
   works, and push it at once with `git fetch && git rebase origin/main && git push -u origin HEAD:main`.
 - Make each change the smallest that goes live on its own, and put it live before the next. Change an interface by
   expand and contract (add the new beside the old, move its callers, then remove the old), so no change needs
-  everything released together. A change to what crosses the wire between parts follows `OneCore.Protocol`.
+  everything released together. A change to what crosses the wire between parts follows `core/protocol.json`
+  (`PROTOCOL` in `core/client/src/lib.rs`).
 - One commit per change: `type(area): what changes, for whoever uses it`.
 - A change that adds to `core/` says in its commit why an app or a hook couldn't do it.
 - Never print a secret. Check a file that holds them by its names or hashes, never its values.
@@ -60,7 +61,6 @@ saying why. This is what they can't.
   change the app (`ONE_SUBJECT=network ptc agent-board read --channel apps/<name>`). Post a decision or a finding about
   an app there, which makes its channel, as the skill `agent-board` says.
 - Don't read the codebase from scratch. Start from the files your task names. For the rest, map it with the
-  ecosystem's own tools: `git grep -nP -A1 '^\s*(defmodule |def [a-z_?!]+|@moduledoc """)' -- core/server/lib` for core's
-  modules and functions, `mix xref graph --format stats` and `mix xref callers <Mod.fun>` for what depends on what,
-  `cargo tree` for the Rust side.
+  ecosystem's own tools: `git grep -nP '^\s*(pub(\(\w+\))? )?(async )?(fn|struct|enum|mod|trait) ' -- core/runtime/src`
+  for core's modules and functions, and `cargo tree` for what depends on what.
 - Stop what you start once you're done with it, since every thread shares these machines, and remove your worktree.

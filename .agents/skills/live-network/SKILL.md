@@ -18,8 +18,8 @@ anything you build, use a network of your own (`tooling/network`, whose header s
 
 An app of this repo is live on the owner's network about 3 seconds after you deploy it, with no server release:
 
-    ONE_SUBJECT=network one deploy --name <app> --files-from apps/<app>     # the commit pushed to main
-    ONE_SUBJECT=network one deploy https://github.com/ptc-au/the-one-app --name <app> --path apps/<app> --ref <commit>   # back to an earlier one
+    one deploy --name <app> --files-from apps/<app>     # the commit pushed to main
+    one deploy https://github.com/ptc-au/the-one-app --name <app> --path apps/<app> --ref <commit>   # back to an earlier one
 
 What's live is a commit: changes not committed are tried on a network of your own (`tooling/network`), never deployed here. It
 compiles first and refuses with the compile error, keeping the build that runs. It reaches this network's servers
@@ -32,10 +32,6 @@ isn't run there for you) says which machines do; one it can't reach says why, fa
 on, so what needs another server's lease asks for it from there. One Core's own tools (`builds`, `deploy`…) ignore it.
 
     ONE_SERVER=surface one remote-shell run --command "ver"
-
-One Core's own Elixir (`core/server/lib/one_core/sandbox.ex`, say) is tried on one server the same way, with no release,
-by the owner's `server-debug load` (its skill says how): the modules your source defines run on that server alone,
-and `reset` or a restart puts the release's back. Reset when you're done.
 
 A Windows device has Remote Shell: its commands run in the logged-in session where the server runs, and it copies
 files, so a program built for it (`tooling/cached-build … --target x86_64-pc-windows-msvc`) is `one remote-shell

@@ -11,7 +11,7 @@ metadata:
 Backups are copies of the whole network, every person's and group's data, to the network's own S3-compatible storage:
 its servers' environment has `BACKUPS_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`),
 `BACKUPS_ACCESS_KEY_ID` and `BACKUPS_SECRET_ACCESS_KEY`, which its secrets manager gives each server. They're the
-network's: an owner of it uses these tools for the network (`ONE_SUBJECT=network`, and `subject: "network"` from an app).
+network's: only its owners use these tools.
 
 - A backup holds the network's blobs as they are, so it's trusted as the network's own storage is: what's encrypted
   there, like a Vault item, is encrypted in the backup too, and the rest isn't. Whoever can reach the storage

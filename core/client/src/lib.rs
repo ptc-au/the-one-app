@@ -91,7 +91,11 @@ pub fn target() -> String {
 }
 
 /// The protocols this build speaks with the network's other parts, from `oldest` to `newest` (`core/protocol.json`),
-/// which it says in each request: a server refuses one only where they speak none in common (`OneCore.Protocol`).
+/// numbered as MCP's `protocolVersion` is, apart from the builds that speak them: what crosses the wire between a
+/// client, the edge and a server. Every part says its range (`_meta.protocol` in each request, and as a server or a
+/// device says what it is), and two parts are refused only where their ranges don't overlap. A change to what crosses
+/// the wire raises `newest`, the newer part speaking the older protocol beside it; `oldest` is raised in a change of
+/// its own, once every part has the newer build (`tooling/release` refuses it before then).
 pub static PROTOCOL: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
     let protocol: Value =
         serde_json::from_str(include_str!("../../protocol.json")).expect("core/protocol.json is JSON");

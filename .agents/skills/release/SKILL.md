@@ -23,24 +23,21 @@ Run it again if it was cut off: it picks up where it stopped and says what was d
 Run no `one update` for a release: each network's servers take the build by themselves, and the network's edge
 deploys itself and its fallback once every one of them is on it (`core/edge/deployer/`), one deploy at a time. `bun
 edge.js deploy` by hand is for a network's first deploy, and refused while the edge's own is under way. A version names a release and refuses
-nothing: parts talk where their protocols overlap (`OneCore.Protocol`), so any release mixes with what's live.
+nothing: parts talk where their protocols overlap (`core/protocol.json`), so any release mixes with what's live.
 `tooling/release` refuses a build that speaks no protocol a server, the edge or a device that talks with them does:
 drop an old protocol only once none of them speaks only it.
 
 | Changed | Release |
 | --- | --- |
 | One of this repo's apps (`apps/<name>/`) | `one deploy --name <name> --files-from apps/<name>` once it's on `main`, and `ptc deploy` the same where PTC runs it: seconds, and no server restarts. Every network takes it anyway with the next server build, whose active server deploys each of this repo's apps whose folder changed |
-| An app of a network's own repo | `ONE_SUBJECT=network one deploy --name <name> --files-from apps/<name>`, from that repo. If someone else's newer change is live, rebase and deploy again, never `--force` |
-| An app's native code (`server/nif/`, `server/bin/`) | `tooling/nifs`, then `tooling/publish-nifs` once it's on `main` |
+| An app of a network's own repo | `one deploy --name <name> --files-from apps/<name>`, from that repo. If someone else's newer change is live, rebase and deploy again, never `--force` |
+| An app's program (`server/bin/`) | `tooling/programs`, then `tooling/publish-programs` once it's on `main` |
 | An app's container image (`server/<folder>/Dockerfile` or what it copies) | `tooling/publish-images` once it's on `main`, so a network with no server that has Podman (PTC, on its Cloudflare fallback) deploys it; then the app's release as above |
-| The server, the UI library, the edge (`core/server/`, `core/ui/`, `core/edge/`, `clients/web/`, `clients/app/page/`) | `tooling/release server` |
+| The server, the UI library, the edge (`core/runtime/`, `core/ui/`, `core/edge/`, `clients/web/`, `clients/app/page/`) | `tooling/release server` |
 | The network server's image (`core/edge/server-image/`), which a release builds only for a new server runtime | `tooling/server-image`, once it's on `main` (`tooling/release server` runs it) |
 | The desktop app or CLI (`core/client/`, `clients/`) | `tooling/release client` |
 | A phone's app | `tooling/release client`; the iPhone's goes to TestFlight (the skill `iphone`), and a network's people get one at a milestone only, which Andre calls |
 | Docs, `tooling/`, `.agents/` | Nothing |
-
-An app change that uses something new in `core/server/` says so in its `requires`, `"core" => ">= 0.16.0"`: a
-server still on an older build has it `waiting_for_server` until its update.
 
 ## Secrets
 
@@ -66,7 +63,7 @@ server, and its Vault items (the skill `live-network`).
   version before reads it wrongly while the release reaches them (`This device isn't signed in here`, 240 times in
   three minutes): keep it compatible for one release, the new beside the old. A server that can't take its update
   (`permissions couldn't decide it`) is taken by hand, as its program would: download the build `one download --target <kind>` links, unpack it in its
-  `server/builds/<build>` past `bin/one_core eval "OneCore.Release.check()"` saying that build, set `next` to
+  `server/builds/<build>` past `ONE_BUILD=<build> v8/serve --check` saying that build, set `next` to
   `{"build": <it>, "program": <its one --version>}` and `server_update_status` to `verifying` in `server/state.json`,
   and restart its unit (`systemctl --user restart one-server-<key's first 12>`, or on a Mac
   `launchctl kickstart -k gui/$(id -u)/app.theone.server.<key's first 12>`); it goes back by itself if it doesn't

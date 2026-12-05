@@ -28,7 +28,6 @@ restored one is **active** again.
   undone.
 - `expire` is the clock's, each day: don't call it yourself.
 
-An app deletes what someone asked it to delete with `OneCore.Call.tool(call, "soft-delete", "delete",
-%{"artifact" => name})`, never blob by blob, so it can be restored. One that keeps a list of what it made hooks into
+An app deletes what someone asked it to delete with `env.APPS.call("soft-delete", "delete", { artifact: name })`, never blob by blob, so it can be restored. One that keeps a list of what it made hooks into
 `soft-delete.moved`, the hook this app offers, which says each time one moved to another state, and keeps its
 list true from it.

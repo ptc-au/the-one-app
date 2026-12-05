@@ -73,36 +73,18 @@ Its words:
   again. A recovery key is a secret: never ask for one in a chat, and never repeat one.
 - An assistant has no passkey, so it hands no key over: its person does, in Sign In & Security or the Vault.
 
-An app keeps something encrypted by requiring this app:
+An app keeps what it keeps for someone encrypted by saying so in its `defineApp`: `encrypted: true`, with its own
+artifact's keys, or `encrypted: "made/<app>/<name>"`, with those of an artifact it makes (the Vault's is
+`"made/vault/items"`). Its database and blobs then reach the bucket encrypted, and only the edge opens their keys, for
+one call of the owner's at a time.
 
-    def requires, do: %{"encryption" => "to keep your notes unreadable"}
-
-    def call("keep", %{"text" => text}, call) do
-      encryption = OneCore.Call.app(call, "encryption")
-      notes = encryption.encrypted(call, OneCore.Call.make(call, "notes"))
-      OneCore.Artifact.write(notes, "note", encryption.secret(call, text))
-      "Kept."
-    end
-
-- `encrypted(call, artifact)` gives the artifact, encrypted: `OneCore.Artifact` reads and writes it as any
-  other, and what reaches the bucket is encrypted. On a server that wasn't chosen, the call ends there and a
-  server that was runs it instead, so nothing after `encrypted` runs where the artifact can't be opened. A
-  blob's name and size aren't hidden, so name blobs by what says nothing. The names under `keys/` are this
-  app's.
-- A database is encrypted by giving it the artifact: `database.transaction(%{call | own: notes, folder:
-  Path.join(OneCore.Server.home(), OneCore.Artifact.name(notes))}, schema, fun)`. A server that wasn't chosen
-  never opens it, so it takes no lease. The server writing it keeps a working copy on its own disk, as it does
-  of any database. An app's scheduled jobs are kept in its own artifact's database, which then isn't the one
-  to encrypt: keep what's encrypted in an artifact the app makes.
-- What a person types that's secret is encrypted on their device, by an input that says so: `%{type: "string",
-  format: "secret", unlocked_on: "unlocked_on"}`, where `unlocked_on` names a read-only tool of the app that
-  answers `encryption.unlocked_on(call, artifact)`, all of it: the list of servers its owner chose comes with
-  their signature, which a device checks before it encrypts to them. The app, `one` and an agent's MCP on a device
-  all encrypt it before it's sent, and `encryption.secret(call, input)` opens it on a chosen server. So no hook, log or other
-  server reads it. What arrives as it was typed is refused.
+- A blob's name and size aren't hidden, so name blobs by what says nothing. The names under `keys/` are this app's.
+- What a person types that's secret is encrypted on their device, by an input that says so: `{ type: "string",
+  format: "secret", unlocked_on: "unlocked_on" }`, where `unlocked_on` names a read-only tool of the app that answers
+  what `env.APPS.call("encryption", "unlocked_on", { artifact })` does, all of it: the list of servers its owner chose
+  comes with their signature, which a device checks before it encrypts to them. The app, `one` and an agent's MCP on a
+  device all encrypt it before it's sent. So no hook, log or other server reads it. What arrives as it was typed is
+  refused.
 - An app answers the hook `encryption.artifacts` with the names of the artifacts it keeps encrypted for whoever it's
-  asked for (`[OneCore.Artifact.name(OneCore.Call.make(call, "notes"))]`), so the passkey that first makes someone's
-  key hands those to their servers too, before the app has used them.
-- `servers(artifact)` lists the servers that hold its keys.
-- Never answer with what's encrypted, raise it or log it: a tool's answer goes to agents and into what clients
-  keep.
+  asked for, so the passkey that first makes someone's key hands those to the edge too, before the app has used them.
+- Never answer with what's encrypted, throw it or log it: a tool's answer goes to agents and into what clients keep.

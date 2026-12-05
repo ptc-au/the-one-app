@@ -16,8 +16,8 @@ Notifications reach a person on their devices and stay in their inbox until they
   chosen, and `page` is one of its own pages it opens instead of its first, or `section` one of its own sections in Settings, by its component (`passkeys`), with what follows `#` there as that section's own arguments (`accounts#request=4`). A person
   or an agent sends as nobody's: nothing opens. It says who was notified, who silenced that app, and any phone
   that wasn't woken.
-- An app notifies with `OneCore.Call.app(call, "notifications").send(call, %{"title" => ...})`, after
-  `requires/0` names `notifications`. It's sent as that app's entrypoint.
+- An app notifies with `env.APPS.call("notifications", "send", { title, text })`, after its `requires` names
+  `notifications`. It's sent as that app's entrypoint.
 - Notify when something needs the person, or they asked to hear of it: a claim to approve, a long job done,
   something they're waiting on. Don't notify about what they just did, what they're looking at, routine work
   that went fine, or the same thing twice. If in doubt, don't: every one costs their attention.

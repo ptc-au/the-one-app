@@ -78,7 +78,7 @@ Cloudflare's dashboard), and `webrtc` is deployed and allowed them. A network st
     rig reset ready && rig start && tooling/windows-audio-rig/cases
 
 A network that was started has the Vault items in `net/client`'s Vault (`vault list` as the network) and `virtual-office`
-deployed (`ONE_SUBJECT=network one deploy --name virtual-office --files-from apps/virtual-office` from a clean checkout of
+deployed (`one deploy --name virtual-office --files-from apps/virtual-office` from a clean checkout of
 its repo). Make the VM's app known to the network again with `one sign-in approve --code <what it shows>` as `alice`, and mark
 its onboarding tips seen (`one home-screen tip --name welcome --seen true`, and `get-app`, `connect-ai`, `shortcut`,
 `vault`, `vault-unlock`).

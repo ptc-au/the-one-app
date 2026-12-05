@@ -94,25 +94,26 @@ with `request`; only as a plain tool on a device (`one mcp`, `one vault set`) ke
   Giving access, adding an item's sites and answering a request are theirs to do on their device, never yours.
 
 An app uses an account through this app's tools, which act for the app that calls them (its `caller`),
-and never sees a secret, so an untrusted app can use one too. It requires this app:
+and never sees a secret, so an untrusted app can use one too. It requires this app
+(`requires: { vault: "to sign you in to GitHub" }`):
 
-    def requires, do: %{"vault" => "to sign you in to GitHub"}
+    const GITHUB = {
+      name: "GitHub",
+      authorize: "https://github.com/login/oauth/authorize",
+      token: "https://github.com/login/oauth/access_token",
+      scopes: ["repo"],
+      hosts: ["api.github.com"],
+      client: "GitHub client",
+    };
 
-    @github %{
-      "name" => "GitHub",
-      "authorize" => "https://github.com/login/oauth/authorize",
-      "token" => "https://github.com/login/oauth/access_token",
-      "scopes" => ["repo"],
-      "hosts" => ["api.github.com"],
-      "client" => "GitHub client"
-    }
+    export const sign_in = mutation({ handler: (_args, env) => env.APPS.call("vault", "sign_in", { service: GITHUB }) });
 
-    def call("sign_in", _inputs, call), do: OneCore.Call.tool(call, "vault", "sign_in", %{"service" => @github})
-
-    def call("me", _inputs, call) do
-      request = %{"item" => "GitHub", "url" => "https://api.github.com/user", "headers" => %{"authorization" => "Bearer {{access_token}}"}}
-      OneCore.Call.tool(call, "vault", "fetch", request)["body"]
-    end
+    export const me = query({
+      handler: async (_args, env) =>
+        (await env.APPS.call("vault", "fetch", {
+          item: "GitHub", url: "https://api.github.com/user", headers: { authorization: "Bearer {{access_token}}" },
+        })).body,
+    });
 
 - `sign_in_state` says how a sign-in is going, by the `state` of its link (`started`, `ok` with its `account`, `cancelled`, `failed` with its `problem`): the UI library's `ServiceSignIn` reads it, so a tool that starts one has a page that shows the link and follows it (`ui: "client/sign-in.html"`, its page `<ServiceSignIn url={…} />`).
 - `sign_in` starts an OAuth sign-in and gives the link its person opens in their browser. The service sends
@@ -140,28 +141,27 @@ and never sees a secret, so an untrusted app can use one too. It requires this a
   of three states one is in (Item types, below), and `access` with `on: false` takes the app's own access to one
   away, as signing out does, leaving it to whatever else uses it. An app never gives itself access.
 - The other tools are its person's, and refuse an app.
-- An app that does something for other apps, as `google-account` does for the Google apps, calls these on
-  behalf of whichever called it: `OneCore.Call.tool(call, "vault", "fetch", request, on_behalf_of: call.caller)`.
+- An app that does something for other apps, as `google-account` does for the Google apps, makes its web requests
+  with `env.FETCH` and `{ vault: "<app>", account }`, so the edge adds the item's secret.
 
-An app trusted with a secret itself, whose service hands it to a program, requires this app (`def requires, do:
-%{"vault" => "to sign you in to GitHub"}`) and calls its functions, which run inside it on a server of its owner's:
+An app trusted with a secret itself, whose service hands it to a program, requires this app and calls the tools only
+an app's own code calls:
 
-- `jwt(call, item, field, claims)` gives a JSON Web Token with `claims`, signed with RS256 by a private key the item
+- `jwt` (`item`, `field`, `claims`) gives a JSON Web Token with `claims`, signed with RS256 by a private key the item
   keeps, which the edge signs, as a GitHub App's are: the key itself is given to no app.
-- `keep(call, item, fields)` keeps secrets the app made itself or an outside service handed it, such as the
-  key a session it holds is encrypted with, in an item it makes, switched on for it. `remove(call, item)` removes
-  one, as when that account is signed out. `items(call)` lists what's switched on for it.
-- `jwt` raises unless the item is switched on for the app, which its person does in the Vault's app or
-  with `access`, or which `keep` did. `rename(call, item, to)` renames it, its fields and contents with it.
+- `keep` (`item`, `fields`, `hosts`) keeps secrets the app made itself or an outside service handed it, such as the
+  key a session it holds is encrypted with, in an item it makes, switched on for it. `remove` (`item`) removes
+  one, as when that account is signed out. `items` lists what's switched on for it.
+- `jwt` refuses unless the item is switched on for the app, which its person does in the Vault's app or
+  with `access`, or which `keep` did. `rename` (`item`, `to`) renames it, its fields and contents with it.
 - An item's contents are what's too large for a field, like a Chrome profile, kept as 1Password keeps a file: a
-  blob of the Vault's, sealed under a key made for it alone, which only the item holds. `write_contents(call, item,
-  name, send)` gives `send` a link that writes one blob and that key, for whatever holds the bytes to seal and send
-  them a chunk at a time (Containers' `upload` does), and keeps them once it gives their size; what they replace goes
-  then. `read_contents(call, item, name, receive)` gives `receive` a link that reads them and the key, for
-  Containers' `download`, or gives `nil` where there are none yet. Neither ever passes the bytes through a tool's
+  blob of the Vault's, sealed under a key made for it alone, which only the item holds. `contents_write` gives where one blob goes
+  (`{artifact, key}`), for whatever holds the bytes to write them there (Containers' `upload` does), and
+  `contents_keep` keeps them once they're whole; what they replace goes then. `contents_read` gives where they are,
+  for Containers' `download`, or `null` where there are none yet. Neither ever passes the bytes through a tool's
   result, whatever their size. They're the item's, so deleting it deletes them, and restoring it brings them back.
-- `state(call, item, state, message, action)` says which of the three states an item is in; `remove(call, item)`
-  deletes one through soft delete.
+- `state` (`item`, `state`, `message`, `action`) says which of the three states an item is in; `remove` deletes one
+  through soft delete.
 
 ## Item types
 
@@ -170,12 +170,10 @@ define account types and keeps the accounts itself. An account (a Gmail address,
 of a type its app registers, as a password or a Chrome profile is. It hooks into `vault.types`, answering with its
 list of types:
 
-    @impl true
-    def hooks, do: ["vault.types"]
-
-    @impl true
-    def hook("vault.types", _about, _call),
-      do: [%{name: "Chrome profile", section: "Chrome Profiles", prefix: "Chrome profile: ", component: "profile", create: %{tool: "create", name: true}}]
+    export const types = onHook({
+      hook: "vault.types",
+      handler: () => [{ name: "Chrome profile", section: "Chrome Profiles", prefix: "Chrome profile: ", component: "profile", create: { tool: "create", name: true } }],
+    });
 
 - `name` is one item of it, as a person reads it, and `prefix` what its items' names start with. An item the app
   makes (`keep`, or a sign-in) whose name starts with it is of that type, kept as its kind as it's made, and what
@@ -193,7 +191,7 @@ list of types:
   Vault's page (the UI library's `Frame`), its own JS in a sandbox of its own, where it keeps what its own app may
   do. Without a component, an item opens with its fields, as a password does.
 
-An item is in one of three states, which the Vault shows and the app that keeps it says, with `state` (or `state/5`):
+An item is in one of three states, which the Vault shows and the app that keeps it says, with `state`:
 only that app, never another with access to it, and never for a password. The app keeps its own detailed states
 (WhatsApp's linking, Chrome Profiles' update) and says only which of these it's in:
 
@@ -201,7 +199,7 @@ only that app, never another with access to it, and never for a password. The ap
 - `busy`, with a `message` ("Saving…"): something's under way, shown as a spinner and it.
 - `needs_action`, with a `message`, why ("Signed out on your phone"), and one `action`: its person has to act,
   shown as a dot, why and a button. The `action` is that button: a `label`, and a `tool` of the app with its `inputs`
-  (`%{label: "Sign In", tool: "account", inputs: %{account: "+614..."}}`), which is all that's kept. A tool that is a
+  (`{ label: "Sign In", tool: "account", inputs: { account: "+614..." } }`), which is all that's kept. A tool that is a
   screen (it says `ui`) opens that screen, at the link the Vault makes from the tool and its inputs each time it lists
   the item; any other is called as its person, and its `url`, if it gives one, opens in their browser.
 

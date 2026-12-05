@@ -70,7 +70,5 @@ Its words:
   `share --artifact users/alice/made/notes/7 --relation viewer --who users/alice/apps/reader`.
 - Sharing, and taking it away, are a person's decisions. Do them when asked to, and say what you did.
 
-In an app, nothing of this is called: `OneCore.Call.reach(call, name, "editor")` gives the artifact or
-raises with the reason, and `OneCore.Call.reaches?/3` asks. An app whose own tools are for some users only
-asks for a relation to its own artifact, such as who may approve:
-`OneCore.Call.reaches?(call, OneCore.Artifact.name(call.own), "editor")`.
+In an app, nothing of this is called: `env.BLOBS.open(name, "editor")` gives the artifact, or throws a
+`RefusedError` with the reason, where the caller and the app don't both hold that relation on it.
