@@ -60,10 +60,11 @@ impl Route {
         self.route().replace('[', "{").replace(']', "}")
     }
 
-    /// Its path with `args` filled in, the rest after `?`, as a link to it opens it: `/settings/vault/accounts`.
-    pub fn link(&self, app: &str, args: &serde_json::Map<String, Value>) -> String {
+    /// Its path with `args` filled in, the rest after `?`, as its app's page is opened at it: `/vault/accounts`, the
+    /// path its `Router` has (relative to the app, as a base path is), `/` for the first screen.
+    pub fn link(&self, args: &serde_json::Map<String, Value>) -> String {
         let mut used = vec![];
-        let mut out = format!("/{app}");
+        let mut out = String::new();
         for part in self.route().split('/').filter(|p| !p.is_empty()) {
             let value = match part.strip_prefix('[').and_then(|p| p.strip_suffix(']')) {
                 Some(param) => {
@@ -90,6 +91,9 @@ impl Route {
                 url::form_urlencoded::Serializer::new(String::new()).append_pair(k, &v).finish()
             })
             .collect();
+        if out.is_empty() {
+            out.push('/');
+        }
         if !query.is_empty() {
             out.push('?');
             out.push_str(&query.join("&"));

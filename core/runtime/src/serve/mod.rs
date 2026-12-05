@@ -517,7 +517,7 @@ impl Server {
                     }
                 } else if let Some(route) = route {
                     meta.insert("page".into(), json!(format!("{}/client/index.html", app.name)));
-                    meta.insert("path".into(), json!(route.link(&app.name, &given)));
+                    meta.insert("path".into(), json!(route.link(&given)));
                 }
                 result
             }
@@ -540,7 +540,7 @@ impl Server {
         {
             return mcp::invalid(&why);
         }
-        let link = route.link(&app.name, &given);
+        let link = route.link(&given);
         let mut result = mcp::answered(json!({ "path": link }));
         let meta = mcp::meta(&mut result);
         meta.insert("page".into(), json!(format!("{}/client/index.html", app.name)));

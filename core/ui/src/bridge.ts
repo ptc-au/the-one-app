@@ -740,7 +740,7 @@ export const toolInput: typeof Page.toolInput = (first) => {
 /// from, it's that Back, as a split's detail closing goes back to its list. `{ replace: true }` shows it in place of the
 /// screen it's on, as the DOM's `history.replaceState`: a renamed thing's screen, where the old name's is gone.
 export const navigate: typeof Page.navigate = (name, inputs = {}, { replace = false } = {}) => {
-  if (name.startsWith("/") && registered && !match(registered, name)) throw new Error(`No route at ${name}`)
+  if (name.startsWith("/") && registered && !match(registered, name.split("?")[0]!)) throw new Error(`No route at ${name}`)
   const [from, to] = [linkOfShown(), name === firstScreen && !Object.values(inputs).some((value) => value !== undefined) ? "" : linkTo(name, inputs)]
   if (from === to) return
   if (replace) {
