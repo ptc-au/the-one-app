@@ -305,10 +305,13 @@ async function seal(server: string, asked: { artifact: string; fields: Record<st
       const typed = await env.WHO.typedOpened(given.typed, asked.signed, whose);
       if (!typed) throw new Refused(NOT_TYPED);
       if (typed.unproven) said("one.vault.unproven", { "one.artifact": artifact, "one.field": field, "one.server": server, "one.problem": typed.unproven });
+      // Only for the field the call its device signed gives it as: no other field, and no other call.
+      const call = signedFor(asked.signed, field, given.typed);
+      if (!call) throw new Refused(`That wasn't encrypted on a device for ${field}, so it isn't kept.`);
       // A field its person said isn't secret, as their device signed it (`vault_set`'s `secret: false`), is given back
       // as it is, to keep where it's shown; never one the server alone says isn't.
       if (given.secret === false) {
-        if (typed.unproven || !notSecret(asked.signed, given.typed)) throw new Refused(`${field} is a secret, so it's kept sealed.`);
+        if (typed.unproven || call.secret) throw new Refused(`${field} is a secret, so it's kept sealed.`);
         sealed[field] = { value: typed.value };
         continue;
       }
@@ -326,14 +329,21 @@ async function seal(server: string, asked: { artifact: string; fields: Record<st
 const NOT_TYPED =
   "That wasn't encrypted on a device for this server, so it isn't kept.\n\nA secret is typed on a device of yours, or given there to `one`'s own tool, never in code mode. An assistant in code mode or anywhere else asks its person for it with `vault_request`, which has them type it on their device.";
 
-/** Whether what a device signed keeps `typed` as a value its person said isn't secret: `vault_set`'s `value` with `secret: false`. */
-function notSecret(signed: unknown, typed: string) {
+/**
+ * What a device signed of `typed` as the value of `field`: `vault_set`'s `value` for its `field` (a secret unless it
+ * says `secret: false`), or one of `vault_answer`'s `secrets` by that name. `null` where the call it signed is neither,
+ * so a value sealed for one call isn't kept for another's field.
+ */
+function signedFor(signed: unknown, field: string, typed: string): { secret: boolean } | null {
   try {
-    const { arguments: args } = JSON.parse((signed as { payload: string }).payload) as { arguments: Record<string, unknown> };
-    return args.value === typed && args.secret === false;
+    const { name, arguments: args } = JSON.parse((signed as { payload: string }).payload) as { name: string; arguments: Record<string, unknown> };
+    if (name === "vault_set" && args.field === field && args.value === typed) return { secret: args.secret !== false };
+    const secrets = args.secrets as Record<string, unknown> | undefined;
+    if (name === "vault_answer" && secrets && Object.hasOwn(secrets, field) && secrets[field] === typed) return { secret: true };
   } catch {
-    return false;
+    // What wasn't signed as a call says nothing.
   }
+  return null;
 }
 
 /** An AES-256-GCM key, from an item's field: 32 bytes, in base64, as `seal` makes one with `{random: 32}`. */
