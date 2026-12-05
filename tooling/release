@@ -284,7 +284,7 @@ if (( (${#want_servers[@]} > 0) + (${#want_edges[@]} > 0) + (${#want_clients[@]}
     unset -n members
     declare -n members=$group
     ((${#members[@]})) || continue
-    "$0" ${dry:+--dry-run} "${members[@]}" > >(sed -u "s/^/${group#want_}: /") 2>&1 &
+    "$0" ${dry:+--dry-run} "${members[@]}" > >(sed -u "s/^/$(sed s/s$// <<<"${group#want_}"): /") 2>&1 &
     pids+=($!)
   done
   status=0
