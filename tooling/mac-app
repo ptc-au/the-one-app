@@ -28,7 +28,7 @@ config=$(jq -s '.[0] * (.[1] // {})' "$work/app/tauri.conf.json" $([[ -f $work/a
 name=$(jq -r '.productName // empty' <<<"$config") identifier=$(jq -r '.identifier // empty' <<<"$config") command=$(jq -r '.mainBinaryName // "one"' <<<"$config")
 
 # The plain build, as every network's Mac takes it (`core/edge/updater/core.ts`), signed in the One App's bundle.
-build=$(curl -fsSL https://github.com/ptc-au/the-one-app/releases/download/builds/macos-aarch64.json | jq -e .one)
+build=$(curl -fsSL https://github.com/ptc-au/the-one-app/releases/latest/download/macos-aarch64.json | jq -e .one)
 curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$build")"
 sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$build")  $work/one.gz"
 

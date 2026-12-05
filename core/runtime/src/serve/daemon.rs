@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Notify, watch};
 
 /// Where the core's builds are listed, a list for each kind of machine (`core/edge/updater/releases.ts`).
-const RELEASES: &str = "https://github.com/ptc-au/the-one-app/releases/download/builds";
+const RELEASES: &str = "https://github.com/ptc-au/the-one-app/releases/latest/download";
 
 /// What the program keeping this server running said of it, and what this server waits on of it.
 pub struct Daemon {

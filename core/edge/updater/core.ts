@@ -1,5 +1,5 @@
 // What the core has released, which every network takes (`OneCore.Builds`): its release's list for each kind of
-// machine, `builds` on GitHub, as `tooling/release` keeps it. The edge reads them as a release says it has published
+// machine, GitHub's latest, as `tooling/release` publishes it. The edge reads them as a release says it has published
 // (`/relay/released`, from `tooling/release`) and every few minutes (`wrangler.jsonc`'s cron), for a network the
 // release doesn't know of, and tells the network's updater, through the relay, as a build published to the network
 // told it before. What's read is always the core's own release, whoever asks, so no one can make a network take

@@ -22,7 +22,7 @@ kind of machine's builds (`linux-x86_64`, `macos-aarch64`, `windows-x86_64`), gi
 three lines, in `~/.local/share/app.theone.client/server/env` (from the network's secrets manager), and make it the
 network's first server:
 
-    curl -fsSL https://github.com/ptc-au/the-one-app/releases/download/builds/linux-x86_64.json |
+    curl -fsSL https://github.com/ptc-au/the-one-app/releases/latest/download/linux-x86_64.json |
       jq -r '."one-cli".link.url' | xargs curl -fsSL | gunzip >~/.local/bin/one && chmod +x ~/.local/bin/one
     one serve on --address https://<the network's address> --owner <name>
 

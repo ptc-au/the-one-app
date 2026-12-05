@@ -81,7 +81,7 @@ const KEY: &str = "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d
 /// Where the core's latest builds are, for a new network's first server, which has no network to download from yet:
 /// a list for each kind of machine, `<target>.json`, as the network's `download` gives it, which `tooling/release`
 /// keeps as the network's latest.
-const RELEASES: &str = "https://github.com/ptc-au/the-one-app/releases/download/builds";
+const RELEASES: &str = "https://github.com/ptc-au/the-one-app/releases/latest/download";
 /// How long every start of a build has to say it's running at the network's edge, as a startup probe's deadline: twice
 /// the longest a server's apps took to start in three days (29 s, p99 20 s, 3 Dec), so one that won't start is gone back
 /// from within a minute, where a build that stayed starting left its server unready for 3 min (2 Dec, 0.42.38). A

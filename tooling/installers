@@ -25,7 +25,7 @@ ONE_HOME=$("$root/tooling/client-home" "$network") || exit 1
 export ONE_HOME
 published=$(one software-update installers)
 # The core's latest build of `$2` for a kind of machine `$1`, as every network's devices take it (`core/edge/updater/core.ts`).
-latest() { curl -fsSL "https://github.com/ptc-au/the-one-app/releases/download/builds/$1.json" | jq -e ".[\"$2\"]"; }
+latest() { curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/$1.json" | jq -e ".[\"$2\"]"; }
 # It downloaded, checked against its SHA-256 and unpacked, in `$2`.
 fetched() {
   curl -fsSL -o "$2.gz" "$(jq -r .link.url <<<"$1")"

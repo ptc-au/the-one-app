@@ -46,7 +46,7 @@ there (`Bus 'hda3.0' does not support hotplugging`). `usb-audio` is real: it app
 ## A call, and the listener
 
 The VM's app is today's released build (`app/` in the rig folder: the one `https://github.com/ptc-au/the-one-app/releases/
-download/builds/windows-x86_64.json` names), `C:\rig\one.exe` with `ONE_HOME=C:\rig\home`, on the local network at
+latest/download/windows-x86_64.json` names), `C:\rig\one.exe` with `ONE_HOME=C:\rig\home`, on the local network at
 `http://localhost:38495` (the VM's own loopback forwards to the host: `netsh interface portproxy`; the network's servers
 tell it to use that address). `alice` stands in Virtual Office's Meeting Room (room 1) by pressing its tile in the VM's window,
 as a person does (`ONE_AS=alice one inspector tap --role button --name "Meeting Room"`, the window found by `inspector windows`).
