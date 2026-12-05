@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "one";
 import ComputerUse from "../../screens.tsx";
 
+export const tool = "screen";
 export const description = "One screen you can use, by the app it's from and its name: Computer Use's screen of it, live, with its last use. At /computer-use/containers/desktop.";
 export const args = {
   type: "object",
