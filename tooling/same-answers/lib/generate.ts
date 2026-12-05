@@ -22,8 +22,8 @@ export class Builder {
     this.rnd = random(seed);
   }
   // Adds a call and says which step it is, for a later call to use what it answered.
-  add(as: string, tool: string, args: Record<string, unknown> = {}, subject?: string) {
-    this.steps.push({ as, ...(subject && { for: subject }), tool, args });
+  add(as: string, tool: string, args: Record<string, unknown> = {}, subject?: string, until?: Step["until"]) {
+    this.steps.push({ as, ...(subject && { for: subject }), tool, args, ...(until && { until }) });
     return this.steps.length - 1;
   }
   pick<T>(items: T[]): T {
@@ -47,7 +47,7 @@ export const from = (step: number, path = "structuredContent.id") => ({ $from: s
 const WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november"];
 export const sentence = (b: Builder, words = 4) => Array.from({ length: words }, () => b.pick(WORDS)).join(" ");
 
-type Schema = { type?: string | string[]; properties?: Record<string, Schema>; required?: string[]; items?: Schema; enum?: unknown[]; minimum?: number; maximum?: number };
+type Schema = { format?: string; type?: string | string[]; properties?: Record<string, Schema>; required?: string[]; items?: Schema; enum?: unknown[]; minimum?: number; maximum?: number };
 
 // A value that fits a schema. `hint` gives what a property should be where it names something of the app's (an id of an
 // earlier step, a channel), or undefined to make it from its type.
@@ -63,6 +63,7 @@ export function value(b: Builder, schema: Schema, name: string, hint: (name: str
     if (!schema.properties || depth > 2) return {};
     return Object.fromEntries(Object.entries(schema.properties).filter(([key]) => schema.required?.includes(key) || b.chance(0.5)).map(([key, inside]) => [key, value(b, inside, key, hint, depth + 1)]));
   }
+  if (schema.format === "date") return `2026-11-${String(b.int(1, 28)).padStart(2, "0")}`;
   return sentence(b);
 }
 

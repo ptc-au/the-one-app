@@ -6,7 +6,23 @@
 //   { "$from": 3, "path": "structuredContent.id" }    step 3's answer, at that path (a number is an index in an array)
 //   { "$in": 3600 }                                    an ISO time this many seconds from when the step plays
 //   { "$upload": { "app": "claims", "png": 7 } }       a file sent with the upload tool, as `one <app> <tool> --<input>-from` does
-export type Step = { as: string; for?: string; tool: string; args: Record<string, unknown> };
+//
+// A step with `until` is made again, every half second for a minute, until its answer's `path` is no longer `isNot`: for
+// what an app does in the background, like AI reading a receipt, which a corpus waits out so every build is asked after
+// it. Only the last answer is kept.
+//   { "tool": "claims_receipt", "args": { ... }, "until": { "path": "structuredContent.receipt.read", "isNot": "reading" } }
+//
+// A step with `wait` is followed by a call made again until its answer's `path` is `is`, and not kept: for what an app
+// leaves running after a step answers, like AI reading a receipt, so the next step is made after it's done in every build.
+//   { "tool": "claims_add_receipt", "args": { ... }, "wait": { "tool": "claims_draft", "args": {}, "path": "structuredContent.reading", "is": null } }
+export type Step = {
+  as: string;
+  for?: string;
+  tool: string;
+  args: Record<string, unknown>;
+  until?: { path: string; isNot: unknown };
+  wait?: { tool: string; args: Record<string, unknown>; path: string; is: unknown };
+};
 export type Corpus = { app: string; seed: number; steps: Step[] };
 
 export const at = (path: string, value: any) => path.split(".").reduce((inside, key) => inside?.[key], value);

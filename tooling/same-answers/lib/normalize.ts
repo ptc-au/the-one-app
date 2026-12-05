@@ -6,7 +6,7 @@
 //  - a token or secret an app makes is random: `<secret>`;
 //  - a list an app keeps as a set, not in an order (`needs`, `readied`: Elixir's maps give them in a random id's order), is sorted.
 // Everything else, the order of a list included, has to match.
-const ID = /(?<![A-Za-z0-9_-])(?:[a-z]{2,8}_[A-Za-z0-9_-]{10,}|r-\d{12,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32})(?![A-Za-z0-9_-])/g;
+const ID = /(?<![A-Za-z0-9_-])(?:[a-z]{2,8}_[A-Za-z0-9_-]{10,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|r-\d{12,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32})(?![A-Za-z0-9_-])/g;
 const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)\b/g;
 const TIME_KEY = /(?:_at|_until|_by|at|until|expires|expiry|deadline|time|timestamp|due)$/i;
 const SECRET_KEY = /^(?:token|secret|password|key)$/i;
