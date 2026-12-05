@@ -108,8 +108,11 @@ fn main() -> Result<()> {
     if let Some(daemon) = &daemon {
         daemon.read(rt.handle().clone());
         let convert = std::env::current_exe()?.with_file_name("convert");
-        // It builds the apps it converts from their source, as given (`--repo`, `--commit`).
-        let mut args = vec![("--repo", needed("repo")?), ("--commit", flag("commit").unwrap_or_else(|| "HEAD".into()))];
+        // It builds the apps it converts as this server does, with the tools this server has.
+        let mut args = vec![];
+        for tool in ["runtime", "ui"] {
+            args.extend(flag(tool).map(|path| (if tool == "ui" { "--ui" } else { "--runtime" }, path)));
+        }
         // The edge and this server's key read the people's encrypted databases (`convert network`).
         if let Some(address) = &config.address {
             args.extend([("--address", address.clone()), ("--key", work.join("key").display().to_string())]);

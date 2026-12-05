@@ -423,14 +423,14 @@ start() {
   chmod +x "$device/server/builds/$build/bin/one_core"
   # The runtime's server beside it, which `one serve run` starts instead where the network's `network/server` says so
   # (`core/runtime/src/serve/switch.rs`): built with `cargo build -p runtime`, which this doesn't, as no network runs it
-  # unless switched. Its tools are this checkout's, and `convert` builds the apps it moves from it.
+  # unless switched. Its tools are this checkout's, which `convert` builds the apps it moves with.
   local serving=(--owners "users/${owner:-owner}")
   [[ -z $owner ]] && serving+=(--development)
   mkdir -p "$device/server/builds/$build/v8"
   {
     echo '#!/usr/bin/env bash'
     printf 'echo $$ >%q\n' "$folder/$1.pid"
-    printf 'exec %q --repo %q --commit HEAD --runtime %q --ui %q ' "$from/target/debug/serve" "$from" "$from/core/runtime" "$from/core/ui/dist"
+    printf 'exec %q --runtime %q --ui %q ' "$from/target/debug/serve" "$from/core/runtime" "$from/core/ui/dist"
     printf '%q ' "${serving[@]}"
     echo
   } >"$device/server/builds/$build/v8/serve"

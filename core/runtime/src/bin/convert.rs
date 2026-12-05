@@ -1,7 +1,7 @@
 //! Moves a network's data from One Core (Elixir) to the runtime, and converts what else One Core kept in Erlang's terms:
 //! - `network`: each app's database, for every person, group and the network, rebuilt from One Core's log and
 //!   snapshots in the bucket, made the runtime version's (its migrations; each table both have copied column by
-//!   column; then the app's map, `tooling/cutover/<app>.sql`, for what moved), written as the runtime writes it under
+//!   column; then the app's map, `tooling/cutover/<app>.sql`, for what moved, which is built into this binary), written as the runtime writes it under
 //!   `runtime/`, and read back and compared row for row. One Core's own data is only read, and an artifact's other
 //!   blobs stay where they are. Run again, it writes each database again from the start, until the network is
 //!   switched (`runtime/switched`). Says, of every table, how many rows it had and has, and exits 1 if anything
@@ -10,7 +10,7 @@
 //! - runtime-neutral hashes (survey row 3): `version`, `asked`, `etag`, `skills` via RFC 8785 JCS + SHA-256.
 //!
 //! Usage (the bucket from `BUCKET`, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`, as `serve`'s):
-//!   convert network --repo <checkout> --work <folder> [--commit <rev>] [--apps a,b] [--maps <folder>] [--address <edge>] [--key <server-key>]
+//!   convert network --work <folder> [--apps a,b] [--runtime <folder> --ui <folder>] [--address <edge>] [--key <server-key>]
 //!   convert token <base64-erlang-token>
 //!   convert hash <version|asked|etag|skills> [json-file]
 use anyhow::{Context, Result, anyhow, bail};
@@ -21,6 +21,7 @@ use base64::{
 use eetf::Term;
 use runtime::actor::{ActorHost, ActorId};
 use runtime::apps;
+use runtime::serve::listed;
 use runtime::database::bucket::{BucketStore, Codec, S3Bucket};
 use runtime::database::format::{
     FolderToken, LogEntry, SQLITE_MAGIC, log_key, parse_numbered_key, skills_fingerprint_hash, snapshot_key,
@@ -46,7 +47,7 @@ fn main() -> Result<()> {
         Some("hash") => cmd_hash(&args[1..]),
         _ => {
             eprintln!(
-                "Usage:\n  convert network --repo <checkout> --work <folder> [--commit <rev>] [--apps a,b] [--maps <folder>]\n  convert token <base64-erlang-token>\n  convert hash <version|asked|etag|skills> [json-file]"
+                "Usage:\n  convert network --work <folder> [--apps a,b]\n  convert token <base64-erlang-token>\n  convert hash <version|asked|etag|skills> [json-file]"
             );
             std::process::exit(2);
         }
@@ -86,9 +87,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
         let [flag, value] = pair else { bail!("{} takes a value", pair[0]) };
         flags.insert(flag.trim_start_matches("--").to_string(), value.clone());
     }
-    let repo = PathBuf::from(flags.get("repo").context("--repo is needed")?);
     let work = PathBuf::from(flags.get("work").context("--work is needed")?);
-    let commit = flags.get("commit").cloned().unwrap_or_else(|| "HEAD".into());
     let env = |name: &str| std::env::var(name).with_context(|| format!("{name} is needed in the environment"));
     let s3 = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
     if s3.read(&format!("{RUNTIME}switched"))?.is_some() {
@@ -96,21 +95,16 @@ fn cmd_network(args: &[String]) -> Result<()> {
             "This network runs on the runtime already ({RUNTIME}switched): converting again would lose what was written since"
         );
     }
-    let names: Vec<String> = match flags.get("apps") {
-        Some(list) => list.split(',').map(String::from).collect(),
-        None => {
-            let mut names: Vec<String> = fs::read_dir(repo.join("apps"))?
-                .filter_map(|e| e.ok())
-                // An app's server, not a library of its v8 folder (Google Account's, which the Google apps import).
-                .filter(|e| e.path().join("v8/server/index.ts").is_file())
-                .map(|e| e.file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
+    // The apps are built as `serve` builds them: from what the bucket lists as deployed, with the tools beside this binary.
+    let tools = {
+        let beside = apps::Tools::beside(&std::env::current_exe()?);
+        apps::Tools {
+            runtime: flags.get("runtime").map_or(beside.runtime, Into::into),
+            ui: flags.get("ui").map_or(beside.ui, Into::into),
         }
     };
-    let kept = kept(&repo, &commit, &names, &work)?;
-    let maps = flags.get("maps").map(PathBuf::from).unwrap_or_else(|| repo.join("tooling/cutover"));
+    let names: Option<Vec<&str>> = flags.get("apps").map(|list| list.split(',').collect());
+    let (kept, names) = kept(&s3, &tools, names.as_deref(), &work)?;
     let edge_auth: Option<(String, iroh::SecretKey)> = match (flags.get("address"), flags.get("key")) {
         (Some(address), Some(key_path)) => Some((address.clone(), client::key(Path::new(key_path))?)),
         (None, None) => None,
@@ -140,7 +134,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let host = ActorHost::new("cutover", &databases, runtime.clone());
     let (mut written, mut failed, mut encrypted, mut handled) = (vec![], 0, vec![], BTreeSet::new());
     for app in &kept {
-        let map = fs::read_to_string(maps.join(format!("{}.sql", app.app))).ok();
+        let map = MAPS.iter().find(|(name, _)| *name == app.app).map(|(_, sql)| sql.to_string());
         for owner in owners.get(&app.app).into_iter().flatten() {
             let prefix = format!("{owner}/own/{}/", app.app);
             let file = |folder: &str| work.join(folder).join(format!("{}_{}.sqlite", owner.replace('/', "_"), app.app));
@@ -354,6 +348,15 @@ impl Drop for Scratch {
 /// Where the runtime keeps its databases in the network's bucket, beside One Core's.
 const RUNTIME: &str = "runtime/";
 
+/// What moved between One Core's version of an app and the runtime's, by app (`tooling/cutover/<app>.sql`).
+const MAPS: [(&str, &str); 5] = [
+    ("backups", include_str!("../../../../tooling/cutover/backups.sql")),
+    ("encryption", include_str!("../../../../tooling/cutover/encryption.sql")),
+    ("home-screen", include_str!("../../../../tooling/cutover/home-screen.sql")),
+    ("soft-delete", include_str!("../../../../tooling/cutover/soft-delete.sql")),
+    ("vault", include_str!("../../../../tooling/cutover/vault.sql")),
+];
+
 /// Whose and which app's an artifact's blob is: `network`, `users/<name>` or `groups/<name>`, then `own/<app>/` or
 /// `made/<app>/`.
 fn owner_and_app(key: &str) -> Option<(String, &str)> {
@@ -369,18 +372,27 @@ fn owner_and_app(key: &str) -> Option<(String, &str)> {
     }
 }
 
-/// The apps among `names` whose runtime version keeps a database, each built at `commit` and loaded for its manifest.
-fn kept(repo: &Path, commit: &str, names: &[String], work: &Path) -> Result<Vec<Kept>> {
-    let tools = apps::Tools::checkout(repo);
-    tools.install()?;
-    let commit = apps::commit(repo, commit)?;
+/// The apps the bucket lists as deployed (among `names`, if given) whose runtime version keeps a database, each built
+/// as `serve` builds it and loaded for its manifest.
+fn kept(bucket: &S3Bucket, tools: &apps::Tools, names: Option<&[&str]>, work: &Path) -> Result<(Vec<Kept>, Vec<String>)> {
+    let wanted = listed::wanted(listed::read(bucket)?);
+    let listings: Vec<_> = wanted.values().filter(|l| names.is_none_or(|names| names.contains(&l.name.as_str()))).collect();
     let builds = work.join("builds");
     fs::create_dir_all(&builds)?;
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build()?;
     let node = Node::start(1, 1, Default::default());
-    let mut kept = vec![];
-    for app in names {
-        let built = apps::build(&tools, repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
+    // Every app's source is unpacked before any is built: an app imports others' code from beside its own.
+    let roots = listings
+        .into_iter()
+        .map(|l| Ok((l, l.unpack(bucket, work).with_context(|| format!("unpacking {}", l.name))?)))
+        .collect::<Result<Vec<_>>>()?;
+    let images = listed::images(work);
+    let (mut kept, mut served) = (vec![], vec![]);
+    for (listing, root) in roots {
+        let app = &listing.name;
+        let built = listing.build(tools, &root, images.as_deref(), &builds).with_context(|| format!("building {app}"))?;
+        let Some(built) = built else { continue };
+        served.push(app.clone());
         let described: Value = serde_json::from_str(&rt.block_on(node.load(app, built.files, &built.entry))?)?;
         let migrations: Vec<String> = described["app"]["migrations"]
             .as_array()
@@ -393,7 +405,7 @@ fn kept(repo: &Path, commit: &str, names: &[String], work: &Path) -> Result<Vec<
             kept.push(Kept { app: app.clone(), network: described["app"]["own"] == "network", migrations, encrypted });
         }
     }
-    Ok(kept)
+    Ok((kept, served))
 }
 
 /// One Core's database at `prefix`, rebuilt into `file` from its newest snapshot and the log after it.

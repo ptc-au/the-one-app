@@ -25,11 +25,12 @@ pub struct Seen {
 }
 
 /// A listing One Core wrote.
-struct Listing {
+#[derive(Clone)]
+pub struct Listing {
     key: String,
     /// Whose it is: `users/<name>`, `groups/<name>` or `network`.
     owner: String,
-    name: String,
+    pub name: String,
     code: String,
     from: Value,
     trusted: bool,
@@ -50,7 +51,7 @@ impl Listing {
 impl Server {
     /// Where Images' code is, which an app imports as `images`: its folder among the apps listed (`apps::unpack`).
     pub(super) fn images(&self) -> Option<std::path::PathBuf> {
-        Some(self.config.work.join("apps/images/v8")).filter(|folder| folder.is_dir())
+        images(&self.config.work)
     }
 
     /// Stops serving `app`: calls to it are refused from now, and its programs on this server end, as its process does.
@@ -64,24 +65,8 @@ impl Server {
         // One look at a time: the server's start and its timer look at once, and the second finds the first's work done.
         let mut seen = self.listed.lock().await;
         let bucket = self.config.bucket.clone();
-        let read = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<(String, Option<Value>)>> {
-            bucket
-                .list(PREFIX)?
-                .into_iter()
-                .map(|key| {
-                    let listing = bucket.read(&key)?.and_then(|(blob, _)| serde_json::from_slice(&blob).ok());
-                    Ok((key, listing))
-                })
-                .collect()
-        })
-        .await??;
-        let mut wanted: BTreeMap<String, Listing> = BTreeMap::new();
-        for (key, listing) in read {
-            let Some(listing) = listing.and_then(|l| Listing::read(&key, &l)) else { continue };
-            if wanted.get(&listing.name).is_none_or(|had| listing.rank() < had.rank()) {
-                wanted.insert(listing.name.clone(), listing);
-            }
-        }
+        let read = tokio::task::spawn_blocking(move || read(&*bucket)).await??;
+        let wanted = wanted(read);
         for name in seen.keys().filter(|name| !wanted.contains_key(*name)).cloned().collect::<Vec<_>>() {
             if seen.remove(&name).is_some_and(|gone| gone.loaded) {
                 self.unload(&name);
@@ -117,34 +102,75 @@ impl Server {
 
     /// Unpacks the source the bucket keeps of the app `listing` names.
     async fn unpack_listed(&self, listing: &Listing) -> anyhow::Result<std::path::PathBuf> {
-        let (commit, generation) =
-            listing.code.rsplit_once('.').ok_or_else(|| anyhow::anyhow!("its code isn't <commit>.<generation>"))?;
-        let key = format!("{}/apps/{}/commits/{commit}/{generation}/source.zip", listing.owner, listing.name);
-        let (bucket, work, name, code) =
-            (self.config.bucket.clone(), self.config.work.clone(), listing.name.clone(), listing.code.clone());
-        Ok(tokio::task::spawn_blocking(move || {
-            let source =
-                || bucket.read(&key)?.map(|(zip, _)| zip).ok_or_else(|| anyhow::anyhow!("{key} isn't in the bucket"));
-            crate::apps::unpack(&work, &name, &code, source)
-        })
-        .await??)
+        let (bucket, work) = (self.config.bucket.clone(), self.config.work.clone());
+        let listing = listing.clone();
+        tokio::task::spawn_blocking(move || listing.unpack(&*bucket, &work)).await?
     }
 
     /// Builds the app `listing` names from its unpacked source and loads it. False where it has no `v8/`.
     async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<bool> {
         let (tools, images, builds) = (self.config.tools.clone(), self.images(), self.config.work.join("builds"));
-        let (name, code) = (listing.name.clone(), listing.code.clone());
-        let built = tokio::task::spawn_blocking(move || {
-            crate::apps::build_unpacked(&tools, &root, &code, &name, images.as_deref(), &builds)
-        })
-        .await??;
+        let built = {
+            let listing = listing.clone();
+            tokio::task::spawn_blocking(move || listing.build(&tools, &root, images.as_deref(), &builds)).await??
+        };
         let Some(built) = built else { return Ok(false) };
         self.load(built, listing.from.clone(), listing.trusted).await?;
         Ok(true)
     }
 }
 
+/// Where Images' code is among the apps unpacked under `work`.
+pub fn images(work: &std::path::Path) -> Option<std::path::PathBuf> {
+    Some(work.join("apps/images/v8")).filter(|folder| folder.is_dir())
+}
+
+/// Every listing under `network/deployed/`, by key, with what it says (none where it isn't JSON).
+pub fn read(bucket: &(impl BucketStore + ?Sized)) -> anyhow::Result<Vec<(String, Option<Value>)>> {
+    bucket
+        .list(PREFIX)?
+        .into_iter()
+        .map(|key| {
+            let listing = bucket.read(&key)?.and_then(|(blob, _)| serde_json::from_slice(&blob).ok());
+            Ok((key, listing))
+        })
+        .collect()
+}
+
+/// The apps the listings in `read` name, by app name.
+pub fn wanted(read: Vec<(String, Option<Value>)>) -> BTreeMap<String, Listing> {
+    let mut wanted: BTreeMap<String, Listing> = BTreeMap::new();
+    for (key, listing) in read {
+        let Some(listing) = listing.and_then(|l| Listing::read(&key, &l)) else { continue };
+        if wanted.get(&listing.name).is_none_or(|had| listing.rank() < had.rank()) {
+            wanted.insert(listing.name.clone(), listing);
+        }
+    }
+    wanted
+}
+
 impl Listing {
+    /// Unpacks the source the bucket keeps of the app this names, under `work`.
+    pub fn unpack(&self, bucket: &(impl BucketStore + ?Sized), work: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
+        let (commit, generation) =
+            self.code.rsplit_once('.').ok_or_else(|| anyhow::anyhow!("its code isn't <commit>.<generation>"))?;
+        let key = format!("{}/apps/{}/commits/{commit}/{generation}/source.zip", self.owner, self.name);
+        let source =
+            || bucket.read(&key)?.map(|(zip, _)| zip).ok_or_else(|| anyhow::anyhow!("{key} isn't in the bucket"));
+        crate::apps::unpack(work, &self.name, &self.code, source)
+    }
+
+    /// Builds the app from its source unpacked at `root`, into `builds`. None where it has no `v8/`.
+    pub fn build(
+        &self,
+        tools: &crate::apps::Tools,
+        root: &std::path::Path,
+        images: Option<&std::path::Path>,
+        builds: &std::path::Path,
+    ) -> anyhow::Result<Option<crate::apps::Built>> {
+        crate::apps::build_unpacked(tools, root, &self.code, &self.name, images, builds)
+    }
+
     /// What the listing at `key` says, or none where it says no version (an app deployed here, or one that didn't finish).
     fn read(key: &str, listing: &Value) -> Option<Listing> {
         let (owner, name) = key.strip_prefix(PREFIX)?.rsplit_once('/')?;
