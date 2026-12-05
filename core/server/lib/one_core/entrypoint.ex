@@ -35,8 +35,13 @@ defmodule OneCore.Entrypoint do
         library
 
       _ ->
+        # Not the `node_modules` a server's build installed beside it: they're this machine's (native binaries, whose modes
+        # a file read as text loses), and `builder/1` installs its own.
         files =
-          for path <- Path.wildcard(Path.join(folder, "**"), match_dot: true), File.regular?(path), into: %{} do
+          for path <- Path.wildcard(Path.join(folder, "**"), match_dot: true),
+              File.regular?(path),
+              "node_modules" not in Path.split(Path.relative_to(path, folder)),
+              into: %{} do
             {Path.relative_to(path, folder), File.read!(path)}
           end
 
@@ -179,7 +184,7 @@ defmodule OneCore.Entrypoint do
     end
   end
 
-  defp not_checked(said), do: "The app's page uses what the UI library doesn't have, where its entrypoint's runtime_version says it has only that:\n#{String.trim(said)}"
+  defp not_checked(said), do: "The app's page didn't pass the UI library's check:\n#{String.trim(said)}"
 
   # The UI library's build, with what it builds with installed: its folder, made whole beside it and moved in, so a
   # folder that's there is ready. It's every server's on the machine (`OneCore.BuildCache`), each of which may run another
