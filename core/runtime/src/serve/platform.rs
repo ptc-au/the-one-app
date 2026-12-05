@@ -463,6 +463,13 @@ impl Server {
                 return Ok((json!({ "name": format!("{subject}/made/{}/{id}", call.app) }), None));
             }
             "open" => return self.blobs_open(call, who).await,
+            "move" => {
+                let at = format!("{prefix}blobs/");
+                let to_path = |p: &str| format!("{at}{}/", p.trim_end_matches('/'));
+                let (from, to) = (to_path(args["from"].as_str().unwrap_or_default()), to_path(args["to"].as_str().unwrap_or_default()));
+                tokio::task::spawn_blocking(move || super::bindings::moved(&*bucket, &from, &to)).await.map_err(|e| e.to_string())??;
+                return Ok((Value::Null, None));
+            }
             "list" => {
                 // A page of them, as R2's `list`: after `startAfter` or `cursor`, at most `limit`, and with `delimiter`
                 // the keys' prefixes up to it, as folders.

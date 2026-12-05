@@ -111,7 +111,7 @@ pub fn failure(why: &str) -> Value {
     let Some(why) = parsed else { return failed(why, 2, None) };
     let message = why["message"].as_str().unwrap_or_default();
     match why["name"].as_str() {
-        Some("StatusError") => {
+        Some("StatusError") | Some("RefusedError") if why["code"].is_string() => {
             let code = match why["code"].as_str() {
                 Some("failed_precondition") => 9,
                 Some("permission_denied") => 7,

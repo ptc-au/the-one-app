@@ -990,6 +990,9 @@ export interface CallContext {
 /** A refusal for what the caller asked or may do, which isn't a server error. */
 export declare class RefusedError extends Error {
   readonly name: "RefusedError";
+  /** Where it's no access (`BLOBS.open`), how its caller is told: `permission_denied`, `NO_ACCESS`. */
+  readonly code?: "permission_denied";
+  readonly reason?: "NO_ACCESS";
   constructor(message: string);
 }
 

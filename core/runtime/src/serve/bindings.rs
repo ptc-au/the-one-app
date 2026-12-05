@@ -28,7 +28,6 @@ pub fn answers(what: &str) -> bool {
     ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit"].contains(&what)
         || ["network.active", "network.firstOwner", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
-        || what == "artifacts.move"
 }
 
 fn refused(why: impl Into<String>) -> String {
@@ -54,13 +53,6 @@ impl Server {
             "network.firstOwner" => self.network_owner().await?,
             "network.setOwner" => {
                 self.set_owner(text("change"), text("owner"), who).await?;
-                Value::Null
-            }
-            "artifacts.move" => {
-                let at = format!("{}blobs/", self.config.prefix);
-                let (from, to) = (format!("{at}{}/", text("from").trim_end_matches('/')), format!("{at}{}/", text("to").trim_end_matches('/')));
-                let bucket = self.config.bucket.clone();
-                tokio::task::spawn_blocking(move || moved(&*bucket, &from, &to)).await.map_err(|e| e.to_string())??;
                 Value::Null
             }
             "runtime.wall" if self.here(&args["server"]) => json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() }),
@@ -465,7 +457,7 @@ impl Server {
 
 /// Moves every blob under `from` to the same name under `to`, then removes it from `from`, as `OneCore.Bucket.move/2`:
 /// one already at `to` is left if it's the same (a move cut short, finished), and stops it, removing nothing, if it isn't.
-fn moved(bucket: &dyn BucketStore, from: &str, to: &str) -> Result<(), String> {
+pub(super) fn moved(bucket: &dyn BucketStore, from: &str, to: &str) -> Result<(), String> {
     let blobs = bucket.list(from).map_err(|e| e.to_string())?;
     for blob in &blobs {
         let at = format!("{to}{}", &blob[from.len()..]);

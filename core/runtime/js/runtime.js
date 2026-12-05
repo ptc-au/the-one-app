@@ -294,9 +294,14 @@ class Actor {
 }
 /** A refusal for what the caller asked or may do, which isn't a server error. */
 class RefusedError extends Error {
-  constructor(message) {
+  /** `status` is how a caller is told, where it isn't a plain refusal: `permission_denied`'s `NO_ACCESS` for no access. */
+  constructor(message, status) {
     super(message);
     this.name = "RefusedError";
+    if (status) {
+      this.code = status.code;
+      this.reason = status.reason;
+    }
   }
 }
 /** An AIP-193 error a caller may retry. */
@@ -794,7 +799,9 @@ function errorFrom(text) {
   } catch {
     return new Error(text);
   }
-  if (why?.name === "RefusedError") return new RefusedError(why.message);
+  if (why?.name === "RefusedError") return new RefusedError(why.message, why.code ? why : undefined);
+  // No access is a refusal, which an app catches as one, and its caller is told as One Core tells it.
+  if (why?.name === "StatusError" && why.reason === "NO_ACCESS") return new RefusedError(why.message, why);
   if (why?.name === "StatusError") return new StatusError(why);
   return new Error(why?.message ?? text);
 }
