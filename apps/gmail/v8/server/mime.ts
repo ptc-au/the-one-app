@@ -56,7 +56,7 @@ export function rfc822(mail: Mail): ReadableStream<Uint8Array> {
   ];
   for (const file of mail.files) {
     const name = ascii(file.name) ? file.name : word(file.name);
-    const star = ascii(file.name) ? "" : `; filename*=UTF-8''${encodeURIComponent(file.name)}`;
+    const star = ascii(file.name) ? "" : `; filename*=UTF-8''${rfc5987(file.name)}`;
     pieces.push(
       `--${b}\r\nContent-Type: ${file.type}; name="${name}"\r\nContent-Disposition: attachment; filename="${name}"${star}\r\nContent-Transfer-Encoding: base64\r\n\r\n`,
       file.body.pipeThrough(base64Lines()),
@@ -66,9 +66,9 @@ export function rfc822(mail: Mail): ReadableStream<Uint8Array> {
   return concat(pieces);
 }
 
-/** A part of text in UTF-8, base64. */
+/** A part of text in UTF-8, base64. An empty text is still a blank line, so the next boundary starts its own. */
 function part(type: string, text: string): string {
-  return `Content-Type: ${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${lines(new TextEncoder().encode(text.replace(/\r?\n/g, "\r\n")))}`;
+  return `Content-Type: ${type}; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n${lines(new TextEncoder().encode(text.replace(/\r?\n/g, "\r\n"))) || "\r\n"}`;
 }
 
 /** Base64 in lines of 76 (57 bytes each), as MIME wants it. */
@@ -113,6 +113,9 @@ export function concat(pieces: readonly (string | ReadableStream<Uint8Array>)[])
     },
   });
 }
+
+/** Percent-encoded as RFC 5987 wants a `filename*`: encodeURIComponent leaves ! ' ( ) * as they are. */
+const rfc5987 = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
 function ascii(value: string): boolean {
   return /^[\x20-\x7e]*$/.test(value) && !value.includes("{{") && !value.includes("=?");

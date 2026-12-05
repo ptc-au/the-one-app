@@ -30,7 +30,7 @@ const writing = {
   bcc: { type: "array", items: { type: "string" }, description: "Copied to, unseen" },
   subject: { type: "string", description: "The subject. A reply keeps the original's, with Re:, unless given" },
   body: { type: "string", description: "The email's text, as plain text" },
-  html: { type: "string", description: "The email as HTML. Sent with body, or the HTML made plain, as its text" },
+  html: { type: "string", description: "The email as HTML. It's sent with body, or without it, the HTML made plain, as its text, so mail apps show the one they prefer" },
   reply_to: { type: "string", description: "A message's id, from gmail_search or gmail_read, to reply to it: the reply goes in its thread" },
   attachments: {
     type: "array",
@@ -86,14 +86,21 @@ async function labelNames(env: Env<"FETCH">, acct: string | undefined): Promise<
   return new Map(labels.map((l) => [l.id, l.name]));
 }
 
-function metadata(env: Env<"FETCH">, acct: string | undefined, ids: readonly string[]): Promise<Message.Message[]> {
-  return Promise.all(
-    ids.map((id) =>
-      gmail<Message.Message>(env, acct, "GET", `messages/${segment(id)}`, {
-        query: { format: "metadata", metadataHeaders: ["From", "To", "Subject", "Date"] },
-      }),
-    ),
-  );
+// Each message's headers, ten at a time: Gmail's per-user rate limit answers 429 to a hundred at once.
+async function metadata(env: Env<"FETCH">, acct: string | undefined, ids: readonly string[]): Promise<Message.Message[]> {
+  const messages: Message.Message[] = [];
+  for (let i = 0; i < ids.length; i += 10) {
+    messages.push(
+      ...(await Promise.all(
+        ids.slice(i, i + 10).map((id) =>
+          gmail<Message.Message>(env, acct, "GET", `messages/${segment(id)}`, {
+            query: { format: "metadata", metadataHeaders: ["From", "To", "Subject", "Date"] },
+          }),
+        ),
+      )),
+    );
+  }
+  return messages;
 }
 
 export const profile = query({
@@ -108,7 +115,8 @@ export const profile = query({
 });
 
 export const search = query({
-  description: "Finds email messages (Gmail's messages.list), newest first: each message's id, when it came, sender, subject, label names and a snippet.",
+  description:
+    "Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken.",
   args: {
     type: "object",
     properties: {
@@ -116,7 +124,7 @@ export const search = query({
       q: { type: "string", description: "A search as in Gmail's search box, like in:inbox is:unread from:someone@example.com newer_than:7d" },
       labelIds: { type: "array", items: { type: "string" }, description: "Only messages with all these labels: label ids, as gmail_labels lists them" },
       maxResults: { type: "integer", description: "At most this many. 20 if left out, and at most 100" },
-      pageToken: { type: "string", description: "The nextPageToken the last search gave, with the same other inputs" },
+      pageToken: { type: "string", description: "The next page: the nextPageToken the last search gave, with the same other inputs" },
     },
   },
   async handler(args, env: Env<"FETCH">) {
@@ -132,7 +140,8 @@ export const search = query({
 });
 
 export const read = query({
-  description: "One message in full: its headers, when it came, labels, attachments (numbered, for gmail_attachment) and its text.",
+  description:
+    "One message in full: its headers, when it came, labels, attachments (numbered, for gmail_attachment) and its text. gmail_thread gives the replies around it.",
   args: { type: "object", properties: { account, id: { type: "string", description: "The message's id, from gmail_search" } }, required: ["id"] },
   async handler(args, env: Env<"FETCH">) {
     const [message, names] = await Promise.all([
@@ -144,7 +153,7 @@ export const read = query({
 });
 
 export const thread = query({
-  description: "A whole conversation, oldest first, each message as gmail_read gives it.",
+  description: "A whole conversation, oldest first, each message as gmail_read gives it. gmail_read gives just the one.",
   args: {
     type: "object",
     properties: { account, id: { type: "string", description: "The thread's id: threadId of any message gmail_search, gmail_read or gmail_send gives" } },
@@ -163,14 +172,15 @@ export const thread = query({
 });
 
 export const attachment = query({
-  description: "One of a message's attachments, as a file, by its name or its number in gmail_read's list.",
+  description:
+    "One of a message's attachments, as a file: an agent sees it, and the command writes it out (one gmail attachment --id ... > receipt.pdf).",
   args: {
     type: "object",
     properties: {
       account,
       id: { type: "string", description: "The message's id, from gmail_search" },
-      name: { type: "string", description: "The attachment's file name, or a part of it, as gmail_read lists them" },
-      number: { type: "integer", description: "Which attachment, as gmail_read numbers them, 1 the first" },
+      name: { type: "string", description: "The attachment's file name, or a part of it, as gmail_read lists them. Or give number" },
+      number: { type: "integer", description: "Which attachment, as gmail_read numbers them, 1 the first. The first when neither is given" },
     },
     required: ["id"],
   },
@@ -198,7 +208,8 @@ export const attachment = query({
 });
 
 export const labels = query({
-  description: "The account's labels, Gmail's own first, then the person's.",
+  description:
+    "The account's labels, Gmail's own (INBOX, UNREAD, STARRED, ...) first, then the person's: each its name, and its id where that differs. gmail_label and gmail_search's labelIds take either.",
   args: { type: "object", properties: { account } },
   async handler(args, env: Env<"FETCH">) {
     const { labels = [] } = await gmail<{ labels?: { id: string; name: string; type: string }[] }>(env, args.account, "GET", "labels");
@@ -208,7 +219,7 @@ export const labels = query({
 });
 
 export const label = mutation({
-  description: "Adds labels to and removes labels from messages (Gmail's messages.batchModify). Archive: remove INBOX. Mark read: remove UNREAD. Star: add STARRED.",
+  description: "Adds labels to and removes labels from messages (Gmail's messages.batchModify). Archive: remove INBOX. Mark read: remove UNREAD. Star: add STARRED. Says what changed.",
   idempotent: true,
   args: {
     type: "object",
@@ -244,7 +255,7 @@ export const label = mutation({
 });
 
 export const trash = mutation({
-  description: "Moves messages to the trash, where Gmail keeps them 30 days.",
+  description: "Moves messages to the trash. They stay there 30 days, where the person can take them out again in Gmail.",
   idempotent: true,
   args: { type: "object", properties: { account, ids: { type: "array", items: { type: "string" }, description: "The messages' ids, from gmail_search" } }, required: ["ids"] },
   async handler(args, env: Env<"FETCH">) {
@@ -255,7 +266,8 @@ export const trash = mutation({
         await gmail(env, args.account, "POST", `messages/${segment(id)}/trash`, { missing: noMessage(id) });
       } catch (error) {
         if (done === 0) throw error;
-        throw new Error(`Trashed ${done} of ${which.length}, then: ${(error as Error).message}`);
+        const message = `Trashed ${done} of ${which.length}, then: ${(error as Error).message}`;
+        throw error instanceof RefusedError ? new RefusedError(message) : new Error(message);
       }
     }
     return { trashed: which };
@@ -263,13 +275,14 @@ export const trash = mutation({
 });
 
 export const drafts = query({
-  description: "The account's drafts (Gmail's drafts.list), newest first.",
+  description:
+    "The account's drafts (Gmail's drafts.list), newest first: each draft's id, when it was saved, who it's to and its subject. Where there are more, nextPageToken is the next page's pageToken.",
   args: {
     type: "object",
     properties: {
       account,
       maxResults: { type: "integer", description: "At most this many. 20 if left out, and at most 100" },
-      pageToken: { type: "string", description: "The nextPageToken the last drafts gave" },
+      pageToken: { type: "string", description: "The next page: the nextPageToken the last drafts gave, with the same other inputs" },
     },
   },
   async handler(args, env: Env<"FETCH">) {
@@ -324,7 +337,7 @@ async function attach(env: Env<"BLOBS">, given: NonNullable<Writing["attachments
         total += blob.size;
         return { name, type: file.type ?? blob.httpMetadata?.contentType ?? mimeFromName(name), body: blob.body };
       }
-      if (file.base64) {
+      if (file.base64 !== undefined) {
         let raw: Uint8Array<ArrayBuffer>;
         try {
           raw = Message.bytes(file.base64);
@@ -358,7 +371,8 @@ async function upload(env: Env<"FETCH">, acct: string | undefined, method: strin
 }
 
 export const draft = mutation({
-  description: "Saves an email as a draft (text, HTML or both, with files if given) for the person to check and send, or replaces a draft.",
+  description:
+    "Saves an email as a draft (text, HTML or both, with files if given) for the person to check and send, or replaces a draft. Use it rather than gmail_send unless the person asked you to send. Gives the draft's id.",
   args: { type: "object", properties: { ...writing, id: { type: "string", description: "A draft's id, from gmail_drafts, to replace that draft" } } },
   async handler(args, env: Env<"FETCH" | "BLOBS">) {
     const { mail, thread } = await compose(env, args);
@@ -393,7 +407,7 @@ export const delete_draft = mutation({
 });
 
 export const send = mutation({
-  description: "Sends an email (text, HTML or both, with files if given), or a reply. This sends real email to real people: only what the person asked to send.",
+  description: "Sends an email (text, HTML or both, with files if given), or a reply. This sends real email to real people: only what the person asked to send. Otherwise gmail_draft. Gives the sent message's id.",
   args: { type: "object", properties: writing },
   async handler(args, env: Env<"FETCH" | "BLOBS">) {
     const { mail, thread } = await compose(env, args);

@@ -26,7 +26,7 @@ const ENTITIES: Readonly<Record<string, string>> = {
   gt: ">",
   quot: '"',
   apos: "'",
-  nbsp: "\u00a0",
+  nbsp: " ",
 };
 
 export function header(part: Part | undefined, name: string): string {
