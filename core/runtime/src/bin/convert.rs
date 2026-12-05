@@ -570,8 +570,9 @@ fn build(
         if new.contains(table) {
             let has = count("main", table)?;
             converted.lines.push(format!("{table}: {had} -> {has}"));
-            // A table copied as it was has every row; one the map makes may have fewer, as it says why.
-            converted.failed |= has != had && !mapped.contains(table);
+            // A table copied as it was has every row, and any its migrations add (a default Agent Board schema); one
+            // the map makes may have fewer, as it says why.
+            converted.failed |= has < had && !mapped.contains(table);
         } else if had > 0 {
             converted.lines.push(format!("{table}: {had} -> nowhere"));
             // The runtime has nowhere for what One Core owed an outside receiver (`events_*`), which is only history in `events_log`.
