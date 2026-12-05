@@ -89,24 +89,23 @@ impl Untrusted {
         if let Some(why) = lacks() {
             anyhow::bail!("This server can't run an untrusted app: {why}");
         }
-        // The whole machine read-only, no network, its own pids and IPC, gone with its host.
+        // Nothing of this machine's but its system's programs, libraries and certificates, read-only, and the isolate binary: none of
+        // its files or environment, no network, no capabilities, its own pids and IPC, gone with its host, as One Core's
+        // wall (`OneCore.Container.Bubblewrap`).
         let mut cmd = Command::new(bubblewrap().expect("checked above"));
-        cmd.args([
-            "--ro-bind",
-            "/",
-            "/",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--unshare-all",
-            "--die-with-parent",
-            "--new-session",
-            "--",
-        ]);
-        cmd.arg(isolate);
+        cmd.args(["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL"]);
+        // Its HTTP client loads the system's certificates as it starts, though what it fetches goes through this host.
+        cmd.args(["--ro-bind", "/usr", "/usr", "--ro-bind-try", "/etc/ssl", "/etc/ssl", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--chdir", "/tmp"]);
+        // A merged /usr's links (`/lib` is `usr/lib`), or the folders themselves where they aren't links.
+        for name in ["bin", "sbin", "lib", "lib32", "lib64"] {
+            let path = Path::new("/").join(name);
+            match std::fs::read_link(&path) {
+                Ok(target) => cmd.arg("--symlink").arg(target).arg(&path),
+                Err(_) if path.is_dir() => cmd.arg("--ro-bind").arg(&path).arg(&path),
+                Err(_) => continue,
+            };
+        }
+        cmd.arg("--ro-bind").arg(isolate).arg("/isolate").args(["--", "/isolate"]);
         let mut child =
             cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn()?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("piped")));
