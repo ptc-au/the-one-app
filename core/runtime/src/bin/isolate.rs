@@ -75,8 +75,13 @@ async fn main() -> anyhow::Result<()> {
                 };
                 if let Some(l) = cmd.get("load") {
                     let files = l["files"].as_object().map(|f| f.iter().map(|(p, h)| (p.clone(), unhex(h.as_str().unwrap_or_default()))).collect()).unwrap_or_default();
-                    let r = e.load(l["app"].as_str().unwrap_or_default(), &files, l["entry"].as_str().unwrap_or("main.ts"));
-                    say(json!({ "loaded": r.err().map(|e| e.to_string()) }));
+                    let r = e
+                        .load(l["app"].as_str().unwrap_or_default(), &files, l["entry"].as_str().unwrap_or("main.ts"))
+                        .and_then(|code| e.describe(code));
+                    match r {
+                        Ok(described) => say(json!({ "loaded": null, "described": described })),
+                        Err(err) => say(json!({ "loaded": err.to_string() })),
+                    }
                 } else if let Some(c) = cmd.get("call") {
                     let id = c["id"].as_u64().unwrap_or_default();
                     let app = e.host.borrow().apps.keys().next().cloned().unwrap_or_default();

@@ -196,7 +196,7 @@ impl Server {
         json!({
             "artifact": format!("network/apps/{name}"),
             "build": format!("{}.1", app.commit),
-            "trusted": true,
+            "trusted": app.untrusted.is_none(),
             "sensitive": app.described["app"]["sensitive"] == true,
         })
     }
@@ -270,6 +270,7 @@ impl Server {
         let subject = who.subject.as_deref().unwrap_or("network");
         let asking = who.actor.as_deref().unwrap_or(subject);
         self.reaches(asking, "deployer", subject).await.map_err(refused)?;
+        let trusted = self.trusted(source, subject).await?;
         let given = self.hook("collect", "source", json!({ "source": source }), who).await?;
         let bundle = given
             .as_object()
@@ -310,14 +311,34 @@ impl Server {
             let list = work.join("deployed.json");
             let mut deployed: serde_json::Map<String, Value> =
                 std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            deployed.insert(name, kept);
+            deployed.insert(name, json!({ "from": kept, "trusted": trusted }));
             std::fs::write(&list, serde_json::to_vec(&deployed)?)?;
             Ok(built)
         })
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| refused(format!("{e:#}")))?;
-        self.load(built, from.clone()).await.map_err(|e| refused(format!("{e:#}")))
+        self.load(built, from.clone(), trusted).await.map_err(|e| refused(format!("{e:#}")))
+    }
+
+    /// Whether the app `subject` deploys from `source` runs trusted, with its server's full access, as
+    /// `OneCore.Apps.Deploy.trusted?/2` has it: trust is by source, as a person trusts what comes from their own
+    /// network. An app of a git repo of this network is trusted, and so is one for the network or a group, which only
+    /// an owner deploys. Any other, someone's own from outside, runs behind the wall.
+    async fn trusted(&self, source: &str, subject: &str) -> Result<bool, String> {
+        let repo = regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
+            .expect("a pattern")
+            .captures(source)
+            .map(|c| format!("{}/repo.json", &c[1]));
+        let bucket = self.config.bucket.clone();
+        let ours = match repo {
+            Some(key) => tokio::task::spawn_blocking(move || bucket.read(&key).map(|r| r.is_some()))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?,
+            None => false,
+        };
+        Ok(ours || subject == "network" || subject.starts_with("groups/"))
     }
 
     /// Where the repo `source` is kept, as its bundles are fetched into it.
@@ -331,7 +352,8 @@ impl Server {
         let list = self.config.work.join("deployed.json");
         let deployed: serde_json::Map<String, Value> =
             std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        for (name, from) in deployed {
+        for (name, kept) in deployed {
+            let from = kept["from"].clone();
             let repo = self.source(from["source"].as_str().unwrap_or_default());
             let built = crate::apps::build_from(
                 &repo,
@@ -340,7 +362,7 @@ impl Server {
                 &name,
                 &self.config.work.join("builds"),
             )?;
-            self.load(built, from).await?;
+            self.load(built, from, kept["trusted"] != false).await?;
         }
         Ok(())
     }

@@ -75,6 +75,7 @@ fn main() -> Result<()> {
         vault,
         name: flag("name").unwrap_or_else(|| "runtime".into()),
         threads,
+        isolate: std::env::current_exe()?.with_file_name("isolate"),
     };
     let listen = flag("listen").unwrap_or_else(|| "127.0.0.1:4100".into());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;

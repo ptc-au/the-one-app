@@ -4,7 +4,7 @@
 //! `permissions` name; the host refuses any other. Servers only: a phone runs no stranger's code.
 //!
 //! The pipe is JSON lines. Host to child: `{"load": {app, entry, files: {path: hex}}}`, `{"call": {id, function, args,
-//! subject}}`, `{"kill": id}`, `{"got": {id, got}}`. Child to host: `{"loaded": error?}`, `{"answer": {id, ok,
+//! subject}}`, `{"kill": id}`, `{"got": {id, got}}`. Child to host: `{"loaded": error?, "described": json}`, `{"answer": {id, ok,
 //! value}}`, `{"binding": {id, name, args}}`.
 use crate::engine::Got;
 use serde_json::{Value, json};
@@ -30,6 +30,8 @@ pub struct Untrusted {
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     waiting: Waiting,
     app: Arc<Mutex<String>>,
+    /// What it may reach: nothing until its version's declared `permissions` are known (`permit`).
+    permissions: Arc<Mutex<Arc<Vec<String>>>>,
     next: std::sync::atomic::AtomicU64,
     reader: tokio::task::JoinHandle<()>,
 }
@@ -82,8 +84,8 @@ pub fn lacks() -> Option<String> {
 }
 
 impl Untrusted {
-    /// Starts `isolate` (the runtime's child binary) for one app, which may use only the bindings in `permissions`.
-    pub async fn start(isolate: &Path, permissions: Vec<String>) -> anyhow::Result<Self> {
+    /// Starts `isolate` (the runtime's child binary) for one app, which may use no binding until `permit` says which.
+    pub async fn start(isolate: &Path) -> anyhow::Result<Self> {
         if let Some(why) = lacks() {
             anyhow::bail!("This server can't run an untrusted app: {why}");
         }
@@ -111,15 +113,15 @@ impl Untrusted {
         let stdout = child.stdout.take().expect("piped");
         let waiting: Waiting = Arc::default();
         let app: Arc<Mutex<String>> = Arc::default();
-        let (w, s, a) = (waiting.clone(), stdin.clone(), app.clone());
+        let permissions: Arc<Mutex<Arc<Vec<String>>>> = Arc::default();
+        let (w, s, a, p) = (waiting.clone(), stdin.clone(), app.clone(), permissions.clone());
         let reader = tokio::spawn(async move {
             let client = reqwest::Client::new();
-            let permissions = Arc::new(permissions);
             let mut lines = BufReader::new(stdout).lines();
             while let Ok(Some(line)) = lines.next_line().await {
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
                 if let Some(b) = msg.get("binding").cloned() {
-                    let (s, client, permissions) = (s.clone(), client.clone(), permissions.clone());
+                    let (s, client, permissions) = (s.clone(), client.clone(), p.lock().unwrap().clone());
                     let app_name = a.lock().unwrap().clone();
                     tokio::spawn(async move {
                         let got = binding(
@@ -141,7 +143,7 @@ impl Untrusted {
                 }
             }
         });
-        Ok(Self { child, stdin, waiting, app, next: 1.into(), reader })
+        Ok(Self { child, stdin, waiting, app, permissions, next: 1.into(), reader })
     }
 
     async fn send(&self, msg: Value, id: u64) -> anyhow::Result<Value> {
@@ -151,14 +153,21 @@ impl Untrusted {
         Ok(rx.await?)
     }
 
-    pub async fn load(&self, app: &str, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<()> {
+    /// Sets what it may reach: the bindings these `permissions` name.
+    pub fn permit(&self, permissions: Vec<String>) {
+        *self.permissions.lock().unwrap() = Arc::new(permissions);
+    }
+
+    /// Loads a version of the app in its process: its manifest, tools and triggers, as JSON (`Engine::describe`).
+    pub async fn load(&self, app: &str, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<String> {
         *self.app.lock().unwrap() = app.to_string();
         let files: serde_json::Map<String, Value> =
             files.iter().map(|(p, b)| (p.clone(), Value::String(hex(b)))).collect();
         let r = self.send(json!({ "load": { "app": app, "entry": entry, "files": files } }), 0).await?;
-        match r["loaded"].as_str() {
-            Some(e) => anyhow::bail!("{e}"),
-            None => Ok(()),
+        match (r["loaded"].as_str(), r["described"].as_str()) {
+            (Some(e), _) => anyhow::bail!("{e}"),
+            (None, Some(described)) => Ok(described.to_string()),
+            (None, None) => anyhow::bail!("its process loaded the app and described nothing"),
         }
     }
 

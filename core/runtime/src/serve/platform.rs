@@ -271,7 +271,7 @@ impl Server {
                 json!({
                     "name": app.name, "app": format!("network/apps/{}", app.name), "for": "network",
                     "title": m["title"], "subtitle": m["subtitle"], "category": m["category"],
-                    "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": true,
+                    "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": app.untrusted.is_none(),
                     "settings": settings, "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "hooks": answered_hooks(app),
                 })
@@ -292,7 +292,7 @@ impl Server {
                     "category": m["category"], "icon": self.file(app, m["icon"].as_str()),
                     "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "tools": app.exposed().filter_map(|t| t["name"].as_str().or(t["export"].as_str())).collect::<Vec<_>>(),
-                    "trusted": true, "requires": m["requires"].as_object().cloned().unwrap_or_default(),
+                    "trusted": app.untrusted.is_none(), "requires": m["requires"].as_object().cloned().unwrap_or_default(),
                     "runsFor": ["network"], "from": app.from,
                 })
             })

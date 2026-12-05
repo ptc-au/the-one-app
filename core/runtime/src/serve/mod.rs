@@ -49,6 +49,8 @@ pub struct Config {
     /// What this server's machine is called, as the network's list of servers names it.
     pub name: String,
     pub threads: usize,
+    /// The runtime's child binary (`isolate`), which an untrusted app's process runs.
+    pub isolate: PathBuf,
 }
 
 /// An app this server serves: its version's manifest, tools and triggers (`describe` in `js/runtime.js`), its
@@ -67,6 +69,9 @@ pub struct Served {
     /// started with.
     pub commit: String,
     pub from: Value,
+    /// Its process, where it's untrusted: its own isolate behind the wall, which its calls go to. A trusted app has
+    /// none and runs on the server's threads.
+    pub untrusted: Option<crate::untrusted::Untrusted>,
 }
 
 impl Served {
@@ -216,7 +221,7 @@ impl Server {
         for app in server.config.apps.clone() {
             let built =
                 apps::build(&server.config.repo, &commit, &app, &builds).with_context(|| format!("building {app}"))?;
-            server.load(built, Value::Null).await.with_context(|| format!("loading {app}"))?;
+            server.load(built, Value::Null, true).await.with_context(|| format!("loading {app}"))?;
         }
         server.start_timer();
         server.deployed_before().await.context("the apps deployed here before")?;
@@ -224,20 +229,36 @@ impl Server {
         Ok(server)
     }
 
-    /// Loads a build of an app: calls from now on run its code.
-    pub async fn load(&self, built: Built, from: Value) -> Result<()> {
+    /// Loads a build of an app: calls from now on run its code. An app that isn't `trusted` runs in a process of its
+    /// own behind the wall, which may use only what its functions' `permissions` name, and only where this machine
+    /// can make the wall (`env.RUNTIME.wall`).
+    pub async fn load(&self, built: Built, from: Value, trusted: bool) -> Result<()> {
         let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
-        let described: Value = serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?;
+        let mut untrusted = None;
+        let described: Value = if trusted {
+            serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?
+        } else {
+            let process = crate::untrusted::Untrusted::start(&self.config.isolate).await?;
+            let described: Value = serde_json::from_str(&process.load(&built.app, &built.files, &built.entry).await?)?;
+            let functions = described["tools"].as_array().into_iter().chain(described["triggers"].as_array()).flatten();
+            let mut permissions: Vec<String> =
+                functions.flat_map(|f| f["permissions"].as_array().into_iter().flatten()).filter_map(|p| p.as_str().map(String::from)).collect();
+            permissions.sort();
+            permissions.dedup();
+            process.permit(permissions);
+            untrusted = Some(process);
+            described
+        };
         placed(&built.app, &described, &built.bindings)?;
         let page = (built.app.as_str(), built.commit.as_str(), built.folder.as_path(), built.routes.as_slice());
         let client = apps::page(&self.config.repo, page, &self.config.work.join("builds"))?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
         let commit = built.commit;
         // Programs the app kept running end with the version that started them: one that doesn't use PROGRAM can't stop them.
-        if !built.bindings.values().flatten().any(|b| b == "PROGRAM") {
+        if !trusted || !built.bindings.values().flatten().any(|b| b == "PROGRAM") {
             self.held.programs.stop_all(&built.app);
         }
-        let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client, commit, from };
+        let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client, commit, from, untrusted };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())
     }
@@ -333,7 +354,13 @@ impl Server {
             self.may_run(app, def, who).await.map_err(refused)?;
         }
         let export = def["export"].as_str().unwrap_or(tool);
-        let answer = if app.on_device(def) {
+        let answer = if let Some(process) = &app.untrusted {
+            if app.on_device(def) {
+                return Err(refused(format!("{name} is untrusted, and an untrusted app runs on servers only")));
+            }
+            let (_id, answer) = process.call(export, &args, who.subject.as_deref());
+            answer.await?
+        } else if app.on_device(def) {
             let device = self.device_for(who, &name, &args)?;
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60)).await?
         } else {
