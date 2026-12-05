@@ -1,0 +1,5 @@
+{
+  "exports": {
+    "./wake-ups": "./wake-ups.tsx"
+  }
+}

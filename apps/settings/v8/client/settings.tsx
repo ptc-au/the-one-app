@@ -100,13 +100,13 @@ const allow = action(async function* (app: string, on: boolean) {
 });
 
 function setOpen(id?: string) {
-  if (!id) return navigate("settings_sections");
+  if (!id) return navigate("/");
   if (id.startsWith("app:")) {
     const [, owner, name] = id.split(":");
-    return navigate("settings_app", { name, for: owner });
+    return navigate(`/apps/${encodeURIComponent(name!)}`, { for: owner });
   }
   const [app, ...rest] = id.split("/");
-  navigate("settings_section", { app, section: rest.join("/") });
+  navigate(`/${encodeURIComponent(app!)}/${encodeURIComponent(rest.join("/"))}`);
 }
 
 function Tile(props: { icon: string | null; small?: boolean }) {
@@ -155,7 +155,7 @@ function Drawn(props: { section: Added; inputs: object }) {
               groups={Groups}
               inputs={props.inputs}
               show={(inputs?: object, options?: { replace?: boolean }) =>
-                navigate("settings_section", { app: props.section.app, section: props.section.component, ...inputs }, options)
+                navigate(`/${encodeURIComponent(props.section.app)}/${encodeURIComponent(props.section.component)}`, inputs as Record<string, unknown> | undefined, options)
               }
             />
           )}
@@ -226,7 +226,7 @@ function AppPage(props: { identity: string; inputs: object }) {
           </Section>
         )}
       </For>
-      <Groups in="app" app={app().name} inputs={props.inputs} show={(inputs?: object) => navigate("settings_app", { name: app().name, for: app().for, ...inputs })} />
+      <Groups in="app" app={app().name} inputs={props.inputs} show={(inputs?: object) => navigate(`/apps/${encodeURIComponent(app().name)}`, { for: app().for, ...inputs })} />
     </Screen>
   );
 }
