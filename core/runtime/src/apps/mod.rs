@@ -9,9 +9,39 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The runtime's own folder, where its bundler (`bundle/`) and route lister (`check/`) are installed.
-pub fn runtime_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+/// The runtime's own files, which a server build ships beside its binaries: `runtime` holds the bundler (`bundle/`) and
+/// the route lister (`check/`), and `ui` the UI library's build (`client/`, which a page imports, and `build/`, which
+/// builds a page: `app.js`).
+#[derive(Clone, Debug)]
+pub struct Tools {
+    pub runtime: PathBuf,
+    pub ui: PathBuf,
+}
+
+impl Tools {
+    /// Where a server build has them: `runtime/` is the folder the binary is in, and `ui/` is beside it.
+    pub fn beside(exe: &Path) -> Tools {
+        let runtime = exe.parent().map(Path::to_path_buf).unwrap_or_default();
+        Tools { ui: runtime.join("../ui"), runtime }
+    }
+
+    /// Where a checkout has them, the UI library as `bun core/ui/build.js` builds it.
+    pub fn checkout(repo: &Path) -> Tools {
+        Tools { runtime: repo.join("core/runtime"), ui: repo.join("core/ui/dist") }
+    }
+
+    /// Installs the bundler, the route lister and the page builder where they aren't yet.
+    pub fn install(&self) -> Result<()> {
+        for dir in [self.runtime.join("bundle"), self.runtime.join("check"), self.ui.join("build")] {
+            if !dir.join("node_modules").is_dir() {
+                run(
+                    Command::new("bun").args(["install", "--frozen-lockfile"]).current_dir(&dir),
+                    &format!("the tools in {}", dir.display()),
+                )?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// A screen: a file route in `client/routes/`, and an MCP Apps tool.
@@ -170,32 +200,84 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
 /// module, and each Worker it starts (`server/*.worker.ts`) into one of its own, beside the `.wasm` files they import,
 /// and lists its screens and each function's bindings. Each file keeps its source's path, so `import.meta.url` and a
 /// Worker's URL lead where they did.
-pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
+pub fn build(tools: &Tools, repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let root = checkout(repo, commit, work)?;
-    bundle(&root.join("apps").join(app).join("v8"), &root.join("apps/images/v8"), commit, app, work)
+    bundle(tools, &root.join("apps").join(app).join("v8"), Some(&root.join("apps/images/v8")), commit, app, work)
 }
 
-/// Builds `app` deployed from another repo (`env.APPS.deploy`): its folder `path` there (the repo itself where none),
-/// at `commit`, whose `v8/` is the app as the runtime serves it.
-pub fn build_from(repo: &Path, commit: &str, path: &str, app: &str, work: &Path) -> Result<Built> {
+/// An app's source, unpacked once under `work` by what `fill` writes into the folder it's given.
+fn unpacked(work: &Path, commit: &str, app: &str, fill: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
     let root = work.join(format!("{commit}-{app}-source"));
     if !root.is_dir() {
         let writing = work.join(format!("{commit}-{app}-source.writing"));
         let _ = std::fs::remove_dir_all(&writing);
         std::fs::create_dir_all(&writing)?;
+        fill(&writing)?;
+        std::fs::rename(&writing, &root)?;
+    }
+    Ok(root)
+}
+
+/// Builds `app` deployed from another repo (`env.APPS.deploy`): its folder `path` there (the repo itself where none),
+/// at `commit`, whose `v8/` is the app as the runtime serves it. `images` is where Images' code is, which an app
+/// imports as `images`.
+pub fn build_from(
+    tools: &Tools,
+    repo: &Path,
+    commit: &str,
+    path: &str,
+    app: &str,
+    images: Option<&Path>,
+    work: &Path,
+) -> Result<Built> {
+    let root = unpacked(work, commit, app, |into| {
         let tree = if path.is_empty() { commit.to_string() } else { format!("{commit}:{path}") };
         let archive = run(
             Command::new("git").arg("-C").arg(repo).args(["archive", "--end-of-options", &tree]),
             "the app's code at the commit",
         )?;
-        let mut tar =
-            Command::new("tar").arg("-x").arg("-C").arg(&writing).stdin(std::process::Stdio::piped()).spawn()?;
+        let mut tar = Command::new("tar").arg("-x").arg("-C").arg(into).stdin(std::process::Stdio::piped()).spawn()?;
         std::io::Write::write_all(tar.stdin.as_mut().expect("piped"), &archive)?;
         anyhow::ensure!(tar.wait()?.success(), "unpacking the app's code failed");
-        std::fs::rename(&writing, &root)?;
+        Ok(())
+    })?;
+    bundle(tools, &root.join("v8"), images, commit, app, work)
+}
+
+/// Unpacks the app's source, the zip One Core keeps of what it was deployed from (`Store.source_key`), as `app`'s folder
+/// among the others under `work/apps/`, in place of what's there of another commit: apps import each other's code
+/// by where they sit in the repo they're from (`../../../google-account/v8/server/google.ts`), so every app listed is
+/// one folder of the same `apps/`.
+pub fn unpack(work: &Path, app: &str, commit: &str, source: impl FnOnce() -> Result<Vec<u8>>) -> Result<PathBuf> {
+    let root = work.join("apps").join(app);
+    let marker = root.join(".commit");
+    if std::fs::read_to_string(&marker).is_ok_and(|c| c == commit) {
+        return Ok(root);
     }
-    // Images' raster code, which an app imports as `images`, is this runtime's own checkout's.
-    bundle(&root.join("v8"), &runtime_dir().join("../../apps/images/v8"), commit, app, work)
+    let writing = work.join("apps").join(format!("{app}.writing"));
+    let _ = std::fs::remove_dir_all(&writing);
+    std::fs::create_dir_all(&writing)?;
+    zip::ZipArchive::new(std::io::Cursor::new(source()?))?.extract(&writing).context("unpacking the app's source")?;
+    std::fs::write(writing.join(".commit"), commit)?;
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::rename(&writing, &root)?;
+    Ok(root)
+}
+
+/// Builds `app` from its source unpacked at `root` (`unpack`). `None` where it has no `v8/server/index.ts`, as an app
+/// that's only One Core's isn't the runtime's to serve.
+pub fn build_unpacked(
+    tools: &Tools,
+    root: &Path,
+    commit: &str,
+    app: &str,
+    images: Option<&Path>,
+    work: &Path,
+) -> Result<Option<Built>> {
+    if !root.join("v8/server/index.ts").is_file() {
+        return Ok(None);
+    }
+    bundle(tools, &root.join("v8"), images, commit, app, work).map(Some)
 }
 
 /// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed and its `build` script run,
@@ -224,12 +306,12 @@ fn prepare(folder: &Path, app: &str, work: &Path) -> Result<()> {
 }
 
 /// An app's `v8/` folder built: its packages installed, its server bundled, its screens listed.
-fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
+fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let folder = folder.to_path_buf();
     let server = folder.join("server");
     anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
     prepare(&folder, app, work)?;
-    let runtime = runtime_dir();
+    let runtime = &tools.runtime;
     let out = work.join(format!("{commit}-{app}"));
     let mut entries = vec!["index.ts".to_string()];
     let mut wasm = vec![];
@@ -254,13 +336,15 @@ fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) ->
                 "--log-level=warning",
                 "--legal-comments=none",
             ])
-            .arg(format!("--alias:images={}", images.join("server/index.ts").display()))
+            .args(images.map(|images| format!("--alias:images={}", images.join("server/index.ts").display())))
             .arg(format!("--outdir={}", out.display())),
         &format!("bundling {app}"),
     )?;
     // An app that imports Images' raster code (`images`) starts its Worker beside its own code, as Images does.
-    let rastered = app != "images" && std::fs::read_to_string(out.join("index.js"))?.contains("raster.worker.ts");
-    if rastered {
+    let images = images.filter(|_| {
+        app != "images" && std::fs::read_to_string(out.join("index.js")).is_ok_and(|js| js.contains("raster.worker.ts"))
+    });
+    if let Some(images) = images {
         prepare(images, "images", work)?;
         run(
             Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
@@ -291,7 +375,7 @@ fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) ->
     for name in wasm {
         files.insert(format!("server/{name}"), std::fs::read(server.join(&name))?);
     }
-    if rastered {
+    if let Some(images) = images {
         files.insert("server/raster.worker.ts".into(), std::fs::read(out.join("raster.worker.js"))?);
         files.insert("server/raster.wasm".into(), std::fs::read(images.join("server/raster.wasm"))?);
     }
@@ -309,7 +393,7 @@ fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) ->
 /// Its screens' page, built in `work`: `client/index.html`, made by `check/page.ts` (a route table from `client/routes/`,
 /// and a `server/index.ts` whose exports call the app's tools) and built by the UI library's builder (`core/ui/app.js`)
 /// as One Core builds an app's pages. None where it has no screens.
-pub fn page(repo: &Path, built: (&str, &str, &Path, &[Route]), work: &Path) -> Result<Option<PathBuf>> {
+pub fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) -> Result<Option<PathBuf>> {
     let (app, commit, folder, routes) = built;
     let out = work.join(format!("{commit}-{app}-client"));
     if routes.is_empty() || out.join("index.html").is_file() {
@@ -317,30 +401,16 @@ pub fn page(repo: &Path, built: (&str, &str, &Path, &[Route]), work: &Path) -> R
     }
     let source = work.join(format!("{commit}-{app}-page"));
     run(
-        Command::new("bun").arg(runtime_dir().join("check/page.ts")).arg(folder).arg(&source).arg(app),
+        Command::new("bun").arg(tools.runtime.join("check/page.ts")).arg(folder).arg(&source).arg(app),
         "making the screens' page",
     )?;
     run(
         Command::new("bun")
-            .arg(repo.join("core/ui/app.js"))
+            .arg(tools.ui.join("build/app.js"))
             .arg(source.join("client"))
             .arg(&out)
             .arg(format!("apps/{app}/v8/client")),
         &format!("building {app}'s screens"),
     )?;
     Ok(Some(out))
-}
-
-/// Installs the runtime's bundler and route lister where they aren't yet.
-pub fn install_tools() -> Result<()> {
-    let runtime = runtime_dir();
-    for dir in ["bundle", "check"] {
-        if !runtime.join(dir).join("node_modules").is_dir() {
-            run(
-                Command::new("bun").args(["install", "--frozen-lockfile"]).current_dir(runtime.join(dir)),
-                &format!("the runtime's {dir} tools"),
-            )?;
-        }
-    }
-    Ok(())
 }

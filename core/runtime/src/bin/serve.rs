@@ -1,6 +1,9 @@
-//! Serves apps on the runtime beside a network's servers: `serve --repo <checkout> --commit <rev> --apps a,b,...
-//! --work <folder> --listen 127.0.0.1:<port> [--owners users/a,...] [--address https://...]
-//! [--development] [--threads n] [--name <machine>] [--iroh <port>] [--servers <file>]`. The network's bucket and
+//! Serves the apps a network has deployed on the runtime, beside its other servers: `serve --work <folder>
+//! --listen 127.0.0.1:<port> [--owners users/a,...] [--address https://...] [--development]
+//! [--threads n] [--name <machine>] [--iroh <port>] [--servers <file>] [--runtime <folder> --ui <folder>]`. Each app is
+//! built from the source the bucket keeps of it, with the bundler, the route lister and the UI library of a server
+//! build, which are found beside the binary (`runtime/` is its folder and `ui/` is beside that) unless `--runtime` and
+//! `--ui` say where they are. The network's bucket and
 //! tokens come from the environment a server's env file gives (`BUCKET`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`,
 //! `TUNNEL_TOKEN`, and in a network being built `ONE_OUTSIDE`), as `tooling/network` writes them. It joins the network
 //! as one of its servers, reached over iroh (at `--iroh`'s port, else any), and with `--servers` writes where, as a
@@ -64,9 +67,13 @@ fn main() -> Result<()> {
     }
     let bucket = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
     let config = Config {
-        repo: needed("repo")?.into(),
-        commit: flag("commit").unwrap_or_else(|| "HEAD".into()),
-        apps: list("apps"),
+        tools: {
+            let beside = runtime::apps::Tools::beside(&std::env::current_exe()?);
+            runtime::apps::Tools {
+                runtime: flag("runtime").map_or(beside.runtime, Into::into),
+                ui: flag("ui").map_or(beside.ui, Into::into),
+            }
+        },
         work: needed("work")?.into(),
         origin_token: std::env::var("TUNNEL_TOKEN").ok(),
         development: flags.contains_key("development"),

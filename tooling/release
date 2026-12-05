@@ -43,6 +43,9 @@
 # Erlang/OTP builds them for Windows, with the Visual C++ runtime they need beside them, from the installer that comes
 # with them, One Core's Rust NIFs built for that machine (by `tooling/nifs`), and the UI library's build, and the Bun it
 # builds apps with, and on Windows Git, named by their SHA-256, which it downloads the first time (`OneCore.Programs`).
+# Beside it is the runtime that serves the apps written for it (`core/runtime`): its binaries `serve`, `isolate` and
+# `convert` in `runtime/`, which `serve` finds its bundler (`runtime/bundle`), route lister (`runtime/check`) and the UI
+# library (`ui/`) beside.
 # The builds are in
 # target/builds/<build> of the checkout it builds in, ~/.cache/the-one-app/release-<server or client>.
 #
@@ -714,6 +717,8 @@ assemble() {
   # What it ships with: the UI library's build, which it builds apps against and serves, and the network's edge, which
   # it deploys.
   cp -R core/ui/dist "$release/ui"
+  mkdir -p "$release/runtime"
+  (cd core/runtime && tar -c --exclude=node_modules bundle check) | tar -x -C "$release/runtime"
   cp -R "$out/edge" "$release/edge"
 
   if [[ -z ${runtime_of[$kind]} ]]; then
@@ -732,16 +737,20 @@ assemble() {
     perl -pi -e 's/^EMU=beam$/EMU=one-server/' "$erts/erl" "$erts/erl.src" "$erts/start_erl.src"
     # What its NIFs were built from is beside them, and the Bun it builds apps with.
     [[ ! -e $target/nifs/$kind ]] || cp "$target/nifs/$kind" "$release/nifs"
+    # The runtime's binaries for that machine, for the same glibc as the VM.
+    rustup target add "$(triple "$kind")" >/dev/null
+    cargo zigbuild --release --quiet --target "$(triple "$kind").2.35" -p runtime --bin serve --bin isolate --bin convert
+    cp "$target/$(triple "$kind")/release"/{serve,isolate,convert} "$release/runtime/"
     bun_line "$kind" >"$release/bun"
     echo "$build" >"$release/runtime"
     echo "${inputs_of[$kind]}" >"$out/server-runtime-$kind.inputs"
-    (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' \
+    (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' ! -path './runtime/bundle/*' ! -path './runtime/check/*' \
       \( ! -path './lib/one_core-*' -o -path './lib/one_core-*/priv/native/*' \) -print0 |
       tar -czf "$out/server-runtime-$kind.tar.gz" --null --no-recursion -T -) &
     packs+=($!)
   fi
   if [[ $kind == "$code_kind" ]]; then
-    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge $(cd "$release" && echo ./lib/one_core-*) &
+    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge ./runtime/bundle ./runtime/check $(cd "$release" && echo ./lib/one_core-*) &
     packs+=($!)
   fi
   for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done
@@ -785,7 +794,7 @@ if ((${#servers[@]})); then
         sed -n '/^assemble() {$/,/^}$/p' tooling/release
     } | sha256sum | cut -d' ' -f1)
     inputs_of[$kind]=$({
-      echo "$runtime_inputs" && for crate in core/server/nif/*/; do tooling/input-hash "$crate" "$(triple "$kind")"; done
+      echo "$runtime_inputs" && for crate in core/server/nif/*/ core/runtime/; do tooling/input-hash "$crate" "$(triple "$kind")"; done
     } | sha256sum | cut -d' ' -f1)
     runtime_of[$kind]=$(jq -r --arg n "server-runtime/$kind" --arg i "${inputs_of[$kind]}" '.latest[$n] | select(.inputs == $i) | .build' <<<"$builds")
     # One Core's code is packed from the first kind whose runtime is built, or from the first.

@@ -37,7 +37,8 @@ impl OnDevice {
         threads: usize,
         windows: Option<Arc<dyn crate::native::inspector::Windows>>,
     ) -> Result<Arc<Self>> {
-        apps::install_tools()?;
+        let tools = apps::Tools::checkout(&repo);
+        tools.install()?;
         let commit = apps::commit(&repo, commit)?;
         let key = client::key(&home.join("key"))?;
         let (name, folder) = (client::name(), home.join("apps"));
@@ -58,9 +59,9 @@ impl OnDevice {
         let _ = me.set(Arc::downgrade(&runtime));
         let builds = work.join("builds");
         std::fs::create_dir_all(&builds)?;
-        let mut tools: Vec<Arc<dyn client::DeviceTools>> = vec![];
+        let mut device_tools: Vec<Arc<dyn client::DeviceTools>> = vec![];
         for app in apps {
-            let built = apps::build(&repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
+            let built = apps::build(&tools, &repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
             let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
             let described: Value =
                 serde_json::from_str(&runtime.node.load(&built.app, built.files, &built.entry).await?)?;
@@ -78,12 +79,12 @@ impl OnDevice {
                 untrusted: None,
             };
             runtime.apps.write().unwrap().insert(app.clone(), Arc::new(served));
-            tools.push(Arc::new(AppTools {
+            device_tools.push(Arc::new(AppTools {
                 app: Box::leak(app.clone().into_boxed_str()),
                 runtime: Arc::downgrade(&runtime),
             }));
         }
-        let client = client::Client::open(home, "runtime", vec![], tools).await?;
+        let client = client::Client::open(home, "runtime", vec![], device_tools).await?;
         let _ = runtime.client.set(client.clone());
         client.watch(true).await;
         client.request("one/device", json!({ "name": runtime.device.name, "os": std::env::consts::OS })).await?;

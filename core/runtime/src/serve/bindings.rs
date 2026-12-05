@@ -307,6 +307,7 @@ impl Server {
             base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bundle).map_err(|e| e.to_string())?;
         let (repo, commit) = (self.source(source), commit.to_string());
         let (work, kept, name) = (self.config.work.clone(), from.clone(), name.to_string());
+        let (tools, images) = (self.config.tools.clone(), self.images());
         let (bucket, listing) = (self.config.bucket.clone(), listing(subject, &name));
         let built = tokio::task::spawn_blocking(move || -> anyhow::Result<crate::apps::Built> {
             std::fs::create_dir_all(&repo)?;
@@ -328,10 +329,12 @@ impl Server {
             git(&["fetch", "--quiet", "--force", &file.to_string_lossy(), "+refs/*:refs/*"])?;
             std::fs::remove_file(&file)?;
             let built = crate::apps::build_from(
+                &tools,
                 &repo,
                 &commit,
                 kept["path"].as_str().unwrap_or(""),
                 &name,
+                images.as_deref(),
                 &work.join("builds"),
             )?;
             let list = work.join("deployed.json");

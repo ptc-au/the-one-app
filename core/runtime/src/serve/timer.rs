@@ -54,9 +54,12 @@ impl Server {
                     }
                 }
                 if ticks % super::listed::EVERY == 0 {
-                    if let Err(e) = me.listings().await {
-                        eprintln!("the listings of the apps deployed: {e:#}");
-                    }
+                    let me = me.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = me.listings().await {
+                            eprintln!("the listings of the apps deployed: {e:#}");
+                        }
+                    });
                 }
                 if ticks % super::servers::EVERY == 0 {
                     if let Err(e) = me.prune(super::servers::DEAD_AFTER).await {

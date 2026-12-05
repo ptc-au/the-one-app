@@ -53,11 +53,11 @@ fn loaded(path: &str) -> bool {
 }
 
 impl Server {
-    /// The UI library's build, `core/ui/dist` of the checkout the apps are built from, read once.
+    /// The UI library's build, read once.
     pub fn library(&self) -> &Library {
         static LIBRARY: OnceLock<Library> = OnceLock::new();
         LIBRARY.get_or_init(|| {
-            let folder = self.config.repo.join("core/ui/dist");
+            let folder = self.config.tools.ui.clone();
             let files: Vec<(String, String)> = files(&folder)
                 .into_iter()
                 .filter_map(|path| {

@@ -358,7 +358,8 @@ fn owner_and_app(key: &str) -> Option<(String, &str)> {
 
 /// The apps among `names` whose runtime version keeps a database, each built at `commit` and loaded for its manifest.
 fn kept(repo: &Path, commit: &str, names: &[String], work: &Path) -> Result<Vec<Kept>> {
-    apps::install_tools()?;
+    let tools = apps::Tools::checkout(repo);
+    tools.install()?;
     let commit = apps::commit(repo, commit)?;
     let builds = work.join("builds");
     fs::create_dir_all(&builds)?;
@@ -366,7 +367,7 @@ fn kept(repo: &Path, commit: &str, names: &[String], work: &Path) -> Result<Vec<
     let node = Node::start(1, 1, Default::default());
     let mut kept = vec![];
     for app in names {
-        let built = apps::build(repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
+        let built = apps::build(&tools, repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
         let described: Value = serde_json::from_str(&rt.block_on(node.load(app, built.files, &built.entry))?)?;
         let migrations: Vec<String> = described["app"]["migrations"]
             .as_array()

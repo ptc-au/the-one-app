@@ -15,8 +15,8 @@ pub mod renames;
 pub mod resources;
 pub mod search;
 pub mod security;
-pub mod skills;
 pub mod servers;
+pub mod skills;
 pub mod tasks;
 pub mod timer;
 pub mod tools;
@@ -33,10 +33,8 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 /// What a server is started with.
 pub struct Config {
-    /// The repo and commit the apps' code is taken from, and which apps.
-    pub repo: PathBuf,
-    pub commit: String,
-    pub apps: Vec<String>,
+    /// The runtime's own files: its bundler, route lister and the UI library.
+    pub tools: apps::Tools,
     /// Where builds are made and databases' copies kept.
     pub work: PathBuf,
     /// `TUNNEL_TOKEN`: a request at `/server/call` carries `one-origin`, a hash of it, as the edge's do.
@@ -174,13 +172,14 @@ pub struct Server {
     pub ringing: std::sync::Mutex<std::collections::HashSet<crate::actor::ActorId>>,
     /// What the ops apps' bindings hold (`bindings`).
     pub held: bindings::Held,
+    /// The listings the apps loaded from the bucket were loaded at, by app (`listed`).
+    pub listed: tokio::sync::Mutex<BTreeMap<String, listed::Seen>>,
 }
 
 impl Server {
-    /// Starts the runtime's threads and loads every app the config names, built at its commit.
+    /// Starts the runtime's threads and loads every app the network has deployed (`listings`).
     pub async fn start(config: Config, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
-        apps::install_tools()?;
-        let commit = apps::commit(&config.repo, &config.commit)?;
+        config.tools.install()?;
         let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
         let held = bindings::Held::new(&config.key);
@@ -208,15 +207,10 @@ impl Server {
             actors,
             ringing: Default::default(),
             held,
+            listed: Default::default(),
         });
         let _ = me.set(Arc::downgrade(&server));
-        let builds = server.config.work.join("builds");
-        std::fs::create_dir_all(&builds)?;
-        for app in server.config.apps.clone() {
-            let built =
-                apps::build(&server.config.repo, &commit, &app, &builds).with_context(|| format!("building {app}"))?;
-            server.load(built, Value::Null, true).await.with_context(|| format!("loading {app}"))?;
-        }
+        std::fs::create_dir_all(server.config.work.join("builds"))?;
         server.start_timer();
         server.listings().await.context("the apps deployed here before")?;
         Ok(server)
@@ -246,7 +240,7 @@ impl Server {
         };
         placed(&built.app, &described, &built.bindings)?;
         let page = (built.app.as_str(), built.commit.as_str(), built.folder.as_path(), built.routes.as_slice());
-        let client = apps::page(&self.config.repo, page, &self.config.work.join("builds"))?;
+        let client = apps::page(&self.config.tools, page, &self.config.work.join("builds"))?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
         let commit = built.commit;
         // Programs the app kept running end with the version that started them: one that doesn't use PROGRAM can't stop them.
@@ -445,7 +439,9 @@ impl Server {
                 // A person's client that takes tasks is answered one for a tool its app made a task; one that doesn't is
                 // answered as always, unless the tool needs one.
                 match self.task_support(name) {
-                    Some(support) if who.actor.as_deref().is_some_and(|a| !is_link(a)) && who.caller["app"].is_null() => {
+                    Some(support)
+                        if who.actor.as_deref().is_some_and(|a| !is_link(a)) && who.caller["app"].is_null() =>
+                    {
                         if tasks::capable(params) {
                             match self.task_start(params, &who).await {
                                 Ok(task) => mcp::reply(&id, task),
@@ -489,8 +485,9 @@ impl Server {
         })
     }
 
+    /// The build this server is, which a screen's page is named under.
     fn build(&self) -> String {
-        self.config.commit.chars().take(12).collect()
+        client::build().to_string()
     }
 
     /// Every tool of every app this server runs, as whoever asks may call them: a sharing link's holder, only those
@@ -554,7 +551,8 @@ impl Server {
         let name = params["name"].as_str().unwrap_or_default();
         let mut args = params["arguments"].clone();
         let show = args.as_object_mut().and_then(|a| a.remove("show"));
-        if let Some(result) = self.core_call(name, &args, who, params["_meta"]["mode"].as_str().unwrap_or("mcp")).await {
+        if let Some(result) = self.core_call(name, &args, who, params["_meta"]["mode"].as_str().unwrap_or("mcp")).await
+        {
             return result;
         }
         let Some((app, tool)) = self.of(name) else { return mcp::failed(&format!("There's no tool {name}."), 2, None) };
