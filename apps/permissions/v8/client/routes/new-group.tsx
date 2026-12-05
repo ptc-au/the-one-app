@@ -4,6 +4,7 @@ import type { RouteSectionProps } from "one";
 import { createMemo, Show } from "solid-js";
 import { component, ListStyle, Loading, open, Spinner } from "ui";
 
+export const tool = "group";
 export const description = "People & Groups with a New Group form over it, filled in with the name given: nothing is made until its person makes it";
 export const args = {
   type: "object",
