@@ -4,6 +4,7 @@ import type { RouteSectionProps } from "one";
 import { Home } from "../home.tsx";
 
 export const category = "launcher";
+export const tool = "pages";
 export const description = "Your Home Screen: your pages of apps and widgets, everyone's and your groups'";
 
 export default function HomeIndex(_props: RouteSectionProps) {
