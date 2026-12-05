@@ -345,10 +345,29 @@ export interface InstalledApp {
   readonly widgets?: readonly AppWidget[];
 }
 
+export interface DeployedApp {
+  readonly app: string;
+  readonly title: string;
+  readonly subtitle?: string | null;
+  readonly about?: string | null;
+  readonly category?: AppCategory | null;
+  readonly icon: string | null;
+  readonly entrypoints: readonly AppEntrypoint[];
+  readonly widgets: readonly AppWidget[];
+  readonly tools: readonly string[];
+  readonly trusted: boolean;
+  readonly requires: Readonly<Record<string, string>>;
+  readonly repo?: string | null;
+  readonly fork?: string | null;
+  readonly runsFor: readonly Subject[];
+}
+
 /** `env.APPS`: calls another app's query or mutation as the same subject, and lists the apps installed for it. */
 export interface Apps {
   call<T = JsonValue>(app: string, tool: string, args?: JsonObject, options?: { readonly idempotencyKey?: string }): Promise<T>;
   list(options?: { readonly subject?: Subject }): Promise<readonly InstalledApp[]>;
+  /** Every deployed app visible to the caller across the network, with who each runs for. */
+  deployed(): Promise<readonly DeployedApp[]>;
 }
 
 /** `env.ASSETS`: the files deployed with the app (templates, fonts), as Workers' static assets. */
