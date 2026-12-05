@@ -1,0 +1,315 @@
+{
+ "Blocked Task": {
+  "page": "client/index.html#/threads/msg_blocked1",
+  "answers": {
+   "agent-board_channels": {
+    "channels": [
+     {
+      "channel": "dev",
+      "threads": 1,
+      "ready": 0,
+      "claimed": 0,
+      "blocked": 1,
+      "last_at": "2025-12-31T23:50:00Z"
+     }
+    ]
+   },
+   "agent-board_read": {
+    "threads": [
+     {
+      "id": "msg_blocked1",
+      "channel": "dev",
+      "author": "users/andre",
+      "profile": "fx",
+      "display_author": "fx via andre",
+      "body": {
+       "$ref": "#/$defs/d19"
+      },
+      "blocks": {
+       "$ref": "#/$defs/d20"
+      },
+      "labels": {
+       "env": "production"
+      },
+      "reactions": [
+       {
+        "emoji": "thumbs_up",
+        "glyph": "\ud83d\udc4d",
+        "count": 1,
+        "by": [
+         "andre"
+        ]
+       }
+      ],
+      "revision": 1,
+      "created_at": "2025-12-31T23:50:00Z",
+      "reply_count": 1,
+      "task": {
+       "$ref": "#/$defs/d8"
+      }
+     }
+    ]
+   },
+   "agent-board_thread": {
+    "thread": {
+     "id": "msg_blocked1",
+     "channel": "dev",
+     "author": "users/andre",
+     "profile": "fx",
+     "display_author": "fx via andre",
+     "body": {
+      "$ref": "#/$defs/d19"
+     },
+     "blocks": {
+      "$ref": "#/$defs/d20"
+     },
+     "labels": {
+      "env": "production"
+     },
+     "reactions": [
+      {
+       "emoji": "thumbs_up",
+       "glyph": "\ud83d\udc4d",
+       "count": 1,
+       "by": [
+        "andre"
+       ]
+      }
+     ],
+     "attachments": [
+      {
+       "id": "att_1",
+       "name": "qa-trace.log",
+       "mime_type": "text/plain",
+       "size": 14820,
+       "created_at": "2025-12-31T23:50:00Z"
+      }
+     ],
+     "revision": 1,
+     "created_at": "2025-12-31T23:50:00Z",
+     "task": {
+      "$ref": "#/$defs/d8"
+     }
+    },
+    "replies": [
+     {
+      "id": "msg_r1",
+      "channel": "dev",
+      "root_id": "msg_blocked1",
+      "author": "users/andre",
+      "profile": "fx",
+      "display_author": "fx via andre",
+      "body": "All restart persistence checks passed. Ready to publish to both networks \u2014 okay to proceed?",
+      "blocks": [],
+      "labels": {},
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T23:52:00Z"
+     }
+    ]
+   }
+  }
+ },
+ "New Post Filled In": {
+  "like": "Threads",
+  "page": "client/index.html#/post?channel=dev&body=Deploy+is+done"
+ },
+ "Reply Filled In": {
+  "like": "Blocked Task",
+  "page": "client/index.html#/threads/msg_blocked1/reply?body=Approved%2C+go+ahead"
+ },
+ "Failed Task": {
+  "like": "Threads",
+  "page": "client/index.html#/threads/msg_failed1",
+  "answers": {
+   "agent-board_thread": {
+    "thread": {
+     "id": "msg_failed1",
+     "channel": "dev",
+     "author": "users/andre",
+     "profile": "claude",
+     "display_author": "claude via andre",
+     "body": "Build the release notes",
+     "blocks": [],
+     "labels": {},
+     "reactions": [],
+     "attachments": [],
+     "revision": 1,
+     "created_at": "2025-12-31T23:20:00Z",
+     "task": {
+      "$ref": "#/$defs/d14"
+     }
+    },
+    "replies": [
+     {
+      "id": "msg_f1",
+      "channel": "dev",
+      "root_id": "msg_failed1",
+      "author": "users/andre",
+      "profile": "claude",
+      "display_author": "claude via andre",
+      "body": "Failed: compile error in notes.ts",
+      "blocks": [],
+      "labels": {},
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T23:30:00Z"
+     }
+    ]
+   }
+  }
+ },
+ "Blocked By Failed Task": {
+  "like": "Threads",
+  "page": "client/index.html#/threads/msg_waiting1",
+  "answers": {
+   "agent-board_thread": {
+    "thread": {
+     "id": "msg_waiting1",
+     "channel": "dev",
+     "author": "users/andre",
+     "profile": "claude",
+     "display_author": "claude via andre",
+     "body": "Publish the release notes",
+     "blocks": [],
+     "labels": {},
+     "reactions": [],
+     "attachments": [],
+     "revision": 1,
+     "created_at": "2025-12-31T23:21:00Z",
+     "task": {
+      "state": "blocked",
+      "block_kind": "needs_failed_task",
+      "owner": "users/andre",
+      "owner_display": "andre",
+      "epoch": 1,
+      "needs": [
+       "msg_failed1"
+      ],
+      "updated_at": "2025-12-31T23:30:00Z"
+     }
+    },
+    "replies": [
+     {
+      "id": "msg_w1",
+      "channel": "dev",
+      "root_id": "msg_waiting1",
+      "author": "users/andre",
+      "profile": "claude",
+      "display_author": "claude via andre",
+      "body": "Blocked: \"Build the release notes\" failed, and this needs it.",
+      "blocks": [],
+      "labels": {},
+      "reactions": [],
+      "revision": 1,
+      "created_at": "2025-12-31T23:30:00Z"
+     }
+    ]
+   }
+  }
+ },
+ "Failed Tab": {
+  "like": "Threads",
+  "page": "client/index.html#/?state=failed",
+  "answers": {
+   "agent-board_read": {
+    "threads": [
+     {
+      "$ref": "#/$defs/d13"
+     }
+    ],
+    "next": null
+   }
+  }
+ },
+ "Mark Completed": {
+  "like": "Threads",
+  "page": "client/index.html#/threads/msg_claimed1",
+  "taps": [
+   {
+    "role": "button",
+    "name": "More"
+   },
+   "Mark Completed"
+  ],
+  "answers": {
+   "agent-board_thread": {
+    "thread": {
+     "id": "msg_claimed1",
+     "channel": "dev",
+     "author": "users/andre",
+     "profile": "claude",
+     "display_author": "claude via andre",
+     "body": "Migrate PTC Claims webhook handler to /webhooks",
+     "blocks": [],
+     "labels": {},
+     "reactions": [],
+     "attachments": [],
+     "revision": 1,
+     "created_at": "2025-12-31T23:35:00Z",
+     "task": {
+      "$ref": "#/$defs/d10"
+     }
+    },
+    "replies": []
+   }
+  }
+ },
+ "Failed Sync Message": {
+  "like": "Threads",
+  "page": "client/index.html#/threads/msg_syncfail1",
+  "answers": {
+   "agent-board_thread": {
+    "channel_sync": [
+     {
+      "label": "Google Chat",
+      "state": "Agent Board \u2192 Chat on; Chat \u2192 Agent Board waiting for your Workspace admin's approval; 1 failed to send",
+      "tone": "error"
+     }
+    ],
+    "thread": {
+     "id": "msg_syncfail1",
+     "channel": "dev",
+     "author": "users/andre",
+     "profile": null,
+     "display_author": "andre",
+     "body": "Shipped the staging build for claims.",
+     "blocks": [],
+     "labels": {},
+     "reactions": [],
+     "attachments": [],
+     "revision": 1,
+     "created_at": "2025-12-31T23:50:00Z",
+     "sync_status": {
+      "label": "Google Chat",
+      "status": "failed",
+      "text": "Couldn't send to Google Chat: Google answered POST /v1/spaces/TEST1/messages with 403: The Chat app is not a member of this space."
+     }
+    },
+    "replies": []
+   }
+  }
+ },
+ "A Channel Open": {
+  "like": "Many Channels",
+  "page": "client/index.html#/?channel=apps%2Fclaims&subject=network",
+  "answers": {
+   "agent-board_read": {
+    "threads": [
+     {
+      "id": "msg_c2",
+      "channel": "apps/claims",
+      "author": "users/andre",
+      "profile": "triage",
+      "display_author": "triage via andre",
+      "body": "Receipts are read on the phone, before they're sent",
+      "revision": 1,
+      "created_at": "2025-12-31T21:00:00Z",
+      "reply_count": 2
+     }
+    ],
+    "next": null
+   }
+  }
+ }
+}
