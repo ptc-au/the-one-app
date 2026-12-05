@@ -20,8 +20,7 @@ Logpush job, the deployer) failed, which leaves the edge on the build and still 
 15, with `retry_at` saying when. One deploys at a time, whatever build it is: a newer build's waits
 until the one under way ends, or its time is up, by which it's stopped, rolled back or not.
 
-A network's first deploy, or one the deployer can't make (a new image for the fallback server, which needs Docker),
-is by hand, where the network's releases are made: `bun core/edge/edge.js deploy https://<address>`, with the token
+A network's first deploy is by hand, where the network's releases are made: `bun core/edge/edge.js deploy https://<address>`, with the token
 from the network repo's `.env.schema`. It's refused while the edge's own deploy is under way, and gives the deployer
 the token it deploys with. A new token reaches the deployer with `wrangler secret put CLOUDFLARE_API_TOKEN --name
 network-deployer`.

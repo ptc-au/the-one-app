@@ -16,7 +16,7 @@ import { digest, expire, hidden, initial, pseudonymous, said, statusOf, update, 
 
 declare global {
   interface Env {
-    /** The network's deployer (`deployer/deployer.ts`), which `deploy.js` binds once it's deployed. */
+    /** The network's deployer (`deployer/deployer.ts`), which `../deployer/deploy.ts` binds once it's deployed. */
     DEPLOYER?: DurableObjectNamespace<EdgeDeploy>;
   }
 }

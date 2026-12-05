@@ -35,10 +35,10 @@ declare global {
     FALLBACK: DurableObjectNamespace<Fallback>;
     PRESENCE: DurableObjectNamespace<Here>;
     NETWORK: Service<Network>;
-    /** The network's address, which `deploy.js` gives it. */
+    /** The network's address, which `../deployer/deploy.ts` gives it. */
     ADDRESS: string;
     /**
-     * What a server machine's env file has, as its secrets: the tunnels' tokens, which `deploy.js` gives it. The apps'
+     * What a server machine's env file has, as its secrets: the tunnels' tokens, which `../deployer/deploy.ts` gives it. The apps'
      * keys it's given as the network's servers say them (`OneCore.Servers.environment/0`), and the bucket's, which the
      * network's secrets manager puts here where it's to use it directly (PTC's Infisical syncs them).
      */

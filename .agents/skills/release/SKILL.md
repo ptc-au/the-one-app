@@ -34,6 +34,7 @@ drop an old protocol only once none of them speaks only it.
 | An app's native code (`server/nif/`, `server/bin/`) | `tooling/nifs`, then `tooling/publish-nifs` once it's on `main` |
 | An app's container image (`server/<folder>/Dockerfile` or what it copies) | `tooling/publish-images` once it's on `main`, so a network with no server that has Podman (PTC, on its Cloudflare fallback) deploys it; then the app's release as above |
 | The server, the UI library, the edge (`core/server/`, `core/ui/`, `core/edge/`, `clients/web/`, `clients/app/page/`) | `tooling/release server` |
+| The network server's image (`core/edge/server-image/`), which a release builds only for a new server runtime | `tooling/server-image`, once it's on `main` (`tooling/release server` runs it) |
 | The desktop app or CLI (`core/client/`, `clients/`) | `tooling/release client` |
 | A phone's app | `tooling/release client`; the iPhone's goes to TestFlight (the skill `iphone`), and a network's people get one at a milestone only, which Andre calls |
 | Docs, `tooling/`, `.agents/` | Nothing |

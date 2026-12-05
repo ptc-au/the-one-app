@@ -1,8 +1,8 @@
 // The edge's own update in every interleaving: `bun tooling/explore/states.ts core/edge/checks/edge-deploys.ts`.
 //
 // It runs the real decisions (`updater/rules.ts`) with the network's deployer (`deployer/deployer.ts`), which starts a
-// deploy each time the update gives one (`deploy`), stopping one left running first, and each deploy as `run.js` and
-// `deploy.js` do it: it refuses a build that isn't the core's release's latest, as the platform signed it, reads what's
+// deploy each time the update gives one (`deploy`), stopping one left running first, and each deploy as its Workflow
+// does it (`deployer/deploy.ts`): it refuses a build that isn't the core's release's latest, as the platform signed it, reads what's
 // live, deploys its build, and then either says it ended or rolls back to what it read, unless it's out of time
 // (`--until`, which it stops a minute before). The servers' own update is checked in `update.ts`: here the servers take
 // each build at once, whenever the environment says, as one move.
@@ -11,8 +11,8 @@
 // whatever it likes of itself at any time (any build, published or not, up to date or not), as a server's reports
 // reach the updater (`relay/relay.ts`). The environment also publishes newer builds as a deploy runs (PTC's every few
 // minutes, 3 Dec), fails a deploy's check, fails a step after the edge is live (the fallback server, the Logpush job,
-// the deployer: 5 Dec), stops the deployer's Container unheard (a new version of the deployer, which
-// the deploy deploys last, or Cloudflare having no Container to start, 4 Dec), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
+// the deployer: 5 Dec), ends the deployer's Workflow in an error the deploy didn't say (a new version of
+// the deployer, which the deploy deploys last, or Cloudflare failing a step), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
 // After each step:
 // - no two deploys run at once, nor does the next stop one under way, so none rolls back over another's (both
 //   networks, 3 Dec);
@@ -25,7 +25,7 @@
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { alarmAt, expire, initial, update, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
 
-/** How long before its `until` a deploy stops, as `deploy.js`'s `MARGIN`. */
+/** How long before its `until` a deploy stops, as `deployer/deploy.ts`'s `MARGIN`. */
 const MARGIN = 60_000;
 const START = 1_000_000;
 /** The builds the core publishes, and one it never does, which only a hacked server says it runs. */
@@ -37,7 +37,7 @@ const HACKED = "b";
 
 const count = (build: string) => Number(build.split("+")[1].split(".")[0]);
 
-/** A deploy in the deployer's Container: its build, what was live as it began, how far it is, and its end of time. */
+/** A deploy in the deployer's Workflow: its build, what was live as it began, how far it is, and its end of time. */
 type Deploy = { build: string; before?: string; step: "begun" | "deployed"; until: number };
 
 type World = {
@@ -78,7 +78,7 @@ function machine(setup: Setup): Machine<World> {
   /** The deploy ended, as the deployer hears and says, `went` saying why it didn't deploy. */
   const ended = (world: World, went: string | null): World => tell({ ...world, deploy: null }, { edge_deploy: { build: world.deploy!.build, ...(went !== null && { why: went }) } });
 
-  /** Whether a deploy may still act at `now`: `deploy.js` kills itself a minute before its end of time. */
+  /** Whether a deploy may still act at `now`: `deployer/deploy.ts` starts no step a minute before its end of time. */
   const alive = (deploy: Deploy, now: number) => setup.outlives || now < deploy.until - MARGIN;
 
   function moves(world: World): [string, World][] {
@@ -108,8 +108,8 @@ function machine(setup: Setup): Machine<World> {
     const deploy = world.deploy;
     if (deploy && alive(deploy, world.now)) {
       if (deploy.step === "begun") {
-        // It takes only the core's latest release, as the platform signed it (`run.js`), and refuses an older build
-        // than what's live (`deploy.js`).
+        // It takes only the core's latest release, as the platform signed it, and refuses an older build than
+        // what's live (`deployer/deploy.ts`).
         if (deploy.build !== BUILDS[world.published]) out.push([`the deploy of ${deploy.build} refuses, as the release is ${BUILDS[world.published]}`, ended(world, "not the release")]);
         else if (count(deploy.build) < count(world.live)) out.push([`the deploy of ${deploy.build} refuses, ${world.live} is live`, ended(world, "newer is live")]);
         else out.push([`the deployer deploys ${deploy.build}`, { ...world, live: deploy.build, deploy: { ...deploy, step: "deployed", before: world.live } }]);
@@ -124,8 +124,8 @@ function machine(setup: Setup): Machine<World> {
         if (world.fails > 0)
           out.push([`the deploy of ${deploy.build} fails its check and rolls back to ${deploy.before}`, ended({ ...world, fails: world.fails - 1, live: deploy.before! }, "its check failed")]);
       }
-      // Its Container stops unheard, as a new version of the deployer stops it: the deployer finds it gone.
-      if (world.crashes > 0) out.push([`the deployer's Container stops`, ended({ ...world, crashes: world.crashes - 1 }, "its Container stopped")]);
+      // Its Workflow ends in an error it didn't say: the deployer finds it ended.
+      if (world.crashes > 0) out.push([`the deployer's Workflow errs`, ended({ ...world, crashes: world.crashes - 1 }, "its Workflow erred")]);
     }
     // Time passes to whatever's next: the updater's alarm, or a deploy's end of time, which kills it, as the deployer
     // then finds it ended.
@@ -198,12 +198,12 @@ function machine(setup: Setup): Machine<World> {
 export const machines: Machine<World>[] = [
   machine({ name: "newer builds as a deploy runs", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4 }),
   machine({ name: "a newer build, and a deploy failing its check", builds: 2, fails: 1, crashes: 0, lies: 0, alarms: 4 }),
-  machine({ name: "a newer build, and the deployer's Container stopping", builds: 2, fails: 0, crashes: 1, lies: 0, alarms: 4 }),
-  machine({ name: "the deployer's Container stopping again and again", builds: 2, fails: 1, crashes: 3, lies: 0, alarms: 8 }),
+  machine({ name: "a newer build, and the deployer's Workflow erring", builds: 2, fails: 0, crashes: 1, lies: 0, alarms: 4 }),
+  machine({ name: "the deployer's Workflow erring again and again", builds: 2, fails: 1, crashes: 3, lies: 0, alarms: 8 }),
   machine({ name: "a hacked server saying any build, as newer builds come", builds: 3, fails: 0, crashes: 0, lies: 2, alarms: 4 }),
-  machine({ name: "a hacked server, a failed check and a stopped Container", builds: 2, fails: 1, crashes: 1, lies: 2, alarms: 4 }),
+  machine({ name: "a hacked server, a failed check and an erring Workflow", builds: 2, fails: 1, crashes: 1, lies: 2, alarms: 4 }),
   machine({ name: "a deploy that's live, and a step after it failing", builds: 2, fails: 0, late: 2, crashes: 0, lies: 0, alarms: 6 }),
-  machine({ name: "a failed step after it's live, a failed check and a stopped Container", builds: 2, fails: 1, late: 1, crashes: 1, lies: 1, alarms: 6 }),
+  machine({ name: "a failed step after it's live, a failed check and an erring Workflow", builds: 2, fails: 1, late: 1, crashes: 1, lies: 1, alarms: 6 }),
   // What it was before 5 Dec: the edge being on the build cleared a deploy that failed after it was live.
   machine({ name: "the rule before: the edge on the build clears a deploy that failed", builds: 2, fails: 0, late: 1, crashes: 0, lies: 0, alarms: 4, clearsLate: true }),
   // What it was before 4 Dec: a newer build dropped the deploy under way.

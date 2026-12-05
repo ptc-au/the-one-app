@@ -1,7 +1,7 @@
 defmodule OneCore.Container.Bubblewrap do
   @moduledoc """
   Runs a program's container (`OneCore.Container.open/4`) where Podman can't: in the network's Cloudflare fallback
-  server, itself a container, whose server runs as root in a machine of its own (`core/edge/fallback/image`). It's the
+  server, itself a container, whose server runs as root in a machine of its own (`core/edge/server-image`). It's the
   same container Podman makes, from the same image: the image's files, unpacked from the bucket (`containers/<id>.tar`,
   an OCI archive) the first time it's needed here, read-only, beside the program's mounts, in new namespaces of every
   kind (no network but a loopback of its own), with no capabilities, a `/tmp` of its own and nothing of this server's
@@ -65,7 +65,7 @@ defmodule OneCore.Container.Bubblewrap do
     cond do
       System.find_executable("bwrap") == nil -> "bubblewrap isn't installed, which runs programs' containers here"
       !String.contains?(File.read(Path.join(@cgroups, "cgroup.subtree_control")) |> elem(1) |> to_string(), "memory") ->
-        "This machine's cgroups can't limit memory beneath its own (`core/edge/fallback/image/entrypoint.sh` makes them so)"
+        "This machine's cgroups can't limit memory beneath its own (`core/edge/server-image/entrypoint.sh` makes them so)"
       true -> nil
     end
   end

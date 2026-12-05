@@ -76,7 +76,7 @@ export const assumptions = [
   },
   {
     id: "network-stalls",
-    says: "A connection to the network (GitHub's release index and downloads, the presigner, the bucket) may stay open with nothing coming, which nothing ends but a deadline of the request's own. The fallback's start asks only within one (`curl --max-time` and `--speed-time` in `fallback/image/entrypoint.sh`, `RELEASED_WITHIN` in `clients/cli/src/serving/membership.rs`, `STALLED` for a build), so a start that stalls fails, and its next look starts it again.",
+    says: "A connection to the network (GitHub's release index and downloads, the presigner, the bucket) may stay open with nothing coming, which nothing ends but a deadline of the request's own. The fallback's start asks only within one (`curl --max-time` and `--speed-time` in `server-image/entrypoint.sh`, `RELEASED_WITHIN` in `clients/cli/src/serving/membership.rs`, `STALLED` for a build), so a start that stalls fails, and its next look starts it again.",
     doc: "https://curl.se/docs/manpage.html#--max-time, https://docs.rs/reqwest/latest/reqwest/struct.RequestBuilder.html#method.timeout",
     rulesOut: "a fallback that was started never answering because its start waited on a stalled connection for good (`checks/fallback.ts`: a container that's started answers by its next look, or its start fails and `look` starts it again)",
   },
@@ -87,9 +87,9 @@ export const assumptions = [
     rulesOut: "two network servers each told they're the network's active server in the same epoch (`checks/active.ts` takes each look as one step on one `Presence`)",
   },
   {
-    id: "container-destroyed",
-    says: "A Durable Object's Container stops when the object destroys it (`ctx.container.destroy()`), and the object's alarm runs at least once after the time it's set for: so the network's deployer stops a deploy by its `until`, less `STOP`, by Cloudflare's clock, whatever the Container's own says to `deploy.js`.",
-    doc: "https://developers.cloudflare.com/containers/platform-details/durable-object-methods/, https://developers.cloudflare.com/durable-objects/api/alarms/",
+    id: "workflow-terminated",
+    says: "A Workflow instance that's terminated (`instance.terminate()`) starts no step after, and the Durable Object's alarm runs at least once after the time it's set for: so the network's deployer stops a deploy by its `until`, less `STOP`, by Cloudflare's clock. A step under way runs to its end, which `deployer/deploy.ts` bounds by starting none within `MARGIN` of `until`, each taking seconds (the first copy of a new runtime's server image about two minutes).",
+    doc: "https://developers.cloudflare.com/workflows/build/workers-api/#terminate, https://developers.cloudflare.com/durable-objects/api/alarms/",
     rulesOut: "an edge deploy still running when the network's update, at its `until`, has the next start (`checks/edge-deploys.ts` takes a deploy as stopped by then)",
   },
   {
@@ -97,11 +97,5 @@ export const assumptions = [
     says: "`destroy()` stops a Container immediately, with no graceful shutdown period; `signal(15)` sends SIGTERM, after which `monitor()` settles once it has stopped.",
     doc: "https://developers.cloudflare.com/containers/api/durable-object-container/#destroy",
     rulesOut: "an app's container, GreptimeDB's, stopped by its server with no time to flush its tables, losing what it held only in its write-ahead log (PTC, 5 Dec: 09:32 to 11:20Z)",
-  },
-  {
-    id: "container-max-instances",
-    says: "A Container's start that would take its application past `max_instances` fails, and says so only to `monitor()`, as `start()` returns before the Container is up; a Container that's being stopped is still one of them until it's stopped. Seen on 4 Dec, both networks: six deploys' starts, each within 2 s of the Container of the deploy before being destroyed, with `max_instances` 1, failed with \"There is no container instance that can be provided to this Durable Object, try again later\", and the deployer, finding its Container not running 15 s later, said it \"stopped without saying how it went\".",
-    doc: "https://developers.cloudflare.com/workers/wrangler/configuration/#containers, https://developers.cloudflare.com/containers/platform-details/durable-object-methods/",
-    rulesOut: "a deploy starting right after another's failing for want of an instance: the deployer has one more than a deploy needs (`max_instances` 2), and one that still fails is said as `monitor` says it and tried again by the update's own alarm (`checks/edge-deploys.ts`: the Container stopping again and again)",
   },
 ];

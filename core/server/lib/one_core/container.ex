@@ -178,6 +178,6 @@ defmodule OneCore.Container do
     end
   end
 
-  @doc "The image `id`'s name in the fallback's Worker, where the edge's deploy adds it (`core/edge/deploy.js`)."
+  @doc "The image `id`'s name in the fallback's Worker, where the edge's deploy adds it (`core/edge/deployer/deploy.ts`)."
   def image(id), do: "app-" <> String.slice(id, 0, 16)
 end

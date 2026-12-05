@@ -184,6 +184,9 @@ publish() {
     }
     for (const { name, size } of builds) console.log(published.has(name) ? `${name}  ${BUILD}  ${(size / 1e6).toFixed(1)} MB` : `${name}  ${BUILD} is older than the build published, which stays`);
   ' "$@"
+  # The network server's image for the release's runtime, where it's new (`tooling/server-image`), before the edges
+  # hear of it, as their deploys copy it: from here, or by GitHub's Actions where it can't be built or pushed here.
+  tooling/server-image || gh workflow run server-image.yml -R "$repo" || echo "The network server's image wasn't published: run tooling/server-image" >&2
   tell_edges
 }
 

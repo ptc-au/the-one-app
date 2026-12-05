@@ -1,6 +1,6 @@
 {
-  // The network's fallback server, a Worker of its own (`worker.ts`), with the Container it starts, which `edge.js`
-  // builds and `deploy.js` deploys only when it changed, its image only where the account can run Containers.
+  // The network's fallback server, a Worker of its own (`worker.ts`), with the Container it starts, which the deploy
+  // deploys only when it or its image changed (`../deployer/deploy.ts`).
   "name": "network-fallback",
   "main": "worker.ts",
   "compatibility_date": "2026-11-01",
@@ -10,14 +10,12 @@
   // Workers Logs, which keep its container's own output too: what the server said as it started, where it never
   // reached the network's telemetry (3 Dec: it waited for a clock nothing in a container synchronises).
   "observability": { "enabled": true },
-  // The server's image, which its Durable Object starts and stops itself (Cloudflare's `durable_object` scheduling
-  // policy, under which a deploy leaves a running container as it is). `deploy.js` gives it as the image it pushed to
-  // the account's registry, so deploying needs no Docker where that's there.
-  "containers": [{ "name": "fallback", "scheduling_policy": "durable_object", "images": { "server": { "dockerfile": "./image/Dockerfile" } } }],
-  // Apps' containers (`apps.ts`), each from an image `deploy.js` adds to the container `apps` it gives them, once there
-  // are any: Cloudflare takes no container without an image.
+  // Its containers: the server's (`fallback`), which its Durable Object starts and stops itself (Cloudflare's
+  // `durable_object` scheduling policy, under which a deploy leaves a running container as it is, and a sleeping one
+  // asleep, to start on the image it's deployed with when it's next asked to), and the apps' (`apps.ts`), each from an
+  // image in the account's registry, which the deploy names (`../deployer/deploy.ts`).
   "exports": {
-    "Fallback": { "type": "durable-object", "storage": "sqlite", "container": "fallback" },
+    "Fallback": { "type": "durable-object", "storage": "sqlite" },
     "AppContainer": { "type": "durable-object", "storage": "sqlite" }
   },
   "durable_objects": {

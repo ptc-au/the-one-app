@@ -28,7 +28,7 @@ import { outage, type Outage } from "./outage.ts";
 declare global {
   interface Env {
     /**
-     * The network's fallback server's Durable Object (`fallback/worker.ts`), where the network has one: `deploy.js` binds
+     * The network's fallback server's Durable Object (`fallback/worker.ts`), where the network has one: `../deployer/deploy.ts` binds
      * it once its Worker is deployed, as Cloudflare refuses a binding to a Worker that isn't there.
      */
     FALLBACK?: DurableObjectNamespace<import("../fallback/worker.ts").Fallback>;

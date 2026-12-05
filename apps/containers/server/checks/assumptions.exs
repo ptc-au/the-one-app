@@ -42,7 +42,7 @@
     doc: "https://docs.kernel.org/admin-guide/cgroup-v2.html#no-internal-process-constraint",
     rules_out:
       "a program's container on the Cloudflare fallback (`OneCore.Container.Bubblewrap`) held to its memory while the " <>
-        "fallback's own processes sit in the cgroup above it: they move to `init` first (`core/edge/fallback/image/entrypoint.sh`)"
+        "fallback's own processes sit in the cgroup above it: they move to `init` first (`core/edge/server-image/entrypoint.sh`)"
   },
   %{
     id: "cgroup-kill",

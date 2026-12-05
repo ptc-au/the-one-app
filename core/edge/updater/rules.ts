@@ -33,7 +33,7 @@
 // server: no server holds a token that can change the edge. It's tried once for each build, and Update Now tries again.
 // One deploys at a time, whatever build each is of: a deploy rolls back to what was live as it began, so two at once
 // undid each other (both networks, 3 Dec, a newer build's deploy starting while the one before still ran). So a deploy
-// is under way until the deployer says it ended (`edge_deploy`), or its time is up (`until`), by which `deploy.js` has
+// is under way until the deployer says it ended (`edge_deploy`), or its time is up (`until`), by which `../deployer/deploy.ts` has
 // stopped, as it's given that time:
 //
 //     (none) ──the servers are up to date on a build the edge is older than──► deploying
@@ -183,8 +183,8 @@ export const RESTARTING = 5 * 60_000;
 /** How long a server told to prepare has to say it began, as one that's here does at once. */
 export const ANSWER = 60_000;
 /**
- * How long the deployer has to deploy the edge, as `deploy.js` takes a few minutes, with its check and a rollback. It's
- * given the end of it, and stops a minute before (`deploy.js`'s `MARGIN`), so the next deploy never overlaps it.
+ * How long the deployer has to deploy the edge, as `../deployer/deploy.ts` takes a few minutes, with its check and a rollback. It's
+ * given the end of it, and starts no step a minute before (`../deployer/deploy.ts`'s `MARGIN`), so the next deploy never overlaps it.
  */
 export const DEPLOYING_EDGE = 10 * 60_000;
 /** How long a server that went back, or an edge deploy that failed, waits before it tries again, after its first time, its second, and every time after. */

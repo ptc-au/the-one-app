@@ -42,7 +42,7 @@ declare global {
     interface Env {
       BATCH: DurableObjectNamespace<Batch>;
       OWN: { write(name: string, data: Uint8Array): Promise<boolean> };
-      /** What Logpush shows to say a request is its own, which `deploy.js` gives it and its job (`Authorization: Bearer <it>`). */
+      /** What Logpush shows to say a request is its own, which `core/edge/deployer/deploy.ts` gives it and its job (`Authorization: Bearer <it>`). */
       LOGPUSH_SECRET: string;
     }
   }
@@ -64,7 +64,7 @@ interface LogLine {
 }
 
 /**
- * What Logpush says of one Worker's event (the `workers_trace_events` dataset, which `deploy.js`'s job asks for these
+ * What Logpush says of one Worker's event (the `workers_trace_events` dataset, which `core/edge/deployer/deploy.ts`'s job asks for these
  * fields of): what a Tail Worker is told of an event, but for the request's headers, the model it ran in and its CPU time.
  */
 interface Pushed {
@@ -264,7 +264,7 @@ function taken(): Exports {
 /** What was made, as OTLP, for each signal. */
 type Exports = Partial<Record<Signal, Uint8Array>>;
 
-/** Whether `request` shows the secret Logpush's job is made with (`deploy.js`), as every byte of it. */
+/** Whether `request` shows the secret Logpush's job is made with (`core/edge/deployer/deploy.ts`), as every byte of it. */
 async function pushed(request: Request): Promise<boolean> {
   const [shown, expected] = [request.headers.get("authorization") ?? "", `Bearer ${env.LOGPUSH_SECRET}`].map((text) => new TextEncoder().encode(text));
   return shown.length === expected.length && crypto.subtle.timingSafeEqual(shown, expected);

@@ -32,8 +32,8 @@ defmodule OneCore.Tunnel do
   alias OneCore.{Release, Server, Servers}
 
   # The cloudflared it runs, for each kind of machine a network server is, with its SHA-256, from Cloudflare's
-  # releases (https://github.com/cloudflare/cloudflared/releases): `priv/cloudflared.json`, which the fallback server's
-  # image is given it from too (`core/edge/deploy.js`).
+  # releases (https://github.com/cloudflare/cloudflared/releases): `priv/cloudflared.json`, which the network server's
+  # image is given it from too (`tooling/server-image`).
   @pin Path.expand("../../priv/cloudflared.json", __DIR__)
   @external_resource @pin
   @cloudflared JSON.decode!(File.read!(@pin))

@@ -1,19 +1,14 @@
 {
-  // The network's deployer (`deployer.ts`): the edge deploys itself from here, in a Container of its own, with the
-  // network's Cloudflare token, a secret of this Worker alone, which no server of the network holds.
+  // The network's deployer (`deployer.ts`): the edge deploys itself from here, as a Workflow, with the network's
+  // Cloudflare token, a secret of this Worker alone, which no server of the network holds.
   "name": "network-deployer",
   "main": "deployer.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "observability": { "enabled": true },
-  // What it runs in the Container (`run.js`), as text it's started with.
-  "rules": [{ "type": "Text", "globs": ["**/*run.js"], "fallthrough": true }],
-  // Bun's own image, as it's published, which the deploy installs Wrangler into: `deploy.js` needs nothing else. 1 vCPU
-  // and 6 GiB: a deploy used 2.7 GiB at most when it unpacked the whole core's release for the fallback server's image, as it no longer does (`deploy.js`'s `released` adds the runtime once), so less now. A size asked as it starts is ignored (5 Dec: named here, it ran on 6 GiB; with none named, on
-  // the smallest, where no deploy finished in its 10 minutes), and only enterprise plans name their own here. Two instances,
-  // as a deploy starting right after the one before (`deployer.ts` stops its Container first) needs one while that
-  // one's still stopping, which the limit counts (`container-max-instances` in `checks/assumptions.ts`).
-  "containers": [{ "class_name": "EdgeDeploy", "image": "docker.io/oven/bun:1.4.4", "max_instances": 2, "instance_type": "standard-2" }],
+  // A step's CPU time: unpacking the release and hashing its web files' takes seconds of it, past the 30 s default.
+  "limits": { "cpu_ms": 300000 },
+  "workflows": [{ "name": "network-edge-deploy", "binding": "DEPLOYS", "class_name": "EdgeDeployWorkflow" }],
   "durable_objects": {
     "bindings": [
       { "name": "DEPLOY", "class_name": "EdgeDeploy" },

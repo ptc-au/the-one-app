@@ -18,7 +18,7 @@ defmodule OneCore.Container.Image do
 
   An image goes once no app's live build or the build before names it (`prune/0`), as their builds do
   (`OneCore.Apps.Store.prune/1`): from the bucket, and so from the fallback's Worker, which takes the bucket's
-  (`core/edge/deploy.js`, at most 100 a Worker), and the account's registry.
+  (`core/edge/deployer/deploy.ts`, at most 100 a Worker), and the account's registry.
   """
   require Logger
   alias OneCore.Bucket

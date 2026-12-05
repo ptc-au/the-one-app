@@ -88,8 +88,7 @@ impl Here {
         self.folder.join("builds").join(build)
     }
 
-    /// The newest build put together here, if any: one a server's disk came with, as the fallback server's image's
-    /// (`core/edge/deploy.js`).
+    /// The newest build put together here, if any.
     pub(super) fn newest_build(&self) -> Option<String> {
         fs::read_dir(self.folder.join("builds"))
             .into_iter()
