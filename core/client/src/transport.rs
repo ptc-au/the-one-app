@@ -337,6 +337,9 @@ pub(crate) struct Link {
     network: Option<Network>,
     pub(crate) who: Option<String>,
     pub(crate) attestation: String,
+    /// The relay at the network's address as this run connects to it, which `stop_relay` and `start_relay` take from the
+    /// endpoint and give it back.
+    relay: Option<(iroh::RelayUrl, Arc<RelayConfig>)>,
 }
 
 impl Link {
@@ -347,7 +350,28 @@ impl Link {
         let attestation = hex(&device.sign(format!("one/run/1\n{}", key.public()).as_bytes()).to_bytes());
         let shown = network.as_ref().map(|network| network.shown(device, &attestation, tools));
         let endpoint = endpoint(key, shown.as_ref(), 0).await?;
-        Ok(Self { endpoint, network, who, attestation })
+        let relay = shown
+            .map(|Network { address, token }| {
+                let url: iroh::RelayUrl = address.parse().with_context(|| format!("{address} isn't a network's address"))?;
+                anyhow::Ok((url.clone(), Arc::new(RelayConfig::new(url, None).with_auth_token(token))))
+            })
+            .transpose()?;
+        Ok(Self { endpoint, network, who, attestation, relay })
+    }
+
+    /// Stops this run's connection to the relay, and the probes of how far away it is, which iroh makes again and again
+    /// while it can't connect: a sleeping network's relay isn't there (`Client::sleeping`).
+    pub(crate) async fn stop_relay(&self) {
+        if let Some((url, _)) = &self.relay {
+            self.endpoint.remove_relay(url).await;
+        }
+    }
+
+    /// Connects to the relay again (`stop_relay`).
+    pub(crate) async fn start_relay(&self) {
+        if let Some((url, config)) = &self.relay {
+            self.endpoint.insert_relay(url.clone(), config.clone()).await;
+        }
     }
 }
 

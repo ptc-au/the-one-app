@@ -173,6 +173,23 @@ pub(crate) fn background(request: &Value) -> bool {
 }
 
 impl Client {
+    /// The edge said the network is asleep: nothing asked in the background is asked of it until its person asks
+    /// something, and the relay isn't connected to meanwhile, as iroh would try it again every few seconds, which the
+    /// edge answers each time without a server (PTC, 5 Dec: ~320 requests a minute from every client, against ~5 when it's
+    /// on). What its person asks wakes the network (`held`) and connects to the relay again (`awake`).
+    async fn sleeping(&self) {
+        if !self.asleep.swap(true, Ordering::Relaxed) {
+            self.link().stop_relay().await;
+        }
+    }
+
+    /// Its person asked something: the relay is connected to again, if it was left (`sleeping`).
+    async fn awake(&self) {
+        if self.asleep.swap(false, Ordering::Relaxed) {
+            self.link().start_relay().await;
+        }
+    }
+
     /// Says whether this device's person is away from it, as its program tells: while they are, every request it asks
     /// is in the background (`background`), which neither wakes the network's sleeping fallback server nor keeps it
     /// awake (PTC, 5 Dec: Macs nobody had touched for hours reloaded their pages onto every release overnight, and read
@@ -315,6 +332,15 @@ impl Client {
                 }
                 _ => (message.into(), false, false, None, None, None),
             };
+        // The network is asleep (`sleeping`): what's asked in the background isn't asked, and what its person asks wakes it.
+        if let Some(request) = said.as_ref().filter(|_| self.asleep.load(Ordering::Relaxed)) {
+            if background(request) {
+                return Err(asleep().into());
+            }
+            if request.get("id").is_some() {
+                self.awake().await;
+            }
+        }
         let reached = std::sync::Mutex::new("none");
         // When a connection to a server was had, which a span's event says: the wait before it is connecting.
         let connected = std::sync::Mutex::new(None);
@@ -383,6 +409,9 @@ impl Client {
         // Refused for being behind, it's behind; answered what only a server it talks with answers, it isn't. It's
         // offline when no server could be reached, not when one call wasn't answered: a server that went away while it
         // ran one (`SERVER_STOPPED`) leaves a client that was online so, as the next call reaches another.
+        if response.as_ref().is_err_and(is_asleep) {
+            self.sleeping().await;
+        }
         self.moved(|now| match &response {
             // The edge answered that the network is asleep: the device reached it, so it's online.
             Err(why) if is_asleep(why) => now.with(match now.connection() {

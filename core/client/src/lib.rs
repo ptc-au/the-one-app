@@ -526,6 +526,10 @@ pub struct Client {
     waits: Option<Duration>,
     /// Whether its person is away from the device (`away`), where its program can tell, as a computer's idle time says.
     away: AtomicBool,
+    /// Whether the edge said the network's servers are all off (`NETWORK_ASLEEP`) and nothing its person did has asked
+    /// since (`Client::sleeping`): what's asked in the background is then answered so without asking, and the relay isn't
+    /// connected to.
+    asleep: AtomicBool,
     me: std::sync::Weak<Client>,
     /// The runtime the client was opened on, which telling a server runs on, since a record may come from a thread
     /// with none, as a window's commands do.
@@ -607,7 +611,7 @@ impl Client {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
             again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
             listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
-            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
+            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), asleep: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
         accept(endpoint, client.me.clone());
         client.panics();

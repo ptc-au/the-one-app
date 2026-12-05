@@ -721,6 +721,9 @@ impl Client {
         let network = Network { address: config.address.clone(), token };
         let new = Link::run(&self.key, Some(network), config.who.clone(), !self.tools.is_empty()).await?;
         accept(new.endpoint.clone(), self.me.clone());
+        if self.asleep.load(Ordering::Relaxed) {
+            new.stop_relay().await;
+        }
         let old = std::mem::replace(&mut *self.link.write().expect("no renewal panics"), new).endpoint;
         self.reach.lock().await.open = None;
         if let Some(before) = self.retired.lock().expect("no renewal panics").replace(old.clone()) {
