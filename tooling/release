@@ -238,7 +238,7 @@ tell_edges() {
 # every server that's on runs it, and the network's update is done. Its update starts as its edge hears of a build
 # (`tell_edges`), and goes through the servers one at a time, a few seconds each, with nothing to subscribe to from here,
 # so `one builds` is asked every 10 s. A server that's off (a laptop asleep, `connected` is false) isn't waited for: it
-# catches up once it's back (`OneCore.Servers.Aside`). It fails, saying which servers aren't on it and why, at the
+# catches up once it's back (`core/edge/fallback/decide.ts`). It fails, saying which servers aren't on it and why, at the
 # deadline, which is a server that went back (`went_back`) or didn't answer.
 live() {
   local want=$1 begun=$SECONDS deadline=$((SECONDS + ${ONE_RELEASE_LIVE_SECONDS:-1500})) said behind
@@ -304,7 +304,7 @@ part=client
 # The devices that get dev builds (Software Update's `dev_builds`) in every network of `network_repos`, each with the
 # target `one builds` says it runs, as `{devices: [{name, target}]}`: those that are on, and the networks' servers'
 # targets whatever their devices say, since a server runs `one` too and gets every release (`device` is the device a
-# server is on, `OneCore.Builds.say/1`), so a server's own device is no one's to switch off. Each network has its own
+# server is on, `core/runtime/src/serve/builds.rs`), so a server's own device is no one's to switch off. Each network has its own
 # list, and a build is for whatever any network's devices run: PTC's Surface took dev builds and was never built for,
 # as only the releasing machine's network was read. `skipped` says which targets nothing gets one for and why. A
 # device that has said no target has none to build.
@@ -422,7 +422,7 @@ client_inputs() {
 
 # What a server runs of a client, `one serve run`: the crate it's in (`clients/cli`) and what that's built with, and the
 # protocols it speaks. Kept with a `one` as its `serves`, so the network's servers restart for a new `one` only where
-# this changed (`OneCore.Builds`), not for each change to the app around it.
+# this changed (`core/runtime/src/serve/builds.rs`), not for each change to the app around it.
 serve_inputs() {
   { echo "$key" && tooling/input-hash clients/cli "$(triple "$1")" && sha256sum core/protocol.json; } | sha256sum | cut -d' ' -f1
 }
@@ -531,8 +531,8 @@ survey() {
   names=($(printf '%s\n' "${names[@]}" | sort -u))
 
   # A release only while every server, the edge and every device that talks with a server now speaks a protocol it
-  # does (`OneCore.Protocol`), so one that drops an old protocol waits until every part has the newer build. A part
-  # that says none speaks none (`OneCore.Protocol.of/1`), and a device the edge has never heard from (no `connected`)
+  # does (`core/protocol.json`), so one that drops an old protocol waits until every part has the newer build. A part
+  # that says none speaks none (`core/runtime/src/serve/builds.rs`), and a device the edge has never heard from (no `connected`)
   # talks with none: what one said of itself is kept after it's gone.
   behind=$(jq -r --argjson mine "$(cat core/protocol.json)" '
     def overlaps($b): . != null and $b != null and .oldest <= $b.newest and $b.oldest <= .newest;

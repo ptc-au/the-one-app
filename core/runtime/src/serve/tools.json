@@ -1121,7 +1121,7 @@
       "object",
       "null"
      ],
-     "description": "The protocols it speaks with the network's other parts (`OneCore.Protocol`), from `oldest` to `newest`, or null for none this server knows",
+     "description": "The protocols it speaks with the network's other parts, from `oldest` to `newest`, or null for none this server knows",
      "properties": {
       "oldest": {
        "type": "integer"
@@ -1182,7 +1182,7 @@
          "object",
          "null"
         ],
-        "description": "The protocols it speaks with the network's other parts (`OneCore.Protocol`), from `oldest` to `newest`, or null for none this server knows",
+        "description": "The protocols it speaks with the network's other parts, from `oldest` to `newest`, or null for none this server knows",
         "properties": {
          "oldest": {
           "type": "integer"
@@ -1238,7 +1238,7 @@
          "object",
          "null"
         ],
-        "description": "The protocols it speaks with the network's other parts (`OneCore.Protocol`), from `oldest` to `newest`, or null for none this server knows",
+        "description": "The protocols it speaks with the network's other parts, from `oldest` to `newest`, or null for none this server knows",
         "properties": {
          "oldest": {
           "type": "integer"
