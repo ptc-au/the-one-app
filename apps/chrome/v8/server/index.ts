@@ -740,10 +740,24 @@ export const screen = mutation({
     const { session: _, action, offer: __, ...inputs } = args;
     if (action === "stream") throw new RefusedError("A browser on your own computer is a window there to use, not a stream: open it with `headed`");
     if (action === "resize" && browser.headed === 1) throw new RefusedError("A headed browser's screen keeps its size");
-    const done = await ask<{ png?: string }>(env, browser, "pixels", { session: args.session, action, inputs: inputs as JsonObject });
-    if (action === "screenshot") return new ToolResult({ mimeType: "image/png", size: Math.floor((done.png!.length * 3) / 4) }, [{ data: done.png!, mimeType: "image/png" }]);
-    return { done: action === "resize" ? `Resized to ${args.width}×${args.height}` : did(action, inputs) };
+    if (action === "screenshot") return picture(env, browser, args.session);
+    // What it did is said before it's done, so an action that doesn't say enough is refused first.
+    const done = action === "resize" ? `Resized to ${args.width}×${args.height}` : did(action, inputs);
+    await ask(env, browser, "pixels", { session: args.session, action, inputs: inputs as JsonObject });
+    return { done };
   },
+});
+
+async function picture(env: Env<"DEVICES">, browser: Browser, session: string) {
+  const { png } = await ask<{ png: string }>(env, browser, "pixels", { session, action: "screenshot", inputs: {} });
+  return new ToolResult({ mimeType: "image/png", size: Math.floor((png.length * 3) / 4) }, [{ data: png, mimeType: "image/png" }]);
+}
+
+/** A screenshot of the browser's screen, as `screen` takes one, for Computer Use's looks, which only read. */
+export const look = query({
+  internal: true,
+  args: { type: "object", required: ["session"], properties: { session } },
+  handler: (args, env: Env<"DB" | "DEVICES">) => picture(env, running(env, args.session), args.session),
 });
 
 // Computer Use asks for the caller's screens: each browser of theirs that's running is one, called `chrome-<session>`,
@@ -769,6 +783,7 @@ export const screens = onHook({
               height: size.height,
               used: { at: folder.lastUsed },
               tool: "screen",
+              look: "look",
               inputs: { session: r.session },
             };
           } catch (why) {
