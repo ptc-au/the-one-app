@@ -292,6 +292,16 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
                     }
                 }
             }
+            "minProperties" | "maxProperties" => {
+                if let (Some(obj), Some(bound)) = (value.as_object(), rule.as_u64()) {
+                    let len = obj.len() as u64;
+                    if key == "minProperties" && len < bound {
+                        wrong.push(rare(at, &format!("Expected a minimum of {bound} properties but got {len}")));
+                    } else if key == "maxProperties" && len > bound {
+                        wrong.push(rare(at, &format!("Expected a maximum of {bound} properties but got {len}")));
+                    }
+                }
+            }
             "minItems" | "maxItems" => {
                 if let (Some(items), Some(bound)) = (value.as_array(), rule.as_u64()) {
                     let len = items.len() as u64;
