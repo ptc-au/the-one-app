@@ -485,10 +485,16 @@ defmodule Vault.SignIns do
       end
 
     case renewal do
-      {:ok, tokens} -> Items.away(call, db, Store.change!(db, item, &renewed_with(&1, refresh, tokens, mine)), tokens["unproven"])
+      {:ok, tokens} -> renewed_away(call, db, Store.change!(db, item, &renewed_with(&1, refresh, tokens, mine)), tokens["unproven"])
       :ended -> ended!(call, db, item, refresh, mine)
     end
   end
+
+  # A renewal the edge opened with no `unproven` may be tokens it moved to the item for anybody (a sign-in's new ones),
+  # which says nothing of a grant, so only a use that says one wasn't allowed asks (`Vault.Items.away/4`), and none
+  # clears the ask: that's a use that was granted, as a call's `fetch` is.
+  defp renewed_away(_call, _db, item, nil), do: item
+  defp renewed_away(call, db, item, unproven), do: Items.away(call, db, item, unproven)
 
   # Whether an item's person is asked to sign in again: what a renewal fixes, unlike being asked to allow it while
   # they're away (`Vault.Items.away/4`).

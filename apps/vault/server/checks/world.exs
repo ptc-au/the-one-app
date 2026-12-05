@@ -160,8 +160,10 @@ defmodule Encryption do
 end
 
 defmodule Notifications do
-  # Each notification, with who was told what, for an invariant to look at.
-  def send(_call, body), do: :ets.insert(Explore.Database, {{:notified, body["title"]}, Process.get(:explore) |> elem(1)}) && :ok
+  # How many times each notification was sent, for an invariant to look at.
+  def send(_call, body), do: :ets.update_counter(Explore.Database, {:notified, body["title"]}, 1, {{:notified, body["title"]}, 0}) && :ok
+
+  def sent(title), do: :ets.lookup(Explore.Database, {:notified, title}) |> Enum.map(&elem(&1, 1)) |> Enum.sum()
 end
 
 defmodule OneCore.Server do
@@ -324,6 +326,16 @@ defmodule Edge do
 
   def opened(_artifact, _field, %{"value" => value} = given), do: {value, given["hosts"]}
 
+  @doc """
+  Why the edge opened a secret for nobody's asking, as `vaultOpened` says (`apps/sign-in/edge/signed.ts`), or nil: where its
+  person granted it (`:granted`), or, for a token request (`moving`), where it opened tokens it made just now, which
+  move to their item for anyone (`:moved`). Neither is set unless a check sets it, so no other check sees it.
+  """
+  def unproven(moving) do
+    flag = fn name -> :ets.lookup(Explore.Database, name) == [{name, true}] end
+    if flag.(:untrusted) and not flag.(:granted) and not (moving and flag.(:moved)), do: "nothing a device signed says it was asked"
+  end
+
   def answer(what, asked) do
     {:ok, answered(what, asked)}
   catch
@@ -341,7 +353,7 @@ defmodule Edge do
     case Req.post(url, form: Map.merge(form, Map.new(opened, fn {field, {value, _hosts}} -> {field, value} end))) do
       {:ok, %{status: 200, body: tokens}} ->
         sealed = for field <- ~w(access_token refresh_token), tokens[field], into: %{}, do: {field, sealed(artifact, field, tokens[field], hosts)}
-        %{status: 200, sealed: sealed, expires_in: tokens["expires_in"], claims: %{}}
+        Map.merge(%{status: 200, sealed: sealed, expires_in: tokens["expires_in"], claims: %{}}, if(why = Edge.unproven(true), do: %{unproven: why}, else: %{}))
 
       {:ok, %{status: status, body: body}} ->
         %{status: status, error: body["error"]}
