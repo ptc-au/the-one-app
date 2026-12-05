@@ -596,7 +596,7 @@ if [[ -z $dry ]]; then
 fi
 ((${#notes[@]})) && printf '%s\n' "${notes[@]}"
 for name in "${mine[@]}"; do
-  if [[ $name == one/macos-* && $here != macos-* ]]; then echo "$name  $build, built on GitHub"; else echo "$name  $build, built here"; fi
+  if [[ $name == one/macos-* && $here != macos-* ]]; then echo "$name  $build, built on a Mac"; else echo "$name  $build, built here"; fi
 done
 [[ -z $dry ]] || exit 0
 # Windows' installer is made with NSIS, as most Windows apps' are, and Linux has it as a package.
