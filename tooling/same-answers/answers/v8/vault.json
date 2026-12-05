@@ -1,0 +1,2041 @@
+{
+ "app": "vault",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "vault_security",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/owner/made/vault/items",
+     "epoch": 0,
+     "servers": [],
+     "may": [
+      {
+       "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+       "name": "The network's edge",
+       "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+      }
+     ],
+     "readiness": "not_set_up",
+     "owner": "users/owner",
+     "holds": false,
+     "device": null,
+     "devices": [],
+     "asking": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "vault_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "structuredContent": {
+     "id": "51kuqd0My4YW",
+     "link": "http://localhost:23994/settings/vault/accounts?request=51kuqd0My4YW&owner=users%2Fowner",
+     "message": "Give them this link: http://localhost:23994/settings/vault/accounts?request=51kuqd0My4YW&owner=users%2Fowner. It shows the request, to answer on their own device. You never see what they type."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "structuredContent": {
+     "id": "ZTb00zojePQb",
+     "link": "http://localhost:23994/settings/vault/accounts?request=ZTb00zojePQb&owner=users%2Fowner",
+     "message": "Give them this link: http://localhost:23994/settings/vault/accounts?request=ZTb00zojePQb&owner=users%2Fowner. It shows the request, to answer on their own device. You never see what they type."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "isError": true,
+    "text": "token is a secret, so you can't give its value: an agent never handles one. Leave it out, and its person types it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "token is a secret, so you can't give its value: an agent never handles one. Leave it out, and its person types it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "38f3622ce4471003a69ac9e4af3a3018"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "isError": true,
+    "text": "A request names the fields it needs.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "A request names the fields it needs.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "37117b143e8e8ff0ed94bd471f49d24b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named nothing.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no app named nothing.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "badd09b2420c5e8da503f799cf0d5dcb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "isError": true,
+    "text": "A field's name is letters, digits and _.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "A field's name is letters, digits and _.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8674d16444e0d829f2447c4e76c50bc2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "vault_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [
+      {
+       "id": "51kuqd0My4YW",
+       "title": "GitHub token",
+       "state": "waiting",
+       "fields": [
+        {
+         "name": "token",
+         "secret": true
+        }
+       ],
+       "hosts": [
+        "api.github.com"
+       ],
+       "app": null,
+       "by": "same-answers",
+       "why": "To read your repos",
+       "item": null
+      },
+      {
+       "id": "ZTb00zojePQb",
+       "title": "Signing",
+       "state": "waiting",
+       "fields": [
+        {
+         "name": "account",
+         "secret": false,
+         "value": "ptcsigning"
+        },
+        {
+         "name": "password",
+         "secret": true
+        }
+       ],
+       "hosts": [],
+       "app": null,
+       "by": "same-answers",
+       "why": null,
+       "item": null
+      }
+     ],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "vault_answer",
+   "answer": {
+    "isError": true,
+    "text": "vault_answer runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_answer runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "eca009b798ac703021d2b02e4210db93"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "vault_answer",
+   "answer": {
+    "isError": true,
+    "text": "vault_answer runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_answer runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fa098e7e11bf8033b3ccb173de585482"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "vault_set",
+   "answer": {
+    "isError": true,
+    "text": "vault_set runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_set runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8d1d17c3e4744e07a65768f0ca1e0cd5"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "vault_set",
+   "answer": {
+    "isError": true,
+    "text": "vault_set runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_set runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e9bb66301399d9e057d34d20fb1210e1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [
+      {
+       "id": "51kuqd0My4YW",
+       "title": "GitHub token",
+       "state": "waiting",
+       "fields": [
+        {
+         "name": "token",
+         "secret": true
+        }
+       ],
+       "hosts": [
+        "api.github.com"
+       ],
+       "app": null,
+       "by": "same-answers",
+       "why": "To read your repos",
+       "item": null
+      },
+      {
+       "id": "ZTb00zojePQb",
+       "title": "Signing",
+       "state": "waiting",
+       "fields": [
+        {
+         "name": "account",
+         "secret": false,
+         "value": "ptcsigning"
+        },
+        {
+         "name": "password",
+         "secret": true
+        }
+       ],
+       "hosts": [],
+       "app": null,
+       "by": "same-answers",
+       "why": null,
+       "item": null
+      }
+     ],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "vault_access",
+   "answer": {
+    "isError": true,
+    "text": "Letting agents use Notes is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Letting agents use Notes is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e2e7c7503dc3fba578001f99b9a506d3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "vault_access",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named Notes in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named Notes in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d4fbf38ec689f4c3d6f187be4a306c18"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "vault_fetch",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named Notes in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named Notes in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5dcc8c5f6000760feacb013bd2466671"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "vault_handle",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named Notes in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named Notes in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1827017223befdc04906b7e2c03fcced"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "vault_handle",
+   "answer": {
+    "isError": true,
+    "text": "Say what it's a handle to: an item and its field, or a browser's session with a target or a download.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Say what it's a handle to: an item and its field, or a browser's session with a target or a download.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "05a1ec5c324619d11d33ad50b38ba9ac"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "vault_handle",
+   "answer": {
+    "isError": true,
+    "text": "A handle is of an item's field (Notes, username) or of what a browser shows, not both.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "A handle is of an item's field (Notes, username) or of what a browser shows, not both.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "353937c8c30cef1275965b7fa848e0bc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "vault_remove_field",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named Notes in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named Notes in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4727268c3d9f35419ac0d15f34ee360c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "vault_remove_field",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named Notes in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named Notes in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a520b1dde61b1ce783981ed7712c832b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "vault_names",
+   "answer": {
+    "structuredContent": {
+     "names": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "vault_names",
+   "answer": {
+    "structuredContent": {
+     "names": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "vault_fetch",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named nothing in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named nothing in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a39ce5d93c84f5fa643b23a82be86579"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "vault_access",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named nothing in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named nothing in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "32bc459104beca026a34f9a21146de98"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "vault_redeem",
+   "answer": {
+    "isError": true,
+    "text": "to is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "to is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "60cf0ac26b2969568b8ceccc15213876"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "vault_items",
+   "answer": {
+    "isError": true,
+    "text": "vault_items is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_items is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "85132f92a04421b7abc85d4df70c8527"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "vault_state",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named Notes in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named Notes in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e5d2933a614c4ec34635cc0f2f2a162e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "vault_sign_in",
+   "answer": {
+    "isError": true,
+    "text": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5b29919adc271624673ac9410417a46b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "vault_sign_in_state",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't waiting any more. Start it again.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't waiting any more. Start it again.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "01b8479427caea0d6392b162d46d3d8f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "vault_oauth_callback",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't one this network began.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't one this network began.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f82b2d4f7dc3fc58c9b49b698a7c2095"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "vault_expire",
+   "answer": {
+    "structuredContent": {
+     "expired": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 35,
+   "as": "alice",
+   "tool": "vault_security",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/vault/items",
+     "epoch": 0,
+     "servers": [],
+     "may": [
+      {
+       "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+       "name": "The network's edge",
+       "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+      }
+     ],
+     "readiness": "not_set_up",
+     "owner": "users/alice",
+     "holds": false,
+     "device": null,
+     "devices": [],
+     "asking": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "alice",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "alice",
+   "tool": "vault_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 38,
+   "as": "bob",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "bob",
+   "tool": "vault_handle",
+   "answer": {
+    "isError": true,
+    "text": "Say what it's a handle to: an item and its field, or a browser's session with a target or a download.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Say what it's a handle to: an item and its field, or a browser's session with a target or a download.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "94962c5c2186f2011595ca44b75512e7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "vault_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "vault_sign_in",
+   "answer": {
+    "isError": true,
+    "text": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3ec9cc5e36d314c3d6f0a52f96818c55"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "bob",
+   "tool": "vault_handle",
+   "answer": {
+    "isError": true,
+    "text": "target is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "target is text, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "eb925aab6ea68f9f1755b42ff2f18c33"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "vault_items",
+   "answer": {
+    "isError": true,
+    "text": "vault_items is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_items is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d0678677377a5f274079e4c7c03dadce"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "bob",
+   "tool": "vault_set",
+   "answer": {
+    "isError": true,
+    "text": "vault_set runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_set runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cae4298b7f6ebcc044da13669d8bf4dc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 45,
+   "as": "alice",
+   "tool": "vault_save_from_browser",
+   "answer": {
+    "isError": true,
+    "text": "fields: Expected a minimum of 1 properties but got 0",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "fields: Expected a minimum of 1 properties but got 0",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6365d99ee9543d515d733afea7764a0f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "alice",
+   "tool": "vault_names",
+   "answer": {
+    "structuredContent": {
+     "names": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "owner",
+   "tool": "vault_expire",
+   "answer": {
+    "structuredContent": {
+     "expired": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "owner",
+   "tool": "vault_oauth_callback",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't one this network began.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't one this network began.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7ca046e605969759c8907946f9d72d0a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "alice",
+   "tool": "vault_state",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named november india hotel alpha in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named november india hotel alpha in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bf4d82a48929b92fcb8287ec0f7a9db4"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 50,
+   "as": "alice",
+   "tool": "vault_state",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named mike alpha lima hotel in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named mike alpha lima hotel in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0b366be49a48b388f74e2de65bdbceb9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 51,
+   "as": "bob",
+   "tool": "vault_redeem",
+   "answer": {
+    "isError": true,
+    "text": "A handle is used on a device of yours (`one vault run`), or by Remote Shell or Containers: never over the web.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "A handle is used on a device of yours (`one vault run`), or by Remote Shell or Containers: never over the web.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dd98fc3fbb1265f6fa60d3600c39eff6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 52,
+   "as": "bob",
+   "tool": "vault_answer",
+   "answer": {
+    "isError": true,
+    "text": "vault_answer runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_answer runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "307c3b9afb0462af0f1ad08912ee196d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 53,
+   "as": "alice",
+   "tool": "vault_fetch",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named charlie november delta alpha in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named charlie november delta alpha in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "36c5060178a7bed9b56993cef9dffffe"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "alice",
+   "tool": "vault_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 55,
+   "as": "alice",
+   "tool": "vault_set",
+   "answer": {
+    "isError": true,
+    "text": "vault_set runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_set runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b9b055b2fafd507a666f9085b41b83ea"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "bob",
+   "tool": "vault_fetch",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named delta echo kilo alpha in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named delta echo kilo alpha in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "08c82c4bd962358e563f5e6f841afeb3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "alice",
+   "tool": "vault_access",
+   "answer": {
+    "isError": true,
+    "text": "Letting golf mike november india use golf bravo foxtrot mike is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Letting golf mike november india use golf bravo foxtrot mike is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8768d65a0c7a09014d2c313f4606bacb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 58,
+   "as": "alice",
+   "tool": "vault_items",
+   "answer": {
+    "isError": true,
+    "text": "vault_items is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_items is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e8ea94ac1ee5c5751084289e1f17ec3f"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 59,
+   "as": "owner",
+   "tool": "vault_sign_in_state",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't waiting any more. Start it again.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't waiting any more. Start it again.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c0ad1d37e33dc0f9d6c666c7366235e1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "alice",
+   "tool": "vault_expire",
+   "answer": {
+    "structuredContent": {
+     "expired": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 61,
+   "as": "bob",
+   "tool": "vault_remove_field",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named lima echo lima mike in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named lima echo lima mike in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "edcf1dabc88e4efeff30751e4fb2e51d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 62,
+   "as": "owner",
+   "tool": "vault_sign_in_state",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't waiting any more. Start it again.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't waiting any more. Start it again.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ec2bff25922b24f40880b099134a6068"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 63,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named delta echo echo india.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no app named delta echo echo india.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "92ab16481e31267a252405d7299013a6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 64,
+   "as": "owner",
+   "tool": "vault_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 65,
+   "as": "alice",
+   "tool": "vault_access",
+   "answer": {
+    "isError": true,
+    "text": "Letting charlie echo india november use hotel charlie golf alpha is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Letting charlie echo india november use hotel charlie golf alpha is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fad8364c687730157ce1e2d388bebdd6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 66,
+   "as": "alice",
+   "tool": "vault_names",
+   "answer": {
+    "structuredContent": {
+     "names": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 67,
+   "as": "bob",
+   "tool": "vault_sign_in",
+   "answer": {
+    "isError": true,
+    "text": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "af251747aae1ff2f643cd1f1ee80423b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 68,
+   "as": "bob",
+   "tool": "vault_oauth_callback",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't one this network began.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't one this network began.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "abb3b124a90df1ebbf638ad1b51f91d4"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 69,
+   "as": "alice",
+   "tool": "vault_save_from_browser",
+   "answer": {
+    "isError": true,
+    "text": "fields: Expected a minimum of 1 properties but got 0",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "fields: Expected a minimum of 1 properties but got 0",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9a6416db22256d097f9615f833ad89fe"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 70,
+   "as": "owner",
+   "tool": "vault_fetch",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named kilo mike echo kilo in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named kilo mike echo kilo in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dee95f1ff3df3a6ba123742add8352f9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 71,
+   "as": "alice",
+   "tool": "vault_request",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named india juliet mike mike.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no app named india juliet mike mike.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "45dc571143b689c024d2c2f42f6247e5"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 72,
+   "as": "owner",
+   "tool": "vault_security",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/owner/made/vault/items",
+     "epoch": 0,
+     "servers": [],
+     "may": [
+      {
+       "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+       "name": "The network's edge",
+       "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+      }
+     ],
+     "readiness": "not_set_up",
+     "owner": "users/owner",
+     "holds": false,
+     "device": null,
+     "devices": [],
+     "asking": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 73,
+   "as": "owner",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [
+      {
+       "id": "51kuqd0My4YW",
+       "title": "GitHub token",
+       "state": "waiting",
+       "fields": [
+        {
+         "name": "token",
+         "secret": true
+        }
+       ],
+       "hosts": [
+        "api.github.com"
+       ],
+       "app": null,
+       "by": "same-answers",
+       "why": "To read your repos",
+       "item": null
+      },
+      {
+       "id": "ZTb00zojePQb",
+       "title": "Signing",
+       "state": "waiting",
+       "fields": [
+        {
+         "name": "account",
+         "secret": false,
+         "value": "ptcsigning"
+        },
+        {
+         "name": "password",
+         "secret": true
+        }
+       ],
+       "hosts": [],
+       "app": null,
+       "by": "same-answers",
+       "why": null,
+       "item": null
+      }
+     ],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 74,
+   "as": "alice",
+   "tool": "vault_access",
+   "answer": {
+    "isError": true,
+    "text": "Letting mike bravo kilo bravo use mike echo foxtrot november is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Letting mike bravo kilo bravo use mike echo foxtrot november is its person's to do, in Vault on their device, where an agent's vault_request asks them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c6ebafdcf1dea80429b634b13b525cd0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 75,
+   "as": "alice",
+   "tool": "vault_remove_field",
+   "answer": {
+    "isError": true,
+    "text": "field is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "field is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f98a967579b063a2d74a78c6f32228b6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 76,
+   "as": "alice",
+   "tool": "vault_oauth_callback",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't one this network began.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't one this network began.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "52e735c756b58f6a4390628b5abec771"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 77,
+   "as": "owner",
+   "tool": "vault_redeem",
+   "answer": {
+    "isError": true,
+    "text": "to is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "to is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1c6fbe9000bddeb8f2a80b6f73145de6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 78,
+   "as": "bob",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 79,
+   "as": "owner",
+   "tool": "vault_sign_in_state",
+   "answer": {
+    "isError": true,
+    "text": "This sign-in isn't waiting any more. Start it again.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "This sign-in isn't waiting any more. Start it again.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3adae0ddd9f448a3c7967c2fa33ccce4"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 80,
+   "as": "owner",
+   "tool": "vault_remove_field",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named india alpha india bravo in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named india alpha india bravo in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b6c19d347b602e42dd2b90a06af55863"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 81,
+   "as": "bob",
+   "tool": "vault_save_from_browser",
+   "answer": {
+    "isError": true,
+    "text": "fields: Expected a minimum of 1 properties but got 0",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "fields: Expected a minimum of 1 properties but got 0",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d82e0fe8cd39737e88df68d343126f06"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 82,
+   "as": "alice",
+   "tool": "vault_redeem",
+   "answer": {
+    "isError": true,
+    "text": "to is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "to is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e5e5986fefa211443a5a1d8d58b6e09b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 83,
+   "as": "alice",
+   "tool": "vault_set",
+   "answer": {
+    "isError": true,
+    "text": "vault_set runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_set runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "461a2043f921c14aa196c657b3c645e2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 84,
+   "as": "owner",
+   "tool": "vault_answer",
+   "answer": {
+    "isError": true,
+    "text": "vault_answer runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_answer runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4a81e1a35fc19428e8ece8696658cb28"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 85,
+   "as": "alice",
+   "tool": "vault_answer",
+   "answer": {
+    "isError": true,
+    "text": "vault_answer runs on a device, and none of yours with the One App open is online.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_answer runs on a device, and none of yours with the One App open is online.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e793b8b7da40fdf548d8114ba6d0525b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 86,
+   "as": "alice",
+   "tool": "vault_expire",
+   "answer": {
+    "structuredContent": {
+     "expired": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 87,
+   "as": "owner",
+   "tool": "vault_request",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named alpha november alpha bravo.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no app named alpha november alpha bravo.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "36ace8a006dce5cae39e253ad5d125be"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 88,
+   "as": "alice",
+   "tool": "vault_names",
+   "answer": {
+    "structuredContent": {
+     "names": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 89,
+   "as": "owner",
+   "tool": "vault_sign_in",
+   "answer": {
+    "isError": true,
+    "text": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_sign_in is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bca866b85374931f03546e30127183cc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 90,
+   "as": "bob",
+   "tool": "vault_handle",
+   "answer": {
+    "isError": true,
+    "text": "Say what it's a handle to: an item and its field, or a browser's session with a target or a download.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Say what it's a handle to: an item and its field, or a browser's session with a target or a download.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3d4ee43d3a47ee9dee2608af7e658ec4"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 91,
+   "as": "bob",
+   "tool": "vault_security",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/bob/made/vault/items",
+     "epoch": 0,
+     "servers": [],
+     "may": [
+      {
+       "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+       "name": "The network's edge",
+       "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+      }
+     ],
+     "readiness": "not_set_up",
+     "owner": "users/bob",
+     "holds": false,
+     "device": null,
+     "devices": [],
+     "asking": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 92,
+   "as": "bob",
+   "tool": "vault_security",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/bob/made/vault/items",
+     "epoch": 0,
+     "servers": [],
+     "may": [
+      {
+       "key": "8a6ea93847ad68f8aaaba68688bc4cdaadad754070233c7f15f43b38ba1e1020",
+       "name": "The network's edge",
+       "x_wing": "/+YV+rwbHHjAvuQ8BksbnEopR9Vh7oELP2DLAAwemrlWU9aEq+esM3KX2Rsvk+VtYuyaCDpkjiNzEneAUFsgWuCu9JIWFTuAiUxzfarKhGo2Q6lphvdMHVFfRaAGv+BONhiqdppRpzmDaCYl0Pm+OAoTsUksUhqgXrKhCOq9NQaGPLUZ6tfA+mOAKCHGGGJ3kDt8W9ILwoWMYWKysQZifwsamDtZmQa894vMTIKqE3ekWGUKHblnsCFLDwG/ynq1PLi0O/dM6BaPSWmhMZKaU3Ka+QydnTigkDwgxwBwfzml9mPKV5UXNrM3YlWfDFloCyjMKliu5yS/q9YQqQXPIwYxWoGZR6pHCFCgQ/S7emBvB0cwj1x5w0EyO/hBi4OlQ9M8v5fH+QM5y6laTQgDu5ETdaxhEvA7sNlIy9qfpdE5H/SPYalv9HJ5/QM9lWQAuwrPWxrLtVcVSjMuf7eA5XVKwNiQvawl7iMEHfomKLCBosmYHdRMUZu4NnKZKTcKGYsz+YWeK6MQs+O+pMU9SPCQ8+aInWm0snl1a2OTnrR0e6LElLOBYmWpExquzmtX+JV4W7lFTVSP9ohNdCJGCUwtYBkpTLhpkRAtl4pbyizFWuxCHPa541CydPYb+7e022NIOgrOjSTFVBKfOCVdM/Wuzut+rBA+cXduCyGbPkFWiqA8muc9Voa1dapTRWrMmPuQ0brIkJFqjMAEy7F8tkOLz5UhODFBYelvcqlN23kR7NMl4chQA0JdETupSEKR9bQfBRpiUpZ6duQC5nFiSTyBdphFbfMtnhXBEKl9amV19SeE8OYsrMg4jFwH1Cd+lSUiW+rAslQS+4xABDZa1swbVpRpTblmYDM1MHB5YjWARJYsfoc1hQd3l2rLttcQv8NwNAJYczuI/kGltJdvGGMZrMpKZlNMmNN9WxVY7LB7mGIejjEMobWAwPmcDmAIWFnJnGgJMRKDr/lqogFLxIMgUveot9ZKqOIXHwFZyZtED3g2iHOhkXFO3ed1qZtRetG9xfd4kbx6WwV44+wWdUQqK+NPHCpIRRVdm6pFemWnEUNq0eu1Rbm/7VFTRumMhppZFJVXlxhnThc5jiAmKNWeh5q1tld2yey4OGQQp6AB0KlKCax6UnAsr6s4UhSLapyeMFG156BWnrd7ORxT72Ag1jLAgTPAjTV1Waod0Cmm9DSyE9U0HZoGmSxFdDxHwkWrqRS+IksgjaBwPmfMNLSczSRbTOY/+9Cq81NNF0myRTrCqjwZvCs+I9m8Zyu+NKCDYiCDYLDA0CGbIvgbAQKdTvUtfWtfBSHJUSNrIfinkhGPAsCUx3PExSJPjkA6vOZp+9guq2ZXvfCSvSLHlpJoJEIySmYe2oCCmEMZr7kyRRFXt4E7baoGgaI4BXAkNdlv9syCMbIjPbB8o0RBNrE1agVKV7iSgGGwfBNPA5eA84gPWTVhrbsnCQFPH7gGpsRHsjca5hhmHHNdLcJmOMkTSQpgDHNu/wWj1wSOOvCjc5uW4+bATQqFTqIYjGgaHIxXdFEO19sQ1pmlwQ+lcsWBJkHVxFuk+sdBfDYvsxUB9N3zD8W0MkC8njiwVGtgZB7/Lfc3tHfcHqPSmIQZaEw+tYX9ZbWsPQo8qkKLHWItr43hAL/oZlNwEsCa+hHOr67KfFENebQ8mKnhSCdh8ox9wC/ZkEpw8PpN7rwzTA8="
+      }
+     ],
+     "readiness": "not_set_up",
+     "owner": "users/bob",
+     "holds": false,
+     "device": "echo echo kilo india",
+     "devices": [],
+     "asking": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 93,
+   "as": "owner",
+   "tool": "vault_items",
+   "answer": {
+    "isError": true,
+    "text": "vault_items is for an app's code, and acts for the app that calls it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "vault_items is for an app's code, and acts for the app that calls it.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b19d62493c3998211bdb76fb0fe6270f"
+       }
+      ]
+     },
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 94,
+   "as": "bob",
+   "tool": "vault_list",
+   "answer": {
+    "structuredContent": {
+     "items": [],
+     "requests": [],
+     "handles": [],
+     "apps": [],
+     "types": []
+    },
+    "page": {
+     "noStore": true
+    }
+   }
+  },
+  {
+   "step": 95,
+   "as": "alice",
+   "tool": "vault_state",
+   "answer": {
+    "isError": true,
+    "text": "There's no item named echo foxtrot juliet bravo in the Vault.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no item named echo foxtrot juliet bravo in the Vault.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "43c98387235cec9eff3d096d44fe8898"
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}
