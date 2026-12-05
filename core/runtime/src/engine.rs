@@ -1043,6 +1043,12 @@ impl Engine {
         } else if let Poll::Ready(Err(e)) = polled {
             anyhow::bail!("{e}");
         }
+        // A task's JavaScript that the event loop ran (once a WebCrypto promise or a timer settled), not a binding's
+        // answer, ended its turn in this poll too: what it wrote commits, as a binding-resumed turn's does.
+        let open: Vec<Task> = self.host.borrow().open.keys().copied().collect();
+        for task in open {
+            self.end_turn(task);
+        }
         let settled: Vec<_> = std::mem::take(&mut self.host.borrow_mut().settled);
         for (task, result) in settled {
             self.results.insert(task, result);
