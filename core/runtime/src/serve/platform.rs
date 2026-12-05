@@ -166,10 +166,20 @@ impl Server {
     /// Answers each app that subscribes to `hook` with `onHook` gives, by app; for `validate`, the first that
     /// refuses; for `mutate`, `about` as each changes it in turn.
     pub(super) async fn hook(&self, kind: &str, hook: &str, about: Value, who: &Principal) -> Result<Value, String> {
+        let (answer, unheard) = self.heard(kind, hook, about, who).await?;
+        if !unheard.is_empty() {
+            let named: Vec<String> = unheard.iter().map(|(app, why)| format!("{app} ({why})")).collect();
+            return Err(json!({ "name": "Error", "message": format!("{hook} wasn't heard by {}", named.join(", ")) }).to_string());
+        }
+        Ok(answer)
+    }
+
+    /// `hook`, giving with the answer each app that subscribes to a `collect` and failed, and why.
+    pub(super) async fn heard(&self, kind: &str, hook: &str, about: Value, who: &Principal) -> Result<(Value, Vec<(String, String)>), String> {
         let apps: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
         let mut collected = serde_json::Map::new();
         let mut about = about;
-        let mut unheard: Vec<String> = vec![];
+        let mut unheard: Vec<(String, String)> = vec![];
         for app in apps {
             let subscribed: Vec<String> = app.described["triggers"]
                 .as_array()
@@ -184,7 +194,7 @@ impl Server {
                     Ok(answer) => answer,
                     Err(why) if kind == "collect" => {
                         let why: Value = serde_json::from_str(&why).unwrap_or_else(|_| json!({ "message": why }));
-                        unheard.push(format!("{} ({})", app.name, why["message"].as_str().unwrap_or("it failed")));
+                        unheard.push((app.name.clone(), why["message"].as_str().unwrap_or("it failed").to_string()));
                         continue;
                     }
                     Err(why) => return Err(why),
@@ -193,20 +203,20 @@ impl Server {
                     "collect" => {
                         collected.insert(app.name.clone(), answer);
                     }
-                    "validate" if answer["ok"] == false => return Ok(answer),
+                    "validate" if answer["ok"] == false => return Ok((answer, unheard)),
                     "mutate" if answer.is_object() => about = answer,
                     _ => {}
                 }
             }
         }
-        if !unheard.is_empty() {
-            return Err(json!({ "name": "Error", "message": format!("{hook} wasn't heard by {}", unheard.join(", ")) }).to_string());
-        }
-        Ok(match kind {
-            "collect" => Value::Object(collected),
-            "validate" => json!({ "ok": true }),
-            _ => about,
-        })
+        Ok((
+            match kind {
+                "collect" => Value::Object(collected),
+                "validate" => json!({ "ok": true }),
+                _ => about,
+            },
+            unheard,
+        ))
     }
 
     /// An app's icon as a client reads it, by an address named for what's in it (`OneCore.Apps.Icons`):

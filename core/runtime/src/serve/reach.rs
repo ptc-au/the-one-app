@@ -46,8 +46,13 @@ impl Server {
     /// What's kept of who reaches what is let go, as an app that validates `reach` changed what it knows.
     pub fn changed(&self, app: &Served, tool: &Value) {
         if tool["kind"] == "mutation" && hooks(app, "reach") {
-            self.held.reach.0.lock().unwrap().clear();
+            self.forget_reach();
         }
+    }
+
+    /// Lets go of every answer kept of who reaches what.
+    pub(super) fn forget_reach(&self) {
+        self.held.reach.0.lock().unwrap().clear();
     }
 
     /// Whether whoever asked may ask for whoever else the request is for: a member of the group or the network.

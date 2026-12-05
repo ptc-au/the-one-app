@@ -486,6 +486,7 @@ function serverBindings(app) {
     }),
     USERS: Object.freeze({
       firstOwner: () => platform("users.firstOwner"),
+      rename: (from, to) => platform("users.rename", { from, to }),
     }),
     // The Vault's secrets, which only the network's edge opens: each answers what it made, never a secret.
     SECRETS: Object.freeze({

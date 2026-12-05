@@ -9,6 +9,7 @@ pub mod listed;
 pub mod network;
 pub mod platform;
 pub mod reach;
+pub mod renames;
 pub mod security;
 pub mod timer;
 

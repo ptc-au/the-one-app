@@ -15,7 +15,7 @@ fn signed(who: &Principal) -> Value {
 
 /// The bindings this module answers.
 pub fn answers(what: &str) -> bool {
-    ["network.edge", "network.servers", "edge.fetch", "users.firstOwner"].contains(&what) || what.starts_with("secrets.")
+    ["network.edge", "network.servers", "edge.fetch", "users.firstOwner", "users.rename"].contains(&what) || what.starts_with("secrets.")
 }
 
 fn refused(why: impl Into<String>) -> String {
@@ -53,6 +53,7 @@ impl Server {
         let answer = match call.what.as_str() {
             "network.servers" => self.servers().await?,
             "users.firstOwner" => self.network_owner().await?,
+            "users.rename" => self.rename(args["from"].as_str().unwrap_or_default(), args["to"].as_str().unwrap_or_default()).await?,
             "network.edge" => {
                 // The edge's key and the X-Wing key it published, signed by it (`apps/encryption/edge/worker.ts`).
                 let (status, edge) = self.ask_edge("/encryption/keys/edge", "{}".into()).await?;
