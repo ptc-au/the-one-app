@@ -3,19 +3,19 @@
 // whose private key the network's Vault keeps, and installed on an organisation for the repos chosen there. A repo made
 // with `create` is made on GitHub by the app, so its installation reaches it at once.
 //
-// - GitHub to the network: as GitHub says a repo was pushed to, at the app's webhook, and each hour (`sync`), as GitHub
-//   doesn't send a delivery that failed again, each repo whose refs moved on GitHub since it last synced (a conditional
-//   request, `moved`), and each one that hasn't synced for an hour, is fetched and its branches and tags pushed into the
-//   network's repo of the same name, made the first time, through Git Repos' own `git` tool, as any push is. A repo the
-//   installation no longer reaches stops syncing, and its repo in the network stays as it was. Nothing asks GitHub each
-//   minute, which kept the network's server awake every minute of the night for nothing (4 Dec).
+// - GitHub to the network: every 15 minutes while the network's server is on (`sync`), each repo whose refs moved on
+//   GitHub since it last synced (a conditional request, `moved`), and each one that hasn't synced for an hour, is fetched
+//   and its branches and tags pushed into the network's repo of the same name, made the first time, through Git Repos' own
+//   `git` tool, as any push is, so a run of pushes is one sync, and so one deploy of the apps that follow the repo. A
+//   sleeping server isn't woken for a push: the next sync after it wakes catches up (5 Dec). A repo the installation no
+//   longer reaches stops syncing, and its repo in the network stays as it was.
 // - The network to GitHub: Git Repos asks this app before it keeps any change to a synced repo's refs (`git-repos.push`),
 //   which goes to GitHub first and is kept only if GitHub took it, so its branch rules hold and what it refuses is refused
 //   in its words. A pull request (`refs/pull/<name>`) is the branch `pull/<name>` on GitHub with a pull request from it,
 //   and is merged there.
 //
 // Who pushes is Git Repos' sharing, and this adds nothing to it.
-import { defineApp, mutation, onHook, query, RefusedError, schedule, webhook, type ActorStorage, type CallContext, type Database, type Env, type JsonObject } from "one";
+import { defineApp, mutation, onHook, query, RefusedError, schedule, type ActorStorage, type CallContext, type Database, type Env, type JsonObject } from "one";
 import { inTurn, Repos } from "../../../git-repos/v8/server/locks.ts";
 import * as GitHub from "./github.ts";
 import { ZERO } from "./github.ts";
@@ -53,7 +53,7 @@ const TOKEN_KEPT = 45 * 60_000;
 const RESYNC = 60 * 60_000;
 
 type Row = Record<string, string | number | null | ArrayBuffer>;
-type App = { github_id: number; slug: string; org: string; hooked: number };
+type App = { github_id: number; slug: string; org: string };
 interface Synced {
   github: string;
   repo: string;
@@ -97,17 +97,6 @@ async function token(db: ActorStorage, env: Env<"APPS" | "FETCH">, a: App) {
   return fresh;
 }
 
-// The GitHub App's webhook, pointed at this app's, once: GitHub sends it only the events the app subscribes to, which are
-// chosen in the app's settings on GitHub: `push`. A push may wait for the next hourly sync while the server sleeps, so its
-// address says `?background` (the edge's `mcp.ts`): it doesn't wake one. An app hooked before that (`hooked = 1`) is
-// pointed at a new address.
-async function hooked(db: ActorStorage, env: Env<"APPS" | "FETCH" | "WEBHOOKS">, a: App) {
-  if (a.hooked === 2) return;
-  const { url } = await env.WEBHOOKS.create("github");
-  await GitHub.hook(env, await jwt(env, a.github_id), `${url}?background`);
-  db.sql.exec("update app set hooked = 2");
-}
-
 type Bindings = Env<"DB" | "APPS" | "FETCH" | "PROGRAM">;
 
 export const connect = mutation({
@@ -122,12 +111,11 @@ export const connect = mutation({
       install: { type: "string", description: "Where it's installed on its organisation, choosing the repos that sync" },
     },
   },
-  async handler(args, env: Env<"DB" | "APPS" | "FETCH" | "WEBHOOKS">, ctx) {
+  async handler(args, env: Env<"DB" | "APPS" | "FETCH">, ctx) {
     if (!(await ctx.owns("network"))) throw new RefusedError("Only the network's owners connect it to GitHub.");
     const made = await GitHub.convert(env, args.code);
     await env.APPS.call("vault", "keep", { item: ITEM, fields: { private_key: made.pem }, hosts: ["api.github.com"] });
-    env.DB.sql.exec("insert or replace into app (id, github_id, slug, org, hooked) values (1, ?, ?, ?, 0)", made.id, made.slug, made.owner.login);
-    await hooked(env.DB, env, connected(env.DB)!);
+    env.DB.sql.exec("insert or replace into app (id, github_id, slug, org) values (1, ?, ?, ?)", made.id, made.slug, made.owner.login);
     return { app: made.slug, install: `https://github.com/apps/${made.slug}/installations/new` };
   },
 });
@@ -254,11 +242,10 @@ async function pull(env: Bindings, tok: string, full: string, repo: string) {
   if (refused.length) throw new Error(`the network refused ${refused.join("; ")}`);
 }
 
-// Brings every synced repo up to date with GitHub: the work of `sync`, the webhook and the hourly job.
-async function syncAll(env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM" | "WEBHOOKS">, ctx: CallContext) {
+// Brings every synced repo up to date with GitHub: the work of `sync` and the job.
+async function syncAll(env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM">, ctx: CallContext) {
   const a = connected(env.DB);
   if (!a) return [];
-  await hooked(env.DB, env, a);
   const tok = await token(env.DB, env, a);
   const fulls = await GitHub.repos(env, tok);
   const wanted = new Set(fulls.map(repoOf));
@@ -280,31 +267,19 @@ async function syncAll(env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM" | "WEBHOOKS"
 }
 
 export const sync = mutation({
-  description: "Brings every synced repo up to date with GitHub now, as GitHub's webhook and an hourly sync do",
+  description: "Brings every synced repo up to date with GitHub now, as the sync every 15 minutes does",
   args: { type: "object" },
   taskSupport: "optional",
   returns: { type: "object", required: ["repos"], properties: { repos: { type: "array", items: syncedSchema } } },
-  async handler(_args, env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM" | "WEBHOOKS">, ctx) {
+  async handler(_args, env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM">, ctx) {
     return { repos: (await syncAll(env, ctx)) as never };
   },
 });
 
-export const hourly = schedule({
-  cron: "0 * * * *",
+export const quarterHourly = schedule({
+  cron: "*/15 * * * *",
   description: "Brings every synced repo up to date with GitHub",
-  handler: async (env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM" | "WEBHOOKS">, ctx) => void (await syncAll(env, ctx)),
-});
-
-// What GitHub sends the app's webhook (`hooked`): a push, as to a branch or a tag made or deleted, has it sync then. Whoever
-// has the address could send it, and all it does is sync, which reads only what GitHub says.
-export const github = webhook({
-  name: "github",
-  handler(request, env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM" | "WEBHOOKS">, ctx) {
-    if (request.method !== "POST") return new Response("", { status: 405 });
-    const event = request.headers.get("x-github-event");
-    if (event && ["push", "create", "delete", "installation_repositories"].includes(event)) ctx.waitUntil(syncAll(env, ctx));
-    return new Response("", { status: 202 });
-  },
+  handler: async (env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM">, ctx) => void (await syncAll(env, ctx)),
 });
 
 // A change to a synced repo goes to GitHub first: each ref only from where GitHub has it, which is where the network has it,

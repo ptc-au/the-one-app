@@ -5,13 +5,12 @@ defmodule GitHubSync do
   (`connect`), whose private key the network's Vault keeps, and installed on an organisation for the repos chosen
   there. A repo made with `create` is made on GitHub by the app, so its installation reaches it at once.
 
-  - GitHub to the network: as GitHub says a repo was pushed to, at the app's webhook (`webhook/2`), and each hour
-    (`sync`), as GitHub doesn't send a delivery that failed again (`checks/assumptions.exs`), each repo whose refs moved
-    on GitHub since it last synced (a conditional request, `GitHub.moved/4`), and each one that hasn't synced for an
-    hour, is fetched and its branches and tags pushed into the network's repo of the same name, made the first time,
-    through Git Repos' own `git` tool, as any push is. A repo the installation no longer reaches stops syncing, and its
-    repo in the network stays as it was. Nothing asks GitHub each minute, which kept the network's server awake every
-    minute of the night for nothing (4 Dec).
+  - GitHub to the network: every 15 minutes while the network's server is on (`sync`), each repo whose refs moved on
+    GitHub since it last synced (a conditional request, `GitHub.moved/4`), and each one that hasn't synced for an hour,
+    is fetched and its branches and tags pushed into the network's repo of the same name, made the first time, through
+    Git Repos' own `git` tool, as any push is, so a run of pushes is one sync, and so one deploy of the apps that follow
+    the repo. A sleeping server isn't woken for a push: the next sync after it wakes catches up (5 Dec). A repo the
+    installation no longer reaches stops syncing, and its repo in the network stays as it was.
   - The network to GitHub: Git Repos asks this app before it keeps any change to a synced repo's refs
     (`git-repos.push`), which goes to GitHub first and is kept only if GitHub took it, so its branch rules hold and
     what it refuses is refused in its words. A pull request (`refs/pull/<name>`) is the branch `pull/<name>` on GitHub
@@ -56,7 +55,7 @@ defmodule GitHubSync do
   def hooks, do: ["git-repos.push"]
 
   @impl true
-  def jobs, do: [%{tool: "sync", every: 3600}]
+  def jobs, do: [%{tool: "sync", every: 900}]
 
   @impl true
   def tools do
@@ -122,7 +121,7 @@ defmodule GitHubSync do
       %{
         name: "sync",
         task_support: :optional,
-        description: "Brings every synced repo up to date with GitHub now, as GitHub's webhook and an hourly sync do",
+        description: "Brings every synced repo up to date with GitHub now, as the sync every 15 minutes does",
         inputs: %{type: "object", properties: %{}},
         outputs: %{type: "object", properties: %{repos: %{type: "array", items: synced}}, required: ["repos"]}
       }
@@ -148,7 +147,6 @@ defmodule GitHubSync do
 
     app = %{"id" => made["id"], "slug" => made["slug"], "org" => made["owner"]["login"]}
     Artifact.update(call.own, "app.json", fn _ -> JSON.encode!(app) end)
-    hooked(call, app)
     %{app: app["slug"], install: "https://github.com/apps/#{app["slug"]}/installations/new"}
   end
 
@@ -176,7 +174,6 @@ defmodule GitHubSync do
         %{repos: []}
 
       app ->
-        hooked(call, app)
         token = token(call, app)
         fulls = GitHub.repos(call, token)
         repos = MapSet.new(fulls, &repo/1)
@@ -198,29 +195,6 @@ defmodule GitHubSync do
   end
 
   defp unsynced(records), do: Enum.map(records, &Map.delete(&1, "synced"))
-
-  # What GitHub sends the app's webhook (`hooked/2`): a push, as to a branch or a tag made or deleted, has it sync then.
-  # Whoever has the address could send it, and all it does is sync, which reads only what GitHub says.
-  @impl true
-  def webhook(call, %{method: "POST", name: "github", headers: headers}) do
-    event = Enum.find_value(headers, fn {name, value} -> String.downcase(name) == "x-github-event" && value end)
-    if event in ["push", "create", "delete", "installation_repositories"], do: Task.start(fn -> call("sync", %{}, call) end)
-    {:ok, %{status: 202, headers: [], body: ""}}
-  end
-
-  def webhook(_call, _request), do: {:ok, %{status: 405, headers: [], body: ""}}
-
-  # The GitHub App's webhook, pointed at this app's, once: its address is kept with the app (`app.json`), where a new one
-  # is made only for an app that has none yet. GitHub sends it only the events the app subscribes to, which are chosen in
-  # the app's settings on GitHub: `push`. A push may wait for the next hourly sync while the server sleeps, so its address
-  # says `?background` (the edge's `mcp.ts`): it doesn't wake one. An app hooked before that is pointed at a new address.
-  defp hooked(_call, %{"hook" => "background"}), do: :ok
-
-  defp hooked(call, app) do
-    url = Application.fetch_env!(:one_core, :address) <> Call.webhook(call, "github") <> "?background"
-    GitHub.hook(call, app["id"], signer(%{call | actor: nil, subject: call.for}), url)
-    Artifact.update(call.own, "app.json", fn _ -> JSON.encode!(Map.put(app, "hook", "background")) end)
-  end
 
   # Whether GitHub's refs of `full` moved since it last synced, `was` being its record (`GitHub.moved/4`): `:unchanged`,
   # `{:moved, etag}`, or `{:error, why}`. A repo that isn't kept, or whose last sync failed, has moved whatever GitHub says.

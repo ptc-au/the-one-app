@@ -11,10 +11,10 @@ metadata:
 GitHub Sync keeps each repo its GitHub App is installed on in the network's Git Repos, as
 `network/made/git-repos/<its name>`, and GitHub stays the one source of truth.
 
-- As GitHub tells the app's webhook of a push, its branches and tags are in the network's repo, and within the hour
-  where GitHub's delivery failed. GitHub tells it only where the GitHub App subscribes to `push` (its settings on
-  GitHub, Permissions & events), and the app points the GitHub App's webhook at itself. Which repos sync is chosen on
-  GitHub, where the app is installed: one taken off the installation stops syncing, and its copy here stays as it was.
+- What's pushed on GitHub is in the network's repo within 15 minutes while the network's server is on, in one sync for a
+  run of pushes. A sleeping server isn't woken for a push: its first sync after it wakes catches up. Which repos sync is
+  chosen on GitHub, where the app is installed: one taken off the installation stops syncing, and its copy here stays as
+  it was.
 - `create` makes a repo on GitHub, in the app's organisation, and syncs it at once: the way to start a new repo that
   should be on GitHub. A repo made with Git Repos' own `create` stays only in the network.
 - A push to a synced repo here goes to GitHub first, and is kept only if GitHub takes it, so GitHub's branch rules

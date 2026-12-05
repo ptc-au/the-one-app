@@ -104,10 +104,6 @@ export async function token(env: Net, jwt: string, org: string) {
   return (await request<{ token: string }>(env, "POST", `/app/installations/${id}/access_tokens`, null, { bearer: jwt })).token;
 }
 
-/** Points the app's webhook at `url`, as JSON, active (GitHub's "Update a webhook configuration for an app", as the app). */
-export const hook = (env: Net, jwt: string, url: string) =>
-  request(env, "PATCH", "/app/hook/config", { url, content_type: "json" }, { bearer: jwt });
-
 /** The repos the app's installation reaches, by their full names: owner/name. */
 export async function repos(env: Net, tok: string): Promise<string[]> {
   const found: string[] = [];
