@@ -450,6 +450,13 @@ impl Server {
         if let Err(why) = self.acts(&who).await {
             return Some(mcp::error(&id, -32001, &why));
         }
+        // A sharing link's holder runs for whoever the link leads to, so it asks for nothing of theirs but the tools that
+        // say it may: not their events or tasks.
+        if who.actor.as_deref().is_some_and(is_link)
+            && !matches!(method, "initialize" | "tools/list" | "tools/call" | "resources/list" | "resources/read")
+        {
+            return Some(mcp::error(&id, -32001, &format!("A sharing link's holder doesn't ask for {method}")));
+        }
         Some(match method {
             "initialize" => mcp::reply(
                 &id,
@@ -584,6 +591,13 @@ impl Server {
         let name = params["name"].as_str().unwrap_or_default();
         let mut args = params["arguments"].clone();
         let show = args.as_object_mut().and_then(|a| a.remove("show"));
+        // A sharing link's holder calls only an app's tool that says it may (`call`): none of One Core's own, nor a screen.
+        if who.actor.as_deref().is_some_and(is_link)
+            && (tools::has(name) || self.of(name).is_none_or(|(app, tool)| app.tool(&tool).is_none()))
+        {
+            let why = format!("{name} isn't a tool that a sharing link's holder calls");
+            return mcp::failure(&json!({ "name": "RefusedError", "message": why }).to_string());
+        }
         if let Some(result) = self.core_call(name, &args, who, params["_meta"]["mode"].as_str().unwrap_or("mcp")).await
         {
             return result;
