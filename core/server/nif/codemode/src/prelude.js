@@ -1,5 +1,5 @@
 // The sandbox's own globals, run after LLRT's Web APIs (TextEncoder, TextDecoder, crypto) and before the interpreter
-// (core/codemode/run.js): what OpenCode's interpreter and Effect use of a browser's. `__now` (ms since the run started)
+// (core/runtime/codemode/run.js): what OpenCode's interpreter and Effect use of a browser's. `__now` (ms since the run started)
 // and `__log` are the host's (lib.rs). It evaluates to what the host calls: `fire`, which runs the timers that are due
 // and says how long until the next, or -1 for none.
 const timers = new Map()

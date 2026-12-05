@@ -73,7 +73,7 @@ defmodule OneCore.CodeMode do
   """
   def run(code, tools, namespaces, call) do
     tag = System.unique_integer()
-    # The interpreter, bundled as this server's build has it (`core/codemode`).
+    # The interpreter, bundled as this server's build has it (`core/runtime/codemode`).
     bundle = File.read!(Application.app_dir(:one_core, "priv/codemode.js"))
     runner = Runner.start(bundle, JSON.encode!(%{code: code, tools: tools, namespaces: namespaces}), tag)
 

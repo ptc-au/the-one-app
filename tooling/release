@@ -718,7 +718,7 @@ assemble() {
   # it deploys.
   cp -R core/ui/dist "$release/ui"
   mkdir -p "$release/runtime"
-  (cd core/runtime && tar -c --exclude=node_modules bundle check) | tar -x -C "$release/runtime"
+  (cd core/runtime && tar -c --exclude=node_modules bundle check codemode) | tar -x -C "$release/runtime"
   cp -R "$out/edge" "$release/edge"
 
   if [[ -z ${runtime_of[$kind]} ]]; then
@@ -744,13 +744,13 @@ assemble() {
     bun_line "$kind" >"$release/bun"
     echo "$build" >"$release/runtime"
     echo "${inputs_of[$kind]}" >"$out/server-runtime-$kind.inputs"
-    (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' ! -path './runtime/bundle/*' ! -path './runtime/check/*' \
+    (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' ! -path './runtime/bundle/*' ! -path './runtime/check/*' ! -path './runtime/codemode/*' \
       \( ! -path './lib/one_core-*' -o -path './lib/one_core-*/priv/native/*' \) -print0 |
       tar -czf "$out/server-runtime-$kind.tar.gz" --null --no-recursion -T -) &
     packs+=($!)
   fi
   if [[ $kind == "$code_kind" ]]; then
-    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge ./runtime/bundle ./runtime/check $(cd "$release" && echo ./lib/one_core-*) &
+    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge ./runtime/bundle ./runtime/check ./runtime/codemode $(cd "$release" && echo ./lib/one_core-*) &
     packs+=($!)
   fi
   for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done
@@ -769,7 +769,7 @@ if ((${#servers[@]})); then
   # (`core/edge/updater/updater.ts`), and with it the UI library, which a server ships with and builds apps against.
   (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) &
   edge=$!
-  (cd core/codemode && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null) &
+  (cd core/runtime/codemode && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null) &
   codemode=$!
   (cd core/server && mix deps.get --only prod >/dev/null && MIX_ENV=prod mix compile) &
   compiled=$!

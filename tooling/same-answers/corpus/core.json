@@ -189,6 +189,104 @@
   },
   {
    "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return 1 + 1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return await tools.apps({ name: \"gmail\" })"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "const a = await tools.privacy.sections({}); console.log(\"n\", a.sections.length); return a.sections.length"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return await Promise.all([tools.apps({}), tools.privacy.sections({}), tools.skills({})])"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return await tools.nothing.here({})"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return await tools.apps({ name: 1 })"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "try { await tools.apps({ name: 1 }) } catch (e) { return \"caught \" + e.message }"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "throw new Error('boom')"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return ("
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "console.log('a'); console.log({ b: 1 }); return null"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return (await search({ query: \"privacy sections\" }))"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return \"x\".repeat(70000)"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": "return undefined"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": ""
+   }
+  },
+  {
+   "as": "owner",
    "tool": "open",
    "args": {
     "name": "privacy"
@@ -469,6 +567,104 @@
   },
   {
    "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return 1 + 1"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return await tools.apps({ name: \"gmail\" })"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "const a = await tools.privacy.sections({}); console.log(\"n\", a.sections.length); return a.sections.length"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return await Promise.all([tools.apps({}), tools.privacy.sections({}), tools.skills({})])"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return await tools.nothing.here({})"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return await tools.apps({ name: 1 })"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "try { await tools.apps({ name: 1 }) } catch (e) { return \"caught \" + e.message }"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "throw new Error('boom')"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return ("
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "console.log('a'); console.log({ b: 1 }); return null"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return (await search({ query: \"privacy sections\" }))"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return \"x\".repeat(70000)"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": "return undefined"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "execute",
+   "args": {
+    "code": ""
+   }
+  },
+  {
+   "as": "alice",
    "tool": "open",
    "args": {
     "name": "privacy"
@@ -571,6 +767,18 @@
   },
   {
    "as": "owner",
+   "tool": "execute",
+   "args": {
+    "code": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "execute",
+   "args": {}
+  },
+  {
+   "as": "owner",
    "tool": "events/list",
    "args": {}
   },
@@ -611,7 +819,7 @@
    "args": {
     "name": "agent-board.message_posted",
     "cursor": {
-     "$from": 78,
+     "$from": 108,
      "path": "structuredContent.cursor"
     }
    }
@@ -632,7 +840,7 @@
    "args": {
     "name": "agent-board.message_posted",
     "cursor": {
-     "$from": 78,
+     "$from": 108,
      "path": "structuredContent.cursor"
     },
     "maxEvents": 1
@@ -644,7 +852,7 @@
    "args": {
     "name": "agent-board.message_posted",
     "cursor": {
-     "$from": 78,
+     "$from": 108,
      "path": "structuredContent.cursor"
     },
     "arguments": {
@@ -665,7 +873,7 @@
    "tool": "events_read",
    "args": {
     "id": {
-     "$from": 80,
+     "$from": 110,
      "path": "structuredContent.events.0.eventId"
     }
    }
@@ -689,7 +897,7 @@
    "tool": "events_read",
    "args": {
     "id": {
-     "$from": 80,
+     "$from": 110,
      "path": "structuredContent.events.0.eventId"
     }
    }
@@ -937,7 +1145,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 110,
+     "$from": 140,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -958,7 +1166,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 110,
+     "$from": 140,
      "path": "structuredContent.taskId"
     }
    }
@@ -968,7 +1176,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 110,
+     "$from": 140,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -985,7 +1193,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 110,
+     "$from": 140,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -1002,7 +1210,7 @@
    "tool": "tasks/cancel",
    "args": {
     "taskId": {
-     "$from": 110,
+     "$from": 140,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -1019,7 +1227,7 @@
    "tool": "tasks/update",
    "args": {
     "taskId": {
-     "$from": 110,
+     "$from": 140,
      "path": "structuredContent.taskId"
     },
     "inputResponses": {},

@@ -1,4 +1,4 @@
-//! A code mode script's runner: OpenCode's interpreter, bundled (`core/codemode`), in an isolate of its own on a thread of
+//! A code mode script's runner: OpenCode's interpreter, bundled (`core/runtime/codemode`), in an isolate of its own on a thread of
 //! its own, with nothing of the runtime's in it but a few web globals (`js/codemode.js`). It tells its host what the script
 //! says: each tool call (`Said::Call`), then how it ended. `reply` answers a call, and `stop`, or dropping the runner, stops
 //! it where it is, even in a loop that never waits, which then says nothing more. Its heap is limited.

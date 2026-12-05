@@ -1,6 +1,6 @@
 defmodule OneCore.CodeMode.Runner do
   @moduledoc """
-  A code mode script's runner: OpenCode's interpreter, bundled (`core/codemode`, One Core's `priv/codemode.js`), in a
+  A code mode script's runner: OpenCode's interpreter, bundled (`core/runtime/codemode`, One Core's `priv/codemode.js`), in a
   QuickJS sandbox of its own on a thread of its own, a server's Rust NIF (`nif/codemode`). It tells the process that
   started it `{:codemode, tag, message}`: `{:call, json}` for each call its script makes, which `reply/2` answers, then
   `{:done, ok, text}`, or `{:exit, why}` where it couldn't finish. Its memory is limited, and `stop/1`, or its process

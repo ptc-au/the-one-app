@@ -3,10 +3,10 @@
 //! they end as events here, each once, before it is stopped: nothing it started outlives it. Checked in every order the
 //! events may come in (`checks/code_mode.rs`).
 //!
-//!     running ─script done / failed / cancelled─► stopping (runner stopped, calls aborted) ─► stopped
+//!     running ─script done / failed─► stopping (runner stopped, calls aborted) ─► stopped
 //!
-//! A run is cancelled by `notifications/cancelled`, or `tasks/cancel` where it's a task. Its caller going away is its
-//! future being dropped, which drops its calls with it.
+//! A run is cancelled by its future being dropped, as `tasks/cancel` aborts a task and a caller going away ends a call:
+//! that drops its calls with it, so there's nothing to hear, and no state to say.
 use serde_json::Value;
 use std::collections::BTreeMap;
 
@@ -46,7 +46,6 @@ pub enum Event {
     Answered(u64, Value),
     Aborted(u64),
     Crashed(u64, String),
-    Cancelled,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -83,9 +82,8 @@ impl Run {
             }
             Event::Done(ok, text) if running => self.stopping(ok, text, &mut actions),
             Event::Exit(why) if running => self.stopping(false, format!("The script stopped without an answer: {why}"), &mut actions),
-            Event::Cancelled if running => self.stopping(false, "It was cancelled.".into(), &mut actions),
             // What it says or is told once it's stopping, which nothing hears now.
-            Event::Call(_) | Event::Done(..) | Event::Exit(_) | Event::Cancelled => {}
+            Event::Call(_) | Event::Done(..) | Event::Exit(_) => {}
             Event::Answered(id, mut answer) => {
                 if running {
                     answer["reply"] = id.into();

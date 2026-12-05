@@ -1,4 +1,4 @@
-//! A code mode script, run by OpenCode's interpreter (core/codemode/run.js, bundled) in a QuickJS sandbox of its own,
+//! A code mode script, run by OpenCode's interpreter (core/runtime/codemode/run.js, bundled) in a QuickJS sandbox of its own,
 //! on a thread of its own, as `OneCore.CodeMode.Runner` starts it. It reaches nothing but its host: each tool call it
 //! makes is a message to the process that started it, `{:codemode, tag, {:call, json}}`, answered with `reply/2`, and
 //! it ends with `{:codemode, tag, {:done, ok, text}}`, or `{:codemode, tag, {:exit, why}}` where it couldn't finish.

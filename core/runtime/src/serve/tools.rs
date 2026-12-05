@@ -71,7 +71,7 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
             },
-            "execute" => match self.execute(args["code"].as_str().unwrap_or_default(), who, Default::default()).await {
+            "execute" => match self.execute(args["code"].as_str().unwrap_or_default(), who).await {
                 Ok(text) => mcp::answered(json!({ "text": text })),
                 Err(why) => refused(why),
             },

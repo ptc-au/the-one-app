@@ -5,8 +5,7 @@
 //!   may still be heard after (it's in the channel);
 //! - a call it was told to start answers, or its code panics, at any time, once; after `AbortCalls` it may instead end as
 //!   aborted, but one that had answered before its abort took effect still gives its answer;
-//! - whoever asked may cancel the run at any time, once. (Its going away is the future being dropped, with nothing left to
-//!   hear.)
+//! - whoever asked may drop the run at any time, which is its end: its calls go with it, and nothing is left to hear.
 //!
 //! What must hold: it ends, however they come; it answers each of the script's calls at most once, and only while it runs;
 //! it doesn't end while a call it started is still working, and it ends each once; it never starts a call after it stopped.
@@ -35,7 +34,6 @@ struct World {
     ended: BTreeSet<u64>,
     replies: BTreeMap<u64, u32>,
     started: u64,
-    cancelled: bool,
     returned: Option<(bool, String)>,
     wrong: Option<String>,
 }
@@ -46,7 +44,6 @@ enum Act {
     Answer(u64),
     Crash(u64),
     Abort(u64),
-    Cancel,
 }
 
 struct Runs {
@@ -113,7 +110,6 @@ impl Model for Runs {
             ended: BTreeSet::new(),
             replies: BTreeMap::new(),
             started: 0,
-            cancelled: false,
             returned: None,
             wrong: None,
         }]
@@ -132,9 +128,6 @@ impl Model for Runs {
             if w.aborting && !asked {
                 out.push(Act::Abort(id));
             }
-        }
-        if !w.cancelled {
-            out.push(Act::Cancel);
         }
     }
 
@@ -161,10 +154,6 @@ impl Model for Runs {
             Act::Abort(id) => {
                 w.end(id);
                 w.hear(Event::Aborted(id));
-            }
-            Act::Cancel => {
-                w.cancelled = true;
-                w.hear(Event::Cancelled);
             }
         }
         // An abort asked for covers every call that was working then, and each later one the host never started.

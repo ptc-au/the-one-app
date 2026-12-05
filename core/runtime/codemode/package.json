@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build run.js --target=browser --format=iife --minify --outfile=../server/priv/codemode.js"
+    "build": "bun build run.js --target=browser --format=iife --minify --outfile=../../server/priv/codemode.js"
   },
   "dependencies": {
     "@opencode/codemode": "2.3.0",

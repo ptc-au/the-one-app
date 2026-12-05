@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The runtime's own files, which a server build ships beside its binaries: `runtime` holds the bundler (`bundle/`) and
-/// the route lister (`check/`), and `ui` the UI library's build (`client/`, which a page imports, and `build/`, which
+/// the route lister (`check/`), code mode's interpreter (`codemode/`), and `ui` the UI library's build (`client/`, which a page imports, and `build/`, which
 /// builds a page: `app.js`).
 #[derive(Clone, Debug)]
 pub struct Tools {
@@ -30,9 +30,9 @@ impl Tools {
         Tools { runtime: repo.join("core/runtime"), ui: repo.join("core/ui/dist") }
     }
 
-    /// Installs the bundler, the route lister and the page builder where they aren't yet.
+    /// Installs the bundler, the route lister, code mode's interpreter and the page builder where they aren't yet.
     pub fn install(&self) -> Result<()> {
-        for dir in [self.runtime.join("bundle"), self.runtime.join("check"), self.ui.join("build")] {
+        for dir in [self.runtime.join("bundle"), self.runtime.join("check"), self.runtime.join("codemode"), self.ui.join("build")] {
             if !dir.join("node_modules").is_dir() {
                 run(
                     Command::new("bun").args(["install", "--frozen-lockfile"]).current_dir(&dir),

@@ -23,6 +23,7 @@ pub mod timer;
 pub mod tools;
 
 use crate::apps::{self, Built, Route};
+use crate::codemode;
 use crate::mcp;
 use crate::node::Node;
 use anyhow::{Context, Result};
@@ -181,6 +182,8 @@ impl Server {
     /// Starts the runtime's threads and loads every app the network has deployed (`listings`).
     pub async fn start(config: Config, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
         config.tools.install()?;
+        // Code mode's interpreter, bundled, so the first `execute` doesn't wait for it.
+        codemode::bundle(&config.tools)?;
         let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
         let held = bindings::Held::new(&config.key);
@@ -373,9 +376,13 @@ impl Server {
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
                 .await?
         } else {
-            let (_task, answer) =
+            let (task, answer) =
                 self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
-            answer.await?
+            // Whoever asked going away, or a script that stops, drops this call: its task is killed with it.
+            let mut running = KillOnDrop(Some((&self.node, task)));
+            let answer = answer.await;
+            running.0 = None;
+            answer?
         };
         self.changed(app, def);
         if def["returns"].is_object() && answer.get("$file").is_none() {
@@ -779,4 +786,15 @@ pub fn is_link(who: &str) -> bool {
 /// `byLink`, as the Vault's sign-in finishes in its person's Vault.
 pub fn led(who: &str) -> Option<&str> {
     who.split_once("/links/").map(|(owner, _)| owner)
+}
+
+/// A call's task, killed if its future is dropped before it answers.
+struct KillOnDrop<'a>(Option<(&'a Node, crate::scheduler::Task)>);
+
+impl Drop for KillOnDrop<'_> {
+    fn drop(&mut self) {
+        if let Some((node, task)) = self.0.take() {
+            node.kill(task);
+        }
+    }
 }
