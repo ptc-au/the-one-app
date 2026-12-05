@@ -237,7 +237,7 @@ interface Grant {
  */
 async function listDevices(env: Env<"EDGE" | "DEVICES">, who: User) {
   const [list, said] = await Promise.all([ask<{ devices: Device[]; passkeys: Passkey[]; grants?: Grant[] }>(env, { ask: "devices", who }), env.DEVICES.list({ user: who })]);
-  const now = new Map(said.map(({ id, name, command, target }) => [id, { name, ...(command != null && { command }), ...(target != null && { target }) }]));
+  const now = new Map(said.map(({ id, name, command, target }) => [id, { ...(name != null && { name }), ...(command != null && { command }), ...(target != null && { target }) }]));
   const passkeys = await Promise.all(list.passkeys.map(async (passkey) => ({ ...passkey, code: await code(passkey.prf_key) })));
   return { ...list, devices: list.devices.map((device) => ({ ...device, ...now.get(device.id) })), passkeys };
 }

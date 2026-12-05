@@ -168,7 +168,7 @@ impl Server {
 
     /// `env.DEVICES.list()`: the devices `who` may reach, or with `user`, that person's, which only they and the
     /// network's owners may list.
-    pub(super) fn devices_list(&self, who: &Principal, user: Option<&str>) -> Result<Value, String> {
+    pub(super) async fn devices_list(&self, who: &Principal, user: Option<&str>) -> Result<Value, String> {
         let owner = who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a));
         if let Some(user) = user
             && !owner
@@ -176,7 +176,7 @@ impl Server {
         {
             return Err(json!({ "name": "RefusedError", "message": format!("Only {user} and the network's owners list {user}'s devices.") }).to_string());
         }
-        let devices = match user {
+        let watching: Vec<(String, Watching)> = match user {
             Some(user) => self.devices.lock().unwrap().iter().filter(|(_, w)| w.user == user).map(|(k, w)| (k.clone(), w.clone())).collect(),
             None => self.reachable(who),
         };
@@ -184,10 +184,39 @@ impl Server {
             "macos" | "ios" | "android" | "linux" | "windows" => os.to_string(),
             _ => "web".to_string(),
         };
-        let listed: Vec<Value> = devices
-            .into_iter()
-            .map(|(id, w)| json!({ "id": id, "name": w.name, "os": os(&w.os), "online": w.seen.elapsed() < THERE, "command": null, "target": null }))
-            .collect();
+        // A person's devices are those that signed in, each saying what it's called, the command that ran it and the
+        // kind of machine it runs on (`<user>/devices/<device>`, as One Core's `Builds.said/2` reads them), and those
+        // watching now: online where it said so lately.
+        let bucket = self.config.bucket.clone();
+        let user = user.map(String::from);
+        let listed = tokio::task::spawn_blocking(move || {
+            use crate::database::bucket::BucketStore;
+            let said = |key: &str| -> Value { bucket.read(key).ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok()).unwrap_or_default() };
+            let text = |info: &Value, key: &str| info[key].as_str().filter(|v| !v.is_empty()).map_or(Value::Null, |v| json!(v));
+            let mut listed: Vec<Value> = watching
+                .iter()
+                .map(|(id, w)| {
+                    let info = said(&format!("{}/devices/{id}", w.user));
+                    json!({ "id": id, "name": w.name, "os": os(&w.os), "online": w.seen.elapsed() < THERE, "command": text(&info, "command"), "target": text(&info, "target") })
+                })
+                .collect();
+            if let Some(user) = user {
+                for key in bucket.list(&format!("{user}/devices/")).unwrap_or_default() {
+                    let id = key.rsplit('/').next().unwrap_or_default().to_string();
+                    if watching.iter().any(|(w, _)| *w == id) {
+                        continue;
+                    }
+                    let info = said(&key);
+                    // What it runs on is its target's first part (`linux-x86_64`), as `builds` names them.
+                    let target = text(&info, "target");
+                    let runs = os(target.as_str().and_then(|t| t.split('-').next()).unwrap_or_default());
+                    listed.push(json!({ "id": id, "name": text(&info, "name"), "os": runs, "online": false, "command": text(&info, "command"), "target": target }));
+                }
+            }
+            listed
+        })
+        .await
+        .map_err(|e| e.to_string())?;
         Ok(json!(listed))
     }
 

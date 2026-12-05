@@ -110,7 +110,7 @@ impl Server {
                 plain(self.hook(call.what.trim_start_matches("hooks."), &hook, args["about"].clone(), &who).await?)
             }
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
-            "devices.list" => plain(self.devices_list(&who, args["user"].as_str())?),
+            "devices.list" => plain(self.devices_list(&who, args["user"].as_str()).await?),
             "devices.call" => {
                 // One of the app's own functions that run on a device, by its export, or else one of the device's
                 // built-in tools, by its name.

@@ -468,12 +468,13 @@ export interface Devices {
   /** The person a device belongs to, or `null` where it's nobody's. */
   owner(device: string): Promise<`users/${string}` | null>;
   /**
-   * The subject's devices, or with `user` that person's, each as it said it was when it last connected: its name, the
-   * command that ran it where a terminal did (`ptc`), and the machine it runs on as `builds` names them (`macos-aarch64`).
+   * The subject's devices, or with `user` every device that person signed in, each as it said it was when it last
+   * connected: its name (null where it never said one), the command that ran it where a terminal did (`ptc`), and the
+   * machine it runs on as `builds` names them (`macos-aarch64`).
    */
   list(options?: { readonly user?: `users/${string}` }): Promise<readonly {
     readonly id: string;
-    readonly name: string;
+    readonly name: string | null;
     readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web";
     readonly online: boolean;
     readonly command?: string | null;
