@@ -2,7 +2,7 @@
 // never made until its person makes it. Where it goes from there is People & Groups, in Settings.
 import type { RouteSectionProps } from "one";
 import { createMemo, Show } from "solid-js";
-import { component, ListStyle, Loading, navigate, Spinner } from "ui";
+import { component, ListStyle, Loading, open, Spinner } from "ui";
 
 export const description = "People & Groups with a New Group form over it, filled in with the name given: nothing is made until its person makes it";
 export const args = {
@@ -11,7 +11,10 @@ export const args = {
 } as const;
 
 /** Goes to the screen of People & Groups `inputs` says, in Settings. */
-const show = (inputs: object = {}) => navigate("settings_section", { app: "sign-in", section: "people", ...inputs });
+const show = (inputs: object = {}) =>
+  void open(
+    `settings#section&${new URLSearchParams(Object.entries({ app: "sign-in", section: "people", ...inputs }).filter((pair): pair is [string, string] => typeof pair[1] === "string"))}`,
+  );
 
 export default function NewGroup(props: RouteSectionProps<typeof args>) {
   const People = createMemo(() => component("sign-in", "people").then((module) => module.default));

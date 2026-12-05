@@ -22,6 +22,7 @@ import {
   type Database,
   type Env,
   type SqlStorageValue,
+  type Subject,
 } from "one";
 
 export const app = defineApp({
@@ -353,6 +354,7 @@ export const share = mutation({
   async handler(args, env: Shares, ctx) {
     shares(env, ctx, args.artifact, args.relation);
     await edgeOwners(env, "add", args.artifact, args.relation, args.who);
+    shares(env, ctx, args.artifact, args.relation);
     env.DB.sql.exec("insert or ignore into tuples (artifact, relation, who) values (?, ?, ?)", args.artifact, args.relation, args.who);
     return { artifact: args.artifact, relation: args.relation, who: args.who };
   },
@@ -368,6 +370,7 @@ export const unshare = mutation({
     shares(env, ctx, args.artifact, args.relation);
     keepsAnOwner(env.DB, first, args.artifact, args.relation, args.who);
     await edgeOwners(env, "remove", args.artifact, args.relation, args.who);
+    shares(env, ctx, args.artifact, args.relation);
     keepsAnOwner(env.DB, first, args.artifact, args.relation, args.who);
     env.DB.sql.exec("delete from tuples where artifact = ? and relation = ? and who = ?", args.artifact, args.relation, args.who);
     return { artifact: args.artifact, relation: args.relation, who: args.who };
@@ -689,7 +692,7 @@ async function moveTo(env: Env<"DB" | "ARTIFACTS" | "HOOKS">, at: string, to: st
   });
   // An app that hooks the move and doesn't hear it fails the call, saying which: the move stays begun, so asking again
   // tells the apps again, and finishes it once they all hear.
-  await env.HOOKS.collect("permissions.transferred", { artifact: at, to: now });
+  await env.HOOKS.collect("permissions.transferred", { artifact: at, to: now }, { subject: to as Subject });
   env.DB.sql.exec("delete from moving where artifact = ?", at);
 }
 
@@ -800,8 +803,18 @@ export const accept = mutation({
       const f = await facts(env, args.artifact, now);
       const movedTo = await gone(env, args.artifact);
       env.DB.transactionSync(() => {
+        const still = waitingFor(env.DB, args.artifact);
+        if (still.receiver !== wanted.receiver || still.sender !== wanted.sender) {
+          throw new RefusedError(`Nothing is waiting to move ${args.artifact}. \`transfers\` lists what is.`);
+        }
+        if (!mine(env.DB, by, still.receiver)) {
+          throw new RefusedError(`Only ${whom(still.receiver)}, or whoever owns it, accepts ${args.artifact}.`);
+        }
+        if (!may(env.DB, still.sender, "owner", args.artifact)) {
+          throw new RefusedError(`${still.sender} doesn't own ${args.artifact} any more, so it isn't theirs to move.`);
+        }
         movable(env.DB, args.artifact, now, f, movedTo);
-        env.DB.sql.exec("insert into moving (artifact, receiver, sender) values (?, ?, ?)", args.artifact, wanted.receiver, wanted.sender);
+        env.DB.sql.exec("insert into moving (artifact, receiver, sender) values (?, ?, ?)", args.artifact, still.receiver, still.sender);
       });
     }
     await moveTo(env, args.artifact, wanted.receiver, now);
