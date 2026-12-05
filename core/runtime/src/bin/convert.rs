@@ -291,8 +291,16 @@ fn cmd_network(args: &[String]) -> Result<()> {
         } else if let Old::Encrypted = elixir(&s3, &keys, prefix, &work.join("elixir/other.sqlite"))? {
             encrypted.push(prefix.to_string());
         } else {
-            println!("{prefix}: not converted, as nothing maps it to the app's runtime version");
-            failed += 1;
+            // An app of this checkout with no database of its own had only One Core's: its timers (a schedule or an
+            // alarm does what they did) and its events log, so it's left as it is unless it kept something else.
+            let kept = rusqlite::Connection::open(work.join("elixir/other.sqlite")).ok().map(|db| tables(&db, "main"));
+            match kept {
+                Some(Ok(tables)) if tables.is_empty() => {}
+                _ => {
+                    println!("{prefix}: not converted, as nothing maps it to the app's runtime version");
+                    failed += 1;
+                }
+            }
         }
     }
     if !others.is_empty() && !flags.contains_key("apps") {
@@ -470,6 +478,8 @@ fn build(
             converted.failed |= has != had && !mapped.contains(table);
         } else if had > 0 {
             converted.lines.push(format!("{table}: {had} -> nowhere"));
+            // The runtime has nowhere for what One Core owed an outside receiver (`events_*`), which is only history in `events_log`.
+            converted.failed |= table.starts_with("events_");
         }
     }
     for table in new.iter().filter(|t| !was.contains(*t)) {
