@@ -31,21 +31,34 @@ pub struct DatabaseOf {
 }
 
 impl DatabaseOf {
-    /// From an app's manifest (`defineApp`).
-    pub fn of(app: &Value) -> Self {
+    /// From an app's manifest (`defineApp`). Its `encrypted` names its own artifact (`true`) or one it makes
+    /// (`made/<app>/…`): the edge hands the keys of what's named for the app's calls, so another app's is refused.
+    pub fn of(app: &Value) -> Result<Self, String> {
+        let name = app["name"].as_str().unwrap_or_default();
         let encrypted = match &app["encrypted"] {
-            Value::Bool(true) => Some(format!("own/{}", app["name"].as_str().unwrap_or_default())),
-            Value::String(rel) => Some(rel.clone()),
-            _ => None,
+            Value::Null | Value::Bool(false) => None,
+            Value::Bool(true) => Some(format!("own/{name}")),
+            Value::String(rel)
+                if rel.strip_prefix(&format!("made/{name}/")).is_some_and(|rest| {
+                    !rest.is_empty() && rest.split('/').all(|part| !part.is_empty() && part != "." && part != "..")
+                }) =>
+            {
+                Some(rel.clone())
+            }
+            other => {
+                return Err(format!(
+                    "{name} is encrypted with {other}: an app is encrypted with its own artifact's keys (`true`) or one it makes (`made/{name}/…`)"
+                ));
+            }
         };
-        Self {
+        Ok(Self {
             network: app["own"] == "network",
             migrations: app["migrations"]
                 .as_array()
                 .map(|m| m.iter().filter_map(|s| s.as_str().map(String::from)).collect())
                 .unwrap_or_default(),
             encrypted,
-        }
+        })
     }
 }
 

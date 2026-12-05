@@ -350,11 +350,7 @@ fn kept(repo: &Path, commit: &str, names: &[String], work: &Path) -> Result<Vec<
             .filter_map(|m| m.as_str().map(String::from))
             .collect();
         if !migrations.is_empty() {
-            let encrypted = match &described["app"]["encrypted"] {
-                Value::Bool(true) => Some(format!("own/{app}")),
-                Value::String(rel) => Some(rel.clone()),
-                _ => None,
-            };
+            let encrypted = runtime::bindings::DatabaseOf::of(&described["app"]).map_err(anyhow::Error::msg)?.encrypted;
             kept.push(Kept { app: app.clone(), network: described["app"]["own"] == "network", migrations, encrypted });
         }
     }

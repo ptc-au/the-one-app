@@ -460,6 +460,12 @@ impl Server {
         rx.recv().map_err(|e| e.to_string())?
     }
 
+    /// The artifact whose keys encrypt what `app` keeps for an owner, relative to them (its manifest's `encrypted`,
+    /// which an app that names another's doesn't load with: `DatabaseOf::of`).
+    fn encrypted_with(&self, app: &str) -> Option<String> {
+        self.served(app).and_then(|s| crate::bindings::DatabaseOf::of(&s.described["app"]).ok()?.encrypted)
+    }
+
     /// The codec for `app`'s database of `subject` (for `timer.rs` and internal callers).
     pub(super) fn codec_for_db(
         self: &Arc<Self>,
@@ -467,12 +473,7 @@ impl Server {
         subject: &str,
         caller: Option<&str>,
     ) -> Result<Codec, String> {
-        let encrypted = self.served(app).and_then(|s| match &s.described["app"]["encrypted"] {
-            Value::Bool(true) => Some(format!("own/{app}")),
-            Value::String(rel) => Some(rel.clone()),
-            _ => None,
-        });
-        let Some(rel) = encrypted else {
+        let Some(rel) = self.encrypted_with(app) else {
             return Ok(Codec::Plain);
         };
         let artifact = format!("{}/{rel}", subject.trim_end_matches('/'));
@@ -493,11 +494,7 @@ impl Server {
             .unwrap()
             .values()
             .filter_map(|served| {
-                let rel = match &served.described["app"]["encrypted"] {
-                    Value::Bool(true) => format!("own/{}", served.name),
-                    Value::String(s) => s.clone(),
-                    _ => return None,
-                };
+                let rel = self.encrypted_with(&served.name)?;
                 if format!("{owner}/{rel}") == artifact {
                     let aad = format!("{owner}/own/{}/", served.name);
                     Some((format!("{prefix}{aad}"), aad))
