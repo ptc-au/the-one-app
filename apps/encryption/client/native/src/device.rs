@@ -1,4 +1,4 @@
-//! What only a device does, which the crate's doc says. A server's NIF is built without it.
+//! What only a device does, which the crate's doc says. The runtime is built without it.
 
 use std::sync::{Arc, OnceLock, Weak};
 

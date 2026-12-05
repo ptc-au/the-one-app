@@ -1,4 +1,4 @@
-//! What encryption is made of, for a client and for a server's NIF (`apps/encryption/server/nif/encryption`), so
+//! What encryption is made of, for a client and for the runtime (`core/runtime`), so
 //! both do the same thing with the same code. Nothing here is a construction of our own:
 //!
 //! - **To a machine's key** (`seal`, `open`): HPKE (RFC 9180) in its base mode, with X-Wing (ML-KEM-768 and X25519,
@@ -21,8 +21,8 @@
 //!   only that key: with X-Wing where the device registered that key's (`seal`), or HPKE's X25519 where it registered
 //!   none (`seal_x25519`), as an iPhone before iOS 26, whose CryptoKit has no X-Wing.
 //!
-//! What each is encrypted for (the `for_` functions) a server's app says too, in its Elixir, as what it hands the
-//! NIF (`about`): the same text in both.
+//! What each is encrypted for (the `for_` functions) a server says too, as what its app hands the runtime
+//! (`about`): the same text in both.
 
 use anyhow::{Context, Result, anyhow, bail};
 use chacha20poly1305::aead::{Aead, Generate, Payload};

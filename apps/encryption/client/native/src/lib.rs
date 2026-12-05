@@ -17,9 +17,9 @@
 //! for them that's waiting for keys asks it (`Servers`). A device hands its person's key to another device only as they
 //! let it in by its QR code (`device-key`), and takes its own copy with the recovery key (`recover`).
 //!
-//! What encryption is made of (`cipher`) is a server's too: the encryption app's NIF
-//! (`apps/encryption/server/nif/encryption`) builds this crate without its feature `client`, which is all of the
-//! above, so a server and a device do the same thing with the same code, and the NIF needs nothing of a client.
+//! What encryption is made of (`cipher`) is a server's too: the runtime
+//! (`core/runtime`) builds this crate without its feature `client`, which is all of the
+//! above, so a server and a device do the same thing with the same code, and the runtime needs nothing of a client.
 
 pub mod cipher;
 #[cfg(feature = "client")]

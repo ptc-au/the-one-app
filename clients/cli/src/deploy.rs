@@ -6,7 +6,6 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
-use std::fs;
 
 use anyhow::{Context, Result, bail};
 use client::Client;
@@ -35,76 +34,6 @@ async fn call_raw(client: &Client, of: Option<&str>, tool: &str, arguments: Valu
 /// Calls a tool for `of` (a user, a group or the network), as `ONE_SUBJECT` would have it, and gives its text.
 async fn call(client: &Client, of: Option<&str>, tool: &str, arguments: Value) -> Result<String> {
     crate::said(call_raw(client, of, tool, arguments).await?)
-}
-
-/// Stops with what to build, where an app brings a NIF that isn't built for every kind of machine the network's
-/// servers run on, here or published where its `server/checksums.json` says, which the server downloads
-/// (`OneCore.Apps.Precompiled`): its source is never deployed, only the library built from it (`OneCore.App`),
-/// so the agent deploying it builds it, as `tooling/nifs` does for the apps the One App ships with.
-async fn built(client: &Client, of: &str, name: &str, app: &Path) -> Result<()> {
-    if !app.join("server/nif").is_dir() {
-        return Ok(());
-    }
-    let checksums = app.join("server/checksums.json");
-    let published: Value = match fs::read_to_string(&checksums) {
-        Ok(text) => serde_json::from_str(&text).with_context(|| format!("{} isn't JSON", checksums.display()))?,
-        // An app whose NIF nobody has published has no such file yet: only what's built here counts.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Null,
-        Err(error) => return Err(error).with_context(|| format!("{} can't be read", checksums.display())),
-    };
-    let builds: Value = serde_json::from_str(&call(client, Some(of), "builds", json!({})).await?)?;
-    let mut kinds: Vec<String> = builds["servers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|server| Some(server["target"].as_str()?.to_owned()))
-        .collect();
-    kinds.sort();
-    kinds.dedup();
-    for crate_folder in fs::read_dir(app.join("server/nif")).into_iter().flatten().flatten() {
-        let crate_folder = crate_folder.path();
-        if !crate_folder.join("Cargo.toml").exists() {
-            continue;
-        }
-        let crate_name = crate_folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        let missing: Vec<&String> = kinds
-            .iter()
-            .filter(|kind| {
-                !crate_folder.join(format!("{kind}.so")).exists()
-                    && published.get(format!("server/nif/{crate_name}/{kind}.so")).is_none()
-            })
-            .collect();
-        if missing.is_empty() {
-            continue;
-        }
-        let library = crate_folder.file_name().unwrap_or_default().to_string_lossy().replace('-', "_");
-        let commands: Vec<String> = missing
-            .iter()
-            .map(|kind| {
-                let (os, arch) = kind.split_once('-').unwrap_or((kind.as_str(), ""));
-                // The same as tooling/nifs builds them: a Windows DLL is kept under the same kind of name.
-                let (triple, build, glibc, file) = match os {
-                    "macos" => (format!("{arch}-apple-darwin"), "build", "", format!("lib{library}.dylib")),
-                    "windows" => (format!("{arch}-pc-windows-msvc"), "xwin build", "", format!("{library}.dll")),
-                    _ => (format!("{arch}-unknown-linux-gnu"), "zigbuild", ".2.35", format!("lib{library}.so")),
-                };
-                format!(
-                    "    rustup target add {triple} && CARGO_TARGET_DIR=target cargo {build} --release --target {triple}{glibc} \
-                     && cp target/{triple}/release/{file} {kind}.so"
-                )
-            })
-            .collect();
-        bail!(
-            "{name} has native code, the NIF in {}, which isn't built for {}, where the network's servers run. Build it \
-             as tooling/nifs does, Linux's with zig (cargo-zigbuild) for a server's glibc, Windows' with cargo-xwin and a Mac's on a Mac, then \
-             run that again:\n\n    cd {}\n{}",
-            crate_folder.display(),
-            missing.iter().map(|kind| kind.as_str()).collect::<Vec<_>>().join(" and "),
-            crate_folder.display(),
-            commands.join("\n")
-        );
-    }
-    Ok(())
 }
 
 /// Whether `commit` is in `descendant`'s history, fetching its remote's first where this repo doesn't have both yet.
@@ -207,7 +136,6 @@ pub async fn deploy_folder(client: &Client, args: &[String]) -> Result<ExitCode>
     let asked: Value = serde_json::from_str(&asked?)?;
     let of = asked["for"].as_str().context("`apps` says who it lists for")?.to_owned();
     let apps = asked["apps"].as_array().cloned().unwrap_or_default();
-    built(client, &of, &name, &folder).await?;
     let Some(Pushed { commit, dirty, source, remote, path }) = looked?? else { return crate::command(client, &args).await };
 
     let live = apps.iter().find(|app| app["name"] == name.as_str() && app["for"] == of.as_str());

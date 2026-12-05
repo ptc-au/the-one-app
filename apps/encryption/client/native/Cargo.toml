@@ -7,7 +7,7 @@ license.workspace = true
 
 [features]
 default = ["client"]
-# What a device does with a client (`device.rs`). A server's NIF leaves it out.
+# What a device does with a client (`device.rs`). The runtime leaves it out.
 client = ["dep:client", "dep:futures-util", "dep:serde_json", "dep:tokio"]
 
 [dependencies]
