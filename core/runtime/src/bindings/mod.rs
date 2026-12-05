@@ -777,3 +777,11 @@ pub fn op_settled(state: &mut OpState, #[number] task: u64, ok: bool, #[buffer] 
     let answer = if ok { Ok(value.to_vec()) } else { Err(String::from_utf8_lossy(value).into_owned()) };
     host(state).borrow_mut().settled.push((task, answer));
 }
+
+/// A call's answer, before its task ends: the task goes on with the work it handed `ctx.waitUntil`, as a Worker's
+/// invocation does after it responds.
+#[op2(fast)]
+pub fn op_replied(state: &mut OpState, #[number] task: u64, ok: bool, #[buffer] value: &[u8]) {
+    let answer = if ok { Ok(value.to_vec()) } else { Err(String::from_utf8_lossy(value).into_owned()) };
+    host(state).borrow_mut().replied.push((task, answer));
+}

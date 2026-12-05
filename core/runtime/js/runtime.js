@@ -13,6 +13,7 @@ import {
   op_environment,
   op_random,
   op_random_bytes,
+  op_replied,
   op_settled,
   op_sql,
   op_alarm,
@@ -596,8 +597,8 @@ class Request {
 const NETWORK = { address: null, self: null, folder: null };
 const HERE = { device: null };
 
-/** A call's context: who it's for and who asked. */
-function contextFor(subject, caller) {
+/** A call's context: who it's for and who asked, and the work it hands `waitUntil` (`waiting`). */
+function contextFor(subject, caller, waiting = []) {
   const controller = new abortSignal.AbortController();
   return Object.freeze({
     subject,
@@ -606,7 +607,7 @@ function contextFor(subject, caller) {
     progress() {},
     elicit: async () => ({ action: "cancel" }),
     changed() {},
-    waitUntil() {},
+    waitUntil: (promise) => void waiting.push(promise),
     owns: (of) => platform("owns", { subject: of }),
   });
 }
@@ -856,7 +857,7 @@ function bytesBase64(bytes) {
   return base64.btoa(s);
 }
 
-function settle(t, ok, value) {
+function settle(t, ok, value, op = op_settled) {
   let bytes;
   try {
     bytes = ok ? core.serialize(value) : failure(value);
@@ -864,7 +865,18 @@ function settle(t, ok, value) {
     ok = false;
     bytes = failure(new Error(`its answer isn't plain data: ${e}`));
   }
-  op_settled(t, ok, bytes);
+  op(t, ok, bytes);
+}
+
+/**
+ * A call's answer goes to its caller now, and its task ends once the work it handed `ctx.waitUntil` has settled, as a
+ * Worker's invocation does after it responds: until then that work's bindings answer.
+ */
+async function done(t, ok, value, waiting) {
+  if (waiting.length === 0) return settle(t, ok, value);
+  settle(t, ok, value, op_replied);
+  while (waiting.length) await Promise.allSettled(waiting.splice(0));
+  settle(t, true, undefined);
 }
 
 /** What the server lists of an app's version: its manifest, tools and triggers, as JSON. */
@@ -893,7 +905,7 @@ function describe(ns) {
 
 /**
  * Starts a task: a call of a query or mutation (`kind` 0), or a message to an actor's method (`kind` 1), its instance
- * made first if it has none. It runs to its first `await`; its answer comes back by `op_settled`.
+ * made first if it has none. It runs to its first `await`; its answer comes back by `op_settled`, or by `op_replied` before it ends where it handed work to `ctx.waitUntil`.
  */
 function start(t, code, kind, actor, member, args, subject, caller) {
   const previous = core.getAsyncContext();
@@ -901,12 +913,13 @@ function start(t, code, kind, actor, member, args, subject, caller) {
   try {
     const { ns, app } = codes.get(code);
     const a = core.deserialize(args);
+    const waiting = [];
     let result;
     if (kind === 0) {
       const fn = ns[member];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
       const env = bindingsFor(ns, app, subject, fn.placement, fn.kind === "query");
-      const ctx = contextFor(subject, caller === null ? null : JSON.parse(caller));
+      const ctx = contextFor(subject, caller === null ? null : JSON.parse(caller), waiting);
       if (fn.kind === "webhook") {
         // What it was sent, and its Response as plain data: its status, headers and body in base64.
         const request = new Request(a.url, { method: a.method, headers: a.headers, body: a.body ?? null });
@@ -938,7 +951,7 @@ function start(t, code, kind, actor, member, args, subject, caller) {
       const gate = blocked.get(actor);
       result = gate === undefined ? instance[member](...a) : PromisePrototypeThen(gate, () => instance[member](...a));
     }
-    PromisePrototypeThen(PromisePrototypeThen(Promise.resolve(result), plain), (v) => settle(t, true, v), (e) => settle(t, false, e));
+    PromisePrototypeThen(PromisePrototypeThen(Promise.resolve(result), plain), (v) => done(t, true, v, waiting), (e) => done(t, false, e, waiting));
   } catch (e) {
     settle(t, false, e);
   } finally {

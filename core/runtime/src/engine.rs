@@ -152,6 +152,8 @@ pub struct Host {
     pub inflight: Vec<futures::future::LocalBoxFuture<'static, (Binding, Got)>>,
     /// Tasks whose promise settled, with what they returned or threw.
     pub settled: Vec<(Task, Result<Vec<u8>, String>)>,
+    /// Calls that answered before their tasks end (`ctx.waitUntil`), with what they answered.
+    pub replied: Vec<(Task, Result<Vec<u8>, String>)>,
     pub outgoing: Vec<Outgoing>,
     pub apps: HashMap<String, App>,
     /// Declared permissions per app: `None` (or absent) = trusted/unlimited; `Some(perms)` = untrusted.
@@ -193,6 +195,7 @@ deno_core::extension!(
         bindings::op_random,
         bindings::op_random_bytes,
         bindings::op_settled,
+        bindings::op_replied,
         bindings::op_sql,
         bindings::op_alarm,
         bindings::runtime::op_console,
@@ -299,6 +302,8 @@ pub struct Engine {
     inflight: futures::stream::FuturesUnordered<futures::future::LocalBoxFuture<'static, (Binding, Got)>>,
     invocations: HashMap<Task, Invocation>,
     results: HashMap<Task, Result<Vec<u8>, String>>,
+    /// What a call answered before its task ended (`ctx.waitUntil`), for the task's log.
+    replies: HashMap<Task, Result<Vec<u8>, String>>,
     actors: HashMap<ActorKey, ActorId>,
     actor_keys: HashMap<ActorId, ActorKey>,
     /// What the next started task is handed back, replaying it.
@@ -469,6 +474,7 @@ impl Engine {
             asked: HashMap::new(),
             inflight: vec![],
             settled: vec![],
+            replied: vec![],
             outgoing: vec![],
             apps: HashMap::new(),
             permissions: HashMap::new(),
@@ -496,6 +502,7 @@ impl Engine {
             inflight: Default::default(),
             invocations: HashMap::new(),
             results: HashMap::new(),
+            replies: HashMap::new(),
             actors: HashMap::new(),
             actor_keys: HashMap::new(),
             replaying: None,
@@ -519,6 +526,7 @@ impl Engine {
             inflight,
             invocations,
             results,
+            replies,
             actors,
             actor_keys,
             options,
@@ -542,6 +550,7 @@ impl Engine {
             inflight,
             invocations,
             results,
+            replies,
             actors,
             actor_keys,
             replaying: None,
@@ -551,6 +560,7 @@ impl Engine {
         };
         let files = std::mem::take(&mut e.host.borrow_mut().files);
         e.host.borrow_mut().settled.clear();
+        e.host.borrow_mut().replied.clear();
         e.host.borrow_mut().outgoing.clear();
         e.results.clear();
         let actions = e.host.borrow_mut().sched.step(Event::Restart);
@@ -1000,6 +1010,8 @@ impl Engine {
             Some(w) => Err(why(w).to_string()),
             None => self.results.remove(&task).unwrap_or_else(|| Err("no answer".into())),
         };
+        // A call that answered before its task ended keeps that answer.
+        let result = self.replies.remove(&task).unwrap_or(result);
         let running = {
             let mut h = self.host.borrow_mut();
             h.blobs.drop_task(task);
@@ -1015,6 +1027,11 @@ impl Engine {
             observe.ended(task, || result.clone().and_then(|b| self.decode(&b).map_err(|e| e.to_string())));
         }
         let Some(inv) = self.invocations.remove(&task) else { return };
+        self.deliver(inv, result);
+    }
+
+    /// A task's answer goes to whoever called it.
+    fn deliver(&mut self, inv: Invocation, result: Result<Vec<u8>, String>) {
         if let Some(guard) = inv.guard {
             guard.release();
         }
@@ -1052,6 +1069,13 @@ impl Engine {
         let open: Vec<Task> = self.host.borrow().open.keys().copied().collect();
         for task in open {
             self.end_turn(task);
+        }
+        let replied: Vec<_> = std::mem::take(&mut self.host.borrow_mut().replied);
+        for (task, result) in replied {
+            self.replies.insert(task, result.clone());
+            if let Some(inv) = self.invocations.remove(&task) {
+                self.deliver(inv, result);
+            }
         }
         let settled: Vec<_> = std::mem::take(&mut self.host.borrow_mut().settled);
         for (task, result) in settled {
