@@ -63,17 +63,14 @@ impl Server {
     pub async fn rename(&self, old: &str, new: &str) -> Result<Value, String> {
         user(old)?;
         user(new)?;
-        let (bucket, prefix) = (self.config.bucket.clone(), self.config.prefix.clone());
+        let bucket = self.config.bucket.clone();
         let (from, to) = (old.to_string(), new.to_string());
         let listed = tokio::task::spawn_blocking(move || {
-            // What the runtime keeps of an artifact is under its own prefix, and what One Core keeps is the bucket's root.
-            let places = ["".to_string(), format!("{prefix}blobs/")];
-            if places.iter().any(|at| bucket.list(&format!("{at}{to}/")).is_ok_and(|l| !l.is_empty())) {
+            // An artifact's blobs are at the bucket's root, as One Core keeps them.
+            if bucket.list(&format!("{to}/")).is_ok_and(|l| !l.is_empty()) {
                 return Err(refused(format!("{to} has things in the bucket already, so {from} isn't renamed to it")));
             }
-            for at in &places {
-                super::bindings::moved(&*bucket, &format!("{at}{from}/"), &format!("{at}{to}/")).map_err(refused)?;
-            }
+            super::bindings::moved(&*bucket, &format!("{from}/"), &format!("{to}/")).map_err(refused)?;
             if bucket.read("network/owner").map_err(|e| e.to_string())?.is_some_and(|(o, _)| o == from.as_bytes()) {
                 bucket.write("network/owner", to.as_bytes()).map_err(|e| e.to_string())?;
             }

@@ -485,7 +485,7 @@ impl Server {
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|e| e.to_string())?;
         let name = format!("uploads/{}", hex::encode(id));
-        let key = format!("{}blobs/{}/own/{app}/{name}", self.config.prefix, who.subject.as_deref().unwrap_or("network"));
+        let key = format!("{}/own/{app}/{name}", who.subject.as_deref().unwrap_or("network"));
         use rusty_s3::S3Action;
         let bucket = &self.config.bucket;
         let url = bucket.bucket.put_object(Some(&bucket.credentials), &key).sign(std::time::Duration::from_secs(60));

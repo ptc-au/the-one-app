@@ -476,17 +476,18 @@ impl Server {
         }
     }
 
-    /// The bucket's key of an artifact's blob: the app's own for its subject (`""`), or one it made or was given.
+    /// The bucket's key of an artifact's blob: the app's own for its subject (`""`), or one it made or was given. It's
+    /// One Core's, `<artifact>/<key>`, so an artifact's blobs stay where they are as a network moves to the runtime.
     fn blob_key(&self, call: &PlatformCall, artifact: &str, key: &str) -> Result<String, String> {
         if key.contains("..") || key.starts_with('/') {
             return Err(refused(format!("{key} isn't a blob's name")));
         }
         // `env.ARTIFACTS`: every artifact's blobs, by their paths `<artifact>/<key>`.
         if call.what.starts_with("artifacts.") {
-            return Ok(format!("blobs/{key}"));
+            return Ok(key.to_string());
         }
         let base = self.blob_artifact(call, artifact);
-        Ok(format!("blobs/{base}/{key}"))
+        Ok(format!("{base}/{key}"))
     }
 
     /// `env.BLOBS`: an artifact's blobs, as an R2 bucket's, in the network's bucket; and `env.ARTIFACTS`, every one's.
@@ -494,7 +495,6 @@ impl Server {
         let args = call.args.clone();
         let artifact = args["artifact"].as_str().unwrap_or_default().to_string();
         let bucket = self.config.bucket.clone();
-        let prefix = self.config.prefix.clone();
         let what = call.what.split_once('.').map_or("", |(_, op)| op).to_string();
         match what.as_str() {
             "create" => {
@@ -508,8 +508,7 @@ impl Server {
                 return Ok((self.reencrypt_artifact(&base, who).await?, None));
             }
             "move" => {
-                let at = format!("{prefix}blobs/");
-                let to_path = |p: &str| format!("{at}{}/", p.trim_end_matches('/'));
+                let to_path = |p: &str| format!("{}/", p.trim_end_matches('/'));
                 let (from, to) = (to_path(args["from"].as_str().unwrap_or_default()), to_path(args["to"].as_str().unwrap_or_default()));
                 tokio::task::spawn_blocking(move || super::bindings::moved(&*bucket, &from, &to)).await.map_err(|e| e.to_string())??;
                 return Ok((Value::Null, None));
@@ -519,9 +518,9 @@ impl Server {
                 // the keys' prefixes up to it, as folders.
                 let base = self.blob_key(call, &artifact, "")?;
                 let within = args["prefix"].as_str().unwrap_or_default().to_string();
-                let full = format!("{prefix}{base}{within}");
+                let full = format!("{base}{within}");
                 let keys = tokio::task::spawn_blocking(move || bucket.list(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-                let skip = prefix.len() + base.len();
+                let skip = base.len();
                 let after = args["cursor"].as_str().or(args["startAfter"].as_str()).unwrap_or_default().to_string();
                 let limit = args["limit"].as_u64().map_or(1000, |l| l.clamp(1, 1000)) as usize;
                 let delimiter = args["delimiter"].as_str().filter(|d| !d.is_empty());
@@ -550,7 +549,7 @@ impl Server {
                     .into_iter()
                     .flatten()
                     .filter_map(|k| k.as_str())
-                    .map(|k| self.blob_key(call, &artifact, k).map(|k| format!("{prefix}{k}")))
+                    .map(|k| self.blob_key(call, &artifact, k))
                     .collect::<Result<_, _>>()?;
                 tokio::task::spawn_blocking(move || keys.iter().try_for_each(|k| bucket.remove(k)))
                     .await
@@ -561,7 +560,7 @@ impl Server {
             _ => {}
         }
         let key = args["key"].as_str().unwrap_or_default().to_string();
-        let full = format!("{prefix}{}", self.blob_key(call, &artifact, &key)?);
+        let full = self.blob_key(call, &artifact, &key)?;
         let raw_artifacts = call.what.starts_with("artifacts.");
         let base = if raw_artifacts { String::new() } else { self.blob_artifact(call, &artifact) };
         match what.as_str() {

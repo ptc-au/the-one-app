@@ -182,7 +182,7 @@ pub fn open_sealed_keys(
 }
 
 /// Re-encrypts every blob under `bucket_prefix` encrypted under an epoch older than `epoch`, each by its name as it
-/// was sealed (its key less `strip`, and less `blobs/`, where `env.BLOBS` keeps an artifact's), skipping `keys/` and
+/// was sealed (its key less `strip` where the runtime keeps a database, as it is where `env.BLOBS` keeps a blob), skipping `keys/` and
 /// replacing conditionally on the read ETag so concurrent writes aren't overwritten and removed blobs aren't written
 /// back (`Encryption.reencrypted/3`). One that doesn't open with the artifact's keys stops it, saying which.
 pub fn reencrypt_blobs(
@@ -195,8 +195,7 @@ pub fn reencrypt_blobs(
     let keys = bucket.list(bucket_prefix).map_err(|e| e.to_string())?;
     let mut count = 0u64;
     for full in keys {
-        let Some(name) = full.strip_prefix(strip) else { continue };
-        let name = name.strip_prefix("blobs/").unwrap_or(name);
+        let name = full.strip_prefix(strip).unwrap_or(&full);
         if name.contains("/keys/") {
             continue;
         }
@@ -262,7 +261,7 @@ impl Server {
     /// Reads `<artifact>/keys/chosen` raw from the bucket where `env.BLOBS` keeps it.
     pub(super) async fn read_chosen(&self, artifact: &str) -> Option<Chosen> {
         let bucket = self.config.bucket.clone();
-        let key = format!("{}blobs/{artifact}/keys/chosen", self.config.prefix);
+        let key = format!("{artifact}/keys/chosen");
         tokio::task::spawn_blocking(move || {
             let (bytes, _) = bucket.read(&key).ok()??;
             serde_json::from_slice::<Chosen>(&bytes).ok()
@@ -494,11 +493,11 @@ impl Server {
             .iter()
             .filter(|app| self.encrypted_with(app).is_some_and(|rel| format!("{owner}/{rel}") == artifact))
             .flat_map(|app| {
-                [format!("{prefix}blobs/{owner}/own/{app}/"), format!("{prefix}blobs/{owner}/made/{app}/"), format!("{prefix}{owner}/own/{app}/")]
+                [format!("{owner}/own/{app}/"), format!("{owner}/made/{app}/"), format!("{prefix}{owner}/own/{app}/")]
             })
             .collect();
         if prefixes.is_empty() {
-            prefixes.push(format!("{prefix}blobs/{artifact}/"));
+            prefixes.push(format!("{artifact}/"));
         }
         let blobs = tokio::task::spawn_blocking(move || -> Result<u64, String> {
             prefixes.iter().try_fold(0, |total, under| Ok(total + reencrypt_blobs(&*bucket, under, &prefix, &codec, epoch)?))
