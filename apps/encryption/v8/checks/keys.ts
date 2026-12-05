@@ -1,48 +1,20 @@
 // Which machines open what's encrypted for someone, as devices choose them at once, checked in every interleaving the
 // bucket could take their calls in, with a request cut short partway and a call or its answer lost:
-// `bun tooling/explore/explore.ts apps/encryption/v8/checks/keys.ts`. It runs the real `keep` (`server/chosen.ts`) over a
-// bucket that keeps what R2 guarantees and no more: a conditional write is atomic
-// (https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#conditional-operations).
+// `bun tooling/explore/explore.ts apps/encryption/v8/checks/keys.ts`. It runs Encryption's `store` on the runtime over
+// the network's bucket (`tooling/explore/bucket.ts`), which keeps what R2 guarantees and no more: a conditional write
+// is atomic (https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#conditional-operations).
 //
 // A device's own slot of its person's key (`hold`) is one transaction of the app's database, so it has nothing to interleave.
-import { ask, type Run, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { Bucket } from "../../../../tooling/explore/bucket.ts";
+import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
+import { runtime } from "../../../../tooling/explore/runtime.ts";
+import type { Choice } from "../server/chosen.ts";
 
-class RefusedError extends Error {}
-Bun.plugin({
-  name: "one",
-  setup(build) {
-    build.module("one", () => ({ loader: "object", exports: { RefusedError } }));
-  },
-});
-const { keep } = await import("../server/chosen.ts");
-type Choice = Parameters<typeof keep>[1];
-
-/** The bucket, one blob at a time, each with the etag a write gave it. */
-const bucket = new Map<string, { body: string; etag: string }>();
-let written = 0;
-const KEY = "users/alice/made/notes/keys/chosen";
-
-const notes = {
-  name: "users/alice/made/notes",
-  get: (key: string) =>
-    ask(
-      "get",
-      () => {
-        const blob = bucket.get(`${notes.name}/${key}`);
-        return blob && { etag: blob.etag, json: async () => JSON.parse(blob.body) };
-      },
-      true,
-    ),
-  put: (key: string, body: string, { onlyIf }: { onlyIf: { etagMatches?: string; etagDoesNotMatch?: string } }) =>
-    ask("put", () => {
-      const had = bucket.get(`${notes.name}/${key}`);
-      if (onlyIf.etagMatches !== undefined && had?.etag !== onlyIf.etagMatches) return null;
-      if (onlyIf.etagDoesNotMatch === "*" && had) return null;
-      const etag = `e${++written}`;
-      bucket.set(`${notes.name}/${key}`, { body, etag });
-      return { key, etag, size: body.length };
-    }),
-};
+const rt = runtime(new URL("..", import.meta.url).pathname);
+const ALICE = { subject: "users/alice", caller: { kind: "person", user: "users/alice" } };
+const NOTES = "users/alice/made/notes";
+const KEY = `${NOTES}/keys/chosen`;
+let bucket = new Bucket();
 
 // Servers x, y and z, named by their keys.
 const [x, y, z] = ["a", "b", "c"].map((c) => c.repeat(64));
@@ -60,12 +32,13 @@ const choice = (who: string, was: number, servers: string[]): Choice => ({
 /** A choice as it's compared: epoch, whose signature, and whose slot each server holds. */
 const shown = (kept: { epoch: number; signature: string; slots: Record<string, string> }) =>
   JSON.stringify({ epoch: kept.epoch, signed: kept.signature, slots: Object.fromEntries(Object.entries(kept.slots).map(([s, slot]) => [called[s], atob(slot)])) });
-const now = () => (bucket.has(KEY) ? shown(JSON.parse(bucket.get(KEY)!.body)) : null);
+const now = () => (bucket.blobs.has(KEY) ? shown(JSON.parse(bucket.blobs.get(KEY)!.data)) : null);
 
 const BEFORE = { epoch: 1, signature: "1", signer: "alice", slots: { [x!]: btoa("1"), [y!]: btoa("1") } };
 const world = (had: typeof BEFORE | null) => async () => {
-  bucket.clear();
-  if (had) bucket.set(KEY, { body: JSON.stringify(had), etag: "e0" });
+  bucket = new Bucket();
+  if (had) bucket.set(KEY, JSON.stringify(had));
+  await rt.reset(bucket.answers());
   return {};
 };
 
@@ -95,7 +68,7 @@ const oneChoice = (givens: Record<string, Choice>, before: string | null) => (ru
 const scenario = (name: string, had: typeof BEFORE | null, givens: Record<string, Choice>): Scenario => ({
   name,
   world: world(had),
-  requests: Object.fromEntries(Object.entries(givens).map(([who, given]) => [who, () => keep(notes as never, given)])),
+  requests: Object.fromEntries(Object.entries(givens).map(([who, given]) => [who, () => rt.call("store", { artifacts: [{ artifact: NOTES, ...given }] }, ALICE)])),
   crashes: 1,
   loses: 1,
   always: oneChoice(givens, had && shown(had)),
