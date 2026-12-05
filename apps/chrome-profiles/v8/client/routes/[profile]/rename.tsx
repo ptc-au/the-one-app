@@ -2,6 +2,7 @@ import type { RouteSectionProps } from "one";
 import { leave, navigate } from "ui";
 import ChromeProfile from "../../profile.tsx";
 
+export const tool = "rename";
 export const description = "A profile of your person's with its Rename form open, filled in with the name given: nothing is renamed until its person sends it";
 export const args = {
   type: "object",
