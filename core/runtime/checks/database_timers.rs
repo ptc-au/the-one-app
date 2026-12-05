@@ -15,9 +15,14 @@ use std::collections::BTreeMap;
 enum SetStep {
     Idle,
     /// Retrying after writing an alarm marker `(at, epoch)`.
-    NeedWrite { at: i64, epoch: u64 },
+    NeedWrite {
+        at: i64,
+        epoch: u64,
+    },
     /// Alarm written, ready to retry transaction.
-    Retry { written: (i64, u64) },
+    Retry {
+        written: (i64, u64),
+    },
     Done,
 }
 
@@ -204,10 +209,8 @@ impl Model for AlarmModel {
                     w.armed = armed;
                     w.epoch = epoch;
                 }
-                w.reconcilers[i] = ReconcileStep::Committed {
-                    write_alarm: plan.write_alarm,
-                    remove_keys: plan.remove_keys,
-                };
+                w.reconcilers[i] =
+                    ReconcileStep::Committed { write_alarm: plan.write_alarm, remove_keys: plan.remove_keys };
             }
             AlarmAct::RecWrite(i) => {
                 let ReconcileStep::Committed { write_alarm, remove_keys } = w.reconcilers[i].clone() else {

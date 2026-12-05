@@ -5,11 +5,12 @@
 //! transaction) are written as the log's next entry; only once that's logged is it answered, so nothing answered is
 //! lost with this server. Where another server wrote that entry first, this one lost the lease and throws the copy
 //! away. Stopping, it keeps the copy named by the entry it's at, and opening again it reads only the log after it.
-use crate::database::bucket::{BlobCodec, BucketStore, WriteStatus};
-use crate::database::format::{LogEntry, Pages, decode_snapshot, encode_snapshot, log_key, parse_numbered_key, snapshot_key};
+use crate::database::bucket::{BucketStore, Codec, WriteStatus};
+use crate::database::format::{
+    LogEntry, Pages, decode_snapshot, encode_snapshot, log_key, parse_numbered_key, snapshot_key,
+};
 use crate::database::lease::{
-    self, Answer, Check, Checked, Compact, Entry, KeyDecision, Look, Looked, Machine, Next, Op, Seen, Write,
-    Wrote,
+    self, Answer, Check, Checked, Compact, Entry, Look, Looked, Machine, Next, Op, Seen, Write, Wrote,
 };
 use crate::database::timers::{self, ArmedDecision};
 use anyhow::{Context, Result, anyhow};
@@ -20,8 +21,7 @@ use std::io::{Seek, SeekFrom, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-const ALARM_DDL: &str =
-    "create table if not exists actor_alarm (id integer primary key check (id = 0), at integer, armed integer, epoch integer not null default 0)";
+const ALARM_DDL: &str = "create table if not exists actor_alarm (id integer primary key check (id = 0), at integer, armed integer, epoch integer not null default 0)";
 
 /// Why a call wasn't run, or wasn't answered as done.
 #[derive(Debug)]
@@ -83,7 +83,9 @@ impl SqlTx<'_> {
         let params = params.iter().map(|v| match v {
             Value::Null => SqlVal::Null,
             Value::Bool(b) => SqlVal::Integer(*b as i64),
-            Value::Number(n) => n.as_i64().map_or_else(|| SqlVal::Real(n.as_f64().unwrap_or_default()), SqlVal::Integer),
+            Value::Number(n) => {
+                n.as_i64().map_or_else(|| SqlVal::Real(n.as_f64().unwrap_or_default()), SqlVal::Integer)
+            }
             Value::String(s) => SqlVal::Text(s.clone()),
             other => SqlVal::Text(other.to_string()),
         });
@@ -141,13 +143,16 @@ pub struct Place {
 pub enum Held {
     Here(Box<DatabaseStorage>),
     /// Another server (`None`: nobody, and this server didn't take it), as of the log's entry `number`.
-    By { holder: Option<String>, number: u64 },
+    By {
+        holder: Option<String>,
+        number: u64,
+    },
 }
 
 /// A database this server holds the lease of.
 pub struct DatabaseStorage {
     place: Place,
-    codec: Arc<dyn BlobCodec>,
+    codec: Codec,
     db: Option<rusqlite::Connection>,
     /// The log's entry the copy is the database as of.
     pub number: u64,
@@ -158,7 +163,7 @@ pub struct DatabaseStorage {
 
 impl DatabaseStorage {
     /// Reads the log and holds the lease where it names this server, or is free and this server `takes`.
-    pub fn open(place: Place, codec: Arc<dyn BlobCodec>, takes: bool) -> std::result::Result<Held, StorageError> {
+    pub fn open(place: Place, codec: Codec, takes: bool) -> std::result::Result<Held, StorageError> {
         let mut s = Self { place, codec, db: None, number: 0, logged: 0, pages: 0 };
         let kept = s.kept();
         match s.run(Look::new(s.place.server.clone(), takes, kept.map(|k| k.0)))? {
@@ -184,7 +189,9 @@ impl DatabaseStorage {
                 s.logged += entries.iter().map(|e| e.pages.len() as u64).sum::<u64>();
                 s.number = number;
                 let db = rusqlite::Connection::open(&copy)?;
-                db.execute_batch("pragma journal_mode = wal; pragma synchronous = off; pragma wal_autocheckpoint = 0;")?;
+                db.execute_batch(
+                    "pragma journal_mode = wal; pragma synchronous = off; pragma wal_autocheckpoint = 0;",
+                )?;
                 s.pages = db.query_row("pragma page_count", [], |r| r.get::<_, i64>(0))? as u64;
                 s.db = Some(db);
                 Ok(Held::Here(Box::new(s)))
@@ -199,7 +206,7 @@ impl DatabaseStorage {
     /// log, which says who holds it now.
     pub fn take_over(
         place: Place,
-        codec: Arc<dyn BlobCodec>,
+        codec: Codec,
         holder: Option<String>,
         number: u64,
         connected: bool,
@@ -217,16 +224,16 @@ impl DatabaseStorage {
     /// in order where `pragma user_version` says they haven't been.
     pub fn transaction<T>(
         &mut self,
-        codec: &Arc<dyn BlobCodec>,
+        codec: &Codec,
         schema: &[&str],
         seen: Seen,
         mut fun: impl FnMut(&mut SqlTx<'_>) -> Result<T>,
     ) -> std::result::Result<(T, u64), StorageError> {
-        if lease::keys(&codec.descriptor(), &self.codec.descriptor()) == KeyDecision::Other {
+        if !self.codec.runs(codec) {
             self.close(true);
             return Err(StorageError::CodecChanged);
         }
-        self.codec = Arc::clone(codec);
+        self.codec = codec.clone();
         if !lease::answers(self.number, seen) {
             self.renew()?;
         }
@@ -244,7 +251,10 @@ impl DatabaseStorage {
                 let (at, armed, epoch) = alarm(db)?;
                 let decided = timers::check_armed(at, armed, epoch, written);
                 if let ArmedDecision::UpdateArmed { armed, epoch } = decided {
-                    db.execute("update actor_alarm set armed = ?1, epoch = ?2", rusqlite::params![armed, epoch as i64])?;
+                    db.execute(
+                        "update actor_alarm set armed = ?1, epoch = ?2",
+                        rusqlite::params![armed, epoch as i64],
+                    )?;
                 }
                 Ok((value, decided))
             })();
@@ -327,7 +337,7 @@ impl DatabaseStorage {
 
     /// Finds the alarm due by `now` and clears it in a logged transaction, before `alarm()` runs, so it runs once.
     pub fn take_due_alarm(&mut self, now: i64) -> std::result::Result<Option<i64>, StorageError> {
-        let codec = Arc::clone(&self.codec);
+        let codec = self.codec.clone();
         let (due, _) = self.transaction(&codec, &[], Seen::Any, |tx| {
             let at = tx.get_alarm()?.filter(|at| *at <= now);
             if at.is_some() {
@@ -345,12 +355,13 @@ impl DatabaseStorage {
             .into_iter()
             .filter_map(|k| timers::parse_alarm_due(&prefix, &k).map(|due| (k, due)))
             .collect();
-        let codec = Arc::clone(&self.codec);
+        let codec = self.codec.clone();
         let (plan, _) = self.transaction(&codec, &[], Seen::Any, |tx| {
             let (at, _, epoch) = alarm(tx.conn)?;
             let plan = timers::reconcile_plan(at, &markers, epoch);
             if let Some((armed, epoch)) = plan.update_armed {
-                tx.conn.execute("update actor_alarm set armed = ?1, epoch = ?2", rusqlite::params![armed, epoch as i64])?;
+                tx.conn
+                    .execute("update actor_alarm set armed = ?1, epoch = ?2", rusqlite::params![armed, epoch as i64])?;
             }
             Ok(plan)
         })?;
@@ -412,7 +423,10 @@ impl DatabaseStorage {
 
     /// Runs a machine to its end. The bucket not answering is an answer it's handed; the copy or the call's keys
     /// failing ends it.
-    fn run<M: Machine<Pages>>(&self, (mut machine, mut op): (M, Op<Pages>)) -> std::result::Result<M::Out, StorageError> {
+    fn run<M: Machine<Pages>>(
+        &self,
+        (mut machine, mut op): (M, Op<Pages>),
+    ) -> std::result::Result<M::Out, StorageError> {
         loop {
             let answer = match self.perform(op) {
                 Err(StorageError::Unreached) => Answer::Unreached,
@@ -436,7 +450,7 @@ impl DatabaseStorage {
             Op::Snapshots => numbers("snapshot")?,
             Op::Logs => numbers("log")?,
             Op::Read(n) => Answer::Entry(match reached(bucket.read(&log_key(prefix, n)))? {
-                Some((raw, _)) => Some(LogEntry::decode(&self.codec.open(&raw)?)?.into()),
+                Some((raw, _)) => Some(LogEntry::decode(&self.codec.open(&log_key(prefix, n), &raw)?)?.into()),
                 None => None,
             }),
             Op::Floor => Answer::Number(match reached(bucket.read(&format!("{prefix}log/floor")))? {
@@ -444,27 +458,31 @@ impl DatabaseStorage {
                 None => 0,
             }),
             Op::Write(n, entry) => {
-                let sealed = self.codec.seal(&LogEntry::from(entry).encode()?)?;
+                let sealed = self.codec.seal(&log_key(prefix, n), &LogEntry::from(entry).encode()?)?;
                 match reached(bucket.write_if_absent(&log_key(prefix, n), &sealed))? {
                     WriteStatus::Ok => Answer::Wrote,
                     WriteStatus::Exists => Answer::Exists,
                 }
             }
             Op::Restore(n) => {
-                let snapshot = if n == 0 { Some(Vec::new()) } else { reached(bucket.read(&snapshot_key(prefix, n)))?.map(|s| s.0) };
+                let snapshot = if n == 0 {
+                    Some(Vec::new())
+                } else {
+                    reached(bucket.read(&snapshot_key(prefix, n)))?.map(|s| s.0)
+                };
                 let Some(sealed) = snapshot else { return Ok(Answer::Absent) };
                 let _ = fs::remove_dir_all(&self.place.folder);
                 fs::create_dir_all(&self.place.folder)?;
                 let file = File::create(self.copy())?;
                 if n > 0 {
-                    decode_snapshot(self.codec.open(&sealed)?.as_slice(), file)?;
+                    decode_snapshot(self.codec.open(&snapshot_key(prefix, n), &sealed)?.as_slice(), file)?;
                 }
                 Answer::Done
             }
             Op::Keep(n) => {
                 let mut zstd = Vec::new();
                 encode_snapshot(File::open(self.copy())?, &mut zstd)?;
-                reached(bucket.write(&snapshot_key(prefix, n), &self.codec.seal(&zstd)?))?;
+                reached(bucket.write(&snapshot_key(prefix, n), &self.codec.seal(&snapshot_key(prefix, n), &zstd)?))?;
                 Answer::Done
             }
             Op::RemoveSnapshot(n) => {

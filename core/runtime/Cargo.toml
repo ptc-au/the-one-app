@@ -21,6 +21,8 @@ getrandom = "0.3"
 rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 aes-gcm = "0.10"
+# The network's cipher, which an encrypted database's blobs are kept in.
+encryption_client = { path = "../../apps/encryption/client/native", default-features = false }
 base64 = "0.22"
 hex = "0.4"
 ciborium = "0.2"
@@ -55,10 +57,6 @@ path = "checks/database_lease.rs"
 [[test]]
 name = "database_timers"
 path = "checks/database_timers.rs"
-
-[[test]]
-name = "database_keys"
-path = "checks/database_keys.rs"
 
 [[test]]
 name = "fetch_routing"

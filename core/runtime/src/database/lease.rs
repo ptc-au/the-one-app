@@ -111,29 +111,6 @@ pub fn answers(number: u64, seen: Seen) -> bool {
     }
 }
 
-/// How a call's data is wrapped: plain, or encrypted under the keys the call brings.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Codec {
-    Plain,
-    Encrypted { epoch: u64, key_id: u64 },
-}
-
-/// What a lease holding `held` does when a call brings `incoming`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum KeyDecision {
-    /// The same artifact's keys, whichever epoch or copy: run the call under them and keep them.
-    Brought,
-    /// Plain against encrypted: close the database, and the call opens it again under its own.
-    Other,
-}
-
-pub fn keys(incoming: &Codec, held: &Codec) -> KeyDecision {
-    match (incoming, held) {
-        (Codec::Encrypted { .. }, Codec::Encrypted { .. }) | (Codec::Plain, Codec::Plain) => KeyDecision::Brought,
-        _ => KeyDecision::Other,
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------
 // Writing one entry
 // ---------------------------------------------------------------------------------------------------------------
@@ -228,9 +205,16 @@ impl<P> Machine<P> for Check {
 pub enum Looked<P> {
     /// This server holds the lease at `number`: its copy (the kept one where `kept`, else restored from the
     /// snapshot) with `entries` applied is the database.
-    Hold { kept: bool, entries: Vec<Entry<P>>, number: u64 },
+    Hold {
+        kept: bool,
+        entries: Vec<Entry<P>>,
+        number: u64,
+    },
     /// `holder` holds it (`None`: nobody, and this server doesn't take), as of entry `number`.
-    Follow { holder: Option<String>, number: u64 },
+    Follow {
+        holder: Option<String>,
+        number: u64,
+    },
     Unreached,
 }
 
@@ -276,7 +260,6 @@ impl<P: Clone> Look<P> {
     fn end(&self) -> u64 {
         self.from + self.entries.len() as u64
     }
-
 
     /// Whose the lease is by the last entry's `server` (`Rules.found/3`).
     fn found(&mut self, server: Option<String>) -> Next<P, Looked<P>> {
@@ -366,7 +349,8 @@ impl<P: Clone> Machine<P> for Look<P> {
             (LookAt::Restoring, Answer::Absent) => self.again(),
             _ => Next::Done(Looked::Unreached),
         }
-    }}
+    }
+}
 
 // ---------------------------------------------------------------------------------------------------------------
 // Snapshots and removing old entries

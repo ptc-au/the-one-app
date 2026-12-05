@@ -1,7 +1,7 @@
 //! The Actors this server holds, each a database with SQLite storage (`ctx.storage.sql`, `setAlarm`, `alarm()`),
 //! held by one server of the network at a time (`database::lease`). A call for one another server holds is
 //! answered `HeldBy` that server, for the caller to pass on; where that server doesn't answer, `take_over`.
-use crate::database::bucket::{BlobCodec, BucketStore};
+use crate::database::bucket::{BucketStore, Codec};
 use crate::database::lease::Seen;
 use crate::database::storage::{DatabaseStorage, Held, Place, SqlTx, StorageError};
 use anyhow::Result;
@@ -55,13 +55,13 @@ impl ActorHost {
     fn holding<R>(
         &self,
         id: &ActorId,
-        codec: &Arc<dyn BlobCodec>,
+        codec: &Codec,
         work: impl FnOnce(&mut DatabaseStorage) -> std::result::Result<R, StorageError>,
     ) -> std::result::Result<R, StorageError> {
         let slot = self.slot(id);
         let mut slot = slot.lock().unwrap();
         if slot.is_none() {
-            *slot = Some(DatabaseStorage::open(self.place(id), Arc::clone(codec), true)?);
+            *slot = Some(DatabaseStorage::open(self.place(id), codec.clone(), true)?);
         }
         let storage = match slot.as_mut().expect("opened") {
             Held::Here(storage) => storage,
@@ -79,7 +79,7 @@ impl ActorHost {
     pub fn call<T>(
         &self,
         id: &ActorId,
-        codec: &Arc<dyn BlobCodec>,
+        codec: &Codec,
         schema: &[&str],
         seen: Seen,
         handler: impl FnMut(&mut SqlTx<'_>) -> Result<T>,
@@ -89,11 +89,11 @@ impl ActorHost {
 
     /// Takes `id`'s lease from the server holding it, which didn't run a call passed to it, unless that server is
     /// still `connected` to others (so it's this one that's cut off).
-    pub fn take_over(&self, id: &ActorId, codec: &Arc<dyn BlobCodec>, connected: bool) -> std::result::Result<(), StorageError> {
+    pub fn take_over(&self, id: &ActorId, codec: &Codec, connected: bool) -> std::result::Result<(), StorageError> {
         let slot = self.slot(id);
         let mut slot = slot.lock().unwrap();
         if let Some(Held::By { holder, number }) = slot.take() {
-            *slot = Some(DatabaseStorage::take_over(self.place(id), Arc::clone(codec), holder, number, connected)?);
+            *slot = Some(DatabaseStorage::take_over(self.place(id), codec.clone(), holder, number, connected)?);
         }
         Ok(())
     }
@@ -117,7 +117,7 @@ impl ActorHost {
     pub fn alarm(
         &self,
         id: &ActorId,
-        codec: &Arc<dyn BlobCodec>,
+        codec: &Codec,
         now: i64,
         alarm: impl FnOnce(i64) -> Result<()>,
     ) -> std::result::Result<(), StorageError> {

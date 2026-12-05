@@ -1,11 +1,7 @@
 //! The bucket (S3's API, as R2 and the local networks' store answer it) and the codecs a call wraps its blobs in.
-use crate::database::lease::Codec;
-use aes_gcm::{
-    Aes256Gcm, Nonce,
-    aead::{Aead, KeyInit},
-};
-use anyhow::{Context, Result, anyhow, bail};
-use std::collections::BTreeMap;
+use anyhow::{Context, Result, bail};
+use encryption_client::cipher;
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,81 +37,51 @@ pub trait BucketStore: Send + Sync {
     }
 }
 
-/// Per-call blob codec (`OneCore.Artifact` codec). Plain passes bytes through; Encrypted wraps each blob
-/// with AES-256-GCM under the call's brought key (matching `keys.exs`).
-pub trait BlobCodec: Send + Sync {
-    fn descriptor(&self) -> Codec;
-    fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>>;
-    fn open(&self, ciphertext: &[u8]) -> Result<Vec<u8>>;
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct PlainCodec;
-
-impl BlobCodec for PlainCodec {
-    fn descriptor(&self) -> Codec {
-        Codec::Plain
-    }
-    fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
-        Ok(plaintext.to_vec())
-    }
-    fn open(&self, ciphertext: &[u8]) -> Result<Vec<u8>> {
-        Ok(ciphertext.to_vec())
-    }
-}
-
-/// AES-256-GCM per-call encryption codec: `[version: 1u8][epoch: 8B BE][nonce: 12B][ciphertext+tag]`.
+/// What a call's blobs pass through on their way in and out of the bucket (`OneCore.Artifact`'s codec): nothing, or
+/// the encryption of the artifact whose keys the call brings (`Encryption.Codec`), with the network's own cipher.
 #[derive(Clone)]
-pub struct AesGcmCodec {
-    pub epoch: u64,
-    pub key_id: u64,
-    /// Current epoch key + any older epoch keys needed to decrypt older log entries/snapshots.
-    pub keys: BTreeMap<u64, [u8; 32]>,
+pub enum Codec {
+    Plain,
+    /// Its keys for every epoch up to the newest, which it encrypts with. Where its owner was renamed after the
+    /// keys were made, a blob's name is authenticated as it was then: `keyed` in place of the owner's `prefix` now.
+    Encrypted {
+        keys: Arc<Vec<cipher::Key>>,
+        prefix: String,
+        keyed: String,
+    },
 }
 
-impl AesGcmCodec {
-    pub fn new(epoch: u64, key_id: u64, key: [u8; 32]) -> Self {
-        let mut keys = BTreeMap::new();
-        keys.insert(epoch, key);
-        Self { epoch, key_id, keys }
+impl Codec {
+    /// Whether a database open under this codec runs a call that brings `other`: any of the same artifact's keys,
+    /// whichever epoch or copy, but not plain for encrypted (`Rules.keys/2`).
+    pub fn runs(&self, other: &Codec) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
     }
 
-    pub fn with_previous_key(mut self, epoch: u64, key: [u8; 32]) -> Self {
-        self.keys.insert(epoch, key);
-        self
-    }
-}
-
-impl BlobCodec for AesGcmCodec {
-    fn descriptor(&self) -> Codec {
-        Codec::Encrypted { epoch: self.epoch, key_id: self.key_id }
-    }
-
-    fn seal(&self, plaintext: &[u8]) -> Result<Vec<u8>> {
-        let key = self.keys.get(&self.epoch).ok_or_else(|| anyhow!("missing key for epoch {}", self.epoch))?;
-        let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| anyhow!("aes key: {e}"))?;
-        let mut nonce_bytes = [0u8; 12];
-        getrandom::fill(&mut nonce_bytes).map_err(|e| anyhow!("random nonce: {e}"))?;
-        let ct = cipher
-            .encrypt(Nonce::from_slice(&nonce_bytes), plaintext)
-            .map_err(|e| anyhow!("aes encrypt: {e}"))?;
-        let mut out = Vec::with_capacity(1 + 8 + 12 + ct.len());
-        out.push(1u8);
-        out.extend_from_slice(&self.epoch.to_be_bytes());
-        out.extend_from_slice(&nonce_bytes);
-        out.extend_from_slice(&ct);
-        Ok(out)
-    }
-
-    fn open(&self, ciphertext: &[u8]) -> Result<Vec<u8>> {
-        if ciphertext.len() < 1 + 8 + 12 + 16 || ciphertext[0] != 1u8 {
-            bail!("invalid encrypted blob header");
+    /// The blob `name` (its whole key in the bucket) as it's kept there.
+    pub fn seal(&self, name: &str, data: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Self::Plain => Ok(data.to_vec()),
+            Self::Encrypted { keys, .. } => cipher::encrypt(keys, &self.keyed(name), data),
         }
-        let epoch = u64::from_be_bytes(ciphertext[1..9].try_into().unwrap());
-        let key = self.keys.get(&epoch).ok_or_else(|| anyhow!("missing key for epoch {epoch}"))?;
-        let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| anyhow!("aes key: {e}"))?;
-        let nonce = Nonce::from_slice(&ciphertext[9..21]);
-        cipher.decrypt(nonce, &ciphertext[21..]).map_err(|e| anyhow!("aes decrypt: {e}"))
+    }
+
+    /// The blob `name` as it was before `seal`.
+    pub fn open(&self, name: &str, blob: &[u8]) -> Result<Vec<u8>> {
+        match self {
+            Self::Plain => Ok(blob.to_vec()),
+            Self::Encrypted { keys, .. } => cipher::decrypt(keys, &self.keyed(name), blob),
+        }
+    }
+
+    fn keyed(&self, name: &str) -> String {
+        match self {
+            Self::Encrypted { prefix, keyed, .. } if prefix != keyed => match name.strip_prefix(prefix.as_str()) {
+                Some(rest) => format!("{keyed}{rest}"),
+                None => name.to_string(),
+            },
+            _ => name.to_string(),
+        }
     }
 }
 
@@ -146,12 +112,7 @@ impl BucketStore for S3Bucket {
         let mut res = self.agent.run(req)?;
         match res.status().as_u16() {
             200 => {
-                let etag = res
-                    .headers()
-                    .get("etag")
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or_default()
-                    .to_string();
+                let etag = res.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
                 let bytes = res.body_mut().read_to_vec()?;
                 Ok(Some((bytes, etag)))
             }
@@ -163,9 +124,7 @@ impl BucketStore for S3Bucket {
     fn write_if_absent(&self, key: &str, data: &[u8]) -> Result<WriteStatus> {
         use rusty_s3::S3Action;
         let url = self.bucket.put_object(Some(&self.credentials), key).sign(Duration::from_secs(60));
-        let req = ureq::http::Request::put(url.as_str())
-            .header("If-None-Match", "*")
-            .body(data.to_vec())?;
+        let req = ureq::http::Request::put(url.as_str()).header("If-None-Match", "*").body(data.to_vec())?;
         let res = self.agent.run(req)?;
         match res.status().as_u16() {
             200 => Ok(WriteStatus::Ok),

@@ -9658,6 +9658,7 @@ dependencies = [
  "deno_webidl",
  "ed25519-dalek 2.2.0",
  "eetf",
+ "encryption_client",
  "futures",
  "getrandom 0.3.4",
  "hex",

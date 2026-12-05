@@ -192,7 +192,8 @@ impl World {
                 Next::Call(op) => self.begin(i, Doing::Opening(look), op),
                 Next::Done(Looked::Hold { kept, entries, number }) => {
                     let s = &mut self.servers[i];
-                    let mut copy = if kept { s.kept.take().expect("a kept copy").1 } else { std::mem::take(&mut s.restored) };
+                    let mut copy =
+                        if kept { s.kept.take().expect("a kept copy").1 } else { std::mem::take(&mut s.restored) };
                     if !kept {
                         s.kept = None;
                     }
@@ -354,7 +355,15 @@ impl Model for LeaseModel {
             Act::Crash(i) => {
                 w.crashes -= 1;
                 let s = &mut w.servers[i];
-                *s = Server { up: false, held: None, following: None, restored: Vec::new(), doing: Doing::Idle, op: None, ..s.clone() };
+                *s = Server {
+                    up: false,
+                    held: None,
+                    following: None,
+                    restored: Vec::new(),
+                    doing: Doing::Idle,
+                    op: None,
+                    ..s.clone()
+                };
             }
             Act::Stop(i, returning) => {
                 w.stops -= 1;
@@ -458,7 +467,10 @@ fn handover_races_takeover() {
 /// late, and opens from the log, and a server stops and opens again from its kept copy.
 #[test]
 fn compaction_races_readers() {
-    check("compaction", LeaseModel { writes: 3, reads: 1, snapshots: 3, takeovers: 1, losses: 0, crashes: 1, stops: 1 });
+    check(
+        "compaction",
+        LeaseModel { writes: 3, reads: 1, snapshots: 3, takeovers: 1, losses: 0, crashes: 1, stops: 1 },
+    );
 }
 
 #[path = "../../../tooling/explore/pure.rs"]

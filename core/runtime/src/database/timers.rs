@@ -29,12 +29,7 @@ pub struct ReconcilePlan {
 
 /// Decides whether a transaction that modified timers may commit (`Database.Timers.armed!/2`).
 /// `written` is `Some((at, epoch))` when this transaction is retrying after writing a bucket alarm marker.
-pub fn check_armed(
-    alarm: Option<i64>,
-    armed: Option<i64>,
-    epoch: u64,
-    written: Option<(i64, u64)>,
-) -> ArmedDecision {
+pub fn check_armed(alarm: Option<i64>, armed: Option<i64>, epoch: u64, written: Option<(i64, u64)>) -> ArmedDecision {
     let Some(first) = alarm else {
         return ArmedDecision::Ok;
     };
@@ -54,11 +49,7 @@ pub fn check_armed(
 
 /// Computes what `reconcile` must update in the DB and in the bucket (`Database.Timers.reconcile/2`).
 /// `bucket_alarms` is the list of `(key, due)` listed from the bucket before the transaction.
-pub fn reconcile_plan(
-    alarm: Option<i64>,
-    bucket_alarms: &[(String, i64)],
-    current_epoch: u64,
-) -> ReconcilePlan {
+pub fn reconcile_plan(alarm: Option<i64>, bucket_alarms: &[(String, i64)], current_epoch: u64) -> ReconcilePlan {
     let early: Vec<String> = bucket_alarms
         .iter()
         .filter(|(_, due)| match alarm {
@@ -68,11 +59,7 @@ pub fn reconcile_plan(
         .map(|(k, _)| k.clone())
         .collect();
 
-    let update_armed = if !early.is_empty() {
-        Some((alarm, current_epoch + 1))
-    } else {
-        None
-    };
+    let update_armed = if !early.is_empty() { Some((alarm, current_epoch + 1)) } else { None };
 
     let write_alarm = match alarm {
         Some(first) if !bucket_alarms.iter().any(|(_, due)| *due == first) => Some(first),
