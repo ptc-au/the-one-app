@@ -43,16 +43,19 @@ defmodule GreptimeDB.Judge do
       {"backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"}
   ]
 
-  # What a candidate is when it isn't worth sending. `release_burst` counts only for one that began just after a release
-  # and has stopped rising (`GreptimeDB.Alerts.release_of/3`).
+  # What a candidate is when it isn't worth sending. `release_burst` and `release` count only for one that began just
+  # after a release and has stopped rising (`GreptimeDB.Alerts.release_of/3`), and never for a kind that has lasted
+  # across two or more builds: that isn't what one release caused.
+  @release_noise [:release_burst, :release]
   @noise [
     release_burst:
       {"a release's burst",
        "Is this a request that failed in transit: a call cut off, a connection closed, a response that was empty or couldn't be read, a timeout, or something that stopped while it ran a call? A server restarting or the edge being replaced does that for a few minutes, and it stops by itself. Not: a person's call failing in an app, a wrong answer, anything that keeps going, or data, backups or storage failing.",
        "A burst a release causes", "Not what a release causes"},
     release:
-      {"a build or release", "Does the text name a build number, a deploy or a release?",
-       "It names a build, deploy or release", "It names none"},
+      {"a build or release",
+       "Does the text only note that a build, deploy or release happened? Not: something failing to build, deploy or start.",
+       "It only notes a build, deploy or release", "It says something failed, or names none"},
     outside_limit:
       {"an outside service's limit", "Is this an outside service's quota or rate limit?", "An outside limit",
        "Not an outside limit"},
@@ -124,11 +127,12 @@ defmodule GreptimeDB.Judge do
   """
   def verdict(candidate, answers, context) do
     release = release_of(candidate, context)
+    one_build? = builds_since(candidate, context) < 2
     trouble = Enum.find(@trouble, fn {name, _} -> (answers["#{name}"] || 0) >= 0.5 end)
 
     noise =
       Enum.find(@noise, fn {name, _} ->
-        (answers["#{name}"] || 0) >= 0.5 and (name != :release_burst or release != nil)
+        (answers["#{name}"] || 0) >= 0.5 and (name not in @release_noise or (release != nil and one_build?))
       end)
 
     case {trouble, noise} do
@@ -160,7 +164,15 @@ defmodule GreptimeDB.Judge do
 
   defp release_of(_candidate, _context), do: nil
 
-  defp after_release(:release_burst), do: ": it began within minutes of a build being taken, and has stopped rising"
+  # How many builds the network took from when `candidate` began until now.
+  defp builds_since(candidate, %{"releases" => releases, "now" => now}),
+    do: Enum.count(releases, &(&1 >= candidate["since"] and &1 <= now))
+
+  defp builds_since(_candidate, _context), do: 0
+
+  defp after_release(name) when name in @release_noise,
+    do: ": it began within minutes of a build being taken, and has stopped rising"
+
   defp after_release(_name), do: ""
 
   defp text(candidate) do

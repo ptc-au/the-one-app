@@ -45,8 +45,10 @@ const TROUBLE: Record<string, Question> = {
   backups: ["backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"],
 };
 
-// What a candidate is when it isn't worth sending. `release_burst` counts only for one that began just after a release
-// and has stopped rising (`releaseOf`).
+// What a candidate is when it isn't worth sending. `release_burst` and `release` count only for one that began just
+// after a release and has stopped rising (`releaseOf`), and never for a kind that has lasted across two or more builds:
+// that isn't what one release caused.
+const RELEASE_NOISE = ["release_burst", "release"];
 const NOISE: Record<string, Question> = {
   release_burst: [
     "a release's burst",
@@ -54,7 +56,12 @@ const NOISE: Record<string, Question> = {
     "A burst a release causes",
     "Not what a release causes",
   ],
-  release: ["a build or release", "Does the text name a build number, a deploy or a release?", "It names a build, deploy or release", "It names none"],
+  release: [
+    "a build or release",
+    "Does the text only note that a build, deploy or release happened? Not: something failing to build, deploy or start.",
+    "It only notes a build, deploy or release",
+    "It says something failed, or names none",
+  ],
   outside_limit: ["an outside service's limit", "Is this an outside service's quota or rate limit?", "An outside limit", "Not an outside limit"],
   own_setup: [
     "one person's own setup",
@@ -138,14 +145,17 @@ export function verdict(
 ): Pick<Judged, "send" | "kind" | "reason"> {
   const release = releaseOf(candidate as Pick<Alert, "since" | "rose">, releases, now);
   const trouble = Object.keys(TROUBLE).find((name) => (answers[name] ?? 0) >= 0.5);
-  const noise = Object.keys(NOISE).find((name) => (answers[name] ?? 0) >= 0.5 && (name !== "release_burst" || release !== null));
+  const oneBuild = releases.filter((r) => r >= candidate.since && r <= now).length < 2;
+  const noise = Object.keys(NOISE).find(
+    (name) => (answers[name] ?? 0) >= 0.5 && (!RELEASE_NOISE.includes(name) || (release !== null && oneBuild)),
+  );
   if (trouble) {
     const label = TROUBLE[trouble]![0];
     return { send: true, kind: label, reason: `A ${label} (${percent(answers[trouble]!)})` };
   }
   if (noise) {
     const label = NOISE[noise]![0];
-    const after = noise === "release_burst" ? ": it began within minutes of a build being taken, and has stopped rising" : "";
+    const after = RELEASE_NOISE.includes(noise) ? ": it began within minutes of a build being taken, and has stopped rising" : "";
     return { send: false, kind: label, reason: `Noise: ${label} (${percent(answers[noise]!)})${after}` };
   }
   return { send: true, kind: candidate.rule, reason: "Nothing marks it as noise" };
