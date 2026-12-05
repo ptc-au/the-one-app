@@ -16,7 +16,7 @@
 // the next (`--until`, in ms since 1970, `updater/rules.ts`): this stops whatever it's doing a minute before, Wrangler
 // and all, rolled back or not, so no two deploys ever run at once, as a rollback to what was live as one began undid
 // the other's (3 Dec).
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parseEnv } from "node:util";
 import { $, Glob } from "bun";
@@ -251,7 +251,7 @@ for (const worker of built.workers) {
 /**
  * Deploys the network's fallback server (`fallback/worker.ts`) where it or its image changed. Its image is the one its
  * Dockerfile makes, `network-fallback:<image>`, built here and pushed to the account's registry where it isn't there
- * yet, with a layer added holding the core's latest release (`released`), and named by its digest, as Cloudflare's
+ * yet, with the core's latest release added in layers (`released`), and named by its digest, as Cloudflare's
  * `durable_object` scheduling policy takes an image, so a deploy needs no Docker where the Dockerfile's image is there.
  * Not where the account's token can't use Cloudflare Containers, or its image is to be built where there's no Docker
  * or Podman to: the rest of the edge is deployed all the same, saying so.
@@ -290,7 +290,7 @@ async function fallback(/** @type {{name: string, tag: string, image: string}} *
         if (await Bun.spawn([docker, "build", "--platform", "linux/amd64", "-t", `${name}:${image}`, config(name, "image")], { cwd: here, stdio: ["inherit", "inherit", "inherit"] }).exited) await back(`${name}'s image didn't build`);
         if (await wrangler("containers", "push", `${name}:${image}`, "--path-to-docker", docker)) await back(`${name}'s image didn't push`);
       }
-      digest = await registry.layered(image, tag, await released(release));
+      digest = await released(registry, image, tag, release);
       console.log(`The fallback server's image is ${name}:${tag}, with the core's ${release["server-code"].build}`);
     }
   } catch (error) {
@@ -330,42 +330,71 @@ async function orphans(/** @type {{result: {id: string, name: string, durable_ob
 }
 
 /**
- * The layer of the core's release `release` (its list for linux-x86_64) the fallback server starts from with nothing to
- * download: the server build where `one serve run` takes it (`here.rs`'s `take`: the runtime and the code unpacked into
- * `builds/<build>`), its `one`, and the cloudflared that build runs (its `priv/cloudflared.json`), each checked by its
- * SHA-256. A gzipped tar, with the SHA-256 of it unzipped, as an image's config names a layer.
+ * The fallback server's image for the core's release `release` (its list for linux-x86_64), tagged `tag`, in three
+ * layers on `base`, each added only where its tag isn't in `registry` yet, so a deploy pushes only what changed since
+ * the one before (a release's code, 18 MB, where it pushed the whole 380 MB):
+ *
+ * 1. the server runtime (`server-runtime`), 214 MB, which changes in few builds, at `/data/seed/build`;
+ * 2. the programs the build runs beside it, its `one` and the cloudflared its code pins, both changing in few builds;
+ * 3. the build's code (`server-code`), on the runtime in the same folder, where a layer's files and the layers before's
+ *    are one tree, and the build's name where `one serve run` takes it (`here.rs`'s `take`: a build that's here is
+ *    taken as it is), a link to that folder: the server starts with nothing to download or unpack.
+ *
+ * Each file is checked by its SHA-256. Gives the image's digest.
  */
-async function released(/** @type {Record<string, {build: string, sha256: string, link: {url: string}}>} */ release) {
+async function released(/** @type {Registry} */ registry, /** @type {string} */ base, /** @type {string} */ tag, /** @type {Record<string, {build: string, sha256: string, link: {url: string}}>} */ release) {
   const fetched = async (/** @type {string} */ url, /** @type {string} */ sha256) => {
     const answer = await fetch(url);
     const bytes = new Uint8Array(await answer.arrayBuffer());
     if (!answer.ok || new Bun.CryptoHasher("sha256").update(bytes).digest("hex") !== sha256) throw new Error(`${url} isn't the file the release says (${answer.status})`);
     return bytes;
   };
-  const root = mkdtempSync(`${tmpdir()}/fallback-`);
-  try {
-    const home = `${root}/data/home`;
-    const build = `${home}/server/builds/${release["server-code"].build}`;
-    mkdirSync(build, { recursive: true });
-    for (const what of ["server-runtime", "server-code"]) {
-      await Bun.write(`${root}/${what}.tar.gz`, await fetched(release[what].link.url, release[what].sha256));
-      await extract({ file: `${root}/${what}.tar.gz`, cwd: build });
-      rmSync(`${root}/${what}.tar.gz`);
-    }
-    mkdirSync(`${root}/data/bin`);
-    await Bun.write(`${root}/data/bin/one`, Bun.gunzipSync(await fetched(release["one-cli"].link.url, release["one-cli"].sha256)));
-    const [pin] = [...new Glob("lib/one_core-*/priv/cloudflared.json").scanSync(build)];
-    if (!pin) throw new Error(`${release["server-code"].build} doesn't say which cloudflared it runs`);
-    const { version, builds } = await Bun.file(`${build}/${pin}`).json();
-    const { file, sha256 } = builds.x86_64;
-    mkdirSync(`${home}/server/home/cloudflared`, { recursive: true });
-    await Bun.write(`${home}/server/home/cloudflared/${version}`, await fetched(`https://github.com/cloudflare/cloudflared/releases/download/${version}/${file}`, sha256));
-    for (const program of [`${root}/data/bin/one`, `${home}/server/home/cloudflared/${version}`]) chmodSync(program, 0o755);
+  const named = (/** @type {string[]} */ ...parts) => new Bun.CryptoHasher("sha256").update(parts.join(" ")).digest("hex").slice(0, 16);
+  /** Adds the layer of `folder` (its `data`) on `from`, as `to`, unless there's `to` already: its files are made by `make`, run only then. */
+  const added = async (/** @type {string} */ from, /** @type {string} */ to, /** @type {string} */ folder, /** @type {() => Promise<void>} */ make) => {
+    const there = await registry.has(to);
+    if (there) return there;
+    mkdirSync(folder, { recursive: true });
+    await make();
     // Not `portable`, whose tar has no owners' numbers, which Cloudflare's runtime image build refuses (4 Dec): the files
     // are the deploying user's, which the container, run as root, reads as any.
-    await create({ file: `${root}/layer.tar`, cwd: root }, ["data"]);
-    const tar = await Bun.file(`${root}/layer.tar`).bytes();
-    return { gzipped: Bun.gzipSync(tar), diffId: `sha256:${new Bun.CryptoHasher("sha256").update(tar).digest("hex")}` };
+    await create({ file: `${folder}.tar`, cwd: folder }, ["data"]);
+    const tar = await Bun.file(`${folder}.tar`).bytes();
+    const digest = await registry.layered(from, to, { gzipped: Bun.gzipSync(tar), diffId: `sha256:${new Bun.CryptoHasher("sha256").update(tar).digest("hex")}` });
+    rmSync(`${folder}.tar`);
+    rmSync(folder, { recursive: true, force: true });
+    return digest;
+  };
+  const unpacked = async (/** @type {string} */ what, /** @type {string} */ folder, /** @type {string} */ into) => {
+    const file = `${folder}.${what}.tar.gz`;
+    await Bun.write(file, await fetched(release[what].link.url, release[what].sha256));
+    mkdirSync(into, { recursive: true });
+    await extract({ file, cwd: into });
+    rmSync(file);
+  };
+  const root = mkdtempSync(`${tmpdir()}/fallback-`);
+  try {
+    const seed = "data/seed/build";
+    // The code first, which says which cloudflared its build runs (`priv/cloudflared.json`), and is small.
+    const code = `${root}/code`;
+    await unpacked("server-code", root, `${code}/${seed}`);
+    const [pin] = [...new Glob("lib/one_core-*/priv/cloudflared.json").scanSync(`${code}/${seed}`)];
+    if (!pin) throw new Error(`${release["server-code"].build} doesn't say which cloudflared it runs`);
+    const { version, builds } = await Bun.file(`${code}/${seed}/${pin}`).json();
+    const { file, sha256 } = builds.x86_64;
+    const runtimeTag = `${base}-runtime-${named(release["server-runtime"].sha256)}`;
+    await added(base, runtimeTag, `${root}/runtime`, () => unpacked("server-runtime", root, `${root}/runtime/${seed}`));
+    const programsTag = `${base}-programs-${named(release["server-runtime"].sha256, release["one-cli"].sha256, sha256)}`;
+    await added(runtimeTag, programsTag, `${root}/programs`, async () => {
+      mkdirSync(`${root}/programs/data/bin`, { recursive: true });
+      await Bun.write(`${root}/programs/data/bin/one`, Bun.gunzipSync(await fetched(release["one-cli"].link.url, release["one-cli"].sha256)));
+      mkdirSync(`${root}/programs/data/home/server/home/cloudflared`, { recursive: true });
+      await Bun.write(`${root}/programs/data/home/server/home/cloudflared/${version}`, await fetched(`https://github.com/cloudflare/cloudflared/releases/download/${version}/${file}`, sha256));
+      for (const program of [`${root}/programs/data/bin/one`, `${root}/programs/data/home/server/home/cloudflared/${version}`]) chmodSync(program, 0o755);
+    });
+    mkdirSync(`${code}/data/home/server/builds`, { recursive: true });
+    symlinkSync(`/${seed}`, `${code}/data/home/server/builds/${release["server-code"].build}`);
+    return await added(programsTag, tag, code, async () => {});
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
