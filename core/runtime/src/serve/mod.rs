@@ -700,7 +700,7 @@ impl Server {
         let mut id = [0u8; 16];
         getrandom::fill(&mut id).map_err(|e| e.to_string())?;
         let name = format!("uploads/{}", hex::encode(id));
-        let key = format!("{}/own/{app}/{name}", who.subject.as_deref().unwrap_or("network"));
+        let key = format!("{}/own/{app}/{name}", self.owner_of(app, who.subject.as_deref()));
         use rusty_s3::S3Action;
         let bucket = &self.config.bucket;
         // Written once: a second write to the name is refused.
