@@ -723,7 +723,9 @@ export const answer = mutation({
       const values = (args.values ?? {}) as Record<string, string>;
       const secrets = (args.secrets ?? {}) as Record<string, string>;
       const wanted = JSON.parse(asked.fields) as { name: string; secret: boolean }[];
-      const missing = wanted.filter((w) => !(w.secret ? secrets : values)[w.name]).map((w) => w.name);
+      // Only what was given by its name: a field called `constructor` isn't answered by every object's.
+      const given = (w: { name: string; secret: boolean }) => (Object.hasOwn(w.secret ? secrets : values, w.name) ? (w.secret ? secrets : values)[w.name] : undefined);
+      const missing = wanted.filter((w) => !given(w)).map((w) => w.name);
       if (missing.length > 0) refuse(`It needs ${missing.join(", ")} too.`);
       // New values make a new item, named as the request is, or beside one of that name: never into one that's there.
       name = asked.title;
@@ -732,7 +734,7 @@ export const answer = mutation({
       const type = asked.type === null ? null : (JSON.parse(asked.type) as { app: string; name: string });
       made = type ? { kind: "app_item" as const, type, app: type.app, hosts: hostsAsked, access: [type.app] } : password(hostsAsked);
       more = made.hosts;
-      fields = await sealed(env, artifact(ctx, id), more, wanted.map((w) => [w.name, w.secret ? { typed: secrets[w.name] } : values[w.name], w.secret] as const));
+      fields = await sealed(env, artifact(ctx, id), more, wanted.map((w) => [w.name, w.secret ? { typed: given(w)! } : given(w)!, w.secret] as const));
     } else return refuse("Answer with one of your items, with values, or by declining.");
     // Allowed with an item, in one turn: access for whichever app asked, or agents if none did, and its sites too.
     if (!waiting()) refuse("That request isn't waiting any more.");
