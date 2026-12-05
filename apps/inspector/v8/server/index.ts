@@ -95,10 +95,11 @@ async function listWindows(env: Env<"DEVICES">, only?: string) {
 // A device by its key, or by the name its app gives itself, which `windows` lists; the one with a native window open
 // when none is named.
 async function pick(env: Env<"DEVICES">, named: string | undefined): Promise<string> {
+  if (named !== undefined && (await env.DEVICES.list()).some((d) => d.online && d.id === named)) return named;
   const { windows, failed } = await listWindows(env);
   const said = Object.entries(failed).map(([id, why]) => `${id}: ${why}`).join(" ");
   if (named !== undefined) {
-    const found = windows.find((w) => w.device === named || w.name === named);
+    const found = windows.find((w) => w.name === named);
     if (found) return found.device as string;
     throw new RefusedError(`None of your devices called ${named} has a native window open.`);
   }
@@ -161,6 +162,7 @@ export const queryNodes = query({
 export const snap = query({
   description: "A PNG of the window as drawn.",
   args: { type: "object", properties: { device, window } },
+  returns: { type: "object", properties: { mimeType: { type: "string" }, size: { type: "integer" } }, required: ["mimeType"] },
   handler: async (args, env: Env<"DEVICES">) => {
     const picture = (await ask(env, await pick(env, args.device), "snap", args.window === undefined ? {} : { window: args.window })).pictures[0];
     if (picture === undefined) throw new RefusedError("The window gave no picture.");
