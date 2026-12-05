@@ -83,7 +83,7 @@ if (command === "weights") {
     const home = join(folder, "client");
     const deploy = (name: string, source: string, path: string) =>
       execFileSync(bin, ["deploy", "--name", name, "--from", JSON.stringify({ source: resolve(source), path })], { env: { ...process.env, ONE_HOME: home, ONE_AS: "owner", ONE_SUBJECT: "network" }, stdio: "inherit" });
-    if (app === "gmail" || app === "claims") network("google", folder);
+    if (app === "gmail" || app === "claims" || app === "google-account") network("google", folder);
     if (app === "claims") {
       deploy("ai-gateway", flags["one-apps"] ?? join(homedir(), "one-apps"), "apps/ai-gateway");
       deploy("claims", flags.claims, "apps/claims");

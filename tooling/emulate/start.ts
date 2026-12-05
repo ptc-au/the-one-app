@@ -37,6 +37,8 @@ const running = [
     seed: {
       tokens,
       google: {
+        // A token it didn't issue is Google's 401, not the first user's.
+        strict_scopes: true,
         users,
         oauth_clients: [client],
         messages: [
