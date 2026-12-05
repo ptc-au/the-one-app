@@ -129,8 +129,8 @@ interface Device {
   readonly sealingKey: string;
 }
 
-// The caller's devices that are up and answer `about`, each asked together: one that doesn't answer in time, as a
-// phone, has none. Refused where none answers, saying why each didn't.
+// The caller's devices that are up and answer `about`, each asked together: one that doesn't answer in 5 s, as a
+// phone, has none, and no why. Refused where none answers, saying why each didn't.
 async function pick(env: Env<"DEVICES">, name: string | undefined): Promise<Device> {
   const asked = (await env.DEVICES.list()).filter((d) => d.online);
   const whys = new Set<string>();
@@ -140,11 +140,11 @@ async function pick(env: Env<"DEVICES">, name: string | undefined): Promise<Devi
       try {
         const about = await Promise.race([
           env.DEVICES.call<{ name: string; sealingKey: string }>(d.id, "about"),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
+          new Promise<null>((resolve) => {
+            timer = setTimeout(() => resolve(null), 5000);
           }),
         ]);
-        return { id: d.id, name: about.name, sealingKey: about.sealingKey };
+        return about === null ? null : { id: d.id, name: about.name, sealingKey: about.sealingKey };
       } catch (why) {
         whys.add(why instanceof Error ? why.message : String(why));
         return null;
