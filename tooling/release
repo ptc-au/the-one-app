@@ -106,12 +106,14 @@ export BUILD_SIGNING_KEY
 # and a new network's first server is installed from (`one serve on --address`): each file by its SHA-256, and for each
 # kind of machine, `<target>.json`, the latest of each name for it, `server-code` in every one, with its link there.
 # A `one` keeps `serving`, the build that first had what a server runs of it (`serves`), so one that changed only the
-# app around `one serve run` restarts no server. The builds before stay, as a machine may be downloading one as the
-# next is published, and what neither the lists before nor now name goes once it's an hour old: releases minutes apart
-# took a build from servers still downloading it (20 Nov, 404 on four of five). A server and a client release publish one at
-# a time, each reading the lists as the one before left them, by GitHub's API: at once, or reading them by their links,
-# which give them a minute or more old, each wrote lists from before the other published, so the other's builds went
-# from them, and its files with them (20 Nov: server-code back from 0.34.18 to 0.34.12, and a Mac's download 404).
+# app around `one serve run` restarts no server. A build a publish replaces in a list stays for an hour, as a machine may
+# be downloading it as the next is published (20 Nov, releases minutes apart: 404 on four of five): its file is labelled
+# with when it was replaced, and the publish after that hour deletes it. Only those go: a file no list names for any
+# other reason stays, as a list that lost builds it should name lost them by a mistake (5 Dec), not by a newer build.
+# A server and a client release publish one at a time, each reading the lists as the one before left them, by GitHub's
+# API: at once, or reading them by their links, which give them a minute or more old, each wrote lists from before the
+# other published, so the other's builds went from them, and its files with them (20 Nov: server-code back from 0.34.18
+# to 0.34.12, and a Mac's download 404).
 publish() {
   echo "Publishing to the core's release, $repo $tag"
   gh release view "$tag" -R "$repo" >/dev/null 2>&1 ||
@@ -122,11 +124,16 @@ publish() {
     const { readdirSync, mkdtempSync, copyFileSync, writeFileSync, rmSync } = require("node:fs");
     const { tmpdir } = require("node:os");
     const { createPrivateKey, sign } = require("node:crypto");
-    const gh = (...args) => {
-      const ran = Bun.spawnSync(["gh", ...args, "-R", REPO], { stderr: "inherit" });
+    const run = (args) => {
+      const ran = Bun.spawnSync(["gh", ...args], { stderr: "inherit" });
       if (ran.exitCode !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")} failed`);
       return ran.stdout.toString();
     };
+    const gh = (...args) => run([...args, "-R", REPO]);
+    const api = (...args) => run(["api", ...args]);
+    const release = JSON.parse(api(`repos/${REPO}/releases/tags/${TAG}`)).id;
+    // Every asset, by the API, page by page, as a release lists only some of them.
+    const listAssets = () => JSON.parse(api("--paginate", "--slurp", `repos/${REPO}/releases/${release}/assets?per_page=100`)).flat();
     const key = createPrivateKey({ key: Buffer.from(BUILD_SIGNING_KEY, "base64"), format: "der", type: "pkcs8" });
     const files = process.argv.slice(1).flatMap((out) => readdirSync(out).filter((file) => /\.(gz|exe)$/.test(file)).map((file) => `${out}/${file}`));
     const builds = await Promise.all(files.map(async (path) => {
@@ -142,11 +149,14 @@ publish() {
     }));
     const at = `https://github.com/${REPO}/releases/download/${TAG}`;
     const TARGETS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64", "android-aarch64"];
-    // Read by the GitHub API, as each list by its link (`${at}/<target>.json`) is a minute or more old.
-    const assets = JSON.parse(gh("release", "view", TAG, "--json", "assets")).assets;
+    // Read by the GitHub API, as each list by its link (`${at}/<target>.json`) is a minute or more old. A list being
+    // replaced is uploaded first as `next-<target>.json` and renamed once the one before is deleted (below), so where
+    // a publish stopped between the two, the list is that one.
+    const assets = listAssets();
+    const asset = Object.fromEntries(assets.map((one) => [one.name, one]));
     const have = new Set(assets.map(({ name }) => name));
-    const recent = new Set(assets.filter(({ createdAt }) => Date.now() - Date.parse(createdAt) < 3_600_000).map(({ name }) => name));
-    const before = Object.fromEntries(TARGETS.map((target) => [target, have.has(`${target}.json`) ? JSON.parse(gh("release", "download", TAG, "-p", `${target}.json`, "-O", "-")) : null]));
+    const read = (name) => JSON.parse(api("-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${asset[name].id}`));
+    const before = Object.fromEntries(TARGETS.map((target) => [target, asset[`${target}.json`] ? read(`${target}.json`) : asset[`next-${target}.json`] ? read(`next-${target}.json`) : null]));
     const lists = structuredClone(before);
     // A build older than the one a list has is left out of it, whatever order releases end in: the commit counts in
     // builds names (`+5721.`) only grow on main, as the updater tells a newer one by (`core/edge/updater/updater.ts`).
@@ -174,11 +184,30 @@ publish() {
         return `${out}/${sha256}`;
       });
       if (uploads.length) gh("release", "upload", TAG, ...uploads);
-      const changed = TARGETS.filter((target) => lists[target] && JSON.stringify(lists[target]) !== JSON.stringify(before[target]));
-      for (const target of changed) writeFileSync(`${out}/${target}.json`, JSON.stringify(lists[target], null, 2));
-      if (changed.length) gh("release", "upload", TAG, "--clobber", ...changed.map((target) => `${out}/${target}.json`));
-      const named = new Set([...Object.values(before), ...Object.values(lists)].flatMap((list) => Object.values(list ?? {}).map(({ sha256 }) => sha256)));
-      for (const name of have) if (/^[0-9a-f]{64}$/.test(name) && !named.has(name) && !recent.has(name)) gh("release", "delete-asset", TAG, name, "-y");
+      // A list is never deleted before the one replacing it is up: `--clobber` deletes the asset and then uploads, so
+      // an upload GitHub answered 502 left no lists, and the publish run again wrote them anew with its own builds
+      // alone, and deleted the files of every other build (5 Dec). Each is uploaded beside it, and replaces it only
+      // while that is still the one this read, as another publish (on another machine) may have replaced it since.
+      const changed = TARGETS.filter((target) => lists[target] && (!asset[`${target}.json`] || JSON.stringify(lists[target]) !== JSON.stringify(before[target])));
+      for (const target of changed) {
+        if (asset[`next-${target}.json`]) api("-X", "DELETE", `repos/${REPO}/releases/assets/${asset[`next-${target}.json`].id}`);
+        writeFileSync(`${out}/next-${target}.json`, JSON.stringify(lists[target], null, 2));
+      }
+      if (changed.length) gh("release", "upload", TAG, ...changed.map((target) => `${out}/next-${target}.json`));
+      const now = Object.fromEntries(listAssets().map((one) => [one.name, one]));
+      const moved = changed.filter((target) => now[`${target}.json`]?.id !== asset[`${target}.json`]?.id);
+      if (moved.length) throw new Error(`${moved.join(", ")} changed since this publish read them: run it again`);
+      for (const target of changed) {
+        if (now[`${target}.json`]) api("-X", "DELETE", `repos/${REPO}/releases/assets/${now[`${target}.json`].id}`);
+        api("-X", "PATCH", `repos/${REPO}/releases/assets/${now[`next-${target}.json`].id}`, "-f", `name=${target}.json`);
+      }
+      const names = (all) => new Set(Object.values(all).flatMap((list) => Object.values(list ?? {}).map(({ sha256 }) => sha256)));
+      const named = names(lists);
+      for (const sha256 of names(before)) if (!named.has(sha256) && asset[sha256]) api("-X", "PATCH", `repos/${REPO}/releases/assets/${asset[sha256].id}`, "-f", `label=replaced ${new Date().toISOString()}`);
+      for (const { id, name, label } of assets) {
+        const replaced = /^replaced (.+)$/.exec(label ?? "")?.[1];
+        if (replaced && !named.has(name) && Date.now() - Date.parse(replaced) > 3_600_000) api("-X", "DELETE", `repos/${REPO}/releases/assets/${id}`);
+      }
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
