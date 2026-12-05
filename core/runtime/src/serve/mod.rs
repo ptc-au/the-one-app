@@ -454,6 +454,10 @@ impl Server {
                     "serverInfo": { "name": "one-runtime", "version": env!("CARGO_PKG_VERSION") },
                 }),
             ),
+            "one/token" => match self.token_for(&who, meta, &params["build"]).await {
+                Ok(token) => mcp::reply(&id, token),
+                Err(why) => mcp::error(&id, -32602, &why),
+            },
             "tools/list" => mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str()) })),
             "tools/call" => {
                 let name = params["name"].as_str().unwrap_or_default();
