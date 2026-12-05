@@ -1,7 +1,7 @@
 // An email as RFC 5322 text, all of it ASCII: its text, or its text and HTML as multipart/alternative, and its files
 // after them in multipart/mixed. Gmail adds From, Date and Message-ID. Every part is base64, and a header that isn't
-// plain ASCII is an RFC 2047 encoded word, so no line is too long and nothing in it says `{{...}}`, which the Vault
-// would fill in on its way to Gmail. Files stream from the host through it, never whole in V8.
+// plain ASCII is an RFC 2047 encoded word, so no line is too long. Files stream from the host through it, never whole
+// in V8.
 import { RefusedError } from "one";
 import { plainHtml } from "./message.ts";
 
@@ -118,10 +118,10 @@ export function concat(pieces: readonly (string | ReadableStream<Uint8Array>)[])
 const rfc5987 = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
 
 function ascii(value: string): boolean {
-  return /^[\x20-\x7e]*$/.test(value) && !value.includes("{{") && !value.includes("=?");
+  return /^[\x20-\x7e]*$/.test(value) && !value.includes("=?");
 }
 
-/** An RFC 2047 encoded word, or several folded, for text that isn't plain ASCII or would look like a placeholder. */
+/** An RFC 2047 encoded word, or several folded, for text that isn't plain ASCII or would look like one. */
 function word(value: string): string {
   if (ascii(value)) return value;
   const encoder = new TextEncoder();
@@ -167,7 +167,7 @@ function splitAddresses(text: string): string[] {
 function formatAddress(raw: string): string {
   const match = /^(.*?)\s*<([^<>]+)>$/.exec(raw.trim());
   const email = (match ? match[2]! : raw).trim().replace(/[\r\n]/g, "");
-  if (!/^[^\s@<>,{}]+@[^\s@<>,{}]+$/.test(email)) {
+  if (!/^[^\s@<>,]+@[^\s@<>,]+$/.test(email)) {
     throw new RefusedError(`"${email}" isn't an email address.`);
   }
   const name = match
