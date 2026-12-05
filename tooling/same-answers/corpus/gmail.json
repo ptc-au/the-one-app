@@ -1,0 +1,2086 @@
+{
+ "app": "gmail",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_profile",
+   "args": {
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_profile",
+   "args": {
+    "account": "nobody@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_labels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "subject:Invoice"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "subject:news"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "subject:Plan"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:spam"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "subject:Ünïcödé"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 6,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 8,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 9,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 8,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.id"
+    },
+    "name": "invoice"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.id"
+    },
+    "number": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.id"
+    },
+    "number": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 6,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "has:attachment"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:starred"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:spam"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "category:promotions"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:bob@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "Saturday",
+    "maxResults": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 2,
+    "pageToken": {
+     "$from": 4,
+     "path": "structuredContent.nextPageToken"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     {
+      "$from": 5,
+      "path": "structuredContent.messages.0.id"
+     }
+    ],
+    "removeLabelIds": [
+     "UNREAD"
+    ],
+    "addLabelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "reply_to": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.id"
+    },
+    "body": "Paid."
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "reply_to": {
+     "$from": 7,
+     "path": "structuredContent.messages.0.id"
+    },
+    "to": [
+     "alice@example.com"
+    ],
+    "body": "Adding Alice.",
+    "subject": "Re: Plan for Saturday"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     {
+      "$from": 8,
+      "path": "structuredContent.messages.0.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:alice@example.com subject:lunch"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "INBOX",
+     "UNREAD"
+    ],
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "nothing matches this",
+    "maxResults": 100
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "pageToken": "not a page"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": "msg_hello"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": "msg_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": "thr_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "alice@example.com"
+    ],
+    "subject": "Friday",
+    "body": "Yes, lunch on Friday works."
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "Alice <alice@example.com>"
+    ],
+    "cc": [
+     "bob@example.com"
+    ],
+    "subject": "A file",
+    "body": "See attached.",
+    "attachments": [
+     {
+      "name": "notes.txt",
+      "type": "text/plain",
+      "base64": "bm90ZXMudHh0OiBpbmRpYSBhbHBoYSBob3RlbCBub3ZlbWJlciBub3ZlbWJlcg=="
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "bob@example.com"
+    ],
+    "subject": "Bold",
+    "html": "<p>Hello <b>Bob</b></p>"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "bob@example.com"
+    ],
+    "subject": "Both",
+    "body": "plain",
+    "html": "<p>html</p>",
+    "bcc": [
+     "alice@example.com"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "reply_to": "msg_hello",
+    "body": "A reply in the thread."
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "reply_to": "msg_hello",
+    "to": [
+     "bob@example.com"
+    ],
+    "body": "A reply to someone else too."
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "subject": "To nobody",
+    "body": "no recipient"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "not an address"
+    ],
+    "subject": "Bad address",
+    "body": "x"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "alice@example.com"
+    ],
+    "subject": "Nothing in it"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "alice@example.com"
+    ],
+    "subject": "Two files",
+    "body": "x",
+    "attachments": [
+     {
+      "name": "one.txt",
+      "type": "text/plain",
+      "base64": "b25lLnR4dDogZGVsdGEgaW5kaWEga2lsbyBmb3h0cm90IG5vdmVtYmVy"
+     },
+     {
+      "name": "two.txt",
+      "type": "text/plain",
+      "base64": "dHdvLnR4dDogZ29sZiBnb2xmIGJyYXZvIGZveHRyb3QgZGVsdGE="
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "alice@example.com"
+    ],
+    "subject": "Missing file",
+    "body": "x",
+    "attachments": [
+     {
+      "name": "gone.txt",
+      "upload": "uploads/nothing"
+     }
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:inbox"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "has:attachment"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 54,
+     "path": "structuredContent.messages.1.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 54,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 54,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 54,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_send",
+   "args": {
+    "reply_to": {
+     "$from": 54,
+     "path": "structuredContent.messages.0.id"
+    },
+    "body": "Thanks!"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "q": "subject:Bold"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent",
+    "maxResults": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    },
+    "name": "notes"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    },
+    "number": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    },
+    "number": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 43,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_draft",
+   "args": {
+    "to": [
+     "alice@example.com"
+    ],
+    "subject": "A draft",
+    "body": "Not sent yet."
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    },
+    "body": "Changed.",
+    "to": [
+     "bob@example.com"
+    ],
+    "subject": "A changed draft"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_draft",
+   "args": {
+    "subject": "Another",
+    "body": "x",
+    "html": "<p>x</p>",
+    "attachments": [
+     {
+      "name": "d.txt",
+      "type": "text/plain",
+      "base64": "ZC50eHQ6IGNoYXJsaWUgZ29sZiBhbHBoYSBmb3h0cm90IGtpbG8="
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "args": {
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "args": {
+    "id": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "args": {
+    "id": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     "msg_hello"
+    ],
+    "addLabelIds": [
+     "STARRED"
+    ],
+    "removeLabelIds": [
+     "UNREAD"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     "msg_hello"
+    ],
+    "removeLabelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     "msg_hello"
+    ],
+    "addLabelIds": [
+     "NO_SUCH_LABEL"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     "msg_missing"
+    ],
+    "addLabelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     {
+      "$from": 43,
+      "path": "structuredContent.id"
+     },
+     {
+      "$from": 45,
+      "path": "structuredContent.id"
+     }
+    ],
+    "addLabelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     {
+      "$from": 45,
+      "path": "structuredContent.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:trash"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     "msg_missing"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_labels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "",
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:inbox",
+    "labelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:alice@example.com",
+    "labelIds": [
+     "INBOX"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "args": {
+    "id": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_delete_draft",
+   "args": {
+    "id": "msg_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     {
+      "$from": 45,
+      "path": "structuredContent.id"
+     }
+    ],
+    "addLabelIds": [
+     "SENT"
+    ],
+    "removeLabelIds": [
+     "INBOX"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread",
+    "maxResults": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_read",
+   "args": {
+    "id": "msg_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 1,
+    "labelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent",
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "args": {
+    "maxResults": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:alice@example.com",
+    "maxResults": 5,
+    "labelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     {
+      "$from": 44,
+      "path": "structuredContent.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_send_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 4,
+    "labelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "has:attachment",
+    "maxResults": {
+     "wrong": true
+    },
+    "labelIds": [
+     "UNREAD"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "has:attachment",
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_labels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     {
+      "$from": 7,
+      "path": "structuredContent.messages.0.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent",
+    "maxResults": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent",
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "lunch"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_profile",
+   "args": {
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     {
+      "$from": 9,
+      "path": "structuredContent.messages.0.id"
+     }
+    ],
+    "removeLabelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:alice@example.com",
+    "labelIds": [
+     "UNREAD"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_drafts",
+   "args": {
+    "maxResults": 4
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     {
+      "$from": 7,
+      "path": "structuredContent.messages.0.id"
+     }
+    ],
+    "removeLabelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:alice@example.com",
+    "labelIds": [
+     "UNREAD"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_send",
+   "args": {
+    "body": "hotel november lima foxtrot",
+    "to": [
+     "bob@example.com"
+    ],
+    "subject": "india juliet alpha india",
+    "reply_to": {
+     "$from": 6,
+     "path": "structuredContent.messages.0.id"
+    },
+    "attachments": [],
+    "cc": [
+     "Owner <owner@example.com>"
+    ],
+    "bcc": [
+     "bob@example.com"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 2,
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent",
+    "maxResults": 4,
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_labels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread",
+    "maxResults": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "",
+    "labelIds": [
+     "INBOX"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_send",
+   "args": {
+    "body": "mike alpha bravo alpha",
+    "to": [
+     "bob@example.com"
+    ],
+    "account": "owner",
+    "html": "echo foxtrot golf foxtrot"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 3,
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "",
+    "labelIds": [
+     "INBOX"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread",
+    "labelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "args": {
+    "id": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_draft",
+   "args": {
+    "id": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    },
+    "reply_to": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    },
+    "attachments": [],
+    "bcc": [
+     "Owner <owner@example.com>"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "bob@example.com"
+    ],
+    "subject": "bravo foxtrot golf delta",
+    "cc": [
+     "bob@example.com"
+    ],
+    "html": "november hotel alpha november"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": ""
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     {
+      "$from": 7,
+      "path": "structuredContent.messages.1.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_draft",
+   "args": {
+    "body": "foxtrot alpha india charlie",
+    "subject": "echo golf mike hotel",
+    "attachments": [],
+    "cc": [
+     "bob@example.com"
+    ],
+    "bcc": [
+     "bob@example.com"
+    ],
+    "html": "echo foxtrot india golf"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent",
+    "maxResults": 2,
+    "labelIds": [
+     "INBOX"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_drafts",
+   "args": {
+    "maxResults": 4
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    },
+    "account": "nobody"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "",
+    "maxResults": 2,
+    "labelIds": [
+     "IMPORTANT"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "",
+    "maxResults": 3,
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_profile",
+   "args": {
+    "account": "nobody"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": "msg_missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_delete_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 45,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_send_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    },
+    "account": "alice@example.com"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     {
+      "$from": 44,
+      "path": "structuredContent.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:sent",
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 2
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 2,
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_labels",
+   "args": {
+    "account": "owner"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_send_draft",
+   "args": {
+    "id": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_send",
+   "args": {
+    "subject": "alpha mike kilo lima",
+    "reply_to": {
+     "$from": 6,
+     "path": "structuredContent.messages.0.id"
+    },
+    "attachments": [],
+    "cc": [
+     "alice@example.com"
+    ],
+    "bcc": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     {
+      "$from": 43,
+      "path": "structuredContent.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_draft",
+   "args": {
+    "id": {
+     "$from": 70,
+     "path": "structuredContent.id"
+    },
+    "subject": "foxtrot juliet mike echo",
+    "cc": [
+     "bob@example.com"
+    ],
+    "bcc": [
+     "Owner <owner@example.com>"
+    ],
+    "html": "foxtrot mike hotel foxtrot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": "msg_hello"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:alice@example.com"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread",
+    "labelIds": [
+     "STARRED"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread",
+    "maxResults": 3
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_label",
+   "args": {
+    "ids": [
+     {
+      "$from": 7,
+      "path": "structuredContent.messages.0.id"
+     }
+    ],
+    "addLabelIds": [
+     "UNREAD"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "q": "has:attachment"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 9,
+     "path": "structuredContent.messages.0.id"
+    },
+    "number": 2
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 3,
+    "labelIds": [
+     "UNREAD"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_drafts",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_profile",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 4
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_read",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.messages.1.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_draft",
+   "args": {
+    "body": "lima hotel november lima",
+    "subject": "echo juliet charlie mike",
+    "reply_to": "msg_missing",
+    "cc": [
+     "alice@example.com"
+    ],
+    "bcc": [
+     "alice@example.com"
+    ],
+    "html": "kilo foxtrot november india"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread",
+    "maxResults": 4,
+    "labelIds": [
+     "INBOX"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 5
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 6,
+     "path": "structuredContent.messages.0.id"
+    },
+    "name": "echo delta echo charlie",
+    "number": 2
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": ""
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_draft",
+   "args": {
+    "id": {
+     "$from": 73,
+     "path": "structuredContent.id"
+    },
+    "to": [
+     "Owner <owner@example.com>"
+    ],
+    "subject": "mike delta bravo bravo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_labels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_search",
+   "args": {
+    "q": "from:alice@example.com",
+    "maxResults": 3
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.messages.0.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "maxResults": 4,
+    "labelIds": [
+     "UNREAD"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_labels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_search",
+   "args": {
+    "q": "lunch",
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "gmail_thread",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.messages.0.threadId"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_send",
+   "args": {
+    "to": [
+     "alice@example.com"
+    ],
+    "attachments": [
+     {
+      "name": "fuzz.txt",
+      "type": "text/plain",
+      "base64": "ZnV6ei50eHQ6IGZveHRyb3QgZGVsdGEgYnJhdm8gbm92ZW1iZXIgbm92ZW1iZXI="
+     }
+    ],
+    "cc": [
+     "Owner <owner@example.com>"
+    ],
+    "bcc": [
+     "bob@example.com"
+    ],
+    "html": "golf mike golf lima"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "in:inbox",
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_trash",
+   "args": {
+    "ids": [
+     {
+      "$from": 7,
+      "path": "structuredContent.messages.0.id"
+     }
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "gmail_read",
+   "args": {
+    "id": "msg_missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "lunch",
+    "account": "alice@example.com",
+    "maxResults": 4
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_profile",
+   "args": {
+    "account": "owner"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "q": "is:unread"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "gmail_search",
+   "args": {
+    "labelIds": [
+     "SENT"
+    ]
+   }
+  }
+ ]
+}

@@ -40,6 +40,8 @@ export class Builder {
   }
 }
 
+// What a hint answers to leave an optional argument out.
+export const skip = Symbol("skip");
 export const from = (step: number, path = "structuredContent.id") => ({ $from: step, path });
 
 const WORDS = ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "india", "juliet", "kilo", "lima", "mike", "november"];
@@ -81,7 +83,7 @@ export function fromSchemas(b: Builder, tools: any[], counts: Record<string, num
   }
   for (const tool of calls) {
     const schema: Schema = tool.inputSchema ?? {};
-    const args = Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([key]) => schema.required?.includes(key) || b.chance(0.5)).map(([key, inside]) => [key, value(b, inside, key, (name) => hint(tool.name, name))]));
+    const args = Object.fromEntries(Object.entries(schema.properties ?? {}).filter(([key]) => schema.required?.includes(key) || b.chance(0.5)).map(([key, inside]) => [key, value(b, inside, key, (name) => hint(tool.name, name))]).filter(([, made]) => made !== skip));
     if (b.chance(0.1)) {
       const key = b.pick(Object.keys(args).concat("none"));
       if (key !== "none") b.chance(0.5) ? delete args[key] : (args[key] = { wrong: true });

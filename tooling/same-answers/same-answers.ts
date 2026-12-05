@@ -8,6 +8,8 @@
 //     node tooling/same-answers/same-answers.ts run <app> <label> [--generate true]
 //         starts a new local network (`tooling/network`), sets it up for the app (a fake Google, other apps it requires), plays
 //         corpus/<app>.json and saves the answers in answers/<label>/<app>.json, then stops the network.
+//     node tooling/same-answers/same-answers.ts seed <app> <network folder>
+//         puts into a network's emulated Google the mail Gmail's corpus is played against (`run` does this itself).
 //     node tooling/same-answers/same-answers.ts play <app> <label> --home <ONE_HOME>
 //         plays the corpus against a network that's already running, such as one the rewritten app is deployed to.
 //     node tooling/same-answers/same-answers.ts diff <app> <label> <label>
@@ -24,6 +26,7 @@ import { Client } from "./lib/mcp.ts";
 import { Builder } from "./lib/generate.ts";
 import { differences, normalize } from "./lib/normalize.ts";
 import { play } from "./lib/play.ts";
+import { seedGmail } from "./lib/seed-gmail.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../..");
@@ -34,6 +37,11 @@ const bin = resolve(flags.bin ?? join(root, "target/debug/one"));
 const read = (path: string) => JSON.parse(readFileSync(path, "utf8"));
 const write = (path: string, value: unknown) => (mkdirSync(dirname(path), { recursive: true }), writeFileSync(path, JSON.stringify(value, null, 1) + "\n"));
 const answersAt = (label: string, app: string) => join(here, "answers", label, `${app}.json`);
+
+// What an app's corpus needs in the network before it plays.
+async function seed(app: string, folder: string) {
+  if (app === "gmail") await seedGmail(read(join(folder, "outside.json")).rewrite["https://gmail.googleapis.com/"]);
+}
 
 async function generateCorpus(app: string, home: string) {
   const client = await new Client(bin, { ONE_HOME: home, ONE_AS: "owner" }).start();
@@ -55,6 +63,8 @@ if (command === "weights") {
   write(join(here, "weights.json"), weights);
 } else if (command === "generate") {
   await generateCorpus(positional[0], resolve(flags.home));
+} else if (command === "seed") {
+  await seed(positional[0], resolve(positional[1]));
 } else if (command === "play") {
   const [app, label] = positional;
   write(answersAt(label, app), await play(read(join(here, "corpus", `${app}.json`)), bin, resolve(flags.home)));
@@ -76,6 +86,7 @@ if (command === "weights") {
       deploy("ai-gateway", flags["one-apps"] ?? join(homedir(), "one-apps"), "apps/ai-gateway");
       deploy("claims", flags.claims, "apps/claims");
     }
+    await seed(app, folder);
     if (flags.generate !== undefined) await generateCorpus(app, home);
     write(answersAt(label, app), await play(read(join(here, "corpus", `${app}.json`)), bin, home));
   } finally {
