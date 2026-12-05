@@ -72,7 +72,7 @@ const homes = createMemo(async () => {
 changed(() => (refresh(market), refresh(homes)));
 
 const [category, setCategory] = createSignal<string>();
-const to = (listed: { app: string }, details = false) => go(() => navigate(details ? "app-store_details" : "app-store_app", { app: listed.app }));
+const to = (listed: { app: string }, details = false) => go(() => navigate(`/${encodeURIComponent(listed.app)}${details ? "/details" : ""}`));
 
 function Tile(props: { listed: { readonly title?: string; readonly name?: string; readonly icon: string | null }; onPress?: () => void; fills?: boolean }) {
   const name = () => props.listed.title ?? props.listed.name;
@@ -282,7 +282,7 @@ function Page(props: { listed: Listed }) {
 }
 
 export function StoreShell(props: { app?: string; details?: boolean }) {
-  const out = () => go(() => (props.details ? navigate("app-store_app", { app: props.app }) : navigate("app-store_marketplace")), { back: true });
+  const out = () => go(() => navigate(props.details ? `/${encodeURIComponent(props.app!)}` : "/"), { back: true });
   const opened = () => market.apps.find((listed) => listed.app === props.app);
   const covered = () => !!(props.app && opened());
   return (
