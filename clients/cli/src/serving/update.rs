@@ -61,7 +61,14 @@ pub async fn take_latest(client: &Client) -> Result<Option<String>> {
 pub async fn keep_taking(client: &Client) -> String {
     let mut told = client.notifications();
     loop {
-        match take_latest(client).await {
+        // Another program on this machine may have put it in place already (every agent's `one mcp` asks too, and one
+        // at a time takes it), which `take_latest` then finds there and takes nothing: so this one starts again on it
+        // too. A device-only `one serve run` stayed on 0.52.229 from 4 Dec that way.
+        let taken = match in_place().await {
+            Some(build) => Ok(Some(build)),
+            None => take_latest(client).await,
+        };
+        match taken {
             Ok(Some(build)) => {
                 client.report(json!({"name": "one.client.update.taken", "attributes": {"one.build.next": build}}));
                 return build;
@@ -81,6 +88,15 @@ pub async fn keep_taking(client: &Client) -> String {
         };
         let _ = timeout(EVERY, moved).await;
     }
+}
+
+/// The build of this program's file, where it's newer than the one running: what's started again is that file.
+async fn in_place() -> Option<String> {
+    if cfg!(debug_assertions) {
+        return None;
+    }
+    let there = build_of(&program().ok()?).await.ok()??;
+    (count(&there) > count(client::build())).then_some(there)
 }
 
 /// Puts the network's latest `one` in place of this program, on a device that's no server, where it's newer than the
