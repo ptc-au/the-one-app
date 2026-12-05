@@ -91,7 +91,10 @@ checksums=apps/$app/server/checksums.json
 jq -S --arg path "server/bin/$name/macos-aarch64" --arg url "https://github.com/$repo/releases/download/$release/$file" \
   --arg sha256 "$(sha256sum "$build" | cut -d' ' -f1)" '.[$path] = {url: $url, sha256: $sha256}' "$checksums" >"$checksums.new"
 mv "$checksums.new" "$checksums"
+# The runtime serves an app's v8/ folder (`env.ASSETS`), so it's there too until v8/ takes the app's place.
+[[ ! -d apps/$app/v8/server ]] || cp "$checksums" "apps/$app/v8/server/checksums.json"
 git add "$checksums"
+[[ ! -f apps/$app/v8/server/checksums.json ]] || git add "apps/$app/v8/server/checksums.json"
 git commit -qm "chore($app): publish its helper app for a Mac at ${commit:0:12}, in the Release $release"
 git fetch -q && git rebase -q origin/main && git push -q origin HEAD:main
 echo "Published $file to https://github.com/$repo/releases/tag/$release, and pushed $(git rev-parse --short HEAD)."
