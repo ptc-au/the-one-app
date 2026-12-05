@@ -97,6 +97,11 @@ impl Server {
         let device = device(from, &meta);
         message["params"]["_meta"]["device"] = json!(device);
         message["params"]["_meta"]["one/iroh"] = json!(true);
+        // Whose device it is, as `OneCore.Mcp.Principal` has the edge say (`whose`): only this says it, never the device.
+        message["params"]["_meta"].as_object_mut().map(|meta| meta.remove("one/user"));
+        if let Ok(Value::String(user)) = self.whose(&device).await {
+            message["params"]["_meta"]["one/user"] = json!(user);
+        }
         // A device that asks anything is in use: the one its person used last is where a function runs for them
         // when nothing says which (`device_for`).
         if let Some(watching) = self.devices.lock().unwrap().get_mut(&device) {
@@ -117,7 +122,7 @@ impl Server {
         if !matches!(method.as_str(), "notifications/one/watch" | "one/device" | "one/platform") {
             return self.handle(&message, false).await;
         }
-        let who = match self.principal(&meta, false) {
+        let who = match self.principal(&message["params"]["_meta"], false) {
             Ok(who) => who,
             Err(why) => return Some(super::mcp::error(&id, -32001, &why)),
         };

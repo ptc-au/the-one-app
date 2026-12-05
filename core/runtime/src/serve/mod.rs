@@ -314,6 +314,9 @@ impl Server {
             Some(format!("users/{name}"))
         } else if trusted && meta.get("actor").is_some() {
             meta["actor"].as_str().map(String::from)
+        } else if let Some(user) = meta["one/user"].as_str() {
+            // Whose device a request over iroh is by, as the network's edge says (`over_iroh`).
+            Some(user.to_string())
         } else {
             return Err("This device isn't signed in here. Sign in on it, or approve it from a device of yours.".into());
         };
@@ -773,6 +776,7 @@ impl Server {
                         // Only a request over iroh says it came that way (`over_iroh`).
                         if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(|m| m.as_object_mut()) {
                             meta.remove("one/iroh");
+                            meta.remove("one/user");
                         }
                         self.rt.block_on(self.handle(&message, trusted)).map(|a| (200, a.to_string()))
                     }

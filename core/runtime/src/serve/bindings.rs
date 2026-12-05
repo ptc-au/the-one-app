@@ -254,7 +254,7 @@ impl Server {
     /// `env.DEVICES.owner`: the person a device belongs to: whose it proved it is as it said it's watching, or, for
     /// one that isn't (a phone asleep, to be woken), as the network's edge, where people sign in, says
     /// (`OneCore.Hooks.whose/1`); `null` for a key that's nobody's device.
-    async fn whose(&self, device: &str) -> Result<Value, String> {
+    pub(super) async fn whose(&self, device: &str) -> Result<Value, String> {
         let watching = self.device_owner(device);
         if !watching.is_null() {
             return Ok(watching);
