@@ -1,0 +1,235 @@
+{
+ "app": "core",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "apps",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "apps",
+   "args": {
+    "name": "gmail"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "apps",
+   "args": {
+    "name": "nothing-by-this-name"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "app": "gmail"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "name": "building-apps"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "name": "adding-apps"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "name": "solid-2.0"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "name": "solid-2.0",
+    "file": "CHEATSHEET.md"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "name": "solid-2.0",
+    "file": "nothing.md"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "name": "nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "app": "nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "file": "x.md"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "skills",
+   "args": {
+    "name": "gmail",
+    "app": "gmail"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "upload",
+   "args": {
+    "app": "gmail"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "upload",
+   "args": {
+    "app": "nothing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "apps",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "apps",
+   "args": {
+    "name": "gmail"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "apps",
+   "args": {
+    "name": "nothing-by-this-name"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "app": "gmail"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "name": "building-apps"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "name": "adding-apps"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "name": "solid-2.0"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "name": "solid-2.0",
+    "file": "CHEATSHEET.md"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "name": "solid-2.0",
+    "file": "nothing.md"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "name": "nothing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "app": "nothing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "file": "x.md"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "skills",
+   "args": {
+    "name": "gmail",
+    "app": "gmail"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "upload",
+   "args": {
+    "app": "gmail"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "upload",
+   "args": {
+    "app": "nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "apps",
+   "args": {
+    "name": 1
+   }
+  }
+ ]
+}

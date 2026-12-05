@@ -15,6 +15,7 @@ deno_crypto = "0.274"
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json.workspace = true
+serde_yaml_ng = "0.10"
 tokio.workspace = true
 ed25519-dalek = "2"
 getrandom = "0.3"

@@ -1,5 +1,74 @@
 [
  {
+  "name": "skills",
+  "description": "Lists the skills you have and reads one. A skill says when and how to use an app's tools, and One Core's own say how to make an app (building-apps), add someone else's (adding-apps) and write its screens (ui). {} lists every skill, each with its app, name, what it's for and its other files; { app: \"gmail\" } lists one app's; { app: \"gmail\", name: \"gmail\" } reads that skill, and { name: \"building-apps\" } one of One Core's own; add file to read one of its other files.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "The skill's name, as its list gives it: an app's own is named as the app"
+    },
+    "file": {
+     "type": "string",
+     "description": "One of the skill's other files, by its path in the skill's folder"
+    },
+    "app": {
+     "type": "string",
+     "description": "The app the skill is in, by the name its tools start with"
+    }
+   },
+   "dependentRequired": {
+    "file": [
+     "name"
+    ]
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "With a name: the skill's SKILL.md, or the file asked for"
+    },
+    "skills": {
+     "type": "array",
+     "description": "With no name: the skills, each with its app, name, what it's for and its other files",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "description"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "description": {
+        "type": "string"
+       },
+       "app": {
+        "type": "string",
+        "description": "The app it's in, or none for One Core's own"
+       },
+       "files": {
+        "type": "array",
+        "description": "Its other files, by their paths",
+        "items": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
   "name": "apps",
   "description": "Lists the apps that run for you, as `npm ls` does packages: your own, your groups' and the network's, and asked\nfor a group, its own and the network's. Each with the name it runs by, who it runs `for`, its artifact (`app`),\nand of the app, the same for everyone it runs for: the `commit` its live build is from, whether it's `trusted` or\nruns in a sandbox, the other apps it `requires` and the ones it's `required_by`, and the git repo it was deployed\nfrom (`from`): its `source`, the `ref` asked for, the `commit`, and whether it had changes not committed\n(`dirty`). Nothing\nwatches a repo: `apps_update` takes an app to its repo's latest commit. With `name`, only the apps by that\nname, as `npm ls <package>` lists one.\n",
   "inputSchema": {

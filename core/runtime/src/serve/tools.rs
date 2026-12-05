@@ -40,14 +40,20 @@ fn owner(who: &str) -> Option<String> {
 impl Server {
     /// Calls one of One Core's tools for `who`, or says it isn't one with `None`.
     pub(super) async fn core_call(&self, name: &str, args: &Value, who: &Principal) -> Option<Value> {
-        if !TOOLS.iter().any(|t| t["name"] == name) {
-            return None;
+        let tool = TOOLS.iter().find(|t| t["name"] == name)?;
+        if let Err(why) = mcp::check(&tool["inputSchema"], args) {
+            return Some(mcp::invalid(&why));
         }
+        let refused = |why: String| mcp::failure(&json!({ "name": "RefusedError", "message": why }).to_string());
         Some(match name {
             "apps" => mcp::answered(self.apps_listed(args["name"].as_str(), who)),
+            "skills" => match self.skills_run(args) {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
             "upload" => match self.upload(args["app"].as_str().unwrap_or_default(), who) {
                 Ok(link) => mcp::answered(link),
-                Err(why) => mcp::failed(&why, 9, None),
+                Err(why) => refused(why),
             },
             _ => return None,
         })

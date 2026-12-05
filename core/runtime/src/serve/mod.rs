@@ -13,6 +13,7 @@ pub mod reach;
 pub mod renames;
 pub mod resources;
 pub mod security;
+pub mod skills;
 pub mod servers;
 pub mod timer;
 pub mod tools;
@@ -500,8 +501,11 @@ impl Server {
         let key = format!("{}/own/{app}/{name}", who.subject.as_deref().unwrap_or("network"));
         use rusty_s3::S3Action;
         let bucket = &self.config.bucket;
-        let url = bucket.bucket.put_object(Some(&bucket.credentials), &key).sign(std::time::Duration::from_secs(60));
-        Ok(json!({ "method": "PUT", "url": url.to_string(), "headers": {}, "upload": name }))
+        // Written once: a second write to the name is refused.
+        let mut put = bucket.bucket.put_object(Some(&bucket.credentials), &key);
+        put.headers_mut().insert("if-none-match", "*");
+        let url = put.sign(std::time::Duration::from_secs(60));
+        Ok(json!({ "method": "PUT", "url": url.to_string(), "headers": { "if-none-match": "*" }, "upload": name }))
     }
 
     async fn tools_call(&self, params: &Value, who: &Principal) -> Value {
