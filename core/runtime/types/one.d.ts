@@ -690,8 +690,9 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type DeviceBinding = "INSPECTOR" | "SHELL" | "FILES" | "DEVICE";
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY";
 export type DeviceBinding = "INSPECTOR" | "CHROME" | "SHELL" | "FILES" | "DEVICE";
+export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
   : P extends "server" ? Exclude<BindingName, DeviceBinding>
   : BindingName;
