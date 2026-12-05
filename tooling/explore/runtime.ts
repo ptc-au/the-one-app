@@ -77,7 +77,7 @@ function build(folder: string, app: string) {
   const name = `EXPLORE_BUILD_${app.replace(/\W/g, "_")}`;
   if (process.env[name] && existsSync(process.env[name])) return process.env[name];
   const archive = join(tmpdir(), `explore-${app}-${createHash("sha256").update(`${folder}${process.pid}`).digest("hex").slice(0, 12)}.zip`);
-  const made = Bun.spawnSync([binary(), "build", folder, app, archive], { stderr: "pipe" });
+  const made = Bun.spawnSync([binary(), "build", join(root, "core/runtime"), folder, app, archive], { stderr: "pipe" });
   if (!made.success) throw new Error(`building ${app}: ${made.stderr}`);
   process.env[name] = archive;
   return archive;

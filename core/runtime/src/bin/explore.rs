@@ -185,8 +185,8 @@ struct App {
     migrations: Vec<String>,
 }
 
-fn build(folder: &Path, app: &str, archive: &Path) -> anyhow::Result<()> {
-    let runtime = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+/// `runtime` is the checkout's `core/runtime`: this binary is kept for every worktree built from the same, so the folder it was built in may be gone.
+fn build(runtime: PathBuf, folder: &Path, app: &str, archive: &Path) -> anyhow::Result<()> {
     let tools = Tools { bun: "bun".into(), ui: runtime.join("../ui"), runtime };
     // The bundler's and the screens' lister's packages, as a server's build has them; no page is built.
     for dir in [tools.runtime.join("bundle"), tools.runtime.join("check")] {
@@ -205,7 +205,7 @@ fn build(folder: &Path, app: &str, archive: &Path) -> anyhow::Result<()> {
 fn main() -> anyhow::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("build") {
-        return build(Path::new(&args[2]), &args[3], Path::new(&args[4]));
+        return build(PathBuf::from(&args[2]), Path::new(&args[3]), &args[4], Path::new(&args[5]));
     }
     // One blocking thread, so ops that run there (WebCrypto's) finish in the order they were asked, and every run of
     // the same choices is the same.
