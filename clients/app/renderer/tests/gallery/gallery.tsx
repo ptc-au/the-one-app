@@ -16,6 +16,7 @@ import images from "./images.scenes.tsx"
 import lists from "./lists.scenes.tsx"
 import live from "./live.scenes.tsx"
 import motion from "./motion.scenes.tsx"
+import routes from "./routes.scenes.tsx"
 import over from "./over.scenes.tsx"
 import screens from "./screens.scenes.tsx"
 import states from "./states.scenes.tsx"
@@ -34,7 +35,7 @@ const look = styles({
   safe: { paddingTop: tokens.length.safeTop, paddingBottom: tokens.length.safeBottom, paddingStart: tokens.length.safeLeft, paddingEnd: tokens.length.safeRight },
 })
 
-const scenes: Scenes = { ...text, ...images, ...buttons, ...lists, ...calendar, ...charts, ...fields, ...states, ...tabs, ...widgets, ...over, ...live, ...motion, ...effects, ...careless, ...styling, ...screens, ...generated }
+const scenes: Scenes = { ...text, ...images, ...buttons, ...lists, ...calendar, ...charts, ...fields, ...states, ...tabs, ...widgets, ...over, ...live, ...motion, ...effects, ...careless, ...styling, ...screens, ...routes, ...generated }
 const draw = (scene: Scene) => (typeof scene === "function" ? scene() : scene.render())
 const named = () => {
   const to = link()

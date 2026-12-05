@@ -325,6 +325,14 @@ export declare function TextInput(props: TextInputProps): Element
 
 // Props are types, not interfaces, so the DOM's components, which take any `data-` attribute too, take them.
 
+/** A route of the page's `Router`: SolidStart's file route, `/receipts/[id]` (a child's path is relative to its parent's). */
+export interface Route {
+  path: string
+  component: (props: { params: Record<string, unknown>; children?: Element }) => Element
+  children?: Route[]
+}
+/** `render(() => <Router routes={routes} />)`: the screen the page's path is at, `navigate("/receipts/r_1")`'s or the link the page was opened to. A screen is given its `params`, the path's `[id]`s and the address's query; one opened by another path starts again. */
+export declare function Router(props: { routes: Route[] }): Element
 export declare function render(code: () => Element): () => void
 
 /** One of a screen's tips: one idea in a few words, a sentence, and keys drawn as keycaps or a picture of the app's own. */
@@ -799,7 +807,9 @@ export interface ToolCall {
  * no arguments, where nothing names one. */
 export declare function toolInput(first: string): ToolCall
 /** `navigate("my-week_week", { start })`: shows another of the app's screens, a step Back goes back from, which a
- * browser's address says (`/my-week/week?start=2026-11-30`); `{ replace: true }` in place of the screen it's on. */
+ * browser's address says (`/my-week/week?start=2026-11-30`); `{ replace: true }` in place of the screen it's on.
+ * `navigate("/claims/c_123")` goes by a path, as SolidStart's `useNavigate()` does, to the screen the page's `Router`
+ * has there (inputs after it as the query); one it has none at throws. */
 export declare function navigate(name: string, inputs?: Record<string, unknown>, options?: { replace?: boolean }): void
 export declare function component(app: string, name: string): Promise<Record<string, (props: Record<string, unknown>) => Element>>
 export declare function showRecoveryKey(options?: Subject): Promise<boolean>

@@ -176,6 +176,9 @@ export default function Greeting(props: RouteSectionProps<typeof args>) {
 }
 ```
 
+A screen goes to another by its path, `navigate("/claims/c_123")` from `ui`, as SolidStart's `useNavigate()` does, and
+Back goes back. A route opened again with other params starts again from them.
+
 A list beside its item is a layout route: `client/routes/receipts.tsx` draws the list and `props.children`, where
 `client/routes/receipts/[id].tsx` goes.
 

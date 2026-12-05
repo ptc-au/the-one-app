@@ -6,6 +6,7 @@ import type { Host, Sandbox } from "./calls.ts"
 import type { Event, Events } from "./drawing-primitives/renderer.ts"
 import type * as Page from "./types/ui.d.ts"
 import { readable, whole } from "./words.ts"
+import { match, registered } from "./routes.ts"
 import { asStatus, reason, requestId, type RpcStatus } from "./status.ts"
 import { toast } from "./styled-components/toast.tsx"
 import * as retryer from "./request.ts"
@@ -680,11 +681,22 @@ const typed = (said: string): unknown => {
     }
   return said
 }
-/** The link to `name` (`my-week_week`) with `inputs`: its tool by its app's own name, then its arguments (`week&start=2026-11-23`). */
+/** The link to `name` (`my-week_week`) with `inputs`: its tool by its app's own name, then its arguments (`week&start=2026-11-23`).
+ * A path (`/claims/c_123`) is its own link, with its inputs as an address's query (`/claims?status=paid`). */
 const linkTo = (name: string, inputs: Record<string, unknown>) => {
   const said = new URLSearchParams()
   for (const [key, value] of Object.entries(inputs)) if (value !== undefined) said.set(key, typeof value === "string" && typed(value) === value ? value : JSON.stringify(value))
+  // The app's first screen, `/`, is where a link to the app alone is.
+  if (name.startsWith("/")) return said.size ? `${name}?${said}` : name === "/" ? "" : name
   return `${name.slice(name.indexOf("_") + 1)}${said.size ? `&${said}` : ""}`
+}
+/** Where the page is, where it's at a path: the path and its query, as an address has them; `/` where nothing names a
+ * screen, and none where the page is at a tool (`toolInput`). */
+export function where(): { path: string; query: Record<string, unknown> } | undefined {
+  const now = shownCall()
+  if (typeof now !== "string" || (now && !now.startsWith("/"))) return
+  const [path = "/", query = ""] = (now || "/").split("?")
+  return { path, query: Object.fromEntries([...new URLSearchParams(query)].map(([key, value]) => [key, typed(value)])) }
 }
 const linkOfShown = () => {
   const now = shownCall()
@@ -714,16 +726,21 @@ export const toolInput: typeof Page.toolInput = (first) => {
   firstScreen = first
   const now = shownCall()
   if (typeof now !== "string") return now
+  // A path is the page's routes' (`Router`), whose screens read what they're given, not this.
+  if (now.startsWith("/")) return { name: first, arguments: where()?.query ?? {} }
   const [tool, ...said] = now.split("&")
   if (!tool) return { name: first, arguments: {} }
   return { name: `${first.slice(0, first.indexOf("_") + 1)}${tool}`, arguments: Object.fromEntries([...new URLSearchParams(said.join("&"))].map(([key, value]) => [key, typed(value)])) }
 }
 /// `navigate("my-week_week", { start: week().next })`: shows another of the app's screens, by its tool and arguments,
-/// as a link to it would (`toolInput`). It's a step Back goes back from: the device's, and a browser's, whose address
+/// as a link to it would (`toolInput`). Or by its path, `navigate("/claims/c_123")` (inputs after it, as the address's
+/// query), as SolidStart's `useNavigate()` does, which the page's routes (`Router`) find a screen for; a path none of
+/// them is at throws. The tool and arguments form is for the Elixir apps' tools, and goes with them at cutover. It's a step Back goes back from: the device's, and a browser's, whose address
 /// says it (`/my-week/week/2026-11-30`), so it's kept, loaded again and shared as a link. To the screen it last came
 /// from, it's that Back, as a split's detail closing goes back to its list. `{ replace: true }` shows it in place of the
 /// screen it's on, as the DOM's `history.replaceState`: a renamed thing's screen, where the old name's is gone.
 export const navigate: typeof Page.navigate = (name, inputs = {}, { replace = false } = {}) => {
+  if (name.startsWith("/") && registered && !match(registered, name)) throw new Error(`No route at ${name}`)
   const [from, to] = [linkOfShown(), name === firstScreen && !Object.values(inputs).some((value) => value !== undefined) ? "" : linkTo(name, inputs)]
   if (from === to) return
   if (replace) {
