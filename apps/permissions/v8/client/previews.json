@@ -1,0 +1,15 @@
+{
+  "New Group": {
+    "page": "client/index.html#/new-group?name=The%20Smiths",
+    "uses": [
+      "sign-in"
+    ],
+    "answers": {
+      "$ref": "#/$defs/people"
+    }
+  },
+  "New Group, no name": {
+    "like": "New Group",
+    "page": "client/index.html#/new-group"
+  }
+}
