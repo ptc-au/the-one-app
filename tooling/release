@@ -436,7 +436,7 @@ serve_inputs() {
 # renderer by what it's built from. An edge built from the same as the published one is that one, so a change to
 # nothing it's made of deploys nothing.
 edge_inputs() {
-  { echo "$key" && git ls-files -s -- core/edge core/ui core/protocol.json clients/web clients/app/page clients/app/tauri.conf.json ':(glob)apps/*/edge/**' ':(exclude,glob)core/**/checks/**' &&
+  { echo "$key" && git ls-files -s -- core/edge core/ui core/protocol.json clients/web clients/app/page clients/app/tauri.conf.json ':(glob)apps/*/edge/**' ':(exclude,glob)core/**/checks/**' ':(exclude,glob)**/*.md' &&
     tooling/input-hash clients/web/renderer wasm32-unknown-unknown; } | sha256sum | cut -d' ' -f1
 }
 
