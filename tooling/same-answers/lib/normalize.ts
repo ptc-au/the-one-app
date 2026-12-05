@@ -4,6 +4,8 @@
 //  - a time is the clock's: an ISO time becomes `<time>`, as does a number under a key that names a time (`*_at`,
 //    `lease_until`, `expires`) when it's a time in seconds or milliseconds;
 //  - a token, secret or sharing link an app makes, and the id of a request an error says it was, is random: `<secret>`;
+//  - the order of an object's keys means nothing in JSON (Elixir gives a small map's in alphabetical order, JavaScript in
+//    the order they were set), so keys are read in alphabetical order, which is the order ids are numbered in;
 //  - a list an app keeps as a set, not in an order (`needs`, `readied`: Elixir's maps give them in a random id's order), is sorted.
 //  - a pair of duplicate receipts (`a`, `b`, `keep`) and the list of pairs (`duplicates`) are in the order of their random ids, so
 //    each is put in the order of what it says, with its ids and times left out.
@@ -36,7 +38,8 @@ export function normalize(value: unknown, ids = new Map<string, number>()): unkn
       const items = inside.map((item) => walk(item, key));
       return SETS.has(key) ? items.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : items;
     }
-    if (inside && typeof inside === "object") return Object.fromEntries(Object.entries(inside).map(([name, item]) => [name, walk(item, name)]));
+    if (inside && typeof inside === "object")
+      return Object.fromEntries(Object.entries(inside).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([name, item]) => [name, walk(item, name)]));
     return inside;
   };
   return walk(ordered(value));
