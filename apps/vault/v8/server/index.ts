@@ -183,14 +183,14 @@ function expire(db: Db) {
 }
 
 // Sites an item that's there doesn't send its secrets to yet are its person's to add.
-function newHosts(ctx: CallContext, there: Item | null, given: readonly string[]) {
+async function newHosts(env: Env<"APPS">, ctx: CallContext, there: Item | null, given: readonly string[]) {
   const more = there ? sitesOf(given).filter((h) => !there.hosts.includes(h)) : [];
-  if (there && more.length > 0) person(ctx, `Sending ${there.name}'s secrets to ${more.join(", ")}`);
+  if (there && more.length > 0) await person(env, ctx, `Sending ${there.name}'s secrets to ${more.join(", ")}`);
 }
 
 // An item's field is about to be replaced or removed: where an agent does it, its person is told once.
 async function replaced(env: Env<"APPS">, ctx: CallContext, there: Item, name: string, what: "replaced" | "removed") {
-  if (!screen(ctx) && !cli(ctx)) await notify(env, ctx, `An agent changed ${there.name}`, `It ${what} ${name}.`, accounts(ctx, there.name));
+  if (!(await screen(env, ctx)) && !(await cli(env, ctx))) await notify(env, ctx, `An agent changed ${there.name}`, `It ${what} ${name}.`, accounts(ctx, there.name));
 }
 
 // What a browser of the person's shows, by the field names it's given: Chrome writes it into a blob of this Vault's,
@@ -400,7 +400,7 @@ export const set = mutation({
     const secret = args.secret ?? true;
     const given = args.hosts ?? [];
     const there = find(env.DB, args.item);
-    newHosts(ctx, there, given);
+    await newHosts(env, ctx, there, given);
     const id = there?.id ?? random(9);
     const made = password(given);
     const more = there ? await resealed(env, there, artifact(ctx, id), given) : { hosts: made.hosts, fields: [] };
@@ -472,7 +472,7 @@ export const save_from_browser = mutation({
     const there = find(env.DB, args.item);
     if (there && there.added === null) refuse(`${there.name} is in the Vault already, made by its person. Save to a new item, or ask them, with request.`);
     const given = args.hosts ?? [];
-    newHosts(ctx, there, given);
+    await newHosts(env, ctx, there, given);
     const taking = Object.fromEntries(
       Object.entries(asked).map(([name, about]) => [name, { ...(about.target ? { target: about.target } : {}), ...(about.json ? { json: about.json } : {}) }]),
     );
@@ -643,7 +643,7 @@ export const request = mutation({
       return { name: fieldName(name), secret: false, value: String(about.value) };
     });
     if (fields.length === 0) refuse("A request names the fields it needs.");
-    const from = signIn.began(ctx);
+    const from = await signIn.began(env, ctx);
     const agent = "agent" in from ? from.agent : null;
     const id = random(9);
     env.DB.sql.exec(
@@ -693,8 +693,8 @@ export const answer = mutation({
     properties: { state: { type: "string", enum: ["allowed", "declined"] }, item: { type: "string", description: "The item it was allowed with" } },
     required: ["state"],
   },
-  handler: async (args, env: Env<"DB" | "SECRETS" | "BLOBS">, ctx) => {
-    person(ctx, "Answering a request");
+  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "BLOBS">, ctx) => {
+    await person(env, ctx, "Answering a request");
     type Waiting = { title: string; fields: string; hosts: string; app: string | null; type: string | null };
     const waiting = () => env.DB.sql.exec<Waiting>("select title, fields, hosts, app, type from requests where id = ? and state = 'waiting'", args.id).toArray()[0];
     const asked = waiting() ?? refuse("That request isn't waiting any more.");
@@ -892,7 +892,7 @@ export const sign_in = mutation({
     const caller = forApp(ctx, "sign_in");
     const s = signIn.service(args.service as JsonObject);
     const apps = args.apps ?? [(await env.APPS.list()).find((a) => a.name === caller)?.title ?? caller];
-    return { url: await signIn.start(env, ctx, s, caller, args.item ?? s.name, signIn.began(ctx), apps) };
+    return { url: await signIn.start(env, ctx, s, caller, args.item ?? s.name, await signIn.began(env, ctx), apps) };
   },
 });
 
@@ -991,7 +991,7 @@ export const access = mutation({
     // An app's own code may only take its own access away.
     if (caller !== null && on) refuse("An app is given access by its person, in the Vault, not by itself.");
     const who = caller ?? args.who;
-    if (on) person(ctx, `Letting ${who} use ${args.item}`);
+    if (on) await person(env, ctx, `Letting ${who} use ${args.item}`);
     if (!["agents", "commands"].includes(who) && on && !(await env.APPS.list()).some((a) => a.name === who)) refuse(`There's no app named ${who}.`);
     const there = found(env.DB, args.item);
     const now = on ? [...new Set([...there.access, who])] : there.access.filter((a) => a !== who);

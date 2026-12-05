@@ -64,9 +64,9 @@ function address(env: Env<"NETWORK">): string {
 }
 
 /** Where a sign-in began, which says how its page ends: an agent by its name, `one` in a terminal, or a screen, the Vault's. */
-export function began(ctx: CallContext): Began {
+export async function began(env: Env<"APPS">, ctx: CallContext): Promise<Began> {
   if (ctx.caller.kind === "person" && ctx.caller.agent) return { agent: ctx.caller.client?.name ?? "your assistant" };
-  if (cli(ctx)) return { cli: true };
+  if (await cli(env, ctx)) return { cli: true };
   return SCREEN;
 }
 

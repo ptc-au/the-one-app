@@ -115,16 +115,26 @@ export function appOf(ctx: CallContext): string | null {
   return app !== undefined && app !== "vault" ? app : null;
 }
 
+/**
+ * Whether the call comes from its person's own screen (the One App on a device of theirs, or the web client in a browser
+ * they signed in), or from `one` on a device of theirs, as Sign-In proves from the device it came from
+ * (`calling_device`): the name a program gives is only what it says, so an assistant over the web is neither, whatever
+ * it calls itself. An app's own call is neither.
+ */
+async function calling(env: Env<"APPS">, ctx: CallContext) {
+  if (appOf(ctx) !== null || ctx.caller.kind !== "person" || ctx.caller.agent) return { screen: false, cli: false };
+  return env.APPS.call<{ screen: boolean; cli: boolean }>("sign-in", "calling_device", {});
+}
+
 /** Whether the call is its person's own, made on a screen of theirs, where they read what they're doing. */
-export const screen = (ctx: CallContext) =>
-  appOf(ctx) === null && ctx.caller.kind === "person" && !ctx.caller.agent && (ctx.caller.client?.name === "one-app" || ctx.caller.client?.name === "one-web");
+export const screen = async (env: Env<"APPS">, ctx: CallContext) => (await calling(env, ctx)).screen;
 
 /** Whether the call is its person's own device's `one` CLI, rather than an assistant or an MCP client. */
-export const cli = (ctx: CallContext) => appOf(ctx) === null && ctx.caller.kind === "person" && !ctx.caller.agent && ctx.caller.client?.name === "one-cli" && !ctx.caller.client.web;
+export const cli = async (env: Env<"APPS">, ctx: CallContext) => (await calling(env, ctx)).cli;
 
 /** What widens who may use a secret, or where it's sent, is its person's alone, on a screen of theirs. */
-export function person(ctx: CallContext, what: string) {
-  if (!screen(ctx)) throw new RefusedError(`${what} is its person's to do, in Vault on their device, where an agent's vault_request asks them.`);
+export async function person(env: Env<"APPS">, ctx: CallContext, what: string) {
+  if (!(await screen(env, ctx))) throw new RefusedError(`${what} is its person's to do, in Vault on their device, where an agent's vault_request asks them.`);
 }
 
 /** Whether its person's device asked for this call, so a use of a secret in it isn't one while they're away. */
