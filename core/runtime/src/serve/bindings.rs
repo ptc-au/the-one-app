@@ -282,6 +282,7 @@ impl Server {
             base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bundle).map_err(|e| e.to_string())?;
         let (repo, commit) = (self.source(source), commit.to_string());
         let (work, kept, name) = (self.config.work.clone(), from.clone(), name.to_string());
+        let (bucket, listing) = (self.config.bucket.clone(), listing(subject, &name));
         let built = tokio::task::spawn_blocking(move || -> anyhow::Result<crate::apps::Built> {
             std::fs::create_dir_all(&repo)?;
             let git = |args: &[&str]| -> anyhow::Result<()> {
@@ -311,8 +312,12 @@ impl Server {
             let list = work.join("deployed.json");
             let mut deployed: serde_json::Map<String, Value> =
                 std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            deployed.insert(name, json!({ "from": kept, "trusted": trusted }));
+            deployed.insert(name, json!({ "from": kept, "trusted": trusted, "listing": listing }));
             std::fs::write(&list, serde_json::to_vec(&deployed)?)?;
+            // What lists it among the apps deployed: the bucket's `network/deployed/`, where deleting the app takes it
+            // and restoring puts it back (`listed`). It has no `generation`, which One Core's versions have, so One Core
+            // reads it as no version at all.
+            bucket.write(&listing, serde_json::to_vec(&json!({ "from": kept, "trusted": trusted }))?.as_slice())?;
             Ok(built)
         })
         .await
@@ -342,30 +347,16 @@ impl Server {
     }
 
     /// Where the repo `source` is kept, as its bundles are fetched into it.
-    fn source(&self, source: &str) -> std::path::PathBuf {
+    pub(super) fn source(&self, source: &str) -> std::path::PathBuf {
         use sha2::Digest;
         self.config.work.join("sources").join(hex::encode(&sha2::Sha256::digest(source.as_bytes())[..8]))
     }
+}
 
-    /// The apps deployed here before, built again from their repos as this server starts.
-    pub(super) async fn deployed_before(&self) -> anyhow::Result<()> {
-        let list = self.config.work.join("deployed.json");
-        let deployed: serde_json::Map<String, Value> =
-            std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-        for (name, kept) in deployed {
-            let from = kept["from"].clone();
-            let repo = self.source(from["source"].as_str().unwrap_or_default());
-            let built = crate::apps::build_from(
-                &repo,
-                from["commit"].as_str().unwrap_or_default(),
-                from["path"].as_str().unwrap_or(""),
-                &name,
-                &self.config.work.join("builds"),
-            )?;
-            self.load(built, from, kept["trusted"] != false).await?;
-        }
-        Ok(())
-    }
+/// Where the bucket lists the app `name` deployed for `subject` among every app deployed, as One Core's
+/// `OneCore.Apps.Store.listing/1` names it.
+pub(super) fn listing(subject: &str, name: &str) -> String {
+    format!("network/deployed/{subject}/{name}")
 }
 
 /// What a webhook's address leads to: whose it is, the app and its `webhook` of that name.

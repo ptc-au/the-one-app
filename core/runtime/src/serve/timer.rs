@@ -53,6 +53,11 @@ impl Server {
                         }
                     }
                 }
+                if ticks % super::listed::EVERY == 0 {
+                    if let Err(e) = me.listings().await {
+                        eprintln!("the listings of the apps deployed: {e:#}");
+                    }
+                }
                 ticks += 1;
                 me.schedules(now, &mut looked);
             }

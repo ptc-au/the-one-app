@@ -5,6 +5,7 @@
 pub mod bindings;
 pub mod device;
 pub mod iroh;
+pub mod listed;
 pub mod network;
 pub mod platform;
 pub mod reach;
@@ -224,7 +225,7 @@ impl Server {
             server.load(built, Value::Null, true).await.with_context(|| format!("loading {app}"))?;
         }
         server.start_timer();
-        server.deployed_before().await.context("the apps deployed here before")?;
+        server.listings().await.context("the apps deployed here before")?;
         server.tell_owner().await.context("telling the apps who the network's first owner is")?;
         Ok(server)
     }
