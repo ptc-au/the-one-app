@@ -14,6 +14,9 @@ pub struct Library {
     pub folder: PathBuf,
     pub code: String,
     pub files: Vec<(String, String)>,
+    /// The runtime version a native host needs to draw a page built with it (`RUNTIME_VERSION` in
+    /// `core/ui/src/drawing-primitives/renderer.ts`), as its tables say (`client/tokens.json`'s `v`).
+    pub runtime_version: Option<u64>,
 }
 
 /// What a client is told a file is, as `OneCore.Apps.Version.kind/1` says it: a page is an MCP App's.
@@ -50,7 +53,9 @@ impl Server {
             for (path, hash) in &files {
                 all.update(format!("{path}\0{hash}\n"));
             }
-            Library { code: hex::encode(all.finalize()), folder, files }
+            let tokens = std::fs::read(folder.join("client/tokens.json")).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+            let runtime_version = tokens.and_then(|t| t["v"].as_u64());
+            Library { code: hex::encode(all.finalize()), folder, files, runtime_version }
         })
     }
 
@@ -72,7 +77,9 @@ impl Server {
             for path in crate::apps::files(client).into_iter().map(|p| format!("client/{p}")).filter(|p| loaded(p)) {
                 let uri = format!("ui://{}/{}/{path}", app.name, app.code);
                 if path == "client/index.html" {
-                    let mut meta = json!({ "trusted": app.untrusted.is_none() });
+                    // Every app's page is written with the UI library alone, so a native host with its runtime version
+                    // draws it itself, as One Core's entrypoints say (`runtime_version`); a phone opens it no other way.
+                    let mut meta = json!({ "trusted": app.untrusted.is_none(), "runtimeVersion": library.runtime_version });
                     if let Some(category) = first.and_then(|r| r.category.clone()) {
                         meta["category"] = json!(category);
                     }
