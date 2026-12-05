@@ -1,5 +1,5 @@
 //! An untrusted app: its own isolate in its own OS process (`src/bin/isolate.rs`), started and stopped by the host,
-//! behind bubblewrap where the machine has it, with no network and nothing of the machine's to write. It shares no
+//! behind bubblewrap, with no network and nothing of the machine's to write: a machine without it runs none. It shares no
 //! heap with trusted apps, and reaches the world only by asking the host over its pipe for a binding its declared
 //! `permissions` name; the host refuses any other. Servers only: a phone runs no stranger's code.
 //!
@@ -68,35 +68,43 @@ async fn binding(_app: &str, permissions: &[String], client: &reqwest::Client, n
     }
 }
 
+/// Where bubblewrap is on this machine.
+fn bubblewrap() -> Option<&'static str> {
+    ["/usr/bin/bwrap", "/bin/bwrap"].into_iter().find(|p| Path::new(p).exists())
+}
+
+/// What this machine lacks to make the wall an untrusted app runs behind, or `None` if it has what it needs.
+pub fn lacks() -> Option<String> {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        return Some("A phone runs no untrusted app: only a server does".into());
+    }
+    bubblewrap().is_none().then(|| "bubblewrap isn't installed, which runs untrusted apps' isolates here".into())
+}
+
 impl Untrusted {
     /// Starts `isolate` (the runtime's child binary) for one app, which may use only the bindings in `permissions`.
     pub async fn start(isolate: &Path, permissions: Vec<String>) -> anyhow::Result<Self> {
-        anyhow::ensure!(!cfg!(any(target_os = "ios", target_os = "android")), "untrusted apps run on servers only");
-        let bwrap = ["/usr/bin/bwrap", "/bin/bwrap"].into_iter().find(|p| Path::new(p).exists());
-        let mut cmd = match bwrap {
-            // The whole machine read-only, no network, its own pids and IPC, gone with its host.
-            Some(b) => {
-                let mut c = Command::new(b);
-                c.args([
-                    "--ro-bind",
-                    "/",
-                    "/",
-                    "--dev",
-                    "/dev",
-                    "--proc",
-                    "/proc",
-                    "--tmpfs",
-                    "/tmp",
-                    "--unshare-all",
-                    "--die-with-parent",
-                    "--new-session",
-                    "--",
-                ]);
-                c.arg(isolate);
-                c
-            }
-            None => Command::new(isolate),
-        };
+        if let Some(why) = lacks() {
+            anyhow::bail!("This server can't run an untrusted app: {why}");
+        }
+        // The whole machine read-only, no network, its own pids and IPC, gone with its host.
+        let mut cmd = Command::new(bubblewrap().expect("checked above"));
+        cmd.args([
+            "--ro-bind",
+            "/",
+            "/",
+            "--dev",
+            "/dev",
+            "--proc",
+            "/proc",
+            "--tmpfs",
+            "/tmp",
+            "--unshare-all",
+            "--die-with-parent",
+            "--new-session",
+            "--",
+        ]);
+        cmd.arg(isolate);
         let mut child =
             cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn()?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("piped")));
