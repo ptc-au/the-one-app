@@ -469,7 +469,11 @@ function MessageCard(props: { msg: BoardMessage }) {
 }
 
 function ThreadDetail(props: { id: string }) {
-  const [replyText, setReplyText] = createSignal(route().replying ? (route().body ?? "") : "");
+  const [replyText, setReplyText] = createSignal("");
+  // Its link was the reply filled in: the route is set once the screen is drawn, as the new post's is.
+  createEffect(route, (now) => {
+    if (now.replying) setReplyText(now.body ?? "");
+  });
   const [sending, setSending] = createSignal(false);
   const [completing, setCompleting] = createSignal(false);
   const [result, setResult] = createSignal("");
