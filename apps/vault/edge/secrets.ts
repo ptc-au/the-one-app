@@ -6,8 +6,7 @@
 // encrypted or opened with it as a key (`encrypt`, `decrypt`), or a value sealed (`seal`, `typed`, or a key made here). What it's given back has no secret in it but where a trusted app's code asks for the value
 // itself (`open`), which is said in the network's telemetry.
 import { env } from "cloudflare:workers";
-
-type Opened = { value: string; hosts: string[]; unproven?: string } | { error: string; unproven?: string };
+import { member, said, type OpenedResult } from "./fetch.ts";
 
 declare global {
   namespace Cloudflare {
@@ -15,11 +14,12 @@ declare global {
       /** Set only where the network is being built, on this machine (`core/edge/edge.js`). */
       BUILDING?: boolean;
       WHO: {
-        vaultOpened(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<Opened>;
+        vaultOpened(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<OpenedResult>;
         vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
         device(origin: string, device: string): Promise<{ device: string; who: string } | null>;
         typedOpened(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
         sealedTo(device: string, xWing: string, about: string, data: string): Promise<string>;
+        spent(key: string): Promise<boolean>;
       };
     }
   }
@@ -33,11 +33,6 @@ class Refused extends Error {
   ) {
     super(message);
   }
-}
-
-/** Says in the network's telemetry what was done with a secret: which item and field, by which server, never its value. */
-function said(what: string, attributes: Record<string, string>) {
-  console.log(JSON.stringify({ telemetry: { name: what, attributes } }));
 }
 
 /** Whose a Vault item is, by its artifact (`<owner>/made/vault/<id>`). */
@@ -67,6 +62,13 @@ async function opened(server: string, artifact: string, fields: Record<string, G
       if ("error" in found) {
         if (found.unproven) said("one.vault.refused", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
         throw new Refused(found.error, found.unproven);
+      }
+      // A group's item: only someone in the group now (`member`), whatever they kept of it once they left.
+      const group = owner(from);
+      if (group?.startsWith("groups/") && !found.unproven && found.signer && !(await member(env, group, found.signer))) {
+        const why = `${found.signer.who} isn't in ${group}`;
+        said("one.vault.refused", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": why });
+        throw new Refused(why);
       }
       if (found.unproven) {
         said("one.vault.unproven", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
@@ -362,6 +364,10 @@ export async function secrets(request: Request, what: string) {
   try {
     const asked = JSON.parse(body);
     if (!owner(String(asked.artifact))) throw new Refused("That isn't a Vault item.");
+    // The request's own nonce, spent once, so whoever sees it can't send it again. None from a server from before it
+    // had one, said until none are seen (expand, by `OneCore.Protocol`).
+    if (typeof asked.nonce !== "string" || asked.nonce.length < 16) said("one.vault.unbound", { "one.artifact": String(asked.artifact), "one.server": server, "one.form": "nonce" });
+    else if (!(await env.WHO.spent(`ask/${server}/${asked.nonce}`))) throw new Refused("This request was sent once already.");
     return Response.json(await ask(server, asked as never));
   } catch (error) {
     if (error instanceof Refused) return Response.json({ error: error.message, ...(error.unproven && { unproven: error.unproven }) }, { status: 422 });

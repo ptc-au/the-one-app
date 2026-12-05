@@ -214,32 +214,74 @@ export async function mine(device: string) {
   };
 }
 
+/** Who signed a call: the person (`users/<name>`) and their device, an app's key or the browser or assistant this edge signed it for. */
+export interface Signer {
+  who: string;
+  device: string;
+}
+
+/**
+ * What a signed call says of whoever asked: `why` it doesn't show `owner` asking, or null where it does, who signed
+ * it (`signer`), and, where it names what it may use (`uses`, `one/signed/1`'s bound form), that and the call's own
+ * name for spending each once (`call`: its device and nonce).
+ */
+export interface Asking {
+  why: string | null;
+  signer?: Signer;
+  uses?: unknown[];
+  call?: string;
+}
+
+/** Why a network item's use was signed by a member who isn't an owner: `vaultFetch` allows it only where they're the subject. */
+export const NOT_AN_OWNER = "it was signed by someone who isn't an owner";
+
 /**
  * Whether `signed` shows whoever `owner` is (`users/<name>`, `network` or `groups/<name>`) asking just now: a call one
  * of their own apps signed, or this edge for a browser or assistant of theirs, within `FRESH` of now. The network's is
- * its owners' to ask, and a group's any person's, as this edge doesn't know who is in a group. It isn't spent as
- * `proves` spends it, since one call may use a secret as often as it needs. `null` where it does, and why not where
- * it doesn't.
+ * its owners' to ask, and a group's any person's here: whether they're in it is the Vault's edge's to ask a server
+ * (`vaultFetch`), as this edge doesn't know who is in a group. It isn't spent as `proves` spends it, since one call may
+ * use a secret as often as it needs, unless it names what it may use (`uses`), each of which its route spends once.
  */
-async function asking(signed: unknown, owner: string): Promise<string | null> {
+async function asking(signed: unknown, owner: string): Promise<Asking> {
   const { by, payload, signature } = (signed ?? {}) as Partial<Signed>;
-  if (typeof payload !== "string" || !(await signedBy(by, signature, SIGNED + payload))) return "nothing a device signed says it was asked";
-  let call: Call;
+  if (typeof payload !== "string" || !(await signedBy(by, signature, SIGNED + payload))) return { why: "nothing a device signed says it was asked" };
+  let call: Call & { uses?: unknown };
   try {
     call = JSON.parse(payload);
   } catch {
-    return "what was signed isn't a call";
+    return { why: "what was signed isn't a call" };
   }
-  if (!(Math.abs(Date.now() - Number(call.at)) <= FRESH)) return "it was signed too long ago";
+  if (!(Math.abs(Date.now() - Number(call.at)) <= FRESH)) return { why: "it was signed too long ago" };
+  const bound = Array.isArray(call.uses) && typeof call.nonce === "string" && call.nonce.length >= 16 ? { uses: call.uses, call: `${by}/${call.nonce}` } : {};
   // In a network being built, which its edge alone knows, one device acts as each of its people (`ONE_AS`).
-  if (env.BUILDING === true) return null;
+  if (env.BUILDING === true) return { why: null, ...bound };
   const people = owner.startsWith("users/") ? [owner] : owner === "network" ? await owners() : null;
-  if (by === (await edgeKey()).public) return people === null || people.includes(String(call.who)) ? null : "it was signed for someone else";
-  const { results } = await DB.prepare(`select "user".name from device join "user" on "user".id = device."userId" where device.id = ? and device.kind = 'app'`)
-    .bind(by)
-    .all<{ name: string }>();
-  if (!results.length) return "it isn't signed by a person's device";
-  return people === null || people.includes(`users/${results[0].name}`) ? null : "it was signed by someone else's device";
+  let signer: Signer;
+  if (by === (await edgeKey()).public) {
+    if (typeof call.who !== "string" || typeof call.device !== "string") return { why: "it isn't signed for a browser or assistant" };
+    signer = { who: call.who, device: call.device };
+  } else {
+    const { results } = await DB.prepare(`select "user".name from device join "user" on "user".id = device."userId" where device.id = ? and device.kind = 'app'`)
+      .bind(by)
+      .all<{ name: string }>();
+    if (!results.length) return { why: "it isn't signed by a person's device" };
+    signer = { who: `users/${results[0].name}`, device: by! };
+  }
+  if (people === null || people.includes(signer.who)) return { why: null, signer, ...bound };
+  return { why: owner === "network" ? NOT_AN_OWNER : "it was signed by someone else", signer, ...bound };
+}
+
+/**
+ * Whether `key` (a bound call's use, or a server's request's nonce) is spent here for the first time, so it's spent
+ * once: kept until it's stale, as `proves` keeps a nonce.
+ */
+export async function spent(key: string): Promise<boolean> {
+  const now = Date.now();
+  const [, seen] = await DB.batch([
+    DB.prepare(`delete from "signedNonce" where at < ?`).bind(now - 2 * FRESH),
+    DB.prepare(`insert into "signedNonce" (nonce, at) values (?, ?) on conflict do nothing`).bind(key, now),
+  ]);
+  return seen.meta.changes === 1;
 }
 
 /** Whether one of `owner`'s people granted the network's servers the use of the Vault item `artifact` while nobody asks (`grant`). */
@@ -312,17 +354,17 @@ export async function vaultOpened(
   sealed: string,
   signed: unknown,
   moving = false,
-): Promise<{ value: string; hosts: string[]; unproven?: string } | { error: string; unproven?: string }> {
+): Promise<({ value: string; hosts: string[]; unproven?: string } & Omit<Asking, "why">) | { error: string; unproven?: string }> {
   const owner = vaultOwner(artifact);
   if (!owner) return { error: "That isn't a Vault item." };
   const opened_ = await opened(sealed, vaultAbout(artifact, field));
   if (!opened_) return { error: `That isn't ${field} of that item, sealed to this edge.` };
   const { value, hosts, made } = JSON.parse(new TextDecoder().decode(opened_)) as { value: string; hosts: string[]; made?: number };
   if (moving && typeof made === "number" && Date.now() - made <= MOVED) return { value, hosts };
-  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner);
-  if (!why || (await granted(owner, artifact))) return { value, hosts };
+  const { why, ...said } = signed === undefined || signed === null ? { why: "nothing a device signed says it was asked" } : await asking(signed, owner);
+  if (!why || (await granted(owner, artifact))) return { value, hosts, ...said };
   await waiting(artifact);
-  return { value, hosts, unproven: why };
+  return { value, hosts, unproven: why, ...said };
 }
 
 /**
@@ -335,7 +377,7 @@ export async function typedOpened(sealed: string, signed: unknown, owner: string
   const value = new TextDecoder().decode(opened_);
   const { payload } = (signed ?? {}) as Partial<Signed>;
   const carried = typeof payload === "string" && payload.includes(JSON.stringify(sealed));
-  const why = !carried ? "what was signed doesn't carry it" : await asking(signed, owner);
+  const why = !carried ? "what was signed doesn't carry it" : (await asking(signed, owner)).why;
   return why ? { value, unproven: why } : { value };
 }
 
@@ -368,7 +410,7 @@ export async function keysOpened(keyed: string, slot: string, server: string, pu
   const owner = keyed.match(/^((?:users|groups)\/[^/]+|network)\//)?.[1];
   const keys = owner ? await opened(slot, keysAbout(keyed, (await edgeKey()).public)) : null;
   if (!keys) return { error: "Those aren't an artifact's keys, encrypted to this edge for it." };
-  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner!);
+  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : (await asking(signed, owner!)).why;
   const sealed = await sealedTo(server, published, keysAbout(keyed, server), keys);
   return why && !(await keysGranted(owner!, keyed)) ? { sealed, unproven: why } : { sealed };
 }
@@ -405,7 +447,7 @@ const secretAbout = (machine: string) => `one/encryption/1/secret\n${machine}`;
 export async function secretOpened(sealed: string, server: string, published: string, signed: unknown, owner: string) {
   const secret = await opened(sealed, secretAbout((await edgeKey()).public));
   if (!secret) return { error: "That isn't a secret a device encrypted to this edge." };
-  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : await asking(signed, owner);
+  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : (await asking(signed, owner)).why;
   const resealed = await sealedTo(server, published, secretAbout(server), secret);
   return why ? { sealed: resealed, unproven: why } : { sealed: resealed };
 }

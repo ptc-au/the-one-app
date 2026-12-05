@@ -1,7 +1,8 @@
 // Model check for the Vault's `/vault/fetch` edge route (`apps/vault/edge/fetch.ts`).
 // Runs the real production `vaultFetch` against an adversarial outside world (unregistered devices, forged/borrowed
 // signatures, concurrent grant revocation, disallowed hosts, redirects, OAuth 401/invalid_grant, and chunk-split secret
-// echoes) across every interleaving `tooling/explore` explores.
+// echoes, a server replaying a person's bound call for another use, a network replaying a request, someone leaving a
+// group while their device uses its item, a member signing for another) across every interleaving `tooling/explore` explores.
 //
 //   bun tooling/explore/explore.ts apps/vault/edge/checks/fetch.ts
 
@@ -13,9 +14,13 @@ const ALICE_DEV = "a".repeat(64);
 const BOB_DEV = "b".repeat(64);
 const MALLORY_DEV = "m".repeat(64);
 const ROGUE_KEY = "f".repeat(64);
+const EDGE_KEY = "e".repeat(64);
 
 const ALICE_ITEM = "users/alice/made/vault/a1";
 const NETWORK_ITEM = "network/made/vault/n1";
+const GROUP_ITEM = "groups/team/made/vault/g1";
+/** SHA-256 of no bytes, as a bound call names a request with no body. */
+const EMPTY = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
 const SECRET_VAL = "sk-live-super-secret-token-98765";
 const REFRESH_VAL = "rt-refresh-secret-54321";
@@ -30,8 +35,23 @@ interface FetchWorld {
   oauthCalls: { url: string; form: Record<string, string> }[];
   apiRejectsFirstToken: boolean;
   oauthInvalidGrant: boolean;
+  /** Who is in groups/team now, as a server says it (`permissions_members`). */
+  team: Set<string>;
+  /** What's spent at the edge (`WHO.spent`). */
+  spent: Set<string>;
+  /** What the edge said in telemetry, by name. */
+  said: string[];
   deps: VaultFetchDeps;
 }
+
+/** The world being explored, whose `said` is what the edge says in telemetry (`console.log`, as Workers Logs takes it). */
+let current: FetchWorld | undefined;
+const log = console.log;
+console.log = (...line: unknown[]) => {
+  const name = typeof line[0] === "string" && line[0].startsWith('{"telemetry"') ? JSON.parse(line[0]).telemetry.name : undefined;
+  if (name) current?.said.push(name);
+  else log(...line);
+};
 
 function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; oauthInvalidGrant?: boolean }): FetchWorld {
   const sealed = new Map<string, { artifact: string; field: string; value: string; hosts: string[] }>([
@@ -39,6 +59,7 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
     ["seal:alice:at", { artifact: ALICE_ITEM, field: "access_token", value: SECRET_VAL, hosts: ["api.example.com", "oauth.example.com"] }],
     ["seal:alice:rt", { artifact: ALICE_ITEM, field: "refresh_token", value: REFRESH_VAL, hosts: ["api.example.com", "oauth.example.com"] }],
     ["seal:net:key", { artifact: NETWORK_ITEM, field: "api_key", value: SECRET_VAL, hosts: ["api.example.com"] }],
+    ["seal:team:key", { artifact: GROUP_ITEM, field: "api_key", value: SECRET_VAL, hosts: ["api.example.com"] }],
   ]);
 
   const world: FetchWorld = {
@@ -49,6 +70,9 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
     oauthCalls: [],
     apiRejectsFirstToken: opts?.apiRejectsFirstToken ?? false,
     oauthInvalidGrant: opts?.oauthInvalidGrant ?? false,
+    team: new Set(["users/alice", "users/bob"]),
+    spent: new Set(),
+    said: [],
     deps: null as unknown as VaultFetchDeps,
   };
 
@@ -58,6 +82,7 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
     [MALLORY_DEV]: "users/mallory",
   };
   const networkOwners = new Set(["users/alice"]);
+  const browsers: Record<string, string> = { "browser-bob": "users/bob" };
 
   world.deps = {
     BUILDING: false,
@@ -66,6 +91,18 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
       servers: async () => [SERVER_KEY],
       verifiedKey: async (_url, headers, _body) => headers["one-key"] ?? null,
       unsigned: async () => Response.json({ error: "unsigned" }, { status: 401 }),
+      // A server answers `permissions_members` acting for the device the edge names: its members, or a refusal to
+      // someone not in the group.
+      forward: async (message) => {
+        const { params } = JSON.parse(message);
+        await step(`members:${params.arguments.of}`, { reads: ["team"] });
+        const who = deviceOwner[params._meta.device] ?? browsers[params._meta.device];
+        if (params.name !== "permissions_members" || params.arguments.of !== "groups/team") return null;
+        const answer = world.team.has(who)
+          ? { result: { structuredContent: { members: [...world.team].sort() } } }
+          : { result: { isError: true, content: [{ text: `${who} isn't in groups/team, so doesn't see who is.` }] } };
+        return { answer: JSON.stringify({ jsonrpc: "2.0", id: 1, ...answer }) };
+      },
     },
     WHO: {
       vaultOpened: async (artifact, field, sealedTok, signed): Promise<OpenedResult> => {
@@ -75,30 +112,33 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
           return { error: `That isn't ${field} of that item, sealed to this edge.` };
         }
         const owner = artifact.split("/made/vault/")[0];
+        // As `asking` in `apps/sign-in/edge/signed.ts` has it.
         let why: string | null = null;
+        let said: { signer?: { who: string; device: string }; uses?: unknown[]; call?: string } = {};
         if (signed === undefined || signed === null) {
           why = "nothing a device signed says it was asked";
         } else {
-          const s = signed as { by?: string; at?: number; forged?: boolean };
+          const s = signed as { by?: string; at?: number; forged?: boolean; nonce?: string; uses?: unknown[]; who?: string; device?: string };
           if (s.forged || !s.by) {
             why = "nothing a device signed says it was asked";
           } else if (typeof s.at === "number" && Math.abs(world.now - s.at) > 15 * 60_000) {
             why = "it was signed too long ago";
           } else {
-            const devUser = deviceOwner[s.by];
-            if (!devUser) {
+            const bound = Array.isArray(s.uses) && typeof s.nonce === "string" ? { uses: s.uses, call: `${s.by}/${s.nonce}` } : {};
+            const signer = s.by === EDGE_KEY && s.who && s.device ? { who: s.who, device: s.device } : deviceOwner[s.by] ? { who: deviceOwner[s.by], device: s.by } : undefined;
+            if (!signer) {
               why = "it isn't signed by a person's device";
-            } else if (owner.startsWith("users/") && devUser !== owner) {
-              why = "it was signed by someone else's device";
-            } else if (owner === "network" && !networkOwners.has(devUser)) {
-              why = "it was signed by someone else's device";
+            } else {
+              said = { signer, ...bound };
+              if (owner.startsWith("users/") && signer.who !== owner) why = "it was signed by someone else";
+              else if (owner === "network" && !networkOwners.has(signer.who)) why = "it was signed by someone who isn't an owner";
             }
           }
         }
         if (!why || world.grants.has(artifact)) {
-          return { value: rec.value, hosts: rec.hosts };
+          return { value: rec.value, hosts: rec.hosts, ...said };
         }
-        return { value: rec.value, hosts: rec.hosts, unproven: why };
+        return { value: rec.value, hosts: rec.hosts, unproven: why, ...said };
       },
       vaultSealed: async (artifact, field, value, hosts) => {
         const key = `seal:new:${artifact}:${field}:${world.sealed.size}`;
@@ -108,6 +148,12 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
       device: async (_origin, key) => {
         const who = deviceOwner[key];
         return who ? { device: key, who } : null;
+      },
+      spent: async (key) => {
+        await step(`spent:${key}`, { writes: [`spent:${key}`] });
+        if (world.spent.has(key)) return false;
+        world.spent.add(key);
+        return true;
       },
     },
     fetch: async (input, init) => {
@@ -179,6 +225,7 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
     },
   };
 
+  current = world;
   return world;
 }
 
@@ -463,4 +510,108 @@ export const scenarios: Scenario<FetchWorld>[] = [
       return null;
     },
   },
+  {
+    name: "a bound call proves only the use it names, once, and a request's nonce is spent once",
+    world: () => makeWorld({ granted: false }),
+    requests: {
+      // The runtime's own request, with the call Alice's device signed for it.
+      bound: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0001", BOUND, "https://api.example.com/v1/bound")),
+      // A hacked server that saw it uses the same call for a request of its own: another method and body.
+      otherUse: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0002", BOUND, "https://api.example.com/v1/delete-everything", "POST", "{}")),
+      // ... or the very same use again, with a new request nonce.
+      sameUseAgain: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0003", BOUND, "https://api.example.com/v1/bound")),
+      // A network that saw a request sends it again as it was: an old, unbound call, with its nonce.
+      unboundOnce: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0004", {}, "https://api.example.com/v1/unbound")),
+      unboundReplayed: (w) => callEdge(w, SERVER_KEY, aliceKey(w, "request-nonce-0004", {}, "https://api.example.com/v1/unbound")),
+    },
+    always: (r) => {
+      const { bound, otherUse, sameUseAgain, unboundOnce, unboundReplayed } = r.results;
+      if (otherUse && otherUse.status !== 403) return `a bound call proved a use it doesn't name: ${JSON.stringify(otherUse)}`;
+      if (r.world.upstreamCalls.some((c) => c.url.includes("delete-everything"))) return "a use the call doesn't name reached the site";
+      const ok = (...all: ({ status: number } | undefined)[]) => all.filter((x) => x?.status === 200).length;
+      if (bound && sameUseAgain && ok(bound, sameUseAgain) !== 1) return `one bound use proved ${ok(bound, sameUseAgain)} requests`;
+      if (unboundOnce && unboundReplayed && ok(unboundOnce, unboundReplayed) !== 1) return `one request nonce was taken ${ok(unboundOnce, unboundReplayed)} times`;
+      for (const [name, res] of Object.entries(r.results)) {
+        if (res && res.status === 403 && res.headers["x-one-vault-refused"] !== "1") return `${name}: the edge's refusal doesn't say it's the edge's`;
+      }
+      if (otherUse?.status === 403 && !r.world.said.includes("one.vault.refused")) return "a refused use wasn't said in telemetry";
+      if (unboundOnce?.status === 200 && !r.world.said.includes("one.vault.unbound")) return "an unbound call's use wasn't said in telemetry";
+      return null;
+    },
+  },
+  {
+    name: "a group's item is used only by someone in the group as they use it",
+    world: () => makeWorld({ granted: false }),
+    requests: {
+      bobLeaves: async (w) => {
+        await step("leave:bob", { writes: ["team"] });
+        w.team.delete("users/bob");
+        return "left";
+      },
+      bobUses: (w) => callEdge(w, BOB_DEV, teamKey(w, "users/bob", BOB_DEV, "team-bob")),
+      malloryUses: (w) => callEdge(w, SERVER_KEY, teamKey(w, "users/mallory", MALLORY_DEV, "team-mallory")),
+      aliceUses: (w) => callEdge(w, SERVER_KEY, teamKey(w, "users/alice", ALICE_DEV, "team-alice")),
+    },
+    always: (r) => {
+      if (r.results.aliceUses?.status !== 200) return `a member was refused: ${JSON.stringify(r.results.aliceUses)}`;
+      if (r.results.malloryUses?.status !== 403) return `someone never in the group used its item: ${JSON.stringify(r.results.malloryUses)}`;
+      const left = r.trace.findIndex((t) => t.startsWith("bobLeaves:leave:bob"));
+      const asked = r.trace.findIndex((t) => t.startsWith("bobUses:members:"));
+      if (left >= 0 && (asked < 0 || asked > left) && r.results.bobUses?.status === 200) return `bob used the group's item after he left: ${r.trace.join(" -> ")}`;
+      return null;
+    },
+  },
+  {
+    name: "a network item is used by a member who isn't an owner only as themselves, from an app or a browser alike",
+    world: () => makeWorld({ granted: false }),
+    requests: {
+      bobAsAlice: (w) => callEdge(w, SERVER_KEY, netKey("users/alice", { by: BOB_DEV, at: w.now }, "net-as-alice")),
+      bobsBrowser: (w) => callEdge(w, SERVER_KEY, netKey("users/bob", { by: EDGE_KEY, at: w.now, who: "users/bob", device: "browser-bob" }, "net-browser")),
+    },
+    always: (r) => {
+      if (r.results.bobAsAlice?.status !== 403) return `a member's call used a network item as someone else: ${JSON.stringify(r.results.bobAsAlice)}`;
+      if (r.results.bobsBrowser?.status !== 200) return `a member's browser was refused a network item as themselves: ${JSON.stringify(r.results.bobsBrowser)}`;
+      return null;
+    },
+  },
 ];
+
+/** What Alice's bound call names: one GET of api.example.com with no body. */
+const BOUND = { nonce: "call-nonce-000001", uses: [{ artifact: ALICE_ITEM, host: "api.example.com", method: "GET", body: EMPTY }] };
+
+/** A request with Alice's api_key, signed by her device (bound where `call` names uses), with the request nonce `nonce`. */
+function aliceKey(w: FetchWorld, nonce: string, call: object, url: string, method?: string, body?: string): VaultFetchRequest {
+  return {
+    artifact: ALICE_ITEM,
+    subject: "users/alice",
+    nonce,
+    signed: { by: ALICE_DEV, at: w.now, ...call },
+    fields: { api_key: { sealed: "seal:alice:key" } },
+    auth: { type: "header", name: "x-api-key", field: "api_key" },
+    request: { url, ...(method && { method }), ...(body && { body }) },
+  };
+}
+
+/** A request with groups/team's api_key, as `subject`, signed by `device`. */
+function teamKey(w: FetchWorld, subject: `users/${string}`, device: string, path: string): VaultFetchRequest {
+  return {
+    artifact: GROUP_ITEM,
+    subject,
+    signed: { by: device, at: w.now },
+    fields: { api_key: { sealed: "seal:team:key" } },
+    auth: { type: "header", name: "x-api-key", field: "api_key" },
+    request: { url: `https://api.example.com/v1/${path}` },
+  };
+}
+
+/** A request with the network's api_key, as `subject`, with `signed`. */
+function netKey(subject: `users/${string}`, signed: object, path: string): VaultFetchRequest {
+  return {
+    artifact: NETWORK_ITEM,
+    subject,
+    signed,
+    fields: { api_key: { sealed: "seal:net:key" } },
+    auth: { type: "header", name: "x-api-key", field: "api_key" },
+    request: { url: `https://api.example.com/v1/${path}` },
+  };
+}
