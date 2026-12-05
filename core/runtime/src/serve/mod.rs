@@ -296,9 +296,11 @@ impl Server {
         } else {
             return Err("This device isn't signed in here. Sign in on it, or approve it from a device of yours.".into());
         };
-        let subject = meta["subject"].as_str().map(String::from).or_else(|| actor.clone());
+        let led = actor.as_deref().and_then(led).map(String::from);
+        let subject = meta["subject"].as_str().map(String::from).or(led.clone()).or_else(|| actor.clone());
         if let (Some(a), Some(s)) = (&actor, &subject)
             && a != s
+            && led.as_ref() != Some(s)
         {
             if is_link(a) {
                 return Err("A sharing link's holder asks for nobody else".into());
@@ -348,7 +350,9 @@ impl Server {
         let Some(def) = app.tool(tool).filter(|t| internal || t["internal"] != true) else {
             return Err(refused(format!("There's no tool {name}.")));
         };
-        if who.actor.as_deref().is_some_and(is_link) && !mcp::by_link(def) {
+        // A sharing link's holder calls only a tool that says they may; what that tool's code calls is its own, as
+        // the Vault's sign-in asks its app for its client once it's checked the link (`Vault.SignIns.callback/2`).
+        if !internal && who.actor.as_deref().is_some_and(is_link) && !mcp::by_link(def) {
             return Err(refused(format!("{name} isn't a tool that a sharing link's holder calls")));
         }
         let args = if args.is_null() { json!({}) } else { args };
@@ -724,4 +728,10 @@ pub fn link_holder(link: &str) -> String {
 /// Whether `who` is a sharing link's holder.
 pub fn is_link(who: &str) -> bool {
     who.starts_with("links/") || who.contains("/links/")
+}
+
+/// Who the sharing link `who` holds leads to, its owner: a link holder runs for them, through only the tools that say
+/// `byLink`, as the Vault's sign-in finishes in its person's Vault.
+pub fn led(who: &str) -> Option<&str> {
+    who.split_once("/links/").map(|(owner, _)| owner)
 }
