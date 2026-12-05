@@ -12,6 +12,7 @@ pub mod platform;
 pub mod reach;
 pub mod renames;
 pub mod resources;
+pub mod search;
 pub mod security;
 pub mod skills;
 pub mod servers;
@@ -508,11 +509,11 @@ impl Server {
         Ok(json!({ "method": "PUT", "url": url.to_string(), "headers": { "if-none-match": "*" }, "upload": name }))
     }
 
-    async fn tools_call(&self, params: &Value, who: &Principal) -> Value {
+    pub(super) async fn tools_call(&self, params: &Value, who: &Principal) -> Value {
         let name = params["name"].as_str().unwrap_or_default();
         let mut args = params["arguments"].clone();
         let show = args.as_object_mut().and_then(|a| a.remove("show"));
-        if let Some(result) = self.core_call(name, &args, who).await {
+        if let Some(result) = self.core_call(name, &args, who, params["_meta"]["mode"].as_str().unwrap_or("mcp")).await {
             return result;
         }
         let Some((app, tool)) = self.of(name) else { return mcp::failed(&format!("There's no tool {name}."), 2, None) };

@@ -69,6 +69,132 @@
   }
  },
  {
+  "name": "search",
+  "description": "Finds the tools for a task across every app: give a few words, like \"unread email\" or \"add an event\". Answers the best matches, each with its exact call and what it does, then each one's app's skill. Search before guessing, to learn an app, and before saying you can't.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "query"
+   ],
+   "properties": {
+    "limit": {
+     "type": "integer",
+     "description": "How many tools at most, 8 if left out"
+    },
+    "query": {
+     "type": "string",
+     "description": "A few words for the task, or an app's name"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "text"
+   ],
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "The matches and their skills"
+    }
+   }
+  }
+ },
+ {
+  "name": "call",
+  "description": "Calls tools without a script: give one { path, input }, or several in a list, which run at once. Each path is exactly as search gives it, like tools.gmail.search. Answers each in the same order, with ok and its value or its error; a picture comes back as one. Use execute instead where one call's answer feeds another, or to cut a large answer down before it reaches you. Each call runs as you, as any tool does, so what sends or can't be undone waits for the person's yes, as always. Never put a password, key or token in an input: for one the person pasted or must give, call vault.request, which has them type it on their own device.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "calls"
+   ],
+   "properties": {
+    "calls": {
+     "anyOf": [
+      {
+       "type": "object",
+       "required": [
+        "path"
+       ],
+       "properties": {
+        "input": {
+         "type": "object",
+         "description": "Its inputs, as its signature says"
+        },
+        "path": {
+         "type": "string",
+         "description": "The tool's path, exactly as search gives it: tools.gmail.search"
+        }
+       }
+      },
+      {
+       "type": "array",
+       "items": {
+        "type": "object",
+        "required": [
+         "path"
+        ],
+        "properties": {
+         "input": {
+          "type": "object",
+          "description": "Its inputs, as its signature says"
+         },
+         "path": {
+          "type": "string",
+          "description": "The tool's path, exactly as search gives it: tools.gmail.search"
+         }
+        }
+       },
+       "minItems": 1
+      }
+     ]
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "calls"
+   ],
+   "properties": {
+    "calls": {
+     "type": "array",
+     "description": "Each call's answer, in the order asked",
+     "items": {
+      "type": "object",
+      "required": [
+       "path",
+       "ok"
+      ],
+      "properties": {
+       "error": {
+        "type": "string",
+        "description": "Why it failed, where it did"
+       },
+       "ok": {
+        "type": "boolean"
+       },
+       "value": {
+        "description": "What it answered, as its signature says"
+       },
+       "path": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
   "name": "apps",
   "description": "Lists the apps that run for you, as `npm ls` does packages: your own, your groups' and the network's, and asked\nfor a group, its own and the network's. Each with the name it runs by, who it runs `for`, its artifact (`app`),\nand of the app, the same for everyone it runs for: the `commit` its live build is from, whether it's `trusted` or\nruns in a sandbox, the other apps it `requires` and the ones it's `required_by`, and the git repo it was deployed\nfrom (`from`): its `source`, the `ref` asked for, the `commit`, and whether it had changes not committed\n(`dirty`). Nothing\nwatches a repo: `apps_update` takes an app to its repo's latest commit. With `name`, only the apps by that\nname, as `npm ls <package>` lists one.\n",
   "inputSchema": {

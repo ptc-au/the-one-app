@@ -235,7 +235,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a7678ab158e358a56086f9e7f2549a6f"
+        "requestId": "7c61a528c0c2f50ce2fd5e7e7e9cce76"
        }
       ]
      }
@@ -256,7 +256,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b7849a623e31f8f4688a5bfe35a63794"
+        "requestId": "89448d6c47892d346d5f9db32a73e22e"
        }
       ]
      }
@@ -277,7 +277,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e1c95ccd03b75b8157ccbc3941f9ca24"
+        "requestId": "6ab37a041dd0f2c3f5653e9f4bbfe95a"
        }
       ]
      }
@@ -298,7 +298,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6f573e668d45e3c4d1787d33252242a9"
+        "requestId": "df675ac20f0df745ec99189711029616"
        }
       ]
      }
@@ -319,21 +319,219 @@
   {
    "step": 14,
    "as": "owner",
-   "tool": "upload",
+   "tool": "search",
    "answer": {
     "structuredContent": {
-     "method": "PUT",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/16e1bda3b6b93e3ec71837d564796edb?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065449Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=e4e3dbcff3955eae8b472f50690479be9dbcb5c595db9753be5e9114b54085ff",
-     "headers": {
-      "if-none-match": "*"
-     },
-     "upload": "uploads/16e1bda3b6b93e3ec71837d564796edb"
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
     },
     "page": {}
    }
   },
   {
    "step": 15,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.label({ ids: string[], account?: string, addLabelIds?: string[], removeLabelIds?: string[] }): Promise<{ ids: string[], added: string[], removed: string[] }>\n  Adds labels to and removes labels from messages (Gmail's messages.batchModify). Archive: remove INBOX. Mark read: remove UNREAD. Star: add STARRED. Says what changed.\n\ntools.gmail.labels({ account?: string }): Promise<{ labels: ({ id: string, name: string, type: string })[] }>\n  The account's labels, Gmail's own (INBOX, UNREAD, STARRED, ...) first, then the person's: each its name, and its id where that differs. gmail_label and gmail_search's labelIds take either. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "Nothing matches. Try other words, or an app's name: gmail, google-docs, privacy. If no app does it yet, make one: the skill building-apps says how, `skills { name: \"building-apps\" }`."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.privacy.sections(object): Promise<{ sections: ({ app: string, heading: string | null, order: number, text: string })[] }>\n  What the apps the network has say of the data they keep (`privacy.sections`), in the order the page shows them: each with its `text` in Markdown, the `heading` it's under, if it has one, and the `app` that says it. It only reads.\n\n## Privacy (privacy)\n\nThe network's privacy page is at `<address>/privacy`, open to everyone, since an outside service's consent screen\n(Google's OAuth) links to it. Each app that keeps people's data in a way worth stating says so itself, as an app\nadds its settings to Settings: the page shows only the apps the network has deployed.\n\n`sections` lists what they add, as the page has it.\n\n## Sections\n\nAn app adds to the page by hooking into `privacy.sections`, answering with its list of what it adds:\n\n    @impl true\n    def hooks, do: [\"privacy.sections\"]\n\n    @impl true\n    def hook(\"privacy.sections\", _about, _call),\n      do: [%{heading: \"Your photos\", order: 4, text: \"Photos are kept in the network's own storage, and shown only to the people you share them with.\"}]\n\n- `text` is what it says, in Markdown: paragraphs, lists and links.\n- `heading` is the heading it's under. Sections with the same heading share it, in their `order`, so an app adds a\n  line to another's heading by using its words. With none, it's the page's opening.\n- `order` places it, lowest first, as a number: Sign-In's say who runs the network (0 to 2), what apps keep is 3 to 7,\n  and how to ask is last (8, 9)."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "isError": true,
+    "text": "query is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "query is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "66ff0a703f4435562a6d76a96b048816"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "path": "tools.privacy.sections",
+       "ok": true,
+       "value": {
+        "sections": []
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "path": "privacy.sections",
+       "ok": true,
+       "value": {
+        "sections": []
+       }
+      },
+      {
+       "path": "tools.nothing.here",
+       "ok": false,
+       "error": "tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search."
+      },
+      {
+       "path": "tools.apps",
+       "ok": true,
+       "value": {
+        "for": "users/owner",
+        "apps": [
+         {
+          "name": "gmail",
+          "for": "network",
+          "app": "network/apps/gmail",
+          "commit": null,
+          "trusted": true,
+          "requires": {
+           "google-account": "to reach your mail"
+          },
+          "platform": {
+           "state": "runs",
+           "why": null
+          },
+          "from": null,
+          "required_by": []
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5aca893eeed5969aa676498afc742a99"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "calls: Expected any of the schemata to match but none did.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "calls: Expected any of the schemata to match but none did.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4cee7e2d589641c92ea2fd2fde7863ef"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "upload",
+   "answer": {
+    "structuredContent": {
+     "method": "PUT",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/3aeb673c7af0984ab059296098d7c88b?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065806Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=16059954f9b9c2d7337681a3c2766b27fef781dc6701a24c5ef1721fa3c5d697",
+     "headers": {
+      "if-none-match": "*"
+     },
+     "upload": "uploads/3aeb673c7af0984ab059296098d7c88b"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
    "as": "owner",
    "tool": "upload",
    "answer": {
@@ -346,7 +544,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4eca77bec4464ed008d89bebf37008b6"
+        "requestId": "b2540c8f6edb7705b787477de6b00bf5"
        }
       ]
      }
@@ -354,7 +552,7 @@
    }
   },
   {
-   "step": 16,
+   "step": 26,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -413,7 +611,7 @@
    }
   },
   {
-   "step": 17,
+   "step": 27,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -442,7 +640,7 @@
    }
   },
   {
-   "step": 18,
+   "step": 28,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -454,7 +652,7 @@
    }
   },
   {
-   "step": 19,
+   "step": 29,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -512,7 +710,7 @@
    }
   },
   {
-   "step": 20,
+   "step": 30,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -529,7 +727,7 @@
    }
   },
   {
-   "step": 21,
+   "step": 31,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -540,7 +738,7 @@
    }
   },
   {
-   "step": 22,
+   "step": 32,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -551,7 +749,7 @@
    }
   },
   {
-   "step": 23,
+   "step": 33,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -562,7 +760,7 @@
    }
   },
   {
-   "step": 24,
+   "step": 34,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -573,7 +771,7 @@
    }
   },
   {
-   "step": 25,
+   "step": 35,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -586,7 +784,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "185f1983922a418cc124150db0fd09c0"
+        "requestId": "f1ebaed319a93832f17d405d85fbd564"
        }
       ]
      }
@@ -594,7 +792,7 @@
    }
   },
   {
-   "step": 26,
+   "step": 36,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -607,7 +805,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "899c05c7c1fe2c72e8d999a3a80540fd"
+        "requestId": "1bbc1c2a5ca3fd5f745ea9a4f30e43cc"
        }
       ]
      }
@@ -615,7 +813,7 @@
    }
   },
   {
-   "step": 27,
+   "step": 37,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -628,7 +826,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e238c8f52f40f0995b3d5e2d14f4f459"
+        "requestId": "98ab5906031abeeaea7d93cd1bc15c05"
        }
       ]
      }
@@ -636,7 +834,7 @@
    }
   },
   {
-   "step": 28,
+   "step": 38,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -649,7 +847,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "51a9bdba03ce4179fd04779b915a32b7"
+        "requestId": "e4ea94bd0c5f39d7f15f0f4b8523ca7b"
        }
       ]
      }
@@ -657,7 +855,7 @@
    }
   },
   {
-   "step": 29,
+   "step": 39,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -668,23 +866,221 @@
    }
   },
   {
-   "step": 30,
+   "step": 40,
    "as": "alice",
-   "tool": "upload",
+   "tool": "search",
    "answer": {
     "structuredContent": {
-     "method": "PUT",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/58b7a77fa92bed572320c6e3e53c5dfa?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065449Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=e8b1dcec86c8af28cc386b36b0bf2446a2b4946929c9afe63a85da27e2032180",
-     "headers": {
-      "if-none-match": "*"
-     },
-     "upload": "uploads/58b7a77fa92bed572320c6e3e53c5dfa"
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
     },
     "page": {}
    }
   },
   {
-   "step": 31,
+   "step": 41,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 42,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.label({ ids: string[], account?: string, addLabelIds?: string[], removeLabelIds?: string[] }): Promise<{ ids: string[], added: string[], removed: string[] }>\n  Adds labels to and removes labels from messages (Gmail's messages.batchModify). Archive: remove INBOX. Mark read: remove UNREAD. Star: add STARRED. Says what changed.\n\ntools.gmail.labels({ account?: string }): Promise<{ labels: ({ id: string, name: string, type: string })[] }>\n  The account's labels, Gmail's own (INBOX, UNREAD, STARRED, ...) first, then the person's: each its name, and its id where that differs. gmail_label and gmail_search's labelIds take either. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 43,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "Nothing matches. Try other words, or an app's name: gmail, google-docs, privacy. If no app does it yet, make one: the skill building-apps says how, `skills { name: \"building-apps\" }`."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 44,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.privacy.sections(object): Promise<{ sections: ({ app: string, heading: string | null, order: number, text: string })[] }>\n  What the apps the network has say of the data they keep (`privacy.sections`), in the order the page shows them: each with its `text` in Markdown, the `heading` it's under, if it has one, and the `app` that says it. It only reads.\n\n## Privacy (privacy)\n\nThe network's privacy page is at `<address>/privacy`, open to everyone, since an outside service's consent screen\n(Google's OAuth) links to it. Each app that keeps people's data in a way worth stating says so itself, as an app\nadds its settings to Settings: the page shows only the apps the network has deployed.\n\n`sections` lists what they add, as the page has it.\n\n## Sections\n\nAn app adds to the page by hooking into `privacy.sections`, answering with its list of what it adds:\n\n    @impl true\n    def hooks, do: [\"privacy.sections\"]\n\n    @impl true\n    def hook(\"privacy.sections\", _about, _call),\n      do: [%{heading: \"Your photos\", order: 4, text: \"Photos are kept in the network's own storage, and shown only to the people you share them with.\"}]\n\n- `text` is what it says, in Markdown: paragraphs, lists and links.\n- `heading` is the heading it's under. Sections with the same heading share it, in their `order`, so an app adds a\n  line to another's heading by using its words. With none, it's the page's opening.\n- `order` places it, lowest first, as a number: Sign-In's say who runs the network (0 to 2), what apps keep is 3 to 7,\n  and how to ask is last (8, 9)."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 45,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "isError": true,
+    "text": "query is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "query is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a753b83d48f75b18c2e419406033f61f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "path": "tools.privacy.sections",
+       "ok": true,
+       "value": {
+        "sections": []
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 47,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "path": "privacy.sections",
+       "ok": true,
+       "value": {
+        "sections": []
+       }
+      },
+      {
+       "path": "tools.nothing.here",
+       "ok": false,
+       "error": "tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search."
+      },
+      {
+       "path": "tools.apps",
+       "ok": true,
+       "value": {
+        "for": "users/alice",
+        "apps": [
+         {
+          "name": "gmail",
+          "for": "network",
+          "app": "network/apps/gmail",
+          "commit": null,
+          "trusted": true,
+          "requires": {
+           "google-account": "to reach your mail"
+          },
+          "platform": {
+           "state": "runs",
+           "why": null
+          },
+          "from": null,
+          "required_by": []
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "60db6a735ed94bfc2b4897b31695b113"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "calls: Expected any of the schemata to match but none did.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "calls: Expected any of the schemata to match but none did.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "19d90226731984e6daa3e39e3080099d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 50,
+   "as": "alice",
+   "tool": "upload",
+   "answer": {
+    "structuredContent": {
+     "method": "PUT",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/390f9944d8fe81ff78f352323721c532?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065807Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=77b16396bd9733b09049fe71b7f29c524225c8ee40d4cbbe954a05e3006db1bc",
+     "headers": {
+      "if-none-match": "*"
+     },
+     "upload": "uploads/390f9944d8fe81ff78f352323721c532"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 51,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -697,7 +1093,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9cdb9cf30123e0f558b7b721dbae4e45"
+        "requestId": "81f54bf27034be0b30201f6b7babdea2"
        }
       ]
      }
@@ -705,7 +1101,7 @@
    }
   },
   {
-   "step": 32,
+   "step": 52,
    "as": "owner",
    "tool": "apps",
    "answer": {
@@ -724,7 +1120,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f2aa4c6786638b99854481e474273930"
+        "requestId": "20164e0ceafd351fe0685b5072ca635c"
        }
       ]
      }

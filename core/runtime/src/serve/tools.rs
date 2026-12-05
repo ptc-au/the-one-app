@@ -1,7 +1,7 @@
 //! One Core's own tools, as `core/server/lib/one_core/tools/definitions.ex` lists them: what they say of themselves is
 //! `tools.json` (as MCP lists them), and what runs each is here. They're no app's: a server runs them for whoever asks,
 //! and a client that runs scripts (`_meta.mode: "code"`) is listed only the four that find and call the others.
-use super::{Principal, Server};
+use super::{Principal, Server, search};
 use crate::mcp;
 use serde_json::{Map, Value, json};
 use std::sync::LazyLock;
@@ -39,7 +39,7 @@ fn owner(who: &str) -> Option<String> {
 
 impl Server {
     /// Calls one of One Core's tools for `who`, or says it isn't one with `None`.
-    pub(super) async fn core_call(&self, name: &str, args: &Value, who: &Principal) -> Option<Value> {
+    pub(super) async fn core_call(&self, name: &str, args: &Value, who: &Principal, mode: &str) -> Option<Value> {
         let tool = TOOLS.iter().find(|t| t["name"] == name)?;
         if let Err(why) = mcp::check(&tool["inputSchema"], args) {
             return Some(mcp::invalid(&why));
@@ -47,6 +47,11 @@ impl Server {
         let refused = |why: String| mcp::failure(&json!({ "name": "RefusedError", "message": why }).to_string());
         Some(match name {
             "apps" => mcp::answered(self.apps_listed(args["name"].as_str(), who)),
+            "search" => {
+                let limit = args["limit"].as_u64().unwrap_or(8) as usize;
+                mcp::answered(json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode) }))
+            }
+            "call" => self.code_calls(&args["calls"], who).await,
             "skills" => match self.skills_run(args) {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
@@ -102,5 +107,49 @@ impl Server {
             })
             .collect();
         json!({ "for": who.subject.as_deref().and_then(owner), "apps": listed })
+    }
+}
+
+impl Server {
+    /// `call`: one call, or several at once, each by its path as `search` gives it, answered in order with `ok` and its
+    /// value or its error. What isn't text of an answer, a picture, comes after as MCP's content. Fails with them all where
+    /// every one failed.
+    async fn code_calls(&self, calls: &Value, who: &Principal) -> Value {
+        let list: Vec<Value> = match calls {
+            Value::Array(list) => list.clone(),
+            one => vec![one.clone()],
+        };
+        let named = search::named(&self.entries(&self.scripted(who)));
+        let answers = futures::future::join_all(list.iter().map(|request| async {
+            let path = request["path"].as_str().unwrap_or_default().to_string();
+            let Some(name) = named.get(&path).and_then(Value::as_str) else {
+                let why = format!("{path} isn't a tool's path. search gives each exactly, as tools.gmail.search.");
+                return (path, Err(why));
+            };
+            let input = if request["input"].is_null() { json!({}) } else { request["input"].clone() };
+            let params = json!({ "name": name, "arguments": input });
+            let result = Box::pin(self.tools_call(&params, who)).await;
+            let answer = if result["isError"] == true { Err(search::texts(&result["content"])) } else { Ok(result) };
+            (path, answer)
+        }))
+        .await;
+        let made: Vec<Value> = answers
+            .iter()
+            .map(|(path, answer)| match answer {
+                Ok(result) => json!({ "path": path, "ok": true, "value": search::value(result) }),
+                Err(why) => json!({ "path": path, "ok": false, "error": why }),
+            })
+            .collect();
+        if answers.iter().all(|(_, a)| a.is_err()) {
+            return mcp::failure(&json!({ "name": "Error", "message": serde_json_canonicalizer::to_string(&json!({ "calls": made })).unwrap_or_default() }).to_string());
+        }
+        let mut result = mcp::answered(json!({ "calls": made }));
+        // What isn't text of an answer, as a picture is, stays MCP's content, for whoever called to see.
+        for (_, answer) in &answers {
+            for part in answer.iter().flat_map(|r| r["content"].as_array().into_iter().flatten()).filter(|p| p["type"] != "text") {
+                result["content"].as_array_mut().unwrap().push(part.clone());
+            }
+        }
+        result
     }
 }

@@ -1129,7 +1129,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ed691d34ac754caa0bab430017a61938"
+        "requestId": "7f5eeefc76b2e4f1db91916354d78fd5"
        }
       ],
       "message": "solid-2.0 has no file nothing.md. Its files: CHEATSHEET.md"
@@ -1150,7 +1150,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "30c27d27b5a181a123bec8263527caaf"
+        "requestId": "c18bb430e610d763eab549dd84198cd8"
        }
       ],
       "message": "There's no skill nothing. skills {} lists every one."
@@ -1171,7 +1171,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "59d7061b1f976c3b721a311272569475"
+        "requestId": "8c992c05c517a06b0c72720edee7d3f3"
        }
       ],
       "message": "nothing has no skills here. skills {} lists every one."
@@ -1192,7 +1192,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "2a231723755c1852872faf8318a21554"
+        "requestId": "59b5e9a6c3cdb5b1dc4304b050c44ee2"
        }
       ],
       "message": "file is one of a skill's files, so it needs the skill's name: { name: \"building-apps\", file: \"...\" }."
@@ -1214,6 +1214,302 @@
   {
    "step": 14,
    "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.label({ ids: string[], account?: string, addLabelIds?: string[], removeLabelIds?: string[] }): Promise<{ ids: string[], added: string[], removed: string[] }>\n  Adds labels to and removes labels from messages (Gmail's messages.batchModify). Archive: remove INBOX. Mark read: remove UNREAD. Star: add STARRED. Says what changed.\n\ntools.gmail.labels({ account?: string }): Promise<{ labels: ({ id: string, name: string, type: string })[] }>\n  The account's labels, Gmail's own (INBOX, UNREAD, STARRED, ...) first, then the person's: each its name, and its id where that differs. gmail_label and gmail_search's labelIds take either. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "Nothing matches. Try other words, or an app's name: agent-board, agent-board-google-chat, agent-skills, android-emulator, app-store, backups, chrome, chrome-profiles, computer-use, containers, database, encryption, git-repos, github-sync, gmail, google-account, google-calendar, google-chat, google-chat-app, google-docs, google-drive, google-sheets, google-slides, greptimedb, home-screen, images, inspector, iphone-simulator, notifications, permissions, privacy, remote-shell, sandbox, server-debug, settings, sign-in, soft-delete, software-update, vault, webrtc. If no app does it yet, make one: the skill building-apps says how, `skills { name: \"building-apps\" }`."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.privacy.sections({}): Promise<{ sections: ({ app: string, heading: string | null, order: number, text: string })[] }>\n  What the apps the network has say of the data they keep (`privacy.sections`), in the order the page shows them: each with its `text` in Markdown, the `heading` it's under, if it has one, and the `app` that says it. It only reads.\n\ntools.settings.section({ app: string, section?: string, show?: boolean }): Promise<{ section: object }>\n  One section of Settings' sidebar, as `sections` lists it, by the app that adds it and its component: Settings' screen of it, /settings/vault/accounts. Without `section`, the app's first. Its other inputs are the section's own, which its component reads for its screens: a device or a group open in it, a form (`/settings/sign-in/devices?device=mac`). It only reads.\n\ntools.settings.sections({ show?: boolean }): Promise<{ sections: ({ id: string, app: string, title: string, component: string, in: string, order: number, app_icon?: string | null, count?: number | null, group?: string | null, icon?: string | null, kinds?: string[] | null, name?: string | null, needs?: string | null, service?: boolean })[] }>\n  What the apps you have add to Settings (`settings/0`): each with the app that adds it and its title and icon, and a section's red count where it says one. It's Settings' first screen, its sidebar. It only reads.\n\ntools.settings.badge({}): Promise<{ count: number }>\n  The red count on Settings' icon: what waits in its sections, together It only reads.\n\ntools[\"app-store\"].marketplace({ show?: boolean }): Promise<{ categories: string[], apps: ({ name: string, app: string, added: boolean, fork_of: string | null, title: string, forks: ({ app: string, name: string })[], icon: string | null, subtitle: string | null, about: string | null, category: string | null, entrypoints: unknown[], widgets: unknown[], tools: string[], trusted: boolean, runs_for: string[], requires: ({ name: string, title: string, why: string | null })[] })[] }>\n  Lists every app the person sees, as its Marketplace shows them in two sections: the apps of repos in the network that they may see, and those an owner added from a git URL outside it (`added`). Each is by its artifact (`app`) once, as its broadest copy, the one that runs for the most, with who it runs for (`runs_for`). A fork of an app (`fork_of`) has a page of its own and is on its original's, not on a shelf. Each with what a person reads of it, its `category`, one of `categories`, and what it `requires`, each with why. It only reads.\n\ntools.notifications.send({ title: string, app?: string, critical?: boolean, page?: string, section?: string, text?: string, to?: string }): Promise<{ sent: string[], muted: string[], unwoken: ({ device: string, why: string })[] }>\n  Notifies a person, everyone in a group or everyone in the network, on their devices and in their inbox\n\n## Privacy (privacy)\n\nThe network's privacy page is at `<address>/privacy`, open to everyone, since an outside service's consent screen\n(Google's OAuth) links to it. Each app that keeps people's data in a way worth stating says so itself, as an app\nadds its settings to Settings: the page shows only the apps the network has deployed.\n\n`sections` lists what they add, as the page has it.\n\n## Sections\n\nAn app adds to the page by hooking into `privacy.sections`, answering with its list of what it adds:\n\n    @impl true\n    def hooks, do: [\"privacy.sections\"]\n\n    @impl true\n    def hook(\"privacy.sections\", _about, _call),\n      do: [%{heading: \"Your photos\", order: 4, text: \"Photos are kept in the network's own storage, and shown only to the people you share them with.\"}]\n\n- `text` is what it says, in Markdown: paragraphs, lists and links.\n- `heading` is the heading it's under. Sections with the same heading share it, in their `order`, so an app adds a\n  line to another's heading by using its words. With none, it's the page's opening.\n- `order` places it, lowest first, as a number: Sign-In's say who runs the network (0 to 2), what apps keep is 3 to 7,\n  and how to ask is last (8, 9).\n\n## Settings (settings)\n\nSettings is one app where every app brings its settings, as macOS's System Settings has its panes. Its sidebar has\nwhoever's looking (Sign In & Security under their name), the sections apps add, in three groups, then every app they\nhave, A to Z, each with its own page: who it's for, whether it's trusted, its notifications, its update, and Remove\nApp.\n\n- `sections` lists what the apps you have add, as below, each with its app's title and icon and its red count.\n- `apps` lists the apps you have as the sidebar shows them; One Core's `apps` says the rest of each.\n- `badge` is the red count on Settings' icon: what waits in its sections, together.\n\nEach of its screens is a tool that only reads and its arguments, which a link names and a browser's address shows:\n`section` (`one:settings#section&app=sign-in&section=devices`, /settings/sign-in/devices), or `app`, an app's page\n(`one:settings#app&name=<name>&for=<who it's for>`, /settings/apps/<name>).\nA link's other arguments are the section's own, which its component reads from `link()`: Vault's `request`\n(`one:settings#section&app=vault&section=accounts&request=<id>`).\n\n## Sections\n\nAn app adds to Settings by declaring `settings/0` in its manifest:\n\n    @impl true\n    def settings,\n      do: [\n        %{in: \"settings\", name: \"Devices\", component: \"devices\", icon: \"client/icon.svg\", group: \"network\", order: 1},\n        %{in: \"device\", component: \"awake\", service: true}\n      ]\n\nAdd `owner: true` on a section that only the network's owners see (such as Backups or People & Groups).\n\n- `component` is what draws it: a Solid component the app's client exports (`client/package.json`: `{\"exports\":\n  {\"./devices\": \"./devices.tsx\"}}`), the module's default export. A trusted app's is drawn in Settings' page and acts\n  with what Settings' page may do, so only a trusted app adds to Settings: an untrusted app's sections are left out.\n- `in` is where. `\"settings\"` is a section of the sidebar, for the apps a network starts with: its `name`, its `icon`\n  (a file of the app's `client/`), its `group`, `\"you\"` (the row with the person's name, which is Sign-In's),\n  `\"network\"`, `\"general\"` or `\"system\"`, its `order` in the group, and a `badge`, if it has one: a tool of the app's\n  that only reads, whose answer's `count` is the red count on its row and, added up, on Settings' icon. A section that\n  has nothing to show on some devices says `needs`, a field of what `client()` says of the device (`login`): it's listed\n  only where that isn't `null`, as a phone has no login to open the app at. Its component\n  draws a whole `Screen`, with `back`, and is given `groups`, a component that draws what other apps add to a place\n  it offers: `<props.groups in=\"device\" device={id} />`.\n- Any other `in` is a group in a page a section offers, headed by the adding app's icon and name, so it's clear which\n  app brings what: `\"device\"`, a device's page in Devices, whose component is given `device`, the device's id, and\n  `server`, the server it is or runs on, if any; or `\"app\"`, the app's own page in Settings' Apps. A device's group\n  says where it applies, so no heading shows over nothing: `kinds`, the kinds of device it's for (`app`, `browser`,\n  `assistant`, `server`), and `service: true` for only a server where the app's service runs (Stay Awake, on a Mac).\n  A group's component draws only its rows (a `List`), never a `Screen`.\n\n## App Store (app-store)\n\nThe App Store is where a person finds apps, as VS Code's Extensions view is. `marketplace` lists every app they see, in\ntwo sections: \"In <network>\", the apps of repos in the network that they may see, and \"Added by <network>\", apps an\nowner added from a git URL outside it (`added`). Each is by its artifact (`app`), so two apps with a name each have a\npage; a fork of one (`fork_of`) has its own, linked from its original's. An app runs for whoever can see it: the\nnetwork's for everyone, and one from someone's repo for whoever may see the repo. Its page opens it, or adds it to a\nHome Screen the person may arrange (`home-screen_add`). Deploying, updating and trusting are One Core's own tools\n(`deploy`, `apps`, `apps_update`), which an agent calls itself. A deleted app is restored, with what it\nkept, in Recently Deleted (`soft-delete restore`), as everything deleted is.\n\nAn app from outside the network is a stranger's code: the skill adding-apps says how to check it for the person and\ndeploy it (`one deploy <git url>`), which the app leaves to their AI.\n\nThe other apps' skills: skills { app: \"notifications\", name: \"notifications\" }."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "search",
+   "answer": {
+    "isError": true,
+    "text": "query is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "56569be6187093bdbd27aed8b7e88051"
+       }
+      ],
+      "message": "query is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "ok": true,
+       "path": "tools.privacy.sections",
+       "value": {
+        "sections": [
+         {
+          "app": "sign-in",
+          "heading": null,
+          "order": 0,
+          "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Who's responsible",
+          "order": 1,
+          "text": "This network is run by owner, who is responsible for the data kept in it."
+         },
+         {
+          "app": "sign-in",
+          "heading": "What's kept, and where",
+          "order": 2,
+          "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+         },
+         {
+          "app": "vault",
+          "heading": "What's kept, and where",
+          "order": 3,
+          "text": "Accounts and passwords someone adds are kept in their Vault."
+         },
+         {
+          "app": "google-account",
+          "heading": "Google accounts",
+          "order": 4,
+          "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+         },
+         {
+          "app": "google-account",
+          "heading": "Removing access and data",
+          "order": 5,
+          "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+         },
+         {
+          "app": "sign-in",
+          "heading": "Removing access and data",
+          "order": 8,
+          "text": "- To have anything else deleted, ask owner."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Questions",
+          "order": 9,
+          "text": "Contact owner."
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "ok": true,
+       "path": "privacy.sections",
+       "value": {
+        "sections": [
+         {
+          "app": "sign-in",
+          "heading": null,
+          "order": 0,
+          "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Who's responsible",
+          "order": 1,
+          "text": "This network is run by owner, who is responsible for the data kept in it."
+         },
+         {
+          "app": "sign-in",
+          "heading": "What's kept, and where",
+          "order": 2,
+          "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+         },
+         {
+          "app": "vault",
+          "heading": "What's kept, and where",
+          "order": 3,
+          "text": "Accounts and passwords someone adds are kept in their Vault."
+         },
+         {
+          "app": "google-account",
+          "heading": "Google accounts",
+          "order": 4,
+          "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+         },
+         {
+          "app": "google-account",
+          "heading": "Removing access and data",
+          "order": 5,
+          "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+         },
+         {
+          "app": "sign-in",
+          "heading": "Removing access and data",
+          "order": 8,
+          "text": "- To have anything else deleted, ask owner."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Questions",
+          "order": 9,
+          "text": "Contact owner."
+         }
+        ]
+       }
+      },
+      {
+       "error": "tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.",
+       "ok": false,
+       "path": "tools.nothing.here"
+      },
+      {
+       "ok": true,
+       "path": "tools.apps",
+       "value": {
+        "apps": [
+         {
+          "app": "network/apps/gmail",
+          "commit": null,
+          "for": "network",
+          "from": null,
+          "name": "gmail",
+          "platform": {
+           "state": "runs",
+           "why": null
+          },
+          "required_by": [],
+          "requires": {
+           "google-account": "to reach your mail"
+          },
+          "trusted": true
+         }
+        ],
+        "for": "users/owner"
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1e09eb34ad31944853c71c9180d02b12"
+       }
+      ],
+      "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}"
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "calls: Expected any of the schemata to match but none did.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f75b9c8a6cb030fd287bc0048f77dfa9"
+       }
+      ],
+      "message": "calls: Expected any of the schemata to match but none did."
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
    "tool": "upload",
    "answer": {
     "structuredContent": {
@@ -1221,14 +1517,14 @@
       "if-none-match": "*"
      },
      "method": "PUT",
-     "upload": "uploads/bf1be1e7a61aa0568b02c6bf4edae89f",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/bf1be1e7a61aa0568b02c6bf4edae89f?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065414Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=4590ed5cd47f6f831a1f1a4035b8760aa5e117ca7b7c7c79f23234029756f8c2"
+     "upload": "uploads/fd157e666cdabc5e2ab65c3f7f938dd8",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/fd157e666cdabc5e2ab65c3f7f938dd8?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065736Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=84b00841a8c8ae75e423140868061f3578d7a731acb235ef7289495fc508305b"
     },
     "page": {}
    }
   },
   {
-   "step": 15,
+   "step": 25,
    "as": "owner",
    "tool": "upload",
    "answer": {
@@ -1240,7 +1536,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f67a84eca34712ef649741d56eeb1e64"
+        "requestId": "2168f50a6a9e11c2a3f227949144c6e2"
        }
       ],
       "message": "There's no app named nothing"
@@ -1249,7 +1545,7 @@
    }
   },
   {
-   "step": 16,
+   "step": 26,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2018,7 +2314,7 @@
    }
   },
   {
-   "step": 17,
+   "step": 27,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2047,7 +2343,7 @@
    }
   },
   {
-   "step": 18,
+   "step": 28,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2059,7 +2355,7 @@
    }
   },
   {
-   "step": 19,
+   "step": 29,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2302,7 +2598,7 @@
    }
   },
   {
-   "step": 20,
+   "step": 30,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2319,7 +2615,7 @@
    }
   },
   {
-   "step": 21,
+   "step": 31,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2330,7 +2626,7 @@
    }
   },
   {
-   "step": 22,
+   "step": 32,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2341,7 +2637,7 @@
    }
   },
   {
-   "step": 23,
+   "step": 33,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2352,7 +2648,7 @@
    }
   },
   {
-   "step": 24,
+   "step": 34,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2363,7 +2659,7 @@
    }
   },
   {
-   "step": 25,
+   "step": 35,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2375,7 +2671,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "72a423d8dfa2318d055ccb81519931c1"
+        "requestId": "b8f2b2a47385529e2e95155ab0a29e37"
        }
       ],
       "message": "solid-2.0 has no file nothing.md. Its files: CHEATSHEET.md"
@@ -2384,7 +2680,7 @@
    }
   },
   {
-   "step": 26,
+   "step": 36,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2396,7 +2692,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d2186c6e364d2d7879d28a18e238f5d1"
+        "requestId": "64328ab85d180a7fb820c0e043fb44b4"
        }
       ],
       "message": "There's no skill nothing. skills {} lists every one."
@@ -2405,7 +2701,7 @@
    }
   },
   {
-   "step": 27,
+   "step": 37,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2417,7 +2713,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "743bb14dd456160036b1aa5eb0807ddd"
+        "requestId": "b4bee1b8cfe82f8f9228c9f62998983f"
        }
       ],
       "message": "nothing has no skills here. skills {} lists every one."
@@ -2426,7 +2722,7 @@
    }
   },
   {
-   "step": 28,
+   "step": 38,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2438,7 +2734,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5a473d60b73e00db4da2afd00ad3e293"
+        "requestId": "235edc284cead846252796ce41ccc331"
        }
       ],
       "message": "file is one of a skill's files, so it needs the skill's name: { name: \"building-apps\", file: \"...\" }."
@@ -2447,7 +2743,7 @@
    }
   },
   {
-   "step": 29,
+   "step": 39,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2458,7 +2754,303 @@
    }
   },
   {
-   "step": 30,
+   "step": 40,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 41,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.search({ account?: string, labelIds?: string[], maxResults?: number, pageToken?: string, q?: string }): Promise<{ messages: ({ id: string, threadId: string, date: string, from: string, to: string, subject: string, labels: string[], snippet: string })[], nextPageToken: string | null }>\n  Finds email messages (Gmail's messages.list), newest first, such as unread mail or what's in the inbox: each message's id, when it came, sender, subject, label names and a snippet. With no q, all mail but spam and trash. Read one with gmail_read, its conversation with gmail_thread. Where there are more, nextPageToken is the next page's pageToken. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 42,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.gmail.label({ ids: string[], account?: string, addLabelIds?: string[], removeLabelIds?: string[] }): Promise<{ ids: string[], added: string[], removed: string[] }>\n  Adds labels to and removes labels from messages (Gmail's messages.batchModify). Archive: remove INBOX. Mark read: remove UNREAD. Star: add STARRED. Says what changed.\n\ntools.gmail.labels({ account?: string }): Promise<{ labels: ({ id: string, name: string, type: string })[] }>\n  The account's labels, Gmail's own (INBOX, UNREAD, STARRED, ...) first, then the person's: each its name, and its id where that differs. gmail_label and gmail_search's labelIds take either. It only reads.\n\n## Gmail (gmail)\n\nGmail is the person's Gmail accounts. Signing in is the skill `google-account`'s.\n\n- `search` finds messages with Gmail's search syntax in `q` (from:, is:unread, in:inbox, newer_than:2d, ...).\n  `read` reads one and `thread` a whole conversation. `attachment` gives one of a message's files.\n- `label` archives (remove INBOX), marks read (remove UNREAD), stars or labels messages. `trash` moves them to\n  the trash, where they stay 30 days.\n- Write with `draft` and let the person send it, unless they asked you to send: `send` and `send_draft` send real\n  email to real people. A reply is `reply_to` a message's id: it goes in its thread, to its sender.\n- An attachment is `base64`, or for a large file, `upload`: the name the `upload` tool gave it.\n- With several accounts, each tool takes `account`. `google-account_accounts` lists them."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 43,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "Nothing matches. Try other words, or an app's name: agent-board, agent-board-google-chat, agent-skills, android-emulator, app-store, backups, chrome, chrome-profiles, computer-use, containers, database, encryption, git-repos, github-sync, gmail, google-account, google-calendar, google-chat, google-chat-app, google-docs, google-drive, google-sheets, google-slides, greptimedb, home-screen, images, inspector, iphone-simulator, notifications, permissions, privacy, remote-shell, sandbox, server-debug, settings, sign-in, soft-delete, software-update, vault, webrtc. If no app does it yet, make one: the skill building-apps says how, `skills { name: \"building-apps\" }`."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 44,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "structuredContent": {
+     "text": "tools.privacy.sections({}): Promise<{ sections: ({ app: string, heading: string | null, order: number, text: string })[] }>\n  What the apps the network has say of the data they keep (`privacy.sections`), in the order the page shows them: each with its `text` in Markdown, the `heading` it's under, if it has one, and the `app` that says it. It only reads.\n\ntools.settings.section({ app: string, section?: string, show?: boolean }): Promise<{ section: object }>\n  One section of Settings' sidebar, as `sections` lists it, by the app that adds it and its component: Settings' screen of it, /settings/vault/accounts. Without `section`, the app's first. Its other inputs are the section's own, which its component reads for its screens: a device or a group open in it, a form (`/settings/sign-in/devices?device=mac`). It only reads.\n\ntools.settings.sections({ show?: boolean }): Promise<{ sections: ({ id: string, app: string, title: string, component: string, in: string, order: number, app_icon?: string | null, count?: number | null, group?: string | null, icon?: string | null, kinds?: string[] | null, name?: string | null, needs?: string | null, service?: boolean })[] }>\n  What the apps you have add to Settings (`settings/0`): each with the app that adds it and its title and icon, and a section's red count where it says one. It's Settings' first screen, its sidebar. It only reads.\n\ntools.settings.badge({}): Promise<{ count: number }>\n  The red count on Settings' icon: what waits in its sections, together It only reads.\n\ntools[\"app-store\"].marketplace({ show?: boolean }): Promise<{ categories: string[], apps: ({ name: string, app: string, added: boolean, fork_of: string | null, title: string, forks: ({ app: string, name: string })[], icon: string | null, subtitle: string | null, about: string | null, category: string | null, entrypoints: unknown[], widgets: unknown[], tools: string[], trusted: boolean, runs_for: string[], requires: ({ name: string, title: string, why: string | null })[] })[] }>\n  Lists every app the person sees, as its Marketplace shows them in two sections: the apps of repos in the network that they may see, and those an owner added from a git URL outside it (`added`). Each is by its artifact (`app`) once, as its broadest copy, the one that runs for the most, with who it runs for (`runs_for`). A fork of an app (`fork_of`) has a page of its own and is on its original's, not on a shelf. Each with what a person reads of it, its `category`, one of `categories`, and what it `requires`, each with why. It only reads.\n\ntools.notifications.send({ title: string, app?: string, critical?: boolean, page?: string, section?: string, text?: string, to?: string }): Promise<{ sent: string[], muted: string[], unwoken: ({ device: string, why: string })[] }>\n  Notifies a person, everyone in a group or everyone in the network, on their devices and in their inbox\n\n## Privacy (privacy)\n\nThe network's privacy page is at `<address>/privacy`, open to everyone, since an outside service's consent screen\n(Google's OAuth) links to it. Each app that keeps people's data in a way worth stating says so itself, as an app\nadds its settings to Settings: the page shows only the apps the network has deployed.\n\n`sections` lists what they add, as the page has it.\n\n## Sections\n\nAn app adds to the page by hooking into `privacy.sections`, answering with its list of what it adds:\n\n    @impl true\n    def hooks, do: [\"privacy.sections\"]\n\n    @impl true\n    def hook(\"privacy.sections\", _about, _call),\n      do: [%{heading: \"Your photos\", order: 4, text: \"Photos are kept in the network's own storage, and shown only to the people you share them with.\"}]\n\n- `text` is what it says, in Markdown: paragraphs, lists and links.\n- `heading` is the heading it's under. Sections with the same heading share it, in their `order`, so an app adds a\n  line to another's heading by using its words. With none, it's the page's opening.\n- `order` places it, lowest first, as a number: Sign-In's say who runs the network (0 to 2), what apps keep is 3 to 7,\n  and how to ask is last (8, 9).\n\n## Settings (settings)\n\nSettings is one app where every app brings its settings, as macOS's System Settings has its panes. Its sidebar has\nwhoever's looking (Sign In & Security under their name), the sections apps add, in three groups, then every app they\nhave, A to Z, each with its own page: who it's for, whether it's trusted, its notifications, its update, and Remove\nApp.\n\n- `sections` lists what the apps you have add, as below, each with its app's title and icon and its red count.\n- `apps` lists the apps you have as the sidebar shows them; One Core's `apps` says the rest of each.\n- `badge` is the red count on Settings' icon: what waits in its sections, together.\n\nEach of its screens is a tool that only reads and its arguments, which a link names and a browser's address shows:\n`section` (`one:settings#section&app=sign-in&section=devices`, /settings/sign-in/devices), or `app`, an app's page\n(`one:settings#app&name=<name>&for=<who it's for>`, /settings/apps/<name>).\nA link's other arguments are the section's own, which its component reads from `link()`: Vault's `request`\n(`one:settings#section&app=vault&section=accounts&request=<id>`).\n\n## Sections\n\nAn app adds to Settings by declaring `settings/0` in its manifest:\n\n    @impl true\n    def settings,\n      do: [\n        %{in: \"settings\", name: \"Devices\", component: \"devices\", icon: \"client/icon.svg\", group: \"network\", order: 1},\n        %{in: \"device\", component: \"awake\", service: true}\n      ]\n\nAdd `owner: true` on a section that only the network's owners see (such as Backups or People & Groups).\n\n- `component` is what draws it: a Solid component the app's client exports (`client/package.json`: `{\"exports\":\n  {\"./devices\": \"./devices.tsx\"}}`), the module's default export. A trusted app's is drawn in Settings' page and acts\n  with what Settings' page may do, so only a trusted app adds to Settings: an untrusted app's sections are left out.\n- `in` is where. `\"settings\"` is a section of the sidebar, for the apps a network starts with: its `name`, its `icon`\n  (a file of the app's `client/`), its `group`, `\"you\"` (the row with the person's name, which is Sign-In's),\n  `\"network\"`, `\"general\"` or `\"system\"`, its `order` in the group, and a `badge`, if it has one: a tool of the app's\n  that only reads, whose answer's `count` is the red count on its row and, added up, on Settings' icon. A section that\n  has nothing to show on some devices says `needs`, a field of what `client()` says of the device (`login`): it's listed\n  only where that isn't `null`, as a phone has no login to open the app at. Its component\n  draws a whole `Screen`, with `back`, and is given `groups`, a component that draws what other apps add to a place\n  it offers: `<props.groups in=\"device\" device={id} />`.\n- Any other `in` is a group in a page a section offers, headed by the adding app's icon and name, so it's clear which\n  app brings what: `\"device\"`, a device's page in Devices, whose component is given `device`, the device's id, and\n  `server`, the server it is or runs on, if any; or `\"app\"`, the app's own page in Settings' Apps. A device's group\n  says where it applies, so no heading shows over nothing: `kinds`, the kinds of device it's for (`app`, `browser`,\n  `assistant`, `server`), and `service: true` for only a server where the app's service runs (Stay Awake, on a Mac).\n  A group's component draws only its rows (a `List`), never a `Screen`.\n\n## App Store (app-store)\n\nThe App Store is where a person finds apps, as VS Code's Extensions view is. `marketplace` lists every app they see, in\ntwo sections: \"In <network>\", the apps of repos in the network that they may see, and \"Added by <network>\", apps an\nowner added from a git URL outside it (`added`). Each is by its artifact (`app`), so two apps with a name each have a\npage; a fork of one (`fork_of`) has its own, linked from its original's. An app runs for whoever can see it: the\nnetwork's for everyone, and one from someone's repo for whoever may see the repo. Its page opens it, or adds it to a\nHome Screen the person may arrange (`home-screen_add`). Deploying, updating and trusting are One Core's own tools\n(`deploy`, `apps`, `apps_update`), which an agent calls itself. A deleted app is restored, with what it\nkept, in Recently Deleted (`soft-delete restore`), as everything deleted is.\n\nAn app from outside the network is a stranger's code: the skill adding-apps says how to check it for the person and\ndeploy it (`one deploy <git url>`), which the app leaves to their AI.\n\nThe other apps' skills: skills { app: \"notifications\", name: \"notifications\" }."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 45,
+   "as": "alice",
+   "tool": "search",
+   "answer": {
+    "isError": true,
+    "text": "query is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2a314940c12cffa1f66bde79a20cea58"
+       }
+      ],
+      "message": "query is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "ok": true,
+       "path": "tools.privacy.sections",
+       "value": {
+        "sections": [
+         {
+          "app": "sign-in",
+          "heading": null,
+          "order": 0,
+          "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Who's responsible",
+          "order": 1,
+          "text": "This network is run by owner, who is responsible for the data kept in it."
+         },
+         {
+          "app": "sign-in",
+          "heading": "What's kept, and where",
+          "order": 2,
+          "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+         },
+         {
+          "app": "vault",
+          "heading": "What's kept, and where",
+          "order": 3,
+          "text": "Accounts and passwords someone adds are kept in their Vault."
+         },
+         {
+          "app": "google-account",
+          "heading": "Google accounts",
+          "order": 4,
+          "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+         },
+         {
+          "app": "google-account",
+          "heading": "Removing access and data",
+          "order": 5,
+          "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+         },
+         {
+          "app": "sign-in",
+          "heading": "Removing access and data",
+          "order": 8,
+          "text": "- To have anything else deleted, ask owner."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Questions",
+          "order": 9,
+          "text": "Contact owner."
+         }
+        ]
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 47,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "structuredContent": {
+     "calls": [
+      {
+       "ok": true,
+       "path": "privacy.sections",
+       "value": {
+        "sections": [
+         {
+          "app": "sign-in",
+          "heading": null,
+          "order": 0,
+          "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Who's responsible",
+          "order": 1,
+          "text": "This network is run by owner, who is responsible for the data kept in it."
+         },
+         {
+          "app": "sign-in",
+          "heading": "What's kept, and where",
+          "order": 2,
+          "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+         },
+         {
+          "app": "vault",
+          "heading": "What's kept, and where",
+          "order": 3,
+          "text": "Accounts and passwords someone adds are kept in their Vault."
+         },
+         {
+          "app": "google-account",
+          "heading": "Google accounts",
+          "order": 4,
+          "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+         },
+         {
+          "app": "google-account",
+          "heading": "Removing access and data",
+          "order": 5,
+          "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+         },
+         {
+          "app": "sign-in",
+          "heading": "Removing access and data",
+          "order": 8,
+          "text": "- To have anything else deleted, ask owner."
+         },
+         {
+          "app": "sign-in",
+          "heading": "Questions",
+          "order": 9,
+          "text": "Contact owner."
+         }
+        ]
+       }
+      },
+      {
+       "error": "tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.",
+       "ok": false,
+       "path": "tools.nothing.here"
+      },
+      {
+       "ok": true,
+       "path": "tools.apps",
+       "value": {
+        "apps": [
+         {
+          "app": "network/apps/gmail",
+          "commit": null,
+          "for": "network",
+          "from": null,
+          "name": "gmail",
+          "platform": {
+           "state": "runs",
+           "why": null
+          },
+          "required_by": [],
+          "requires": {
+           "google-account": "to reach your mail"
+          },
+          "trusted": true
+         }
+        ],
+        "for": "users/alice"
+       }
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "922b402e40e8823635ce899bd6f16938"
+       }
+      ],
+      "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}"
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "alice",
+   "tool": "call",
+   "answer": {
+    "isError": true,
+    "text": "calls: Expected any of the schemata to match but none did.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3d4854111be8b27e4654458cc9cbe160"
+       }
+      ],
+      "message": "calls: Expected any of the schemata to match but none did."
+     }
+    }
+   }
+  },
+  {
+   "step": 50,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -2467,14 +3059,14 @@
       "if-none-match": "*"
      },
      "method": "PUT",
-     "upload": "uploads/ad90284a4bedf8a3244656cc24073383",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/ad90284a4bedf8a3244656cc24073383?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065418Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=80e0dc95b64e0fcdf89d1baee45ce8fb4f611121cc9cfd8f7e12ef0d725921ce"
+     "upload": "uploads/8f338345c29a6f8e90083f743a3c7b50",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/8f338345c29a6f8e90083f743a3c7b50?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065744Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=993bee7bb2a617d4469d935bf413a927a8f6e8103ced1042acb7a9cec59b61f5"
     },
     "page": {}
    }
   },
   {
-   "step": 31,
+   "step": 51,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -2486,7 +3078,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "c41bde7f086324f5710715c3ec91cdb2"
+        "requestId": "a7caa204dce24cc0a357350d6022c521"
        }
       ],
       "message": "There's no app named nothing"
@@ -2495,7 +3087,7 @@
    }
   },
   {
-   "step": 32,
+   "step": 52,
    "as": "owner",
    "tool": "apps",
    "answer": {
@@ -2513,7 +3105,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "49a2afa1c88a1beec0f1f05754ebb032"
+        "requestId": "1e92400f68644e1c3fad7b5540a7e51a"
        }
       ],
       "message": "name is text, not a whole number."

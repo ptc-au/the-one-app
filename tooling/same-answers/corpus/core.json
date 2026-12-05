@@ -101,6 +101,94 @@
   },
   {
    "as": "owner",
+   "tool": "search",
+   "args": {
+    "query": "gmail.search"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "search",
+   "args": {
+    "query": "tools.gmail.search"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "search",
+   "args": {
+    "query": "unread email",
+    "limit": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "search",
+   "args": {
+    "query": "zzzzqx"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "search",
+   "args": {
+    "query": "privacy sections"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "search",
+   "args": {
+    "limit": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "call",
+   "args": {
+    "calls": {
+     "path": "tools.privacy.sections"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "call",
+   "args": {
+    "calls": [
+     {
+      "path": "privacy.sections"
+     },
+     {
+      "path": "tools.nothing.here"
+     },
+     {
+      "path": "tools.apps",
+      "input": {
+       "name": "gmail"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "call",
+   "args": {
+    "calls": {
+     "path": "tools.nothing.here"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "call",
+   "args": {
+    "calls": []
+   }
+  },
+  {
+   "as": "owner",
    "tool": "upload",
    "args": {
     "app": "gmail"
@@ -208,6 +296,94 @@
    "args": {
     "name": "gmail",
     "app": "gmail"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "search",
+   "args": {
+    "query": "gmail.search"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "search",
+   "args": {
+    "query": "tools.gmail.search"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "search",
+   "args": {
+    "query": "unread email",
+    "limit": 2
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "search",
+   "args": {
+    "query": "zzzzqx"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "search",
+   "args": {
+    "query": "privacy sections"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "search",
+   "args": {
+    "limit": 1
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "call",
+   "args": {
+    "calls": {
+     "path": "tools.privacy.sections"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "call",
+   "args": {
+    "calls": [
+     {
+      "path": "privacy.sections"
+     },
+     {
+      "path": "tools.nothing.here"
+     },
+     {
+      "path": "tools.apps",
+      "input": {
+       "name": "gmail"
+      }
+     }
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "call",
+   "args": {
+    "calls": {
+     "path": "tools.nothing.here"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "call",
+   "args": {
+    "calls": []
    }
   },
   {
