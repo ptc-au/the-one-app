@@ -44,6 +44,8 @@ tiny_http = "0.12"
 # (`one/mcp/1`), and what the Vault seals to a device (`src/device.rs`, `src/serve/device.rs`).
 client = { path = "../client" }
 iroh.workspace = true
+# `env.CHROME` talks to Chrome over its DevTools Protocol, on a WebSocket.
+tokio-tungstenite = "0.30"
 dirs = "7"
 regex = "1"
 croner = "5"
@@ -58,6 +60,11 @@ prost = "0.14"
 # Stopping a command's whole process group once it runs out of time (`env.SHELL`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# An Android phone's screen is its accessibility service, which `env.ACCESSIBILITY` calls over JNI (`src/native/accessibility.rs`).
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+data-encoding = "2"
 
 # DrumBrake, V8's interpreter for WebAssembly on a phone, needs pointer compression, which rusty_v8 has no prebuilt iOS
 # for: `.github/workflows/v8-ios.yml` builds it, `tooling/rusty-v8-ios` fetches it. Other targets keep the prebuilt.

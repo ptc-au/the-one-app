@@ -1,6 +1,6 @@
 //! A device's own bindings, which only a runtime on a person's device gives its apps' code: `env.SHELL` (a command
 //! line as the person runs one), `env.FILES` (their files), `env.DEVICE` (this device, and the secrets the Vault seals
-//! to it) and `env.INSPECTOR` (its native windows, through whatever program draws them). Each is a platform call
+//! to it); `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY` and `env.INSPECTOR` are `native`'s. Each is a platform call
 //! (`shell.run`, `files.read`, ...) that the device's platform answers here, before anything goes to its server.
 //!
 //! A command writes what it prints to files, not to a pipe, so one it starts in the background (`nohup … &`,
@@ -18,22 +18,21 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// The most of each of what a command prints that's given back: its end, where errors usually are.
 const MOST: u64 = 64 * 1024;
 
-/// What the program a runtime is built into gives of the device beyond its files and shell: its native windows
-/// (`inspector.call`, the renderer's inspector protocol, `clients/app/renderer/src/inspect.rs`), its Chrome over the
-/// DevTools Protocol (`chrome.*`), its screen through Cua Driver (`desktop.*`) and a phone's through Android's
-/// AccessibilityService (`accessibility.*`), as `one.d.ts` says each. A call is the binding's `what` and its args,
-/// with a request's body; its answer is a platform call's.
+/// What of the device goes beyond its files and shell: its native windows (`inspector.call`, the renderer's inspector
+/// protocol), its Chrome over the DevTools Protocol (`chrome.*`), its screen through Cua Driver (`desktop.*`) and a
+/// phone's through Android's AccessibilityService (`accessibility.*`), as `one.d.ts` says each (`crate::native`). A call
+/// is the binding's `what` and its args, with a request's body; its answer is a platform call's.
 pub trait Native: Send + Sync {
     fn call(&self, call: PlatformCall) -> BoxFuture<'static, PlatformAnswer>;
 }
 
 /// The device a runtime runs on: its key, which the Vault seals secrets to; its name; the folder its apps' own
-/// folders are in; and what the program it's built into gives (`Native`), where it's built into one.
+/// folders are in; and what the program it's built into gives (`Native`).
 pub struct Device {
     pub key: iroh::SecretKey,
     pub name: String,
     pub folder: PathBuf,
-    pub native: Option<Arc<dyn Native>>,
+    pub native: Arc<dyn Native>,
 }
 
 /// A refusal in a person's words, which the app's code gets as a `RefusedError`.
@@ -66,21 +65,7 @@ impl Device {
             "files.copy" => Box::pin(async move { tokio::task::spawn_blocking(move || copy(&call.args)).await.map_err(|e| e.to_string())?.map(|v| (v, None)) }),
             "files.append" => Box::pin(async move { tokio::task::spawn_blocking(move || append(&call.args)).await.map_err(|e| e.to_string())?.map(|v| (v, None)) }),
             "device.open" => Box::pin(async move { plain(json!(me.open(&call.args)?)) }),
-            what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => match &me.native {
-                Some(native) => native.call(call),
-                // A program with none of these, as `serve --device` is, has no window open, no Chrome and no screen.
-                None => Box::pin(async move {
-                    match call.what.as_str() {
-                        "inspector.call" if call.args["op"] == "windows" => {
-                            plain(json!({ "result": { "device": me.name, "windows": [] }, "pictures": [] }))
-                        }
-                        "inspector.call" => Err(refused("No native window is open on this device.")),
-                        "chrome.version" => plain(Value::Null),
-                        "chrome.list" => plain(json!([])),
-                        what => Err(refused(format!("This device's One App gives no {}.", what.split('.').next().unwrap_or(what)))),
-                    }
-                }),
-            },
+            what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => me.native.call(call),
             _ => return Err(call),
         })
     }

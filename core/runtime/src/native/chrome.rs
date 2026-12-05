@@ -1,0 +1,534 @@
+//! `env.CHROME`: the device's own Google Chrome, started hidden (`--headless=new`) or, for its person to set up or update
+//! a profile, as a window of its own on their screen, and driven over the Chrome DevTools Protocol on a WebSocket, as
+//! `one.d.ts` says. A browser's folder is `<apps folder>/<app>/browsers/<session>`, whose `profile` is its user data
+//! dir. It runs as the person on their computer, so there's no wall: the computer is theirs. Its cookies travel as
+//! DevTools gives them (`cookies.json`), as Chrome's own file is encrypted with a key of this computer's.
+use crate::bindings::{PlatformAnswer, PlatformCall};
+use futures::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex as Std};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use tokio::process::{Child, Command};
+use tokio::sync::{Mutex, mpsc, oneshot};
+use tokio_tungstenite::tungstenite::Message;
+
+/// How long a browser may go unused before it's stopped: its folder, so its profile, stays.
+const IDLE: Duration = Duration::from_secs(2 * 60 * 60);
+/// What keeps Chrome from work nobody asked it for.
+const QUIET: &[&str] = &[
+    "--disable-background-networking",
+    "--disable-component-update",
+    "--disable-sync",
+    "--disable-default-apps",
+    "--disable-breakpad",
+    "--disable-features=Translate,OptimizationHints,MediaRouter",
+    "--renderer-process-limit=4",
+];
+/// What of a profile travels: `Local State` and `Default` without its caches, and its cookies as DevTools gives them.
+/// Chrome's own Cookies file stays: it's encrypted with this computer's key.
+const PACK_EXCLUDES: &[&str] = &[
+    "Default/Cookies",
+    "Default/Cookies-journal",
+    "Default/Cache",
+    "Default/Code Cache",
+    "Default/GPUCache",
+    "Default/DawnGraphiteCache",
+    "Default/DawnWebGPUCache",
+    "Default/Service Worker/CacheStorage",
+];
+const COOKIES: &str = "cookies.json";
+const PACKED: &str = "user-data.tar.gz";
+
+fn refused(why: impl Into<String>) -> String {
+    json!({ "name": "RefusedError", "message": why.into() }).to_string()
+}
+
+type Answer = Result<Value, String>;
+
+/// This computer's browsers, by `<app>/<session>`.
+#[derive(Default)]
+pub struct Chrome {
+    running: Mutex<HashMap<String, Arc<Browser>>>,
+}
+
+struct Browser {
+    child: Mutex<Child>,
+    cdp: Cdp,
+    folder: PathBuf,
+    created: u128,
+    used: Std<Instant>,
+}
+
+impl Browser {
+    fn used(&self) {
+        *self.used.lock().expect("no panics") = Instant::now();
+    }
+
+    async fn alive(&self) -> bool {
+        self.cdp.open() && matches!(self.child.lock().await.try_wait(), Ok(None))
+    }
+
+    async fn stop(&self) {
+        let _ = self.child.lock().await.kill().await;
+    }
+}
+
+impl Chrome {
+    /// What `chrome.*` a platform call is, answered as the binding says.
+    pub async fn call(self: Arc<Self>, base: PathBuf, call: PlatformCall) -> PlatformAnswer {
+        let op = call.what.strip_prefix("chrome.").unwrap_or_default().to_owned();
+        let args = &call.args;
+        let plain = |v: Value| Ok((v, None));
+        let key = |session: &str| format!("{}/{session}", call.app);
+        match op.as_str() {
+            "version" => plain(match chrome() {
+                Some(chrome) => version(&chrome).await.map(Value::from).unwrap_or(Value::Null),
+                None => Value::Null,
+            }),
+            "list" => plain(self.list(&base.join("browsers")).await),
+            _ => {
+                let session = session(args)?;
+                let folder = base.join("browsers").join(session);
+                let key = key(session);
+                match op.as_str() {
+                    "launch" => {
+                        self.launch(&key, &folder, args["headed"] == true, call.body.as_deref()).await?;
+                        plain(Value::Null)
+                    }
+                    "send" => plain(self.send(&key, args).await?),
+                    "quit" => plain(self.quit(&key, &folder).await?),
+                    "packed" => {
+                        let tarball = std::fs::read(folder.join(PACKED)).map_err(|_| refused(format!("{session} hasn't been quit, so there's nothing packed.")))?;
+                        Ok((Value::Null, Some(tarball.into())))
+                    }
+                    "close" => {
+                        if let Some(browser) = self.running.lock().await.remove(&key) {
+                            browser.stop().await;
+                        }
+                        let _ = std::fs::remove_dir_all(&folder);
+                        plain(Value::Null)
+                    }
+                    "downloads" => {
+                        let mut names: Vec<String> = std::fs::read_dir(folder.join("Downloads"))
+                            .into_iter()
+                            .flatten()
+                            .flatten()
+                            .filter(|e| e.path().is_file())
+                            .map(|e| e.file_name().to_string_lossy().into_owned())
+                            .collect();
+                        names.sort();
+                        plain(json!(names))
+                    }
+                    "download" => {
+                        let file = folder.join("Downloads").join(plain_name(args["name"].as_str().unwrap_or_default())?);
+                        let text = std::fs::read_to_string(&file).map_err(|_| refused(format!("{} isn't downloaded.", args["name"].as_str().unwrap_or_default())))?;
+                        if args["remove"] == true {
+                            let _ = std::fs::remove_file(&file);
+                        }
+                        plain(json!(text))
+                    }
+                    other => Err(refused(format!("Chrome has no {other} on a device."))),
+                }
+            }
+        }
+    }
+
+    async fn running(&self, key: &str, session: &str) -> Result<Arc<Browser>, String> {
+        let browser = self.running.lock().await.get(key).cloned().ok_or_else(|| refused(format!("{session} isn't running.")))?;
+        browser.used();
+        Ok(browser)
+    }
+
+    /// The browsers with a folder here: each session's, and whether it runs.
+    async fn list(&self, folders: &Path) -> Value {
+        let app = folders.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut listed = Vec::new();
+        for entry in std::fs::read_dir(folders).into_iter().flatten().flatten() {
+            let session = entry.file_name().to_string_lossy().into_owned();
+            let running = self.running.lock().await.get(&format!("{app}/{session}")).cloned();
+            let created = entry.metadata().ok().and_then(|m| m.created().or(m.modified()).ok()).map(millis).unwrap_or_default();
+            let (created, used, running) = match &running {
+                Some(browser) => {
+                    let ago = browser.used.lock().expect("no panics").elapsed().as_millis();
+                    (browser.created, millis(SystemTime::now()) - ago, browser.alive().await)
+                }
+                None => (created, created, false),
+            };
+            listed.push(json!({ "session": session, "running": running, "created": created, "lastUsed": used }));
+        }
+        json!(listed)
+    }
+
+    /// Starts the browser for `session` (nothing if it runs): from its folder as it was, or from `user_data`, a gzipped
+    /// tar as `quit` packed it, if the folder isn't there yet.
+    async fn launch(self: &Arc<Self>, key: &str, folder: &Path, headed: bool, user_data: Option<&[u8]>) -> Result<(), String> {
+        if let Some(browser) = self.running.lock().await.get(key).cloned() {
+            if browser.alive().await {
+                browser.used();
+                return Ok(());
+            }
+            browser.stop().await;
+        }
+        let chrome = chrome().ok_or_else(|| refused("Google Chrome isn't installed on this computer: google.com/chrome has it."))?;
+        let io = |e: std::io::Error| refused(format!("Couldn't prepare the browser's folder: {e}"));
+        let profile = folder.join("profile");
+        let fresh = !profile.exists();
+        std::fs::create_dir_all(&profile).map_err(io)?;
+        std::fs::create_dir_all(folder.join("Downloads")).map_err(io)?;
+        if let (true, Some(bytes)) = (fresh, user_data) {
+            let tarball = folder.join("handed.tar.gz");
+            std::fs::write(&tarball, bytes).map_err(io)?;
+            let unpacked = Command::new("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&profile).output().await.map_err(io)?;
+            let _ = std::fs::remove_file(&tarball);
+            if !unpacked.status.success() {
+                return Err(refused(format!("Couldn't open the profile {key} was handed: {}", String::from_utf8_lossy(&unpacked.stderr).trim())));
+            }
+        }
+        downloads_to(&profile, &folder.join("Downloads")).map_err(io)?;
+        let _ = std::fs::remove_file(profile.join("DevToolsActivePort"));
+        let log = folder.join("chrome.log");
+        let mut command = Command::new(&chrome);
+        command.arg(format!("--user-data-dir={}", profile.display())).arg("--remote-debugging-port=0");
+        command.args(["--no-first-run", "--no-default-browser-check", "--window-size=1280,800"]);
+        if headed {
+            command.arg("--new-window");
+        } else {
+            command.args(["--headless=new", "--disable-blink-features=AutomationControlled"]);
+            command.arg(format!("--user-agent={}", agent(&chrome).await));
+        }
+        // Its profile is the One App's, whose cookies travel as DevTools gives them, so it keeps them with no key of
+        // the computer's: a Mac's keychain must never prompt on its person's screen for a browser they didn't open, and
+        // on Linux, where no keyring answers D-Bus, Chrome waits 25 s for one before it takes its first cookie.
+        if cfg!(target_os = "macos") {
+            command.args(["--use-mock-keychain", "--disable-crash-reporter"]);
+        } else if cfg!(target_os = "linux") {
+            command.arg("--password-store=basic");
+        }
+        command.args(QUIET).arg("about:blank");
+        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&log).map_err(io)?).kill_on_drop(true);
+        let mut child = command.spawn().map_err(|e| refused(format!("Couldn't start {}: {e}", chrome.display())))?;
+        let port = match devtools(&profile, &mut child, &log).await {
+            Ok(port) => port,
+            Err(why) => {
+                let _ = child.kill().await;
+                return Err(refused(why));
+            }
+        };
+        let cdp = match Cdp::connect(port).await {
+            Ok(cdp) => cdp,
+            Err(why) => {
+                let _ = child.kill().await;
+                return Err(refused(why));
+            }
+        };
+        if let Ok(saved) = std::fs::read(profile.join(COOKIES)) {
+            let cookies = cookies_in(serde_json::from_slice(&saved).unwrap_or_default());
+            if let Err(why) = cdp.send(None, "Storage.setCookies", json!({ "cookies": cookies })).await {
+                let _ = child.kill().await;
+                return Err(refused(format!("Couldn't put back the profile's cookies: {why}")));
+            }
+            let _ = std::fs::remove_file(profile.join(COOKIES));
+        }
+        let browser = Arc::new(Browser { child: child.into(), cdp, folder: folder.to_owned(), created: millis(SystemTime::now()), used: Std::new(Instant::now()) });
+        self.running.lock().await.insert(key.to_owned(), browser.clone());
+        // It stops once unused for `IDLE`, whether or not anything's asked after, and starts again from its folder.
+        let (me, key, unused) = (Arc::downgrade(self), key.to_owned(), Arc::downgrade(&browser));
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(IDLE).await;
+                let (Some(me), Some(browser)) = (me.upgrade(), unused.upgrade()) else { return };
+                if browser.used.lock().expect("no panics").elapsed() >= IDLE {
+                    // Its cookies are written down first, as `quit` does: else a sign-in that's only a session cookie is gone.
+                    let _ = cookies_out(&browser).await;
+                    me.running.lock().await.remove(&key);
+                    return browser.stop().await;
+                }
+            }
+        });
+        Ok(())
+    }
+
+    /// A DevTools command to a page of the browser, or to the browser itself.
+    async fn send(&self, key: &str, args: &Value) -> Answer {
+        let session = args["session"].as_str().unwrap_or_default();
+        let browser = self.running(key, session).await?;
+        let method = args["method"].as_str().ok_or_else(|| refused("No method was given."))?;
+        let params = if args["params"].is_null() { json!({}) } else { args["params"].clone() };
+        let target = match args["target"].as_str() {
+            Some("browser") => None,
+            Some(id) => Some(id.to_owned()),
+            None => Some(browser.cdp.first_page().await.map_err(refused)?),
+        };
+        let session_id = match &target {
+            Some(id) => Some(browser.cdp.attached(id).await.map_err(refused)?),
+            None => None,
+        };
+        browser.cdp.send(session_id.as_deref(), method, params).await.map_err(refused)
+    }
+
+    /// Quits the browser's Chrome as a person would, so it writes everything down, and packs what of its profile
+    /// travels into a gzipped tar beside it.
+    async fn quit(&self, key: &str, folder: &Path) -> Answer {
+        let session = key.split('/').next_back().unwrap_or(key);
+        let browser = self.running(key, session).await?;
+        let profile = folder.join("profile");
+        cookies_out(&browser).await.map_err(refused)?;
+        let _ = browser.cdp.send(None, "Browser.close", json!({})).await;
+        {
+            let mut chrome = browser.child.lock().await;
+            if tokio::time::timeout(Duration::from_secs(10), chrome.wait()).await.is_err() {
+                let _ = chrome.kill().await;
+            }
+        }
+        self.running.lock().await.remove(key);
+        let preferences = profile.join("Default/Preferences");
+        if let Ok(was) = std::fs::read_to_string(&preferences) {
+            std::fs::write(&preferences, was.replace(r#""exit_type":"Crashed""#, r#""exit_type":"Normal""#)).map_err(|e| refused(e.to_string()))?;
+        }
+        let tarball = folder.join(PACKED);
+        let mut tar = Command::new("tar");
+        tar.arg("-czf").arg(&tarball).arg("-C").arg(&profile);
+        for exclude in PACK_EXCLUDES {
+            tar.arg(format!("--exclude=./{exclude}"));
+        }
+        let parts = ["./Local State", "./Default", "./cookies.json"];
+        tar.args(parts.iter().filter(|part| profile.join(part).exists()));
+        let packed = tar.output().await.map_err(|e| refused(e.to_string()))?;
+        // A Chrome that writes a file as it's read is still packed (tar says 1).
+        if !matches!(packed.status.code(), Some(0 | 1)) {
+            return Err(refused(format!("Couldn't pack {session}'s user data dir: {}", String::from_utf8_lossy(&packed.stderr).trim())));
+        }
+        let size = std::fs::metadata(&tarball).map_err(|e| refused(e.to_string()))?.len();
+        Ok(json!({ "size": size }))
+    }
+}
+
+/// Writes the browser's cookies into its profile (`COOKIES`), for whatever starts from it next.
+async fn cookies_out(browser: &Browser) -> Result<(), String> {
+    let got = browser.cdp.send(None, "Storage.getCookies", json!({})).await.map_err(|why| format!("Couldn't read the browser's cookies: {why}"))?;
+    std::fs::write(browser.folder.join("profile").join(COOKIES), got["cookies"].to_string()).map_err(|e| e.to_string())
+}
+
+/// DevTools' cookies as `Storage.setCookies` takes them: a host-only cookie by the URL it's for, a domain cookie by its
+/// domain, a session cookie with no expiry.
+fn cookies_in(cookies: Vec<Value>) -> Vec<Value> {
+    cookies
+        .into_iter()
+        .map(|c| {
+            let mut out = json!({ "name": c["name"], "value": c["value"], "path": c["path"], "secure": c["secure"], "httpOnly": c["httpOnly"], "priority": c["priority"] });
+            let domain = c["domain"].as_str().unwrap_or_default();
+            if domain.starts_with('.') {
+                out["domain"] = json!(domain);
+            } else {
+                let secure = c["secure"] == true || c["sourceScheme"] == "Secure";
+                out["url"] = json!(format!("{}://{domain}{}", if secure { "https" } else { "http" }, c["path"].as_str().unwrap_or("/")));
+            }
+            if c["session"] != true {
+                out["expires"] = c["expires"].clone();
+            }
+            for field in ["sameSite", "sourceScheme", "sourcePort", "partitionKey"] {
+                if !c[field].is_null() {
+                    out[field] = c[field].clone();
+                }
+            }
+            out
+        })
+        .collect()
+}
+
+/// A DevTools connection to a browser: one WebSocket, its commands answered by `id`, as the protocol has them.
+struct Cdp {
+    to: mpsc::UnboundedSender<String>,
+    waiting: Arc<Std<HashMap<u64, oneshot::Sender<Value>>>>,
+    next: AtomicU64,
+    /// The sessions attached to pages (`Target.attachToTarget`, flattened), by target: a page's state (its DOM's node
+    /// ids) is its session's, so a page keeps one across commands until it's gone.
+    attached: Arc<Mutex<HashMap<String, String>>>,
+    open: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Cdp {
+    async fn connect(port: u16) -> Result<Self, String> {
+        let version: Value = reqwest::get(format!("http://127.0.0.1:{port}/json/version"))
+            .await
+            .map_err(|e| format!("Chrome's DevTools didn't answer: {e}"))?
+            .json()
+            .await
+            .map_err(|e| format!("Chrome's DevTools said what isn't JSON: {e}"))?;
+        let url = version["webSocketDebuggerUrl"].as_str().ok_or("Chrome's DevTools gave no WebSocket.")?;
+        let (socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| format!("Couldn't connect to Chrome's DevTools: {e}"))?;
+        let (mut write, mut read) = socket.split();
+        let (to, mut out) = mpsc::unbounded_channel::<String>();
+        let waiting: Arc<Std<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
+        let attached: Arc<Mutex<HashMap<String, String>>> = Default::default();
+        let open = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        tokio::spawn(async move {
+            while let Some(line) = out.recv().await {
+                if write.send(Message::text(line)).await.is_err() {
+                    return;
+                }
+            }
+        });
+        let (answers, gone, alive) = (waiting.clone(), attached.clone(), open.clone());
+        tokio::spawn(async move {
+            while let Some(Ok(message)) = read.next().await {
+                let Message::Text(text) = message else { continue };
+                let Ok(said) = serde_json::from_str::<Value>(&text) else { continue };
+                match said["id"].as_u64() {
+                    Some(id) => {
+                        if let Some(sender) = answers.lock().expect("no panics").remove(&id) {
+                            let _ = sender.send(said);
+                        }
+                    }
+                    None if said["method"] == "Target.detachedFromTarget" => {
+                        let session = said["params"]["sessionId"].as_str().unwrap_or_default().to_owned();
+                        gone.lock().await.retain(|_, s| *s != session);
+                    }
+                    None => {}
+                }
+            }
+            // Chrome ended: whatever was asked is answered by the dropped senders.
+            alive.store(false, Ordering::Relaxed);
+            answers.lock().expect("no panics").clear();
+        });
+        Ok(Self { to, waiting, next: AtomicU64::new(1), attached, open })
+    }
+
+    fn open(&self) -> bool {
+        self.open.load(Ordering::Relaxed)
+    }
+
+    /// `method` with `params` to the browser, or to the page `session` is attached to: its `result`, or what DevTools said.
+    async fn send(&self, session: Option<&str>, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        let (sender, answer) = oneshot::channel();
+        self.waiting.lock().expect("no panics").insert(id, sender);
+        let mut message = json!({ "id": id, "method": method, "params": params });
+        if let Some(session) = session {
+            message["sessionId"] = json!(session);
+        }
+        self.to.send(message.to_string()).map_err(|_| "Chrome has ended.".to_owned())?;
+        let mut said = tokio::time::timeout(Duration::from_secs(120), answer)
+            .await
+            .map_err(|_| format!("Chrome didn't answer {method} in 120 seconds."))?
+            .map_err(|_| "Chrome ended before it answered.".to_owned())?;
+        match said.get_mut("error") {
+            Some(error) => Err(error["message"].as_str().unwrap_or("DevTools refused that").to_owned()),
+            None => Ok(said["result"].take()),
+        }
+    }
+
+    /// The first page there is (a tab, not a worker or an extension).
+    async fn first_page(&self) -> Result<String, String> {
+        let targets = self.send(None, "Target.getTargets", json!({})).await?;
+        targets["targetInfos"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|t| t["type"] == "page")
+            .and_then(|t| t["targetId"].as_str().map(str::to_owned))
+            .ok_or_else(|| "The browser has no page open.".to_owned())
+    }
+
+    async fn attached(&self, target: &str) -> Result<String, String> {
+        if let Some(session) = self.attached.lock().await.get(target) {
+            return Ok(session.clone());
+        }
+        let attached = self.send(None, "Target.attachToTarget", json!({ "targetId": target, "flatten": true })).await?;
+        let session = attached["sessionId"].as_str().ok_or("DevTools gave no session.")?.to_owned();
+        self.attached.lock().await.insert(target.to_owned(), session.clone());
+        Ok(session)
+    }
+}
+
+/// The computer's own Google Chrome, where Google's installer puts it.
+fn chrome() -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = match std::env::consts::OS {
+        "macos" => {
+            let app = "Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
+            let mine = std::env::var_os("HOME").map(|home| Path::new(&home).join(app));
+            [Some(Path::new("/").join(app)), mine].into_iter().flatten().collect()
+        }
+        "windows" => ["ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"]
+            .iter()
+            .filter_map(std::env::var_os)
+            .map(|root| Path::new(&root).join("Google/Chrome/Application/chrome.exe"))
+            .collect(),
+        _ => {
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            std::iter::once(PathBuf::from("/opt/google/chrome/chrome")).chain(std::env::split_paths(&path).map(|d| d.join("google-chrome"))).collect()
+        }
+    };
+    candidates.into_iter().find(|path| path.exists())
+}
+
+/// The user agent a person's Chrome of this version says on this kind of computer, which a hidden Chrome is to say
+/// too (it says HeadlessChrome): reduced to its major version, and a Mac's says Intel and 10_15_7 whatever it is.
+async fn agent(chrome: &Path) -> String {
+    let major = version(chrome).await.and_then(|v| v.split('.').next().map(str::to_owned)).unwrap_or_else(|| "140".into());
+    let system = match std::env::consts::OS {
+        "macos" => "Macintosh; Intel Mac OS X 10_15_7",
+        "windows" => "Windows NT 10.0; Win64; x64",
+        _ => "X11; Linux x86_64",
+    };
+    format!("Mozilla/5.0 ({system}) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/{major}.0.0.0 Safari/537.36")
+}
+
+/// Chrome's version, as four numbers: a Windows Chrome says none to `--version`, and keeps each version's files in a
+/// folder named for it beside its program.
+async fn version(chrome: &Path) -> Option<String> {
+    let said = if cfg!(windows) {
+        std::fs::read_dir(chrome.parent()?).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.contains('.'))?
+    } else {
+        String::from_utf8_lossy(&Command::new(chrome).arg("--version").output().await.ok()?.stdout).into_owned()
+    };
+    said.split(|c: char| !c.is_ascii_digit() && c != '.').find(|part| part.matches('.').count() == 3).map(str::to_owned)
+}
+
+/// The port Chrome's DevTools listens on, which it writes to its profile's `DevToolsActivePort` once it does.
+async fn devtools(profile: &Path, chrome: &mut Child, log: &Path) -> Result<u16, String> {
+    let file = profile.join("DevToolsActivePort");
+    for _ in 0..300 {
+        if let Ok(said) = std::fs::read_to_string(&file)
+            && let Some(port) = said.lines().next().and_then(|line| line.trim().parse().ok())
+        {
+            return Ok(port);
+        }
+        if let Ok(Some(status)) = chrome.try_wait() {
+            let said = std::fs::read_to_string(log).unwrap_or_default();
+            let last: Vec<&str> = said.lines().filter(|line| !line.trim().is_empty()).collect();
+            return Err(format!("Chrome ended at once ({status}): {}", last[last.len().saturating_sub(3)..].join("\n")));
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Err("Chrome's DevTools didn't start in 30 seconds.".into())
+}
+
+/// Has Chrome save what it downloads in the browser's own folder, where `downloads` and `download` find it.
+fn downloads_to(profile: &Path, downloads: &Path) -> std::io::Result<()> {
+    let file = profile.join("Default/Preferences");
+    std::fs::create_dir_all(profile.join("Default"))?;
+    let mut preferences: Value = std::fs::read(&file).ok().and_then(|was| serde_json::from_slice(&was).ok()).unwrap_or_else(|| json!({}));
+    preferences["download"] = json!({ "default_directory": downloads, "prompt_for_download": false });
+    std::fs::write(&file, preferences.to_string())
+}
+
+fn session(args: &Value) -> Result<&str, String> {
+    plain_name(args["session"].as_str().unwrap_or_default())
+}
+
+/// A name that's a file's in its folder, never a path out of it.
+fn plain_name(name: &str) -> Result<&str, String> {
+    if name.is_empty() || name.contains(['/', '\\']) || name == "." || name == ".." {
+        return Err(refused(format!("{name:?} isn't a name.")));
+    }
+    Ok(name)
+}
+
+fn millis(time: SystemTime) -> u128 {
+    time.duration_since(UNIX_EPOCH).unwrap_or_default().as_millis()
+}

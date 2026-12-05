@@ -27,12 +27,22 @@ pub struct OnDevice {
 
 impl OnDevice {
     /// Starts the runtime on the device whose client is kept in `home`, with `apps` built at `commit` of `repo` in
-    /// `work`, and opens its client, which says it's watching to its servers.
-    pub async fn start(repo: PathBuf, commit: &str, apps: &[String], work: PathBuf, home: PathBuf, threads: usize) -> Result<Arc<Self>> {
+    /// `work`, `windows` being the native ones of the program it's built into if it draws any, and opens its client, which says it's watching to its servers.
+    pub async fn start(
+        repo: PathBuf,
+        commit: &str,
+        apps: &[String],
+        work: PathBuf,
+        home: PathBuf,
+        threads: usize,
+        windows: Option<Arc<dyn crate::native::inspector::Windows>>,
+    ) -> Result<Arc<Self>> {
         apps::install_tools()?;
         let commit = apps::commit(&repo, commit)?;
         let key = client::key(&home.join("key"))?;
-        let device = Arc::new(Device { key, name: client::name(), folder: home.join("apps"), native: None });
+        let (name, folder) = (client::name(), home.join("apps"));
+        let native = Arc::new(crate::native::Natives::new(name.clone(), folder.clone(), windows));
+        let device = Arc::new(Device { key, name, folder, native });
         let me: Arc<OnceLock<Weak<OnDevice>>> = Arc::default();
         let options = crate::engine::Options {
             platform: Some(Arc::new(Forward(me.clone()))),

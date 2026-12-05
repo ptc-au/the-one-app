@@ -49,6 +49,7 @@ fn main() -> Result<()> {
             needed("work")?.into(),
             needed("home")?.into(),
             threads,
+            None,
         ))?;
         eprintln!("READY device, {} apps in {:?}", apps.len(), started.elapsed());
         return rt.block_on(std::future::pending());
