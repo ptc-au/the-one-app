@@ -1,9 +1,10 @@
 //! Serves apps on the runtime beside a network's servers: `serve --repo <checkout> --commit <rev> --apps a,b,...
-//! --work <folder> --listen 127.0.0.1:<port> [--elixir http://127.0.0.1:<origin>] [--owners users/a,...]
-//! [--address https://...] [--vault vault.json] [--development] [--threads n] [--iroh <port> --servers <file>]`. The
-//! network's bucket and tokens come from the environment a server's env file gives (`BUCKET`, `ACCESS_KEY_ID`,
-//! `SECRET_ACCESS_KEY`, `TUNNEL_TOKEN`, and in a network being built `ONE_OUTSIDE`), as `tooling/network` writes them.
-//! With `--iroh` it's reached over iroh too, and writes where in `--servers`, as a client's `servers` file says it.
+//! --work <folder> --listen 127.0.0.1:<port> [--owners users/a,...] [--address https://...] [--vault vault.json]
+//! [--development] [--threads n] [--name <machine>] [--iroh <port>] [--servers <file>]`. The network's bucket and
+//! tokens come from the environment a server's env file gives (`BUCKET`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`,
+//! `TUNNEL_TOKEN`, and in a network being built `ONE_OUTSIDE`), as `tooling/network` writes them. It joins the network
+//! as one of its servers, reached over iroh (at `--iroh`'s port, else any), and with `--servers` writes where, as a
+//! client's `servers` file says it.
 //!
 //! On a person's device: `serve --device --home <ONE_HOME> --repo <checkout> --commit <rev> --apps a,b --work
 //! <folder>` runs the apps' device functions for the servers its client reaches (`ONE_AS` in a network being built).
@@ -71,7 +72,7 @@ fn main() -> Result<()> {
         prefix: flag("prefix").unwrap_or_else(|| "runtime/".into()),
         outside,
         vault,
-        elixir: flag("elixir"),
+        name: flag("name").unwrap_or_else(|| "runtime".into()),
         threads,
     };
     let listen = flag("listen").unwrap_or_else(|| "127.0.0.1:4100".into());
@@ -79,9 +80,9 @@ fn main() -> Result<()> {
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, rt.handle().clone()))?;
     eprintln!("loaded {} apps in {:?}", server.apps.read().unwrap().len(), started.elapsed());
-    if let Some(port) = flag("iroh") {
-        let address = rt.block_on(server.listen(port.parse()?))?;
-        std::fs::write(needed("servers")?, serde_json::to_vec(&[address])?)?;
+    let address = rt.block_on(server.listen(flag("iroh").map(|p| p.parse()).transpose()?.unwrap_or(0)))?;
+    if let Some(servers) = flag("servers") {
+        std::fs::write(servers, serde_json::to_vec(&[address])?)?;
     }
     server.serve(&listen, 8)
 }

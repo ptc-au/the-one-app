@@ -134,43 +134,12 @@ impl Server {
     }
 
     /// Another app's query or mutation, as the same subject: one this server runs, or else one of One Core's
-    /// servers' (`elixir`), which a network being built has beside it.
+    /// servers', which believes which app made it (`Caller`'s `app`).
     pub(super) async fn apps_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
         if let Some(served) = self.served(app) {
             return self.call(&served, tool, args, who, true).await;
         }
-        let Some(elixir) = &self.config.elixir else {
-            return Err(refused(format!("There's no app {app} on this network")));
-        };
-        let user = who.actor.as_deref().and_then(|a| a.strip_prefix("users/"));
-        // What the server speaks, as the edge stamps what it passes on (`core/edge/origin.ts`).
-        let speaks: Value = serde_json::from_str(include_str!("../../../protocol.json")).expect("core/protocol.json");
-        let mut meta = json!({ "subject": who.subject, "protocol": speaks });
-        if let Some(user) = user {
-            meta["as"] = json!(user);
-        }
-        let body = json!({
-            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": { "name": format!("{app}_{tool}"), "arguments": args, "_meta": meta },
-        });
-        let mut request = reqwest::Client::new().post(format!("{elixir}/server/call")).json(&body);
-        if let Some(token) = &self.config.origin_token {
-            request = request.header("one-origin", hex::encode(Sha256::digest(format!("one-origin\n{token}"))));
-        }
-        let answer: Value = request.send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
-        let result = &answer["result"];
-        if !answer["error"].is_null() {
-            return Err(refused(answer["error"]["message"].as_str().unwrap_or("it failed")));
-        }
-        let text = result["content"][0]["text"].as_str().unwrap_or_default();
-        if result["isError"] == true {
-            return Err(refused(text));
-        }
-        Ok(match &result["structuredContent"] {
-            Value::Null => serde_json::from_str(text).unwrap_or(Value::String(text.into())),
-            Value::Object(o) if o.len() == 1 && o.contains_key("text") => o["text"].clone(),
-            v => v.clone(),
-        })
+        self.one_core_call(app, tool, args, who).await
     }
 
     /// Answers each app that subscribes to `hook` with `onHook` gives, by app; for `validate`, the first that

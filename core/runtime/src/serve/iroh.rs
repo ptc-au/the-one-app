@@ -37,14 +37,15 @@ fn device(from: &iroh::PublicKey, meta: &Value) -> String {
 }
 
 impl Server {
-    /// Opens this server's endpoint, with the key kept in its work folder, on `port`, and answers what's asked over
-    /// it until the process ends. Gives where it's reached, which a client in a network being built is told in its
-    /// `servers`.
+    /// Opens this server's endpoint, with the key kept in its work folder, on `port`, joins the network as one of its
+    /// servers there (`join`), and answers what's asked over it until the process ends. Gives where it's reached,
+    /// which a client in a network being built is told in its `servers`.
     pub async fn listen(self: &Arc<Self>, port: u16) -> anyhow::Result<EndpointAddr> {
         let key = client::key(&self.config.work.join("key"))?;
         let endpoint = client::endpoint(key, None, port).await?;
         let address = client::address(&endpoint, None)?;
         let _ = self.endpoint.set(endpoint.clone());
+        self.join(&endpoint.id().to_string(), &address).await?;
         let me = self.clone();
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {
@@ -238,14 +239,14 @@ impl Server {
         })
     }
 
-    /// A connection to `device` at `address`: the open one, or a new one.
-    async fn reach(&self, device: &str, address: &EndpointAddr) -> Result<Arc<Reached>, String> {
-        if let Some(open) = self.reached.lock().unwrap().get(device).filter(|r| r.open()) {
+    /// A connection to the device or server `key` at `address`: the open one, or a new one.
+    pub(super) async fn reach(&self, key: &str, address: &EndpointAddr) -> Result<Arc<Reached>, String> {
+        if let Some(open) = self.reached.lock().unwrap().get(key).filter(|r| r.open()) {
             return Ok(open.clone());
         }
-        let endpoint: &Endpoint = self.endpoint.get().ok_or("this server isn't reached over iroh, so reaches no device")?;
-        let reached = Arc::new(Reached::connect(endpoint, address.clone(), CONNECT).await.map_err(|e| format!("The device can't be reached: {e:?}"))?);
-        self.reached.lock().unwrap().insert(device.to_string(), reached.clone());
+        let endpoint: &Endpoint = self.endpoint.get().ok_or("this server isn't reached over iroh, so reaches nothing")?;
+        let reached = Arc::new(Reached::connect(endpoint, address.clone(), CONNECT).await.map_err(|e| format!("It can't be reached: {e:?}"))?);
+        self.reached.lock().unwrap().insert(key.to_string(), reached.clone());
         Ok(reached)
     }
 }

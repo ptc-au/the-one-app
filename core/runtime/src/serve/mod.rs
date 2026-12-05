@@ -5,6 +5,7 @@
 pub mod bindings;
 pub mod device;
 pub mod iroh;
+pub mod network;
 pub mod platform;
 pub mod reach;
 pub mod timer;
@@ -44,8 +45,8 @@ pub struct Config {
     pub outside: BTreeMap<String, String>,
     /// Each subject's Vault items, in a network being built, as `platform::Vault` reads them.
     pub vault: Value,
-    /// One Core's server beside this one, in a network being built, which runs the apps this one doesn't: its origin.
-    pub elixir: Option<String>,
+    /// What this server's machine is called, as the network's list of servers names it.
+    pub name: String,
     pub threads: usize,
 }
 
