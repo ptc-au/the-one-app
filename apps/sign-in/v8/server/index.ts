@@ -510,7 +510,10 @@ export const check_google = mutation({
     },
     required: ["checked", "removed", "kept", "unknown"],
   },
-  handler: (_args, env: Env<"EDGE" | "APPS">, ctx) => (ctx.subject === "network" ? checkGoogle(env) : { checked: 0, removed: [], kept: [], unknown: 0 }),
+  handler: async (_args, env: Env<"EDGE" | "APPS">, ctx) => {
+    if (!(await ctx.owns("network"))) throw new RefusedError("Only the network's owners ask Google about who's in it.");
+    return checkGoogle(env);
+  },
 });
 
 export const daily_google_check = schedule({
