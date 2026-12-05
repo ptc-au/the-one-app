@@ -576,7 +576,7 @@ export const redeem = mutation({
       const device = (await env.DEVICES.list()).find((d) => d.id === args.to.device);
       if (ctx.caller.kind !== "person" || ctx.caller.device !== args.to.device || !device || device.os === "web")
         refuse("A handle is used on a device of yours (`one vault run`), or by Remote Shell or Containers: never over the web.");
-      where = args.by ?? device.name;
+      where = args.by ?? device.name ?? "a device";
     }
     const t = now();
     // Spent in one turn: found, and marked used with its value let go, before anything waits.
