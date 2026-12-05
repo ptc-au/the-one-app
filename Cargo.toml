@@ -2,11 +2,11 @@
 # client, the runtime, the clients, and the native code of the apps the One App ships with.
 [workspace]
 resolver = "3"
-members = ["core/client", "core/runtime", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/app/widgets", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
+members = ["core/client", "core/runtime", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/app/widgets", "clients/web/renderer", "apps/*/server/bin/*", "apps/*/client/native"]
 # What `cargo build` builds: all but the app and its widgets, which are libraries for a phone, built `staticlib` (and the app
 # `cdylib` too) as a phone's system takes them (`cargo tauri`), which writes 650 MB. `one`, which a computer runs, builds
 # the app as an `rlib`. The apps' runtime on V8 (`core/runtime`) is built as what `one` carries for a device's apps.
-default-members = ["core/client", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/web/renderer", "apps/*/server/nif/*", "apps/*/server/bin/*", "apps/*/client/native"]
+default-members = ["core/client", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/web/renderer", "apps/*/server/bin/*", "apps/*/client/native"]
 # Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`). And Sandbox's
 # relay, removed on 4 Dec, whose builds a checkout that fetched them still holds there, ignored by git, where Cargo would
 # take the folder for a package with no manifest. And Images' raster code, a crate of its own that the app's deploy
