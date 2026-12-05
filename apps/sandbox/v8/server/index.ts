@@ -15,6 +15,7 @@ export const app = defineApp({
 });
 
 export const wall = query({
+  internal: true,
   description:
     "Says on each of the network's servers whether its machine can make the wall untrusted apps run behind (a process of its own under bubblewrap, with no network, none of the machine's files and only the tools and hosts its permissions name), and what it lacks if not",
   args: { type: "object", properties: {} },
