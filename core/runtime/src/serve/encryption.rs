@@ -272,10 +272,9 @@ impl Server {
         .flatten()
     }
 
-    /// The name `owner`'s key was made under: `owner`, unless they were renamed since (`encryption` DB or One Core blob).
+    /// The name `owner`'s key was made under: `owner`, unless they were renamed since (the `encryption` database's).
     pub(super) async fn keyed_owner(&self, owner: &str) -> String {
         let actors = self.actors.clone();
-        let bucket = self.config.bucket.clone();
         let owner_s = owner.to_string();
         tokio::task::spawn_blocking(move || {
             let id = crate::actor::ActorId::new("encryption", owner_s.clone());
@@ -283,12 +282,6 @@ impl Server {
                 let rows = tx.exec("select name from key where name is not null", &[], true).unwrap_or_default();
                 Ok(rows.first().and_then(|r| r["name"].as_str()).filter(|s| !s.is_empty()).map(String::from))
             }) {
-                return name;
-            }
-            if let Ok(Some((bytes, _))) = bucket.read(&format!("{owner_s}/made/encryption/key/name"))
-                && let Ok(name) = String::from_utf8(bytes)
-                && !name.is_empty()
-            {
                 return name;
             }
             owner_s
@@ -326,8 +319,8 @@ impl Server {
         Some((codec_from_keys(keys, owner, keyed_owner), chosen.epoch))
     }
 
-    /// Online devices of `owner` that hold `owner`'s encryption key (`devices` table in `encryption` DB, or One Core's
-    /// `<owner>/made/encryption/key/devices/` blobs), with their current iroh endpoint addresses.
+    /// Online devices of `owner` that hold `owner`'s encryption key (the `encryption` database's `devices`), with
+    /// their current iroh endpoint addresses.
     async fn online_holders(&self, owner: &str) -> Vec<(String, iroh::EndpointAddr)> {
         if !owner.starts_with("users/") {
             return vec![];
@@ -344,24 +337,16 @@ impl Server {
             return vec![];
         }
         let actors = self.actors.clone();
-        let bucket = self.config.bucket.clone();
         let owner_s = owner.to_string();
         let held: Vec<String> = tokio::task::spawn_blocking(move || {
-            let id = crate::actor::ActorId::new("encryption", owner_s.clone());
-            if let Ok((devices, _)) = actors.call(&id, &Codec::Plain, &[], crate::database::lease::Seen::Any, |tx| {
-                let rows = tx.exec("select device from devices order by device", &[], true).unwrap_or_default();
-                Ok(rows.into_iter().filter_map(|r| r["device"].as_str().map(String::from)).collect::<Vec<_>>())
-            }) && !devices.is_empty()
-            {
-                return devices;
-            }
-            let prefix = format!("{owner_s}/made/encryption/key/devices/");
-            bucket
-                .list(&prefix)
+            let id = crate::actor::ActorId::new("encryption", owner_s);
+            actors
+                .call(&id, &Codec::Plain, &[], crate::database::lease::Seen::Any, |tx| {
+                    let rows = tx.exec("select device from devices order by device", &[], true).unwrap_or_default();
+                    Ok(rows.into_iter().filter_map(|r| r["device"].as_str().map(String::from)).collect::<Vec<_>>())
+                })
+                .map(|(devices, _)| devices)
                 .unwrap_or_default()
-                .into_iter()
-                .filter_map(|k| k.strip_prefix(&prefix).map(String::from))
-                .collect()
         })
         .await
         .unwrap_or_default();
@@ -408,16 +393,12 @@ impl Server {
         let signed = &who.caller["client"]["signed"];
         let edge_key = self.edge_machine().await.ok().flatten().map(|(k, _)| k);
 
-        let holders = if owner.starts_with("users/") && signed.is_object() {
-            self.online_holders(owner).await
-        } else {
-            vec![]
-        };
-        let ctx = OpenContext {
+        let mut holders = vec![];
+        let mut ctx = OpenContext {
             is_user_owner: owner.starts_with("users/"),
             is_own_call: who.actor.as_deref() == Some(owner),
             has_signed_call: signed.is_object(),
-            holders: holders.len(),
+            holders: 0,
         };
 
         let mut state = OpenState::TryEdge;
@@ -433,8 +414,12 @@ impl Server {
                     if let Some(ref c) = chosen
                         && let Some(opened) = self.edge_keys(owner, &keyed_owner, &keyed_artifact, c, who).await
                     {
-                        let _ = open_step(&state, &ctx, OpenEvent::EdgeOk);
                         return Ok(opened);
+                    }
+                    // Which of its owner's devices to ask, once the edge first has none to hand.
+                    if state == OpenState::TryEdge && ctx.is_user_owner && ctx.has_signed_call {
+                        holders = self.online_holders(owner).await;
+                        ctx.holders = holders.len();
                     }
                     state = open_step(&state, &ctx, OpenEvent::EdgeNone { edge_holds_slot: last_edge_holds_slot });
                 }
