@@ -8,7 +8,10 @@
 //!   makes the request directly with no edge hop.
 //! - Network/group items, or any item when running on a server (`RuntimeLocation::Server`)
 //!   → [`FetchPath::Edge`]: sends an Ed25519-signed (`one/ask/1`) request to `<edge>/vault/fetch`, persists any
-//!   refreshed sealed OAuth tokens from `x-one-vault-refreshed`, and returns the response.
+//!   refreshed sealed OAuth tokens from `x-one-vault-refreshed`, and returns the response. Each request carries a
+//!   nonce the edge spends once. From a device, it carries a call the device signs for that request alone (`uses`:
+//!   the item, host, method and body's SHA-256), which the edge spends once too; a server, which holds no key of its
+//!   person's, passes on the call they signed. What the edge refuses is an error, never taken for the site's answer.
 
 use aes_gcm::aead::{Aead, KeyInit, Payload};
 use aes_gcm::{Aes256Gcm, Nonce};
@@ -725,11 +728,25 @@ impl FetchBinding {
         let mut url = Url::parse(&req.url).map_err(|e| format!("invalid url: {e}"))?;
         append_query(&mut url, &req.query);
 
+        // On its person's own device, the runtime signs what it asks for this request alone, as a bound call
+        // (`apps/vault/edge/fetch.ts`'s `Use`), so nobody who sees it can use it for anything else.
+        let signed = match &self.location {
+            RuntimeLocation::Device { .. } if !ctx.background => Some(bound_call(
+                &signer.signing_key,
+                ctx,
+                &item.artifact,
+                &url,
+                method,
+                &request_body(req, method)?,
+            )?),
+            _ => ctx.signed.clone(),
+        };
         let mut payload = json!({
             "artifact": item.artifact,
             "subject": ctx.subject,
             "background": ctx.background,
-            "signed": ctx.signed,
+            "signed": signed,
+            "nonce": random_nonce()?,
             "fields": item.fields,
             "auth": item.auth,
             "request": {
@@ -771,11 +788,87 @@ impl FetchBinding {
             }
         }
 
+        // The edge's own refusal, which says so, is an error: a site's 403 is the site's.
+        if raw.headers.contains_key("x-one-vault-refused") {
+            let said: Value = serde_json::from_slice(&raw.body).unwrap_or(Value::Null);
+            let why = said.get("error").and_then(Value::as_str).unwrap_or("The network's edge refused it.");
+            return Err(format!("The Vault refused that ({}): {why}", raw.status));
+        }
+
         let mut headers = raw.headers;
         headers.retain(|k, _| !k.starts_with("x-one-vault-"));
         let raw_clean = RawHttpResponse { status: raw.status, headers, body: raw.body };
         Ok(raw_to_response(raw_clean, &[]))
     }
+}
+
+/// What a call signs before itself (`core/client/src/signed.rs`'s `SIGNED`).
+const SIGNED: &str = "one/signed/1\n";
+
+/// 16 random bytes, in hex: a nonce that's its own.
+fn random_nonce() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(hex::encode(bytes))
+}
+
+/// A request's body as it's sent: none for GET and HEAD, as the edge sends none.
+fn request_body(req: &FetchRequest, method: &str) -> Result<Vec<u8>, String> {
+    if method == "GET" || method == "HEAD" {
+        return Ok(Vec::new());
+    }
+    match (&req.body_base64, &req.body) {
+        (Some(b64), _) => B64.decode(b64).map_err(|e| e.to_string()),
+        (None, Some(body)) => Ok(body.as_bytes().to_vec()),
+        (None, None) => Ok(Vec::new()),
+    }
+}
+
+/// A site as the edge names it (`site` in `apps/vault/edge/fetch.ts`): its host, with its port if that isn't https's.
+fn site(url: &Url) -> String {
+    let host = url.host_str().unwrap_or_default();
+    match url.port() {
+        Some(port) if port != 443 => format!("{host}:{port}"),
+        _ => host.to_string(),
+    }
+}
+
+/// The call this device signs for one request with the item `artifact`: the call its person made (`ctx.signed`'s
+/// name and arguments), made now with a nonce of its own, naming that use alone, as `client::signed` signs one.
+pub fn bound_call(
+    key: &SigningKey,
+    ctx: &FetchContext,
+    artifact: &str,
+    url: &Url,
+    method: &str,
+    body: &[u8],
+) -> Result<Value, String> {
+    use sha2::Digest as _;
+    let made: Value = ctx
+        .signed
+        .as_ref()
+        .and_then(|signed| signed.get("payload")?.as_str().map(serde_json::from_str::<Value>))
+        .and_then(Result::ok)
+        .unwrap_or(Value::Null);
+    let payload = json!({
+        "name": made.get("name").cloned().unwrap_or(json!("fetch")),
+        "arguments": made.get("arguments").cloned().unwrap_or(json!({})),
+        "at": ctx.now_ms,
+        "nonce": random_nonce()?,
+        "uses": [{
+            "artifact": artifact,
+            "host": site(url),
+            "method": method,
+            "body": hex::encode(sha2::Sha256::digest(body)),
+        }],
+    })
+    .to_string();
+    let signature = key.sign(format!("{SIGNED}{payload}").as_bytes());
+    Ok(json!({
+        "by": hex::encode(key.verifying_key().to_bytes()),
+        "payload": payload,
+        "signature": hex::encode(signature.to_bytes()),
+    }))
 }
 
 fn raw_to_response(raw: RawHttpResponse, secrets: &[String]) -> FetchResponse {

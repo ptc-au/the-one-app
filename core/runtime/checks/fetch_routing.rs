@@ -342,6 +342,28 @@ fn edge_path_signs_request_and_persists_refreshed_tokens() {
             let sig_bytes: [u8; 64] = hex::decode(one_sig).unwrap().try_into().unwrap();
             verifying_key.verify(&msg, &Signature::from_bytes(&sig_bytes)).expect("valid one/ask/1 signature");
 
+            // The request has a nonce of its own, and the device signs a call for this use alone: not the one it was
+            // given, which a server could use for anything for 15 minutes.
+            let asked: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+            assert_eq!(asked["nonce"].as_str().map(str::len), Some(32), "a request nonce: {asked}");
+            let signed = &asked["signed"];
+            assert_eq!(signed["by"], hex::encode(verifying_key.to_bytes()));
+            let payload = signed["payload"].as_str().expect("a bound call, signed");
+            let sig: [u8; 64] = hex::decode(signed["signature"].as_str().unwrap()).unwrap().try_into().unwrap();
+            verifying_key
+                .verify(format!("one/signed/1\n{payload}").as_bytes(), &Signature::from_bytes(&sig))
+                .expect("the device's signature over the bound call");
+            let call: serde_json::Value = serde_json::from_str(payload).unwrap();
+            assert_eq!(
+                call["uses"],
+                json!([{
+                    "artifact": "network/made/vault/n1",
+                    "host": "api.example.com",
+                    "method": "GET",
+                    "body": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                }])
+            );
+
             let mut hdrs = BTreeMap::new();
             hdrs.insert("content-type".into(), "application/json".into());
             hdrs.insert("x-one-vault-refreshed".into(), refreshed_b64.clone());
@@ -439,4 +461,58 @@ fn device_local_path_blots_binary_bodies_and_refuses_another_subject() {
     let err = binding.fetch(&request, &ctx("users/bob")).unwrap_err();
     assert!(err.contains("users/bob"), "{err}");
     assert_eq!(transport.seen.lock().unwrap().len(), 1, "another subject's call never reached the site");
+}
+
+#[test]
+fn edge_refusal_is_an_error_and_a_sites_403_is_an_answer() {
+    let item = ResolvedItem::Edge(EdgeVaultItem {
+        artifact: "network/made/vault/n1".into(),
+        owner: "network".into(),
+        auth: VaultAuth::Header { name: "x-api-key".into(), prefix: None, field: "api_key".into() },
+        fields: BTreeMap::from([(
+            "api_key".to_string(),
+            EdgeGiven { value: None, sealed: Some("sealed-k".into()), artifact: None, field: None, secret: None, hosts: None },
+        )]),
+    });
+    let resolver = Arc::new(MockResolver { item, saved_local: Mutex::new(vec![]), saved_edge: Mutex::new(vec![]) });
+    let transport = Arc::new(MockTransport {
+        seen: Mutex::new(vec![]),
+        handler: Box::new(|req| {
+            let asked: serde_json::Value = serde_json::from_slice(req.body.as_deref().unwrap()).unwrap();
+            let refused = asked["request"]["url"].as_str().unwrap().ends_with("/refused");
+            let mut headers = BTreeMap::from([("content-type".to_string(), "application/json".to_string())]);
+            if refused {
+                headers.insert("x-one-vault-refused".into(), "1".into());
+            }
+            let body = if refused { br#"{"error":"what was signed doesn't name this use"}"#.to_vec() } else { br#"{"site":"no"}"#.to_vec() };
+            Ok(RawHttpResponse { status: 403, headers, body })
+        }),
+    });
+    let binding = FetchBinding {
+        location: RuntimeLocation::Server,
+        resolver,
+        edge: Some(EdgeSigner { edge_url: "https://one.example.com".into(), signing_key: SigningKey::from_bytes(&[9u8; 32]), outside: None }),
+        transport,
+    };
+    let ask = |url: &str| {
+        binding.fetch(
+            &FetchRequest {
+                url: url.into(),
+                method: "GET".into(),
+                headers: BTreeMap::new(),
+                body: None,
+                body_base64: None,
+                query: None,
+                vault: Some("shared-api".into()),
+                account: None,
+                on_behalf_of: None,
+                timeout: None,
+            },
+            &FetchContext { subject: Some("users/alice".into()), background: false, signed: Some(json!({ "by": "dev-alice" })), now_ms: 1 },
+        )
+    };
+    let err = ask("https://api.example.com/refused").unwrap_err();
+    assert!(err.contains("doesn't name this use"), "{err}");
+    let site = ask("https://api.example.com/site").unwrap();
+    assert_eq!((site.status, site.body.as_deref()), (403, Some(r#"{"site":"no"}"#)));
 }

@@ -26,7 +26,14 @@ defmodule Vault.Secrets do
     address = Application.get_env(:one_core, :address) || raise "The Vault keeps its secrets at the network's edge, and this network has none."
     path = "/vault/secrets/" <> what
     # A network being built has its outside services emulated (`tooling/network.ex`), which its edge alone believes.
-    json = body |> Map.merge(if(outside = Application.get_env(:one_core, :outside), do: %{outside: outside}, else: %{})) |> JSON.encode!()
+    # A nonce of its own, which the edge spends once, so whoever sees the request can't send it again.
+    nonce = Base.encode16(:crypto.strong_rand_bytes(16), case: :lower)
+
+    json =
+      body
+      |> Map.put(:nonce, nonce)
+      |> Map.merge(if(outside = Application.get_env(:one_core, :outside), do: %{outside: outside}, else: %{}))
+      |> JSON.encode!()
 
     case Edge.ask!([method: :post, url: address <> path, body: json, headers: [{"content-type", "application/json"}], resend: false, decode_body: false], path) do
       %{status: 200, body: answer} -> JSON.decode!(answer)
