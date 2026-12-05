@@ -133,7 +133,7 @@ impl Served {
 }
 
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
-pub const DEVICE_BINDINGS: [&str; 7] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "DEVICE"];
+pub const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
 
 /// Refuses a version whose function placed on a server uses a device's own binding, which it would never have, or
 /// whose schedule's cron isn't one.
@@ -176,7 +176,7 @@ pub struct Server {
     pub devices: std::sync::Mutex<BTreeMap<String, iroh::Watching>>,
     /// Told whenever a device says it's watching, for a call that woke one.
     pub watching: tokio::sync::Notify,
-    /// What each device said it is (`one/device`), by key, which a device that says it's watching later is given.
+    /// What each device said it is as it said it's watching, by key, which its runs on the relay are listed with.
     pub named: std::sync::Mutex<BTreeMap<String, (String, String)>>,
     pub reached: std::sync::Mutex<std::collections::HashMap<String, Arc<client::Reached>>>,
     /// The runs of clients connected to the network's relay that answer their device's own tools, by the device each

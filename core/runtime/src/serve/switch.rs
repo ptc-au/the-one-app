@@ -129,8 +129,10 @@ pub async fn converted(
         converting.arg("network").arg("--work").arg(work).args(args.iter().flat_map(|(flag, value)| [*flag, value.as_str()]));
         // What it says goes to the log, as this server's stdout is what it says to its program (`Said`).
         converting.stdout(std::io::stderr());
-        // It stops with this server, which its program may stop at any time (prctl(2)).
+        // It stops with this server, which its program may stop at any time (prctl(2)): a server runs on Linux, which
+        // alone has it, and a device's program carries this code too.
         // SAFETY: prctl is async-signal-safe and touches no memory of this process.
+        #[cfg(target_os = "linux")]
         unsafe {
             converting.pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) {
                 0 => Ok(()),

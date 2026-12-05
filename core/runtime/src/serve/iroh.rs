@@ -122,7 +122,7 @@ impl Server {
                 Err(why) => super::mcp::error(&id, -32000, &why),
             });
         }
-        if !matches!(method.as_str(), "notifications/one/watch" | "one/device" | "one/platform") {
+        if !matches!(method.as_str(), "notifications/one/watch" | "one/platform" | "one/built") {
             return self.handle(&message, false).await;
         }
         let who = match self.principal(&message["params"]["_meta"], false) {
@@ -136,9 +136,10 @@ impl Server {
                 let mut devices = self.devices.lock().unwrap();
                 match serde_json::from_value::<EndpointAddr>(params["address"].clone()) {
                     Ok(address) => {
-                        let was = devices.get(&device).map(|w| (w.name.clone(), w.os.clone()));
-                        let (name, os) =
-                            was.or_else(|| self.named.lock().unwrap().get(&device).cloned()).unwrap_or_default();
+                        // What it's called and runs on, which it says as it watches, kept for its runs on the relay.
+                        let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
+                        let (name, os) = (text("name"), text("os"));
+                        self.named.lock().unwrap().insert(device.clone(), (name.clone(), os.clone()));
                         let reads = params["reads"]
                             .as_array()
                             .map(|reads| reads.iter().filter_map(|r| r.as_str().map(String::from)).collect());
@@ -151,19 +152,10 @@ impl Server {
                 }
                 json!({})
             }
-            "one/device" => {
-                let said = (
-                    params["name"].as_str().unwrap_or_default().to_string(),
-                    params["os"].as_str().unwrap_or_default().to_string(),
-                );
-                // The device's two messages come on streams of their own, so this can come before it's said it's watching.
-                self.named.lock().unwrap().insert(device.clone(), said.clone());
-                let mut devices = self.devices.lock().unwrap();
-                if let Some(w) = devices.get_mut(&device).filter(|w| w.user == user) {
-                    (w.name, w.os) = said;
-                }
-                json!({})
-            }
+            "one/built" => match self.built_for_device(&who, params).await {
+                Ok(answer) => answer,
+                Err(why) => return Some(super::mcp::error(&id, -32000, &why)),
+            },
             _ => match self.platform_for_device(&who, params).await {
                 Ok(answer) => answer,
                 Err(why) => return Some(super::mcp::error(&id, -32000, &why)),
@@ -193,6 +185,32 @@ impl Server {
         };
         let (value, bytes) = self.given(call).await?;
         Ok(json!({ "value": value, "body": bytes.map(|b| b64.encode(b)) }))
+    }
+
+    /// The build of an app that runs for `who`, which a device runs its device functions from (`device::OnDevice`), as
+    /// the server runs it, named by its code: its server code by path, in base64, its entry and the bindings each
+    /// function names. Its page isn't, as a device draws none.
+    async fn built_for_device(&self, who: &Principal, params: &Value) -> Result<Value, String> {
+        use base64::Engine;
+        let app = params["app"].as_str().unwrap_or_default();
+        let served = self.served(app).ok_or_else(|| format!("There's no app {app} on this network"))?;
+        if self.viewer(who.subject.as_deref()).sees(&served).await.is_none() {
+            return Err(format!("There's no app {app} on this network"));
+        }
+        let key = format!("{}build.zip", super::listed::kept(&served.owner, &served.name, &served.commit).map_err(|e| e.to_string())?);
+        let bucket = self.config.bucket.clone();
+        let archive = tokio::task::spawn_blocking(move || {
+            use crate::database::bucket::BucketStore;
+            bucket.read(&key)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("{app}'s build isn't kept"))?;
+        let built = crate::apps::Built::open(app, &served.commit, &archive.0, served.folder.clone()).map_err(|e| format!("{e:#}"))?;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let files: serde_json::Map<String, Value> = built.files.iter().map(|(path, bytes)| (path.clone(), json!(b64.encode(bytes)))).collect();
+        Ok(json!({ "code": served.code, "entry": built.entry, "bindings": built.bindings, "files": files }))
     }
 
     /// The devices `who` may reach, as `env.DEVICES.list()` lists them: the subject's own, or for one of the network's
@@ -280,7 +298,10 @@ impl Server {
                 .map(|(id, w)| {
                     let info = said(&format!("{}/devices/{id}", w.user));
                     let name = if w.name.is_empty() { text(&info, "name") } else { json!(w.name) };
-                    json!({ "id": id, "name": name, "os": os(&w.os), "online": w.seen.elapsed() < THERE, "command": text(&info, "command"), "target": text(&info, "target") })
+                    // A device that didn't say what it runs on, as the One App doesn't, runs on its target's.
+                    let target = text(&info, "target");
+                    let runs = if w.os.is_empty() { target.as_str().and_then(|t| t.split('-').next()).unwrap_or_default() } else { &w.os };
+                    json!({ "id": id, "name": name, "os": os(runs), "online": w.seen.elapsed() < THERE, "command": text(&info, "command"), "target": target })
                 })
                 .collect();
             if let Some(user) = user {
@@ -327,6 +348,12 @@ impl Server {
                 "_meta": { "timeout": timeout.as_millis() as u64 },
             },
         });
+        // The code of the app's that the device runs it with, which it asks for once (`one/built`), and which says it's
+        // an app's function, not a tool of the device's own program's.
+        if let Some((served, _)) = self.of(tool) {
+            message["params"]["arguments"]["code"] = json!(served.code);
+            message["params"]["_meta"]["one/code"] = json!(served.code);
+        }
         // What its person's device signed for the call this is for, which the device checks it against
         // (`client::signed`), as One Core's `Server.signed/1` adds it.
         if who.caller["client"]["signed"].is_object() {

@@ -9,8 +9,8 @@
 //! as one of its servers, reached over iroh (at `--iroh`'s port, else any), and with `--servers` writes where, as a
 //! client's `servers` file says it.
 //!
-//! On a person's device: `serve --device --home <ONE_HOME> --repo <checkout> --commit <rev> --apps a,b --work
-//! <folder>` runs the apps' device functions for the servers its client reaches (`ONE_AS` in a network being built).
+//! On a person's device: `serve --device --home <ONE_HOME>` runs the apps' device functions for the servers its client
+//! reaches (`ONE_AS` in a network being built), as the One App does.
 use anyhow::{Context, Result};
 use runtime::database::bucket::S3Bucket;
 use client::serve::Said;
@@ -70,18 +70,15 @@ fn main() -> Result<()> {
     let threads = flag("threads").map(|t| t.parse()).transpose()?.unwrap_or(4);
     if flags.contains_key("device") {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
-        let apps: Vec<String> = list("apps");
-        let started = std::time::Instant::now();
-        let _device = rt.block_on(runtime::serve::device::OnDevice::start(
-            needed("repo")?.into(),
-            &flag("commit").unwrap_or_else(|| "HEAD".into()),
-            &apps,
-            needed("work")?.into(),
-            needed("home")?.into(),
-            threads,
-            None,
-        ))?;
-        eprintln!("READY device, {} apps in {:?}", apps.len(), started.elapsed());
+        rt.block_on(async {
+            let home: std::path::PathBuf = needed("home")?.into();
+            let device = runtime::serve::device::OnDevice::new(&home, threads, None)?;
+            let client = client::Client::open(home, "runtime", vec![], vec![device.tools()]).await?;
+            device.opened(client.clone());
+            client.watch(true).await;
+            eprintln!("READY device");
+            anyhow::Ok(())
+        })?;
         return rt.block_on(std::future::pending());
     }
     // Started by the program keeping a network's server running (`one serve run`), as it starts One Core's release:

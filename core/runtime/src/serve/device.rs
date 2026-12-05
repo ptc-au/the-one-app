@@ -1,11 +1,10 @@
 //! The runtime on a person's device: it runs its apps' functions placed on a device (`placement: "device"`, or
 //! `smart` with a device's bindings) when a server acting for its person asks, with the device's own bindings
-//! (`crate::device`). It's a client of its network as every device program is (`client::Client`): each app's device
-//! functions are tools of the device's own (`DeviceTools`, `<app>_<function>`), it says it's watching so its servers
-//! know where to reach it, and what else a function asks for (`env.BLOBS`, `env.APPS`, ...) it asks its server
+//! (`crate::device`). It rides the client of the program it's built into (`client::Client`: the One App, `one` on a
+//! server's machine, or `serve --device`): each app's device functions are tools of the device's own (`DeviceTools`,
+//! `<app>_<function>`), and what else a function asks for (`env.BLOBS`, `env.APPS`, ...) it asks its server
 //! (`one/platform`), as its person's own request.
 use super::Served;
-use crate::apps;
 use crate::bindings::{Platform, PlatformAnswer, PlatformCall};
 use crate::device::Device;
 use crate::node::Node;
@@ -13,95 +12,115 @@ use anyhow::{Context, Result};
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 pub struct OnDevice {
-    pub node: Node,
-    pub apps: RwLock<BTreeMap<String, Arc<Served>>>,
+    threads: usize,
     pub device: Arc<Device>,
-    pub client: OnceLock<Arc<client::Client>>,
+    /// The isolates its functions run on, started as a server first asks for one.
+    node: OnceLock<Node>,
+    /// Each app whose functions it has run, at the code it has.
+    pub apps: RwLock<BTreeMap<String, Arc<Served>>>,
+    /// Asking for an app's build, one at a time.
+    loading: tokio::sync::Mutex<()>,
+    client: OnceLock<Arc<client::Client>>,
+    me: Weak<OnDevice>,
 }
 
 impl OnDevice {
-    /// Starts the runtime on the device whose client is kept in `home`, with `apps` built at `commit` of `repo` in
-    /// `work`, `windows` being the native ones of the program it's built into if it draws any, and opens its client, which says it's watching to its servers.
-    pub async fn start(
-        repo: PathBuf,
-        commit: &str,
-        apps: &[String],
-        work: PathBuf,
-        home: PathBuf,
-        threads: usize,
-        windows: Option<Arc<dyn crate::native::inspector::Windows>>,
-    ) -> Result<Arc<Self>> {
-        let tools = apps::Tools::checkout(&repo);
-        tools.install()?;
-        let commit = apps::commit(&repo, commit)?;
+    /// The runtime on the device whose client is kept in `home`, as the program that client is of carries it: the One
+    /// App, or `one` on a server's machine. `windows` are the native ones of that program, if it draws any. Nothing
+    /// runs, and no isolate starts, until a server first asks for an app's function, whose build it then asks that
+    /// server for (`one/built`), at the code the server named, as servers run it. Its program opens its client with
+    /// `tools` among its own, and hands it over once it has (`opened`).
+    pub fn new(home: &Path, threads: usize, windows: Option<Arc<dyn crate::native::inspector::Windows>>) -> Result<Arc<Self>> {
         let key = client::key(&home.join("key"))?;
         let (name, folder) = (client::name(), home.join("apps"));
         let native = Arc::new(crate::native::Natives::new(name.clone(), folder.clone(), windows));
-        let device = Arc::new(Device { key, name, folder, native, programs: Default::default() });
-        let me: Arc<OnceLock<Weak<OnDevice>>> = Arc::default();
-        let options = crate::engine::Options {
-            platform: Some(Arc::new(Forward(me.clone()))),
-            device: Some(device.said()),
-            ..Default::default()
-        };
-        let runtime = Arc::new(OnDevice {
-            node: Node::start(threads, 2, options),
+        let device = Device { key, name, folder, native, programs: Default::default(), helpers: Default::default() };
+        Ok(Arc::new_cyclic(|me| OnDevice {
+            threads,
+            device: Arc::new(device),
+            node: OnceLock::new(),
             apps: RwLock::default(),
-            device,
+            loading: tokio::sync::Mutex::default(),
             client: OnceLock::new(),
-        });
-        let _ = me.set(Arc::downgrade(&runtime));
-        let builds = work.join("builds");
-        std::fs::create_dir_all(&builds)?;
-        let mut device_tools: Vec<Arc<dyn client::DeviceTools>> = vec![];
-        for app in apps {
-            let built = apps::build(&tools, &repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
-            let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
-            let described: Value =
-                serde_json::from_str(&runtime.node.load(&built.app, built.files, &built.entry).await?)?;
-            super::placed(app, &described, &built.bindings)?;
-            let served = Served {
-                owner: "network".into(),
-                name: app.clone(),
-                code,
-                described,
-                routes: vec![],
-                bindings: built.bindings,
-                folder: built.folder,
-                client: None,
-                commit: built.commit,
-                from: Value::Null,
-                untrusted: None,
-            };
-            runtime.apps.write().unwrap().insert(app.clone(), Arc::new(served));
-            device_tools.push(Arc::new(AppTools {
-                app: Box::leak(app.clone().into_boxed_str()),
-                runtime: Arc::downgrade(&runtime),
-            }));
-        }
-        let client = client::Client::open(home, "runtime", vec![], device_tools).await?;
-        let _ = runtime.client.set(client.clone());
-        client.watch(true).await;
-        client.request("one/device", json!({ "name": runtime.device.name, "os": std::env::consts::OS })).await?;
-        Ok(runtime)
+            me: me.clone(),
+        }))
     }
 
-    /// Runs `export` of `app`, one of its functions that runs on a device, for whoever its server says.
+    /// What its program's client answers a server with: an app's function that runs on a device.
+    pub fn tools(self: &Arc<Self>) -> Arc<dyn client::DeviceTools> {
+        Arc::new(Functions(self.clone()))
+    }
+
+    /// The client its program opened with `tools`, which what its functions ask of their server goes through.
+    pub fn opened(&self, client: Arc<client::Client>) {
+        let _ = self.client.set(client);
+    }
+
+    fn node(&self) -> &Node {
+        self.node.get_or_init(|| {
+            let options = crate::engine::Options {
+                platform: Some(Arc::new(Forward(self.me.clone()))),
+                device: Some(self.device.said()),
+                ..Default::default()
+            };
+            Node::start(self.threads, 2, options)
+        })
+    }
+
+    /// `app` at `code`: as it has it, or else as its server has it now, which it asks for and loads.
+    async fn served(&self, app: &str, code: &str) -> Result<Arc<Served>, String> {
+        let had = || self.apps.read().unwrap().get(app).filter(|s| s.code == code).cloned();
+        if let Some(served) = had() {
+            return Ok(served);
+        }
+        let _loading = self.loading.lock().await;
+        if let Some(served) = had() {
+            return Ok(served);
+        }
+        let client = self.client.get().cloned().ok_or("the device's client isn't open yet")?;
+        let built = client.request("one/built", json!({ "app": app })).await.map_err(|e| format!("{e:#}"))?;
+        let served = self.load(app, &built).await.map_err(|e| format!("{app}'s build: {e:#}"))?;
+        self.apps.write().unwrap().insert(app.to_string(), served.clone());
+        Ok(served)
+    }
+
+    /// Loads `app` from the build its server gave (`one/built`).
+    async fn load(&self, app: &str, built: &Value) -> Result<Arc<Served>> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let mut files = BTreeMap::new();
+        for (path, bytes) in built["files"].as_object().context("no files")? {
+            files.insert(path.clone(), b64.decode(bytes.as_str().unwrap_or_default())?);
+        }
+        let entry = built["entry"].as_str().context("no entry")?;
+        let bindings: BTreeMap<String, Vec<String>> = serde_json::from_value(built["bindings"].clone())?;
+        let described: Value = serde_json::from_str(&self.node().load(app, files, entry).await?)?;
+        super::placed(app, &described, &bindings)?;
+        Ok(Arc::new(Served {
+            owner: "network".into(),
+            name: app.into(),
+            code: built["code"].as_str().unwrap_or_default().into(),
+            described,
+            routes: vec![],
+            bindings,
+            folder: self.device.folder.join(app),
+            client: None,
+            commit: String::new(),
+            from: Value::Null,
+            untrusted: None,
+        }))
+    }
+
+    /// Runs `export` of `app`, one of its functions that runs on a device, at the code its server says, for whoever
+    /// it says.
     async fn call(&self, app: &str, export: &str, arguments: Value) -> Result<Value, String> {
         let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
-        let served = self
-            .apps
-            .read()
-            .unwrap()
-            .get(app)
-            .cloned()
-            .ok_or_else(|| refused(format!("There's no app {app} on this device.")))?;
+        let served = self.served(app, arguments["code"].as_str().unwrap_or_default()).await?;
         let def = served.tools().find(|t| t["export"] == export).filter(|t| served.on_device(t));
         let Some(def) = def else {
             return Err(refused(format!("{app}_{export} isn't a function that runs on a device.")));
@@ -112,26 +131,33 @@ impl OnDevice {
         }
         let caller = &arguments["caller"];
         let (_task, answer) =
-            self.node.call_as(app, export, &args, arguments["subject"].as_str(), (!caller.is_null()).then_some(caller));
+            self.node().call_as(app, export, &args, arguments["subject"].as_str(), (!caller.is_null()).then_some(caller));
         answer.await
     }
 }
 
-/// An app's functions that run on a device, as tools of the device's own.
-struct AppTools {
-    app: &'static str,
-    runtime: Weak<OnDevice>,
+/// The apps' functions that run on a device, as tools of the device's own: what a server asks with the code of the
+/// app's it runs (`_meta.one/code`), as One Core asks none. Its client keeps the runtime for as long as it's open.
+struct Functions(Arc<OnDevice>);
+
+/// The app a function's name (`<app>_<function>`) is of, and the function: no app's name has a `_`.
+fn function(name: &str) -> (&str, &str) {
+    name.split_once('_').unwrap_or((name, ""))
 }
 
-impl client::DeviceTools for AppTools {
+impl client::DeviceTools for Functions {
     fn app(&self) -> &'static str {
-        self.app
+        "runtime"
+    }
+
+    fn tool<'a>(&self, name: &'a str, meta: &Value) -> Option<&'a str> {
+        meta["one/code"].is_string().then_some(name)
     }
 
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
         async move {
-            let runtime = self.runtime.upgrade().context("the runtime is stopping")?;
-            Ok(match runtime.call(self.app, tool, arguments).await {
+            let (app, export) = function(tool);
+            Ok(match self.0.call(app, export, arguments).await {
                 Ok(answer) => crate::mcp::answered(answer),
                 Err(why) => {
                     let failure: Value = serde_json::from_str(&why).unwrap_or_else(|_| json!({ "name": "Error", "message": why }));
@@ -142,18 +168,21 @@ impl client::DeviceTools for AppTools {
         .boxed()
     }
 
-    /// A server acting for this device's person asks the app's device functions for a call of the same app's.
-    fn allows(&self, _tool: &str, _arguments: &Value, call: &client::signed::Call) -> bool {
-        client::signed::of(&[self.app], call)
+    /// A server acting for this device's person asks an app's device functions for any call they signed: one app's
+    /// call reaches another's device functions (Computer Use's `screens` asks Containers' `screensHere` through its
+    /// hook), and the code that runs is what the server gave (`one/built`), so which app's it is holds nothing back. That
+    /// they signed a call, lately, and that it's done once, is what's checked (`Client::vouched`).
+    fn allows(&self, _tool: &str, _arguments: &Value, _call: &client::signed::Call) -> bool {
+        true
     }
 }
 
 /// The device's platform: its own bindings here, and what else a function asks for from its server.
-struct Forward(Arc<OnceLock<Weak<OnDevice>>>);
+struct Forward(Weak<OnDevice>);
 
 impl Platform for Forward {
     fn call(&self, call: PlatformCall) -> BoxFuture<'static, PlatformAnswer> {
-        let Some(runtime) = self.0.get().and_then(Weak::upgrade) else {
+        let Some(runtime) = self.0.upgrade() else {
             return async { Err("the runtime is stopping".to_string()) }.boxed();
         };
         let call = match runtime.device.given(call) {

@@ -360,7 +360,7 @@ const actorClass = (ns, name) => ns[name] ?? (ns.app?.database?.name === name ? 
 
 /**
  * A device's own bindings (`env.INSPECTOR`, `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY`, `env.SHELL`,
- * `env.FILES`, `env.DEVICE`), which a function placed on a server is refused, as is any function where this runtime
+ * `env.FILES`, `env.MCP`, `env.DEVICE`), which a function placed on a server is refused, as is any function where this runtime
  * isn't a device's.
  */
 function deviceBindings(app, placement) {
@@ -416,6 +416,9 @@ function deviceBindings(app, placement) {
       copy: (from, to) => (here("FILES"), platform("files.copy", { from, to })),
       append: async (path, text) => void (here("FILES"), await platform("files.append", { path, text })),
       get folder() { return `${here("FILES").folder}/${app}`; },
+    }),
+    MCP: Object.freeze({
+      call: (server, tool, args = {}) => (here("MCP"), platform("mcp.call", { server, tool, args })),
     }),
     DEVICE: Object.freeze({
       get name() { return here("DEVICE").name; },

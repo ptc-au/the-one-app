@@ -1,6 +1,6 @@
 //! A device's own bindings, which only a runtime on a person's device gives its apps' code: `env.SHELL` (a command
-//! line as the person runs one), `env.FILES` (their files), `env.DEVICE` (this device, and the secrets the Vault seals
-//! to it); `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY` and `env.INSPECTOR` are `native`'s. Each is a platform call
+//! line as the person runs one), `env.FILES` (their files), `env.MCP` (the helpers its apps bring), `env.DEVICE` (this
+//! device, and the secrets the Vault seals to it); `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY` and `env.INSPECTOR` are `native`'s. Each is a platform call
 //! (`shell.run`, `files.read`, ...) that the device's platform answers here, before anything goes to its server.
 //!
 //! A command writes what it prints to files, not to a pipe, so one it starts in the background (`nohup … &`,
@@ -35,6 +35,8 @@ pub struct Device {
     pub native: Arc<dyn Native>,
     /// The programs its apps run on it (`env.PROGRAM`).
     pub programs: crate::bindings::program::Programs,
+    /// The helpers its apps bring, run as MCP servers over stdio (`env.MCP`).
+    pub helpers: client::stdio::Programs,
 }
 
 /// A refusal in a person's words, which the app's code gets as a `RefusedError`.
@@ -83,11 +85,23 @@ impl Device {
             }),
             what if what.starts_with("program.") => Box::pin(async move { me.programs.answer(&call).await }),
             "device.open" => Box::pin(async move { plain(json!(me.open(&call.args)?)) }),
+            "mcp.call" => Box::pin(async move { plain(me.helper(&call).await?) }),
             what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => {
                 me.native.call(call)
             }
             _ => return Err(call),
         })
+    }
+
+    /// `env.MCP.call`: the tool of the helper the app brings, run as its own, and its answer's `result`, or a refusal
+    /// with what it said went wrong.
+    async fn helper(&self, call: &PlatformCall) -> Result<Value, String> {
+        let asked = json!({ "server": call.args["server"], "tool": call.args["tool"], "arguments": call.args["args"] });
+        let answer = self.helpers.forward(&call.app, &asked).await.map_err(|e| refused(format!("{e:#}")))?;
+        if answer["isError"] == true {
+            return Err(refused(answer["content"][0]["text"].as_str().unwrap_or("The helper couldn't do that.")));
+        }
+        Ok(answer["structuredContent"]["result"].clone())
     }
 
     /// A secret the Vault sealed to this device for `handle` alone, which only this device's key opens.

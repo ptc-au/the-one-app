@@ -38,11 +38,6 @@ impl Tools {
         Tools { bun, runtime: runtime.unwrap_or(beside.runtime), ui: ui.unwrap_or(beside.ui) }
     }
 
-    /// Where a checkout has them, the UI library as `bun core/ui/build.js` builds it.
-    pub fn checkout(repo: &Path) -> Tools {
-        Tools { bun: "bun".into(), runtime: repo.join("core/runtime"), ui: repo.join("core/ui/dist") }
-    }
-
     /// Installs the bundler, the route lister and the page builder where they aren't yet (a server build ships them
     /// installed).
     pub fn install(&self) -> Result<()> {
@@ -236,59 +231,6 @@ fn run(command: &mut Command, what: &str) -> Result<Vec<u8>> {
         bail!("{what}: {}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
     }
     Ok(out.stdout)
-}
-
-/// The commit `rev` names in `repo`.
-pub fn commit(repo: &Path, rev: &str) -> Result<String> {
-    let out = run(
-        Command::new("git").arg("-C").arg(repo).args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")]),
-        "the commit",
-    )?;
-    Ok(String::from_utf8(out)?.trim().to_string())
-}
-
-/// Every app's `v8/` folder at `commit` in `repo`, once, under `work/<commit>`: an app's code may import another's
-/// (the Google apps share `google-account`'s).
-fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
-    let folder = work.join(commit);
-    if folder.is_dir() {
-        return Ok(folder);
-    }
-    let writing = work.join(format!("{commit}.writing"));
-    let _ = std::fs::remove_dir_all(&writing);
-    std::fs::create_dir_all(&writing)?;
-    let archive = run(
-        Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["archive", commit, "--"])
-            .args([":(glob)apps/*/v8/**", ":(glob)apps/*/SKILL.md"])
-            .args([
-                ":(glob)apps/*/*.svg",
-                ":(glob)apps/*/*.png",
-                ":(glob)apps/*/client/*.svg",
-                ":(glob)apps/*/client/*.png",
-            ]),
-        "the apps' code at the commit",
-    )?;
-    let mut tar = Command::new("tar").arg("-x").arg("-C").arg(&writing).stdin(std::process::Stdio::piped()).spawn()?;
-    std::io::Write::write_all(tar.stdin.as_mut().expect("piped"), &archive)?;
-    anyhow::ensure!(tar.wait()?.success(), "unpacking the apps' code failed");
-    if std::fs::rename(&writing, &folder).is_err() {
-        let _ = std::fs::remove_dir_all(&writing);
-    }
-    Ok(folder)
-}
-
-/// Builds `app` at `commit` of `repo`, in `work`: installs its `v8/package.json` dependencies, as npm's deploys do,
-/// bundles its `server/index.ts` with them into one ES
-/// module, and each Worker it starts (`server/*.worker.ts`) into one of its own, beside the `.wasm` files they import,
-/// and lists its screens and each function's bindings. Each file keeps its source's path, so `import.meta.url` and a
-/// Worker's URL lead where they did.
-pub fn build(tools: &Tools, repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
-    tools.install()?;
-    let root = checkout(repo, commit, work)?;
-    bundle(tools, &root.join("apps").join(app).join("v8"), Some(&root.join("apps/images/v8")), commit, app, work)
 }
 
 /// Unpacks the app's source, the zip One Core keeps of what it was deployed from (`Store.source_key`), as `app`'s folder
