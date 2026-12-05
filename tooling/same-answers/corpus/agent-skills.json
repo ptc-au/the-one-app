@@ -1,0 +1,102 @@
+{
+ "app": "agent-skills",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "agent-skills_files",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": {
+     "$from": 0,
+     "path": "structuredContent.hash"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": "not the hash of anything"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": 7
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-skills_files",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": {
+     "$from": 5,
+     "path": "structuredContent.hash"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": {
+     "$from": 0,
+     "path": "structuredContent.hash"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-skills_files",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": {
+     "$from": 0,
+     "path": "structuredContent.hash"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-skills_files",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-skills_files",
+   "args": {
+    "have": {
+     "$from": 0,
+     "path": "structuredContent.hash"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-skills_files",
+   "args": {}
+  }
+ ]
+}

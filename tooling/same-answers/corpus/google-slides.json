@@ -1,0 +1,131 @@
+{
+ "app": "google-slides",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "https://docs.google.com/presentation/d/pres_missing/edit"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing",
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing",
+    "account": "nobody@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "not an id!"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "https://example.com/not/a/presentation"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-slides_read",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing",
+    "account": "alice@example.com"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "https://docs.google.com/presentation/d/pres_missing/edit"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "pres_missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-slides_read",
+   "args": {
+    "presentationId": "https://docs.google.com/presentation/d/pres_missing/edit"
+   }
+  }
+ ]
+}

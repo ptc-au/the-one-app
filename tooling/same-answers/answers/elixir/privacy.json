@@ -1,0 +1,546 @@
+{
+ "app": "privacy",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "bob",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 6,
+   "as": "bob",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "bob",
+   "tool": "privacy_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "sign-in",
+       "heading": null,
+       "order": 0,
+       "text": "localhost is a private network that belongs to owner. Only they and the people they invite use it. It isn't a public service."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Who's responsible",
+       "order": 1,
+       "text": "This network is run by owner, who is responsible for the data kept in it."
+      },
+      {
+       "app": "sign-in",
+       "heading": "What's kept, and where",
+       "order": 2,
+       "text": "What people keep here, and what the network's apps keep for them, is stored in the network's own storage bucket and on its servers, which its owner and its people run."
+      },
+      {
+       "app": "vault",
+       "heading": "What's kept, and where",
+       "order": 3,
+       "text": "Accounts and passwords someone adds are kept in their Vault."
+      },
+      {
+       "app": "google-account",
+       "heading": "Google accounts",
+       "order": 4,
+       "text": "If you sign a Google account in to this network's Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets or Google Slides:\n\n- Your Google data is used only by those apps, to do what you, or an AI assistant you let act as you, ask of them, for you.\n- It isn't sold, shared with anyone else or used for advertising.\n- It isn't used to train AI models.\n- No one reads it unless you ask them to, to keep the network secure, or where the law requires it.\n\nThe use of information received from Google APIs follows the [Google API Services User Data Policy](https://developers.google.com/terms/api-services-user-data-policy), including its Limited Use requirements.\n"
+      },
+      {
+       "app": "google-account",
+       "heading": "Removing access and data",
+       "order": 5,
+       "text": "- To stop the network using a Google account, remove the account under Accounts in your Vault, or remove the network's access in [your Google Account](https://myaccount.google.com/connections).\n- A removed account stays in Recently Deleted for 30 days, then it's deleted for good.\n"
+      },
+      {
+       "app": "sign-in",
+       "heading": "Removing access and data",
+       "order": 8,
+       "text": "- To have anything else deleted, ask owner."
+      },
+      {
+       "app": "sign-in",
+       "heading": "Questions",
+       "order": 9,
+       "text": "Contact owner."
+      }
+     ]
+    },
+    "page": {}
+   }
+  }
+ ]
+}

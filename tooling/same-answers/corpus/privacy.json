@@ -1,0 +1,55 @@
+{
+ "app": "privacy",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "privacy_sections",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "privacy_sections",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "privacy_sections",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "privacy_sections",
+   "args": {
+    "extra": "ignored"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "privacy_sections",
+   "args": {
+    "nothing": null
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "privacy_sections",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "privacy_sections",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "privacy_sections",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "privacy_sections",
+   "args": {}
+  }
+ ]
+}

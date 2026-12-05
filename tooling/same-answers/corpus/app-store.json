@@ -1,0 +1,279 @@
+{
+ "app": "app-store",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "app-store_marketplace",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_index",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.0.app"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.1.app"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.0.app"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.2.app"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.1.app"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.3.app"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_marketplace",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_app",
+   "args": {
+    "app": {
+     "$from": 8,
+     "path": "structuredContent.apps.0.app"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_details",
+   "args": {
+    "app": {
+     "$from": 8,
+     "path": "structuredContent.apps.1.app"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_index",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "app-store_marketplace",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "app-store_app",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.0.app"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "app-store_app_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.0.app"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app",
+   "args": {
+    "app": "network/apps/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app",
+   "args": {
+    "app": "nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app",
+   "args": {
+    "app": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app",
+   "args": {
+    "app": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_details",
+   "args": {
+    "app": "users/nobody/apps/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_details",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "args": {
+    "app": "network/apps/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_app",
+   "args": {
+    "app": "network/apps/nothing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.1.app"
+    },
+    "show": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_marketplace",
+   "args": {
+    "show": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "app-store_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.0.app"
+    },
+    "show": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_marketplace",
+   "args": {
+    "show": true
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_app",
+   "args": {
+    "app": "network/apps/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "app-store_details",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.0.app"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "app-store_app",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.0.app"
+    },
+    "show": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "app-store_marketplace",
+   "args": {
+    "show": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "app-store_app",
+   "args": {
+    "app": {
+     "$from": 0,
+     "path": "structuredContent.apps.2.app"
+    },
+    "show": true
+   }
+  }
+ ]
+}

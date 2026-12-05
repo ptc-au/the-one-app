@@ -1,0 +1,861 @@
+{
+ "app": "google-calendar",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "args": {
+    "account": "owner@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "args": {
+    "account": "nobody@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Dentist",
+    "start": {
+     "dateTime": "2026-12-08T09:30:00+11:00"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Lunch",
+    "start": {
+     "dateTime": "2026-12-09T12:00:00",
+     "timeZone": "Australia/Sydney"
+    },
+    "end": {
+     "dateTime": "2026-12-09T13:00:00",
+     "timeZone": "Australia/Sydney"
+    },
+    "location": "The cafe",
+    "description": "Catch up.",
+    "attendees": [
+     {
+      "email": "alice@example.com"
+     },
+     {
+      "email": "bob@example.com",
+      "optional": true
+     }
+    ],
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Holiday",
+    "start": {
+     "date": "2026-12-10"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Standup",
+    "start": {
+     "dateTime": "2026-12-07T09:00:00"
+    },
+    "recurrence": [
+     "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=3"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Alice's run",
+    "start": {
+     "dateTime": "2026-12-08T06:00:00Z"
+    },
+    "end": {
+     "dateTime": "2026-12-08T07:00:00Z"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z",
+    "q": "Lunch"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z",
+    "maxResults": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z",
+    "maxResults": 1,
+    "pageToken": {
+     "$from": 10,
+     "path": "structuredContent.nextPageToken"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "calendarId": "primary",
+    "timeMin": "2026-12-08",
+    "timeMax": "2026-12-09"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "q": "nothing matches this",
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "not a time"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "calendarId": "nobody@example.com",
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    },
+    "calendarId": "primary"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": "evt_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "calendarId": "nobody@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 9,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events_new",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events_new",
+   "args": {
+    "summary": "Prefilled",
+    "start": {
+     "dateTime": "2026-12-11T10:00:00"
+    },
+    "location": "Room 2",
+    "attendees": [
+     {
+      "email": "alice@example.com"
+     }
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_events_new",
+   "args": {
+    "calendarId": "primary",
+    "start": {
+     "date": "2026-12-12"
+    },
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "summary": "Dentist (moved)",
+    "start": {
+     "dateTime": "2026-12-08T10:30:00+11:00"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "eventId": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    },
+    "location": "The park",
+    "attendees": [
+     {
+      "email": "alice@example.com"
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "eventId": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "end": {
+     "date": "2026-12-12"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "eventId": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    },
+    "recurrence": [
+     "RRULE:FREQ=WEEKLY;BYDAY=MO;COUNT=2"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "eventId": "evt_missing",
+    "summary": "Nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "start": {
+     "dateTime": "garbage"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "summary": "No id"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "summary": "Alice can't"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": "evt_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    },
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": {
+     "$from": 9,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "timeMin": "2026-12-07T00:00:00Z",
+    "timeMax": "2026-12-14T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "start": {
+     "dateTime": "2026-12-08T09:30:00Z"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "No start"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Bad time",
+    "start": {
+     "dateTime": "yesterday"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Bad zone",
+    "start": {
+     "dateTime": "2026-12-08T09:30:00",
+     "timeZone": "Mars/Base"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Nobody's",
+    "calendarId": "nobody@example.com",
+    "start": {
+     "date": "2026-12-10"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Wrong calendar",
+    "account": "nobody@example.com",
+    "start": {
+     "date": "2026-12-10"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "summary": "Ends first",
+    "start": {
+     "dateTime": "2026-12-08T10:00:00Z"
+    },
+    "end": {
+     "dateTime": "2026-12-08T09:00:00Z"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "description": "foxtrot delta charlie kilo",
+    "end": {
+     "dateTime": "2026-12-15T09:00:00Z"
+    },
+    "attendees": [
+     {
+      "email": "alice@example.com"
+     }
+    ],
+    "recurrence": [
+     "RRULE:FREQ=DAILY;COUNT=2"
+    ],
+    "eventId": "evt_missing",
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "start": {
+     "dateTime": "2026-12-18T17:00:00Z"
+    },
+    "end": {
+     "dateTime": "2026-12-08T08:00:00Z"
+    },
+    "summary": "mike echo",
+    "eventId": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "account": "owner@example.com",
+    "eventId": "evt_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_events",
+   "args": {
+    "q": "nothing",
+    "timeMax": "2026-12-21T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": "evt_missing",
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_calendars",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "location": "delta mike lima lima",
+    "end": {
+     "dateTime": "2026-12-10T08:00:00Z"
+    },
+    "summary": "charlie foxtrot",
+    "attendees": [
+     {
+      "email": "bob@example.com"
+     }
+    ],
+    "eventId": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    },
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_calendars",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_events",
+   "args": {
+    "q": "Lunch",
+    "maxResults": 1,
+    "timeMin": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_calendars",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "start": {
+     "dateTime": "2026-12-07T10:00:00Z"
+    },
+    "end": {
+     "dateTime": "2026-12-15T14:00:00Z"
+    },
+    "summary": "alpha echo",
+    "attendees": [
+     {
+      "email": "bob@example.com"
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "account": "alice@example.com",
+    "eventId": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "start": {
+     "dateTime": "2026-12-08T09:00:00Z"
+    },
+    "location": "juliet alpha hotel foxtrot",
+    "summary": "kilo delta",
+    "show": true,
+    "attendees": [
+     {
+      "email": "bob@example.com"
+     }
+    ],
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_events",
+   "args": {
+    "maxResults": 2,
+    "timeMax": "2026-12-21T00:00:00Z"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "start": {
+     "dateTime": "2026-12-07T08:00:00Z"
+    },
+    "location": "foxtrot juliet juliet lima",
+    "end": {
+     "dateTime": "2026-12-16T14:00:00Z"
+    },
+    "summary": "november alpha",
+    "account": "nobody@example.com",
+    "attendees": [
+     {
+      "email": "alice@example.com"
+     }
+    ],
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "sendUpdates": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_events",
+   "args": {
+    "account": "nobody@example.com",
+    "timeMin": "2026-12-07T00:00:00Z"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-calendar_update_event",
+   "args": {
+    "start": {
+     "dateTime": "2026-12-09T09:00:00Z"
+    },
+    "end": {
+     "dateTime": "2026-12-20T14:00:00Z"
+    },
+    "eventId": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    },
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_delete_event",
+   "args": {
+    "eventId": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    },
+    "sendUpdates": "none"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_event",
+   "args": {
+    "eventId": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-calendar_calendars",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-calendar_create_event",
+   "args": {
+    "start": {
+     "dateTime": "2026-12-09T16:00:00Z"
+    },
+    "description": "foxtrot november hotel india",
+    "summary": "golf bravo",
+    "attendees": [
+     {
+      "email": "bob@example.com"
+     }
+    ],
+    "sendUpdates": "none"
+   }
+  }
+ ]
+}

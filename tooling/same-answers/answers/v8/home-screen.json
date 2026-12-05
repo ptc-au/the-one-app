@@ -1,0 +1,3777 @@
+{
+ "app": "home-screen",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/owner",
+     "arranges": true,
+     "pages": [],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "home-screen_library",
+   "answer": {
+    "structuredContent": {
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "page": {
+     "tool": "home-screen_library",
+     "show": false,
+     "page": "home-screen/client/index.html",
+     "path": "/home-screen/library"
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "home-screen_index",
+   "answer": {
+    "structuredContent": {
+     "path": "/home-screen"
+    },
+    "page": {
+     "page": "home-screen/client/index.html",
+     "path": "/home-screen",
+     "tool": "home-screen_index",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "alice",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/alice",
+     "arranges": true,
+     "pages": [],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "alice",
+   "tool": "home-screen_library",
+   "answer": {
+    "structuredContent": {
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "page": {
+     "tool": "home-screen_library",
+     "show": false,
+     "page": "home-screen/client/index.html",
+     "path": "/home-screen/library"
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "bob",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/bob",
+     "arranges": true,
+     "pages": [],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "app-store/client/index.html",
+     "for": "network"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "app-store/client/index.html",
+     "for": "network"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "settings/client/index.html",
+     "for": "network"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "<no such answer> isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "<no such answer> isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3cc46d9e83ad1ff746466e0de248838f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/owner",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "home-screen_remove",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "settings/client/index.html"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "home-screen_remove",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "settings/client/index.html"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/owner",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "nothing/client/index.html isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing/client/index.html isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7001538301739b188e2ffd015c5bb295"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "nothing isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6fc80279e729a7d4c9b9b39541f849d8"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": " isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": " isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b1333e04efbc8991e04b6e4050fd9989"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "entrypoint is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "entrypoint is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8eb2f2961b9b3ea657eea127e35a9d94"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "home-screen_remove",
+   "answer": {
+    "isError": true,
+    "text": "nothing isn't on users/owner's pages.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing isn't on users/owner's pages.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "71e7654ebb9acc4641f2b3a2d458d9f3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "home-screen_remove",
+   "answer": {
+    "isError": true,
+    "text": "entrypoint is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "entrypoint is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4f53814d4d9fbf76b8dc427b2d5d07d2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "alice",
+   "tool": "home-screen_add",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "app-store/client/index.html",
+     "for": "network"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 22,
+   "as": "alice",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "<no such answer> isn't deployed for users/alice, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "<no such answer> isn't deployed for users/alice, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4737ce61658b379826e524742fed7182"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "alice",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/alice",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "alice",
+   "tool": "home-screen_remove",
+   "answer": {
+    "isError": true,
+    "text": "<no such answer> isn't on users/alice's pages.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "<no such answer> isn't on users/alice's pages.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "773eecf77e97781a9b5936ced73163ff"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/owner",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "bob",
+   "tool": "home-screen_add",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "settings/client/index.html",
+     "for": "network"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "bob",
+   "tool": "home-screen_remove",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "settings/client/index.html"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html"
+        },
+        {
+         "entrypoint": "settings/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": [
+      {
+       "entrypoint": "<no such answer>",
+       "why": "<no such answer> isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/owner",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": [
+      {
+       "entrypoint": "<no such answer>",
+       "why": "<no such answer> isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "settings/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": [
+      {
+       "entrypoint": "nothing/client/index.html",
+       "why": "nothing/client/index.html isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "widget": "nothing/glance",
+         "size": "2x2"
+        }
+       ]
+      }
+     ],
+     "skipped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [],
+     "skipped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "isError": true,
+    "text": "Arranging takes the pages, each with its items (pages), or the items alone (items).",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Arranging takes the pages, each with its items (pages), or the items alone (items).",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ec08c8c289a90269f1d48c0a23e46296"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/owner",
+     "arranges": true,
+     "pages": [],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 36,
+   "as": "alice",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "settings/client/index.html"
+        },
+        {
+         "entrypoint": "app-store/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 37,
+   "as": "alice",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/alice",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge"
+        },
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 38,
+   "as": "bob",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html"
+        },
+        {
+         "entrypoint": "settings/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "network",
+     "arranges": true,
+     "pages": [],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 41,
+   "as": "alice",
+   "tool": "home-screen_pages",
+   "answer": {
+    "error": {
+     "code": -32001,
+     "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+     "data": {
+      "code": 2,
+      "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dc84b5ab9be839cf6958ea2bb1bb7bbc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "app-store/client/index.html",
+     "for": "network"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 44,
+   "as": "alice",
+   "tool": "home-screen_add",
+   "answer": {
+    "error": {
+     "code": -32001,
+     "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+     "data": {
+      "code": 2,
+      "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9dece761093063a2db241b1f1d1142d3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 45,
+   "as": "alice",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "error": {
+     "code": -32001,
+     "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+     "data": {
+      "code": 2,
+      "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d3be0ffa787a601ec814893e29705e7d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "alice",
+   "tool": "home-screen_remove",
+   "answer": {
+    "error": {
+     "code": -32001,
+     "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+     "data": {
+      "code": 2,
+      "message": "users/alice isn't one of the network's owners, so asks nothing for it",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "79773373345808fe237ed9fd78323e72"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "owner",
+   "tool": "home-screen_remove",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "app-store/client/index.html"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "bob",
+   "tool": "home-screen_library",
+   "answer": {
+    "error": {
+     "code": -32001,
+     "message": "users/bob isn't one of the network's owners, so asks nothing for it",
+     "data": {
+      "code": 2,
+      "message": "users/bob isn't one of the network's owners, so asks nothing for it",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9c05b905b2b9a58e63043d7fa9909a21"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "network",
+     "arranges": true,
+     "pages": [],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 50,
+   "as": "owner",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": [
+      "groups/family",
+      "groups/work"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 51,
+   "as": "owner",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/owner",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [
+      {
+       "name": "Dev Builds",
+       "tool": "software-update_widget",
+       "sizes": [
+        "4x4"
+       ],
+       "widget": "software-update/software-update_widget",
+       "opens": null
+      }
+     ],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": [
+      "groups/family",
+      "groups/work"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 52,
+   "as": "owner",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": [
+      "groups/work"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 53,
+   "as": "owner",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 54,
+   "as": "owner",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "isError": true,
+    "text": "order is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "order is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f64cb11dc57d194b3677439656cc6b4b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 55,
+   "as": "owner",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "isError": true,
+    "text": "order is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "order is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "db41a97b879787eae2b79d8bb8619821"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "alice",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": [
+      "groups/family"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 57,
+   "as": "owner",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "welcome"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 58,
+   "as": "owner",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "vault",
+      "welcome"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 59,
+   "as": "owner",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "vault",
+      "welcome"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 60,
+   "as": "owner",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "vault"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 61,
+   "as": "owner",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "vault"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 62,
+   "as": "owner",
+   "tool": "home-screen_tip",
+   "answer": {
+    "isError": true,
+    "text": "name is one of connect-ai, get-app, pull-home, shortcut, vault, vault-unlock, welcome.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "name is one of connect-ai, get-app, pull-home, shortcut, vault, vault-unlock, welcome.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e45f0f1b9d86c8826d15ed2a5cb2198a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 63,
+   "as": "owner",
+   "tool": "home-screen_tip",
+   "answer": {
+    "isError": true,
+    "text": "seen is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "seen is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "75f812258a187c3c6a8ce2c2ba0d2a1d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 64,
+   "as": "alice",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 65,
+   "as": "alice",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "get-app"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 66,
+   "as": "alice",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "get-app"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 67,
+   "as": "bob",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 68,
+   "as": "owner",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "vault"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 69,
+   "as": "bob",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 70,
+   "as": "bob",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 71,
+   "as": "alice",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "nothing/client/index.html isn't deployed for users/alice, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing/client/index.html isn't deployed for users/alice, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4d8a0c9619221a3368e4f3a62477d8cf"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 72,
+   "as": "bob",
+   "tool": "home-screen_remove",
+   "answer": {
+    "isError": true,
+    "text": "nothing isn't on users/bob's pages.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing isn't on users/bob's pages.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b96f21a1ed58e65b6b544993ff454cdf"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 73,
+   "as": "owner",
+   "tool": "home-screen_library",
+   "answer": {
+    "structuredContent": {
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "page": {
+     "tool": "home-screen_library",
+     "show": false,
+     "page": "home-screen/client/index.html",
+     "path": "/home-screen/library"
+    }
+   }
+  },
+  {
+   "step": 74,
+   "as": "bob",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 75,
+   "as": "bob",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 76,
+   "as": "bob",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "vault-unlock"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 77,
+   "as": "bob",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 78,
+   "as": "owner",
+   "tool": "home-screen_remove",
+   "answer": {
+    "isError": true,
+    "text": "<no such answer> isn't on users/owner's pages.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "<no such answer> isn't on users/owner's pages.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b7eb718cbc104ac9363562b00b755235"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 79,
+   "as": "bob",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "vault-unlock"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 80,
+   "as": "bob",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/bob",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 81,
+   "as": "bob",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 82,
+   "as": "alice",
+   "tool": "home-screen_library",
+   "answer": {
+    "structuredContent": {
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "page": {
+     "tool": "home-screen_library",
+     "show": true,
+     "page": "home-screen/client/index.html",
+     "path": "/home-screen/library"
+    }
+   }
+  },
+  {
+   "step": 83,
+   "as": "alice",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/alice",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge"
+        },
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": [
+      "groups/family"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 84,
+   "as": "bob",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "nothing/client/index.html isn't deployed for users/bob, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing/client/index.html isn't deployed for users/bob, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a6b142be44e7a603b478d27af604cfc6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 85,
+   "as": "bob",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "get-app",
+      "vault-unlock"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 86,
+   "as": "alice",
+   "tool": "home-screen_library",
+   "answer": {
+    "structuredContent": {
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "page": {
+     "tool": "home-screen_library",
+     "show": true,
+     "page": "home-screen/client/index.html",
+     "path": "/home-screen/library"
+    }
+   }
+  },
+  {
+   "step": 87,
+   "as": "owner",
+   "tool": "home-screen_add",
+   "answer": {
+    "isError": true,
+    "text": "nothing isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing isn't deployed for users/owner, nor in use for the network, so it can't go on a page. Deploy it first.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ed244c91c6b153ddc737194df64c322a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 88,
+   "as": "alice",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/alice",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge"
+        },
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": [
+      "groups/family"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 89,
+   "as": "bob",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "isError": true,
+    "text": "Arranging takes the pages, each with its items (pages), or the items alone (items).",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Arranging takes the pages, each with its items (pages), or the items alone (items).",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f8632b225f04aef70c7e602c236950a6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 90,
+   "as": "alice",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "widget": "nothing/glance",
+         "size": "2x2"
+        },
+        {
+         "entrypoint": "settings/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": [
+      {
+       "entrypoint": "nothing/client/index.html",
+       "why": "nothing/client/index.html isn't deployed for users/alice, nor in use for the network, so it can't go on a page. Deploy it first."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 91,
+   "as": "bob",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "settings/client/index.html"
+        }
+       ]
+      }
+     ],
+     "skipped": [
+      {
+       "entrypoint": "nothing",
+       "why": "nothing isn't deployed for users/bob, nor in use for the network, so it can't go on a page. Deploy it first."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 92,
+   "as": "alice",
+   "tool": "home-screen_reorder",
+   "answer": {
+    "structuredContent": {
+     "order": [
+      "groups/family"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 93,
+   "as": "owner",
+   "tool": "home-screen_tip",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "get-app",
+      "vault"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 94,
+   "as": "alice",
+   "tool": "home-screen_remove",
+   "answer": {
+    "isError": true,
+    "text": "<no such answer> isn't on users/alice's pages.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "<no such answer> isn't on users/alice's pages.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a8fdc93fd23d0d297cb17ade451d2d12"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 95,
+   "as": "owner",
+   "tool": "home-screen_library",
+   "answer": {
+    "structuredContent": {
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      },
+      {
+       "category": "Admin",
+       "entrypoints": [
+        {
+         "entrypoint": null,
+         "app": "network/apps/software-update",
+         "name": "Software Update",
+         "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+         "category": "Admin",
+         "title": "Software Update",
+         "settings": {
+          "for": "network",
+          "name": "software-update"
+         }
+        }
+       ]
+      }
+     ]
+    },
+    "page": {
+     "tool": "home-screen_library",
+     "show": false,
+     "page": "home-screen/client/index.html",
+     "path": "/home-screen/library"
+    }
+   }
+  },
+  {
+   "step": 96,
+   "as": "bob",
+   "tool": "home-screen_add",
+   "answer": {
+    "structuredContent": {
+     "entrypoint": "app-store/client/index.html",
+     "for": "network"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 97,
+   "as": "alice",
+   "tool": "home-screen_remove",
+   "answer": {
+    "isError": true,
+    "text": "nothing/client/index.html isn't on users/alice's pages.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing/client/index.html isn't on users/alice's pages.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "45e93ce1f1725f1fe9b20fa4683650f7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 98,
+   "as": "owner",
+   "tool": "home-screen_tips",
+   "answer": {
+    "structuredContent": {
+     "seen": [
+      "get-app",
+      "vault"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 99,
+   "as": "alice",
+   "tool": "home-screen_pages",
+   "answer": {
+    "structuredContent": {
+     "who": "users/alice",
+     "arranges": true,
+     "pages": [
+      {
+       "items": [
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge"
+        }
+       ],
+       "hidden": false
+      }
+     ],
+     "library": [
+      {
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "entrypoint": "app-store/client/index.html",
+         "app": "network/apps/app-store",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "Utilities",
+         "title": "App Store",
+         "settings": {
+          "for": "network",
+          "name": "app-store"
+         }
+        },
+        {
+         "entrypoint": "settings/client/index.html",
+         "app": "network/apps/settings",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "Utilities",
+         "badge": "settings_badge",
+         "title": "Settings",
+         "settings": {
+          "for": "network",
+          "name": "settings"
+         }
+        }
+       ]
+      }
+     ],
+     "widgets": [],
+     "apps": [
+      {
+       "app": "network/apps/agent-skills",
+       "name": "agent-skills"
+      },
+      {
+       "app": "network/apps/app-store",
+       "name": "app-store"
+      },
+      {
+       "app": "network/apps/gmail",
+       "name": "gmail"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "name": "google-calendar"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "name": "google-docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "name": "google-drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "name": "google-sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "name": "google-slides"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "name": "home-screen"
+      },
+      {
+       "app": "network/apps/privacy",
+       "name": "privacy"
+      },
+      {
+       "app": "network/apps/settings",
+       "name": "settings"
+      },
+      {
+       "app": "network/apps/software-update",
+       "name": "software-update"
+      }
+     ],
+     "order": [
+      "groups/family"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 100,
+   "as": "owner",
+   "tool": "home-screen_arrange",
+   "answer": {
+    "structuredContent": {
+     "pages": [],
+     "skipped": []
+    },
+    "page": {}
+   }
+  }
+ ]
+}

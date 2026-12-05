@@ -1,0 +1,6447 @@
+{
+ "app": "gmail",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "owner@example.com",
+     "messagesTotal": 8,
+     "threadsTotal": 6
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "owner@example.com",
+     "messagesTotal": 8,
+     "threadsTotal": 6
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "gmail_profile",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"nobody@example.com\". They are: owner@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9859d2f0d904d68ce0faa022958c36bc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "gmail_labels",
+   "answer": {
+    "structuredContent": {
+     "labels": [
+      {
+       "id": "CATEGORY_FORUMS",
+       "name": "CATEGORY_FORUMS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PERSONAL",
+       "name": "CATEGORY_PERSONAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PROMOTIONS",
+       "name": "CATEGORY_PROMOTIONS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_SOCIAL",
+       "name": "CATEGORY_SOCIAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_UPDATES",
+       "name": "CATEGORY_UPDATES",
+       "type": "system"
+      },
+      {
+       "id": "DRAFT",
+       "name": "DRAFT",
+       "type": "system"
+      },
+      {
+       "id": "IMPORTANT",
+       "name": "IMPORTANT",
+       "type": "system"
+      },
+      {
+       "id": "INBOX",
+       "name": "INBOX",
+       "type": "system"
+      },
+      {
+       "id": "SENT",
+       "name": "SENT",
+       "type": "system"
+      },
+      {
+       "id": "SPAM",
+       "name": "SPAM",
+       "type": "system"
+      },
+      {
+       "id": "STARRED",
+       "name": "STARRED",
+       "type": "system"
+      },
+      {
+       "id": "TRASH",
+       "name": "TRASH",
+       "type": "system"
+      },
+      {
+       "id": "UNREAD",
+       "name": "UNREAD",
+       "type": "system"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_jzTjpoq12SCtY6Dr",
+     "threadId": "thr_LKklKuDVrJPJgTyT",
+     "date": "2026-12-05T02:54Z",
+     "subject": "Invoice for November",
+     "from": "Alice <alice@example.com>",
+     "to": "Owner <owner@example.com>",
+     "cc": "",
+     "replyTo": "",
+     "labels": [
+      "INBOX",
+      "UNREAD"
+     ],
+     "attachments": [
+      {
+       "number": 1,
+       "name": "invoice.txt",
+       "type": "text/plain",
+       "size": 14
+      },
+      {
+       "number": 2,
+       "name": "logo.png",
+       "type": "image/png",
+       "size": 523
+      }
+     ],
+     "text": "The invoice is attached.\nPay by Friday."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_gqboAz4dZxVFTKBV",
+     "threadId": "thr_jJtztZYU4MXlhuaq",
+     "date": "2026-12-05T02:54Z",
+     "subject": "This week's news",
+     "from": "News <news@example.org>",
+     "to": "Owner <owner@example.com>",
+     "cc": "",
+     "replyTo": "",
+     "labels": [
+      "INBOX"
+     ],
+     "attachments": [],
+     "text": "News in plain text."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "isError": true,
+    "text": "No message <no such answer>: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message <no such answer>: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d566993ea98bab76dfa64f634ed59823"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_DfFLwfCURy6R3J6n",
+     "threadId": "thr_48IlVWGGy7tARd3y",
+     "date": "2026-12-05T02:54Z",
+     "subject": "Ünïcödé subject ✓",
+     "from": "Alice <alice@example.com>",
+     "to": "Owner <owner@example.com>",
+     "cc": "",
+     "replyTo": "",
+     "labels": [
+      "INBOX"
+     ],
+     "attachments": [],
+     "text": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_GHrG72M2LR3agALz",
+     "messages": [
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Plan for Saturday",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "Alice <alice@example.com>",
+       "replyTo": "",
+       "labels": [
+        "INBOX"
+       ],
+       "attachments": [],
+       "text": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Re: Plan for Saturday",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "attachments": [],
+       "text": "Ten is fine."
+      },
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Re: Plan for Saturday",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "attachments": [],
+       "text": "See you then."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_LKklKuDVrJPJgTyT",
+     "messages": [
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Invoice for November",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "attachments": [
+        {
+         "number": 1,
+         "name": "invoice.txt",
+         "type": "text/plain",
+         "size": 14
+        },
+        {
+         "number": 2,
+         "name": "logo.png",
+         "type": "image/png",
+         "size": 523
+        }
+       ],
+       "text": "The invoice is attached.\nPay by Friday."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "isError": true,
+    "text": "No message <no such answer>: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message <no such answer>: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d71ff65f5f5bad2ad32cbd5e185329e4"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "structuredContent": {
+     "mimeType": "text/plain",
+     "size": 14
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "structuredContent": {
+     "mimeType": "image/png",
+     "size": 523
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "No attachment 3 on message msg_jzTjpoq12SCtY6Dr. It has: 1. invoice.txt, 2. logo.png.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No attachment 3 on message msg_jzTjpoq12SCtY6Dr. It has: 1. invoice.txt, 2. logo.png.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9342815590d4410ba757dd993aad3268"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_gqboAz4dZxVFTKBV has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_gqboAz4dZxVFTKBV has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5689feb845b67d42c07df7a4d5cfb15b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      }
+     ],
+     "nextPageToken": "2"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      }
+     ],
+     "nextPageToken": "2"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      }
+     ],
+     "nextPageToken": "2"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_jzTjpoq12SCtY6Dr"
+     ],
+     "added": [
+      "STARRED"
+     ],
+     "removed": [
+      "UNREAD"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_KfsBWIfYzBTm3tod",
+     "threadId": "thr_fsJAVF9IeNQeiwfA"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_w7Yma6-tbBJ_cdU_",
+     "threadId": "thr_ftZaiCruclWO1ZSu"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "gmail_trash",
+   "answer": {
+    "isError": true,
+    "text": "No message <no such answer>: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message <no such answer>: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d505e7bd54b4c86cc3b9bc60cca06f61"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 36,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      }
+     ],
+     "nextPageToken": "1"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 37,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_hello",
+     "threadId": "thr_EvFsOEfLmpiM5Ku2",
+     "date": "2026-11-27T01:00Z",
+     "subject": "Lunch on Friday?",
+     "from": "alice@example.com",
+     "to": "owner@example.com",
+     "cc": "",
+     "replyTo": "",
+     "labels": [
+      "INBOX",
+      "UNREAD"
+     ],
+     "attachments": [],
+     "text": "Are you free for lunch on Friday?"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_missing: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_missing: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a26634fdd6741da09ba61c3a6af303fc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_48IlVWGGy7tARd3y",
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Ünïcödé subject ✓",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX"
+       ],
+       "attachments": [],
+       "text": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "isError": true,
+    "text": "No message thr_missing: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message thr_missing: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e78ee78484d42359e83b3ec1a9c9c65f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_v5gQbYj0FeJPragk",
+     "threadId": "thr_l2oK3OLA_-gvL8bR"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 44,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_o4tlOdtNhmpUa7rf",
+     "threadId": "thr__KoIR-qFPJkeAQMW"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 45,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_973dGY2sBWVPpaYg",
+     "threadId": "thr_YFQENEjyyRcBrBes"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 46,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_dDeh-MFbo0Dyj9PX",
+     "threadId": "thr_IcR1cgTE8FEDh30O"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 47,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_TsLT1NVXdM48roI-",
+     "threadId": "thr_97DWbOF1baM_pWgi"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_qcKQC_b9VERKp0WB",
+     "threadId": "thr_BgiW1cxxLMHgOQlA"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 49,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "isError": true,
+    "text": "Give to: who it's to, or reply_to a message.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give to: who it's to, or reply_to a message.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0936a869d672c498530dc7f20a5a9b64"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 50,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "isError": true,
+    "text": "\"not an address\" isn't an email address.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "\"not an address\" isn't an email address.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "21a3545d1ce7bd226759e71fb9bc4317"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 51,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_iP_XoNfy7eWgb4nm",
+     "threadId": "thr_Ebrq1nok761c0lV4"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 52,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_9wlNbr6f2axQi5kX",
+     "threadId": "thr_MEmIZkrOHCM-JZtt"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 53,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "isError": true,
+    "text": "attachments/0/upload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--attachments/0/upload-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "attachments/0/upload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--attachments/0/upload-from <path>` in a command.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "78b5770db5a474acd70b0d97d6d102cc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      },
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 55,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 56,
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_gfBZmQM2bsc7hSbG has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_gfBZmQM2bsc7hSbG has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8889804dd63af4fa0c29b325fa51507b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "answer": {
+    "structuredContent": {
+     "mimeType": "image/png",
+     "size": 544
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 58,
+   "as": "alice",
+   "tool": "gmail_read",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_IE1OxVZP0_M1Ktv8",
+     "threadId": "thr_HcJUIuhCd32AO1jC",
+     "date": "2026-12-05T02:54Z",
+     "subject": "Photo",
+     "from": "Bob <bob@example.com>",
+     "to": "Alice <alice@example.com>",
+     "cc": "",
+     "replyTo": "",
+     "labels": [
+      "INBOX"
+     ],
+     "attachments": [
+      {
+       "number": 1,
+       "name": "photo.png",
+       "type": "image/png",
+       "size": 544
+      }
+     ],
+     "text": "A photo."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 59,
+   "as": "alice",
+   "tool": "gmail_read",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "692f0b8b0264676d6b107cdd3b2d6ea5"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "alice",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_HcJUIuhCd32AO1jC",
+     "messages": [
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Photo",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX"
+       ],
+       "attachments": [
+        {
+         "number": 1,
+         "name": "photo.png",
+         "type": "image/png",
+         "size": 544
+        }
+       ],
+       "text": "A photo."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 61,
+   "as": "alice",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_kzy84wkZIg84E23_",
+     "threadId": "thr_ZTTjEH3m_MsoAwsC"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 62,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 63,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": "3"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 64,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_o4tlOdtNhmpUa7rf",
+     "threadId": "thr__KoIR-qFPJkeAQMW",
+     "date": "2026-12-05T02:54Z",
+     "subject": "",
+     "from": "owner@example.com",
+     "to": "",
+     "cc": "",
+     "replyTo": "",
+     "labels": [
+      "SENT"
+     ],
+     "attachments": [],
+     "text": ""
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 65,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "75bb65e5a2ea4d281a99f62146de6c61"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 66,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "eafd840c2c47dae62b3374069f3d045e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 67,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "86bfb172314ca475dfb7dac6967ac9fc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 68,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d35d6b0e93f9b652329bb8616392a6ef"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 69,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_v5gQbYj0FeJPragk has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_v5gQbYj0FeJPragk has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6ae1f84842b963507c04ab394faa383c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 70,
+   "as": "owner",
+   "tool": "gmail_draft",
+   "answer": {
+    "structuredContent": {
+     "id": "r-17964392656422635122552",
+     "messageId": "msg_aRWBw689YLcV11kb"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 71,
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [
+      {
+       "id": "r-17964392656422635122552",
+       "messageId": "msg_aRWBw689YLcV11kb",
+       "date": "2026-12-05T02:54Z",
+       "to": "",
+       "subject": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 72,
+   "as": "owner",
+   "tool": "gmail_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e1a41b56fad5068b2a281bd7ce1c8066"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 73,
+   "as": "owner",
+   "tool": "gmail_draft",
+   "answer": {
+    "structuredContent": {
+     "id": "r-17964392656491135105027",
+     "messageId": "msg_9svWVeiiLqN9RZMi"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 74,
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [
+      {
+       "id": "r-17964392656491135105027",
+       "messageId": "msg_9svWVeiiLqN9RZMi",
+       "date": "2026-12-05T02:54Z",
+       "to": "",
+       "subject": ""
+      }
+     ],
+     "nextPageToken": "1"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 75,
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_aRWBw689YLcV11kb",
+     "threadId": "thr_sG4jcZrQGmGETTOd"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 76,
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c725b7c35e902aea1f6b0509a9ec401f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 77,
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "answer": {
+    "structuredContent": {
+     "id": "r-17964392656491135105027"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 78,
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3dabab00696274e216a77d3e4894fad9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 79,
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 80,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_hello"
+     ],
+     "added": [
+      "STARRED"
+     ],
+     "removed": [
+      "UNREAD"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 81,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 82,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_hello"
+     ],
+     "added": [],
+     "removed": [
+      "STARRED"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 83,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "isError": true,
+    "text": "No label \"NO_SUCH_LABEL\": gmail_labels lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No label \"NO_SUCH_LABEL\": gmail_labels lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5d854163f94fbe95398936e8e38334c8"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 84,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_missing"
+     ],
+     "added": [
+      "STARRED"
+     ],
+     "removed": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 85,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_v5gQbYj0FeJPragk",
+      "msg_973dGY2sBWVPpaYg"
+     ],
+     "added": [
+      "IMPORTANT"
+     ],
+     "removed": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 86,
+   "as": "owner",
+   "tool": "gmail_trash",
+   "answer": {
+    "structuredContent": {
+     "trashed": [
+      "msg_973dGY2sBWVPpaYg"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 87,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 88,
+   "as": "owner",
+   "tool": "gmail_trash",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_missing: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_missing: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8c537198a1cb6b624ea73908c1efe4a0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 89,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_TsLT1NVXdM48roI-",
+       "threadId": "thr_97DWbOF1baM_pWgi",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_dDeh-MFbo0Dyj9PX",
+       "threadId": "thr_IcR1cgTE8FEDh30O",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_o4tlOdtNhmpUa7rf",
+       "threadId": "thr__KoIR-qFPJkeAQMW",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_VA1xc4R4L52QAy-U",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD",
+        "STARRED"
+       ],
+       "snippet": "See you then."
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 90,
+   "as": "owner",
+   "tool": "gmail_labels",
+   "answer": {
+    "structuredContent": {
+     "labels": [
+      {
+       "id": "CATEGORY_FORUMS",
+       "name": "CATEGORY_FORUMS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PERSONAL",
+       "name": "CATEGORY_PERSONAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PROMOTIONS",
+       "name": "CATEGORY_PROMOTIONS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_SOCIAL",
+       "name": "CATEGORY_SOCIAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_UPDATES",
+       "name": "CATEGORY_UPDATES",
+       "type": "system"
+      },
+      {
+       "id": "DRAFT",
+       "name": "DRAFT",
+       "type": "system"
+      },
+      {
+       "id": "IMPORTANT",
+       "name": "IMPORTANT",
+       "type": "system"
+      },
+      {
+       "id": "INBOX",
+       "name": "INBOX",
+       "type": "system"
+      },
+      {
+       "id": "SENT",
+       "name": "SENT",
+       "type": "system"
+      },
+      {
+       "id": "SPAM",
+       "name": "SPAM",
+       "type": "system"
+      },
+      {
+       "id": "STARRED",
+       "name": "STARRED",
+       "type": "system"
+      },
+      {
+       "id": "TRASH",
+       "name": "TRASH",
+       "type": "system"
+      },
+      {
+       "id": "UNREAD",
+       "name": "UNREAD",
+       "type": "system"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 91,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 92,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 93,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 94,
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "92b177ff49a8f5cc805490c8c3bea8a7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 95,
+   "as": "alice",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "alice@example.com",
+     "messagesTotal": 3,
+     "threadsTotal": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 96,
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3f7c0f0ad564b96fcc3e963e5d59ff32"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 97,
+   "as": "alice",
+   "tool": "gmail_delete_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft msg_missing: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft msg_missing: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7a1c80e78aa1f649a8a284e0e05d074a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 98,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_973dGY2sBWVPpaYg"
+     ],
+     "added": [
+      "SENT"
+     ],
+     "removed": [
+      "INBOX"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 99,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 100,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 101,
+   "as": "alice",
+   "tool": "gmail_read",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_missing: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_missing: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d0d6d2dc59ecd64b45ed49ed187c14b9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 102,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_TsLT1NVXdM48roI-",
+       "threadId": "thr_97DWbOF1baM_pWgi",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_dDeh-MFbo0Dyj9PX",
+       "threadId": "thr_IcR1cgTE8FEDh30O",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_o4tlOdtNhmpUa7rf",
+       "threadId": "thr__KoIR-qFPJkeAQMW",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 103,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 104,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "isError": true,
+    "text": "labelIds is a list, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "labelIds is a list, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f7c83eb3439b8cc23c45265f07f00c1e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 105,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_W7AYAnTvFc0pI-CH",
+       "threadId": "thr_2gPar60tZ7Yw-ehS",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "For Bob",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Bob."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 106,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 107,
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 108,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 109,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 110,
+   "as": "bob",
+   "tool": "gmail_label",
+   "answer": {
+    "isError": true,
+    "text": "Give addLabelIds or removeLabelIds: label ids or names, as gmail_labels lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give addLabelIds or removeLabelIds: label ids or names, as gmail_labels lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0aa79cbf3fc6085b5a44e4cfb211c208"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 111,
+   "as": "alice",
+   "tool": "gmail_send_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "77d06ffac16f71b11323086e821536bb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 112,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 113,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "isError": true,
+    "text": "maxResults is a whole number, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "maxResults is a whole number, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "36b00fb9aad23e79ee2ab84746f21f0e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 114,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_TsLT1NVXdM48roI-",
+       "threadId": "thr_97DWbOF1baM_pWgi",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_dDeh-MFbo0Dyj9PX",
+       "threadId": "thr_IcR1cgTE8FEDh30O",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_o4tlOdtNhmpUa7rf",
+       "threadId": "thr__KoIR-qFPJkeAQMW",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 115,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 116,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": "1"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 117,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 118,
+   "as": "bob",
+   "tool": "gmail_thread",
+   "answer": {
+    "isError": true,
+    "text": "No message thr_LKklKuDVrJPJgTyT: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message thr_LKklKuDVrJPJgTyT: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "566be2371cefdd06da31af55bbe5f34f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 119,
+   "as": "alice",
+   "tool": "gmail_labels",
+   "answer": {
+    "structuredContent": {
+     "labels": [
+      {
+       "id": "CATEGORY_FORUMS",
+       "name": "CATEGORY_FORUMS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PERSONAL",
+       "name": "CATEGORY_PERSONAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PROMOTIONS",
+       "name": "CATEGORY_PROMOTIONS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_SOCIAL",
+       "name": "CATEGORY_SOCIAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_UPDATES",
+       "name": "CATEGORY_UPDATES",
+       "type": "system"
+      },
+      {
+       "id": "DRAFT",
+       "name": "DRAFT",
+       "type": "system"
+      },
+      {
+       "id": "IMPORTANT",
+       "name": "IMPORTANT",
+       "type": "system"
+      },
+      {
+       "id": "INBOX",
+       "name": "INBOX",
+       "type": "system"
+      },
+      {
+       "id": "SENT",
+       "name": "SENT",
+       "type": "system"
+      },
+      {
+       "id": "SPAM",
+       "name": "SPAM",
+       "type": "system"
+      },
+      {
+       "id": "STARRED",
+       "name": "STARRED",
+       "type": "system"
+      },
+      {
+       "id": "TRASH",
+       "name": "TRASH",
+       "type": "system"
+      },
+      {
+       "id": "UNREAD",
+       "name": "UNREAD",
+       "type": "system"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 120,
+   "as": "alice",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "alice@example.com",
+     "messagesTotal": 3,
+     "threadsTotal": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 121,
+   "as": "owner",
+   "tool": "gmail_trash",
+   "answer": {
+    "structuredContent": {
+     "trashed": [
+      "msg_VA1xc4R4L52QAy-U"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 122,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 123,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_48IlVWGGy7tARd3y",
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Ünïcödé subject ✓",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX"
+       ],
+       "attachments": [],
+       "text": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 124,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 125,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_GHrG72M2LR3agALz",
+     "messages": [
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Plan for Saturday",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "Alice <alice@example.com>",
+       "replyTo": "",
+       "labels": [
+        "INBOX"
+       ],
+       "attachments": [],
+       "text": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Re: Plan for Saturday",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "attachments": [],
+       "text": "Ten is fine."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 126,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 127,
+   "as": "bob",
+   "tool": "gmail_profile",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"owner@example.com\". They are: bob@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"owner@example.com\". They are: bob@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3433a69ec49b7757c3b26380c58698a4"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 128,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      },
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 129,
+   "as": "owner",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_DfFLwfCURy6R3J6n"
+     ],
+     "added": [],
+     "removed": [
+      "IMPORTANT"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 130,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      },
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 131,
+   "as": "bob",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "bob@example.com",
+     "messagesTotal": 1,
+     "threadsTotal": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 132,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 133,
+   "as": "bob",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 134,
+   "as": "alice",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_VA1xc4R4L52QAy-U"
+     ],
+     "added": [],
+     "removed": [
+      "IMPORTANT"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 135,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 136,
+   "as": "bob",
+   "tool": "gmail_send",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4d689bdf60df5c7fe48444fc07ee4f57"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 137,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": "2"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 138,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 139,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": "4"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 140,
+   "as": "alice",
+   "tool": "gmail_labels",
+   "answer": {
+    "structuredContent": {
+     "labels": [
+      {
+       "id": "CATEGORY_FORUMS",
+       "name": "CATEGORY_FORUMS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PERSONAL",
+       "name": "CATEGORY_PERSONAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PROMOTIONS",
+       "name": "CATEGORY_PROMOTIONS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_SOCIAL",
+       "name": "CATEGORY_SOCIAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_UPDATES",
+       "name": "CATEGORY_UPDATES",
+       "type": "system"
+      },
+      {
+       "id": "DRAFT",
+       "name": "DRAFT",
+       "type": "system"
+      },
+      {
+       "id": "IMPORTANT",
+       "name": "IMPORTANT",
+       "type": "system"
+      },
+      {
+       "id": "INBOX",
+       "name": "INBOX",
+       "type": "system"
+      },
+      {
+       "id": "SENT",
+       "name": "SENT",
+       "type": "system"
+      },
+      {
+       "id": "SPAM",
+       "name": "SPAM",
+       "type": "system"
+      },
+      {
+       "id": "STARRED",
+       "name": "STARRED",
+       "type": "system"
+      },
+      {
+       "id": "TRASH",
+       "name": "TRASH",
+       "type": "system"
+      },
+      {
+       "id": "UNREAD",
+       "name": "UNREAD",
+       "type": "system"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 141,
+   "as": "owner",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "owner@example.com",
+     "messagesTotal": 19,
+     "threadsTotal": 17
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 142,
+   "as": "owner",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "owner@example.com",
+     "messagesTotal": 19,
+     "threadsTotal": 17
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 143,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 144,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 145,
+   "as": "alice",
+   "tool": "gmail_send",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"owner\". They are: alice@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"owner\". They are: alice@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2f7fb810ed1fd996465385d28b1f26cb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 146,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 147,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 148,
+   "as": "owner",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 149,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 150,
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "44f3822e685fdb4b0cb58b26c95c5634"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 151,
+   "as": "bob",
+   "tool": "gmail_draft",
+   "answer": {
+    "isError": true,
+    "text": "No message r-17964392656491135105027: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message r-17964392656491135105027: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1a6ec59b2d142ed090280988753c1630"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 152,
+   "as": "bob",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_XUONGz7HSWjde9sB",
+     "threadId": "thr_iZscI9sgdVwEOSom"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 153,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_TsLT1NVXdM48roI-",
+       "threadId": "thr_97DWbOF1baM_pWgi",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_dDeh-MFbo0Dyj9PX",
+       "threadId": "thr_IcR1cgTE8FEDh30O",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_o4tlOdtNhmpUa7rf",
+       "threadId": "thr__KoIR-qFPJkeAQMW",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 154,
+   "as": "alice",
+   "tool": "gmail_trash",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_rsSGCcNB0i3vClwQ: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_rsSGCcNB0i3vClwQ: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c0c050374fc23c6ae0e4de9a51fa4762"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 155,
+   "as": "owner",
+   "tool": "gmail_draft",
+   "answer": {
+    "structuredContent": {
+     "id": "r-17964392664591684809479",
+     "messageId": "msg_rnLmTz1MxXZZAb6X"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 156,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 157,
+   "as": "bob",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 158,
+   "as": "owner",
+   "tool": "gmail_send_draft",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"nobody\". They are: owner@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2758376c9cfdbc769d2acad2621eca1a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 159,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 160,
+   "as": "bob",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "bob@example.com",
+     "messagesTotal": 2,
+     "threadsTotal": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 161,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 162,
+   "as": "owner",
+   "tool": "gmail_profile",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"nobody\". They are: owner@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"nobody\". They are: owner@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d75e938bdfedae8393cbdda5a29bdb7d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 163,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_missing: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_missing: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e43d593844b7f9c7a6847fbaff640812"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 164,
+   "as": "alice",
+   "tool": "gmail_delete_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a500498f76d3eae2c80892a538a3950c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 165,
+   "as": "bob",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_973dGY2sBWVPpaYg: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_973dGY2sBWVPpaYg: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0ccd16d898342b0a804162a7ab834ad8"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 166,
+   "as": "alice",
+   "tool": "gmail_send_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7a83a7f6ac14c58ac879447ed464c383"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 167,
+   "as": "alice",
+   "tool": "gmail_trash",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ed8fe2960f637ee8bf0a9b7426c67aaa"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 168,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_XUONGz7HSWjde9sB",
+       "threadId": "thr_iZscI9sgdVwEOSom",
+       "date": "2026-12-05T02:54Z",
+       "from": "bob@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 169,
+   "as": "alice",
+   "tool": "gmail_read",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4689e233059b63dd89f5c682ccc753e5"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 170,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      }
+     ],
+     "nextPageToken": "2"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 171,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_XUONGz7HSWjde9sB",
+       "threadId": "thr_iZscI9sgdVwEOSom",
+       "date": "2026-12-05T02:54Z",
+       "from": "bob@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 172,
+   "as": "owner",
+   "tool": "gmail_delete_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d7e60eaafdeed8dc5e72ce8536a928c2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 173,
+   "as": "alice",
+   "tool": "gmail_labels",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"owner\". They are: alice@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"owner\". They are: alice@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "74257da7329f08c1705fce735b21e557"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 174,
+   "as": "bob",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "bob@example.com",
+     "messagesTotal": 2,
+     "threadsTotal": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 175,
+   "as": "alice",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "alice@example.com",
+     "messagesTotal": 3,
+     "threadsTotal": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 176,
+   "as": "bob",
+   "tool": "gmail_send_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "13c56aebf5218c714232dac79c492d4b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 177,
+   "as": "owner",
+   "tool": "gmail_send",
+   "answer": {
+    "isError": true,
+    "text": "bcc is a list, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "bcc is a list, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d8fe4752e00d06d9c67910f1d250c6d2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 178,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_LKklKuDVrJPJgTyT",
+     "messages": [
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Invoice for November",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "attachments": [
+        {
+         "number": 1,
+         "name": "invoice.txt",
+         "type": "text/plain",
+         "size": 14
+        },
+        {
+         "number": 2,
+         "name": "logo.png",
+         "type": "image/png",
+         "size": 523
+        }
+       ],
+       "text": "The invoice is attached.\nPay by Friday."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 179,
+   "as": "bob",
+   "tool": "gmail_trash",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_v5gQbYj0FeJPragk: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_v5gQbYj0FeJPragk: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b72ed0ea8d3dc876bbcebfd8eb0f287e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 180,
+   "as": "owner",
+   "tool": "gmail_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ca30f6058b29144cb879fe67aeae2602"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 181,
+   "as": "owner",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "Message msg_hello has no attachments.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Message msg_hello has no attachments.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "35f3d805025ece692dc81af659b93ace"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 182,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_rnLmTz1MxXZZAb6X",
+       "threadId": "thr_uBdg8nUlCd3gc0LV",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "DRAFT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_TsLT1NVXdM48roI-",
+       "threadId": "thr_97DWbOF1baM_pWgi",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_dDeh-MFbo0Dyj9PX",
+       "threadId": "thr_IcR1cgTE8FEDh30O",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_o4tlOdtNhmpUa7rf",
+       "threadId": "thr__KoIR-qFPJkeAQMW",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      },
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Plan for Saturday",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_gqboAz4dZxVFTKBV",
+       "threadId": "thr_jJtztZYU4MXlhuaq",
+       "date": "2026-12-05T02:54Z",
+       "from": "News <news@example.org>",
+       "to": "Owner <owner@example.com>",
+       "subject": "This week's news",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "News in plain text."
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 183,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_DfFLwfCURy6R3J6n",
+       "threadId": "thr_48IlVWGGy7tARd3y",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Ünïcödé subject ✓",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
+      },
+      {
+       "id": "msg_jzTjpoq12SCtY6Dr",
+       "threadId": "thr_LKklKuDVrJPJgTyT",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Owner <owner@example.com>",
+       "subject": "Invoice for November",
+       "labels": [
+        "INBOX",
+        "STARRED"
+       ],
+       "snippet": "The invoice is attached. Pay by Friday."
+      },
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 184,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 185,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "Re: Plan for Saturday",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Ten is fine."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 186,
+   "as": "alice",
+   "tool": "gmail_label",
+   "answer": {
+    "structuredContent": {
+     "ids": [
+      "msg_VA1xc4R4L52QAy-U"
+     ],
+     "added": [
+      "UNREAD"
+     ],
+     "removed": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 187,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 188,
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_DfFLwfCURy6R3J6n: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_DfFLwfCURy6R3J6n: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "12dcf9d874e2d2253cd673b2ed557797"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 189,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 190,
+   "as": "alice",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "alice@example.com",
+     "messagesTotal": 3,
+     "threadsTotal": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 191,
+   "as": "alice",
+   "tool": "gmail_drafts",
+   "answer": {
+    "structuredContent": {
+     "drafts": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 192,
+   "as": "bob",
+   "tool": "gmail_profile",
+   "answer": {
+    "structuredContent": {
+     "emailAddress": "bob@example.com",
+     "messagesTotal": 2,
+     "threadsTotal": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 193,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      },
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 194,
+   "as": "owner",
+   "tool": "gmail_read",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_rsSGCcNB0i3vClwQ",
+     "threadId": "thr_GHrG72M2LR3agALz",
+     "date": "2026-12-05T02:54Z",
+     "subject": "Re: Plan for Saturday",
+     "from": "Owner <owner@example.com>",
+     "to": "Bob <bob@example.com>",
+     "cc": "",
+     "replyTo": "",
+     "labels": [
+      "INBOX",
+      "UNREAD"
+     ],
+     "attachments": [],
+     "text": "Ten is fine."
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 195,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_TsLT1NVXdM48roI-",
+       "threadId": "thr_97DWbOF1baM_pWgi",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_dDeh-MFbo0Dyj9PX",
+       "threadId": "thr_IcR1cgTE8FEDh30O",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_o4tlOdtNhmpUa7rf",
+       "threadId": "thr__KoIR-qFPJkeAQMW",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_v5gQbYj0FeJPragk",
+       "threadId": "thr_l2oK3OLA_-gvL8bR",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT",
+        "IMPORTANT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_w7Yma6-tbBJ_cdU_",
+       "threadId": "thr_ftZaiCruclWO1ZSu",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_KfsBWIfYzBTm3tod",
+       "threadId": "thr_fsJAVF9IeNQeiwfA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 196,
+   "as": "owner",
+   "tool": "gmail_draft",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_missing: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_missing: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2dbc53d4fe06d932c7844004663f13db"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 197,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_XUONGz7HSWjde9sB",
+       "threadId": "thr_iZscI9sgdVwEOSom",
+       "date": "2026-12-05T02:54Z",
+       "from": "bob@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_W7AYAnTvFc0pI-CH",
+       "threadId": "thr_2gPar60tZ7Yw-ehS",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "For Bob",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Bob."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 198,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_W7AYAnTvFc0pI-CH",
+       "threadId": "thr_2gPar60tZ7Yw-ehS",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "For Bob",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Bob."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 199,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_rnLmTz1MxXZZAb6X",
+       "threadId": "thr_uBdg8nUlCd3gc0LV",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "DRAFT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_aRWBw689YLcV11kb",
+       "threadId": "thr_sG4jcZrQGmGETTOd",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_9wlNbr6f2axQi5kX",
+       "threadId": "thr_MEmIZkrOHCM-JZtt",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_iP_XoNfy7eWgb4nm",
+       "threadId": "thr_Ebrq1nok761c0lV4",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_qcKQC_b9VERKp0WB",
+       "threadId": "thr_BgiW1cxxLMHgOQlA",
+       "date": "2026-12-05T02:54Z",
+       "from": "owner@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": "5"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 200,
+   "as": "bob",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dad2f4995b04bf5369cccc9c8dd2f837"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 201,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      },
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      },
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 202,
+   "as": "bob",
+   "tool": "gmail_draft",
+   "answer": {
+    "isError": true,
+    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "03da0890e44729efd76e1732efe093b1"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 203,
+   "as": "alice",
+   "tool": "gmail_labels",
+   "answer": {
+    "structuredContent": {
+     "labels": [
+      {
+       "id": "CATEGORY_FORUMS",
+       "name": "CATEGORY_FORUMS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PERSONAL",
+       "name": "CATEGORY_PERSONAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PROMOTIONS",
+       "name": "CATEGORY_PROMOTIONS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_SOCIAL",
+       "name": "CATEGORY_SOCIAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_UPDATES",
+       "name": "CATEGORY_UPDATES",
+       "type": "system"
+      },
+      {
+       "id": "DRAFT",
+       "name": "DRAFT",
+       "type": "system"
+      },
+      {
+       "id": "IMPORTANT",
+       "name": "IMPORTANT",
+       "type": "system"
+      },
+      {
+       "id": "INBOX",
+       "name": "INBOX",
+       "type": "system"
+      },
+      {
+       "id": "SENT",
+       "name": "SENT",
+       "type": "system"
+      },
+      {
+       "id": "SPAM",
+       "name": "SPAM",
+       "type": "system"
+      },
+      {
+       "id": "STARRED",
+       "name": "STARRED",
+       "type": "system"
+      },
+      {
+       "id": "TRASH",
+       "name": "TRASH",
+       "type": "system"
+      },
+      {
+       "id": "UNREAD",
+       "name": "UNREAD",
+       "type": "system"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 204,
+   "as": "bob",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_W7AYAnTvFc0pI-CH",
+       "threadId": "thr_2gPar60tZ7Yw-ehS",
+       "date": "2026-12-05T02:54Z",
+       "from": "Alice <alice@example.com>",
+       "to": "Bob <bob@example.com>",
+       "subject": "For Bob",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Bob."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 205,
+   "as": "alice",
+   "tool": "gmail_attachment",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f1608a5046f02c099756635f64057586"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 206,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 207,
+   "as": "alice",
+   "tool": "gmail_labels",
+   "answer": {
+    "structuredContent": {
+     "labels": [
+      {
+       "id": "CATEGORY_FORUMS",
+       "name": "CATEGORY_FORUMS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PERSONAL",
+       "name": "CATEGORY_PERSONAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_PROMOTIONS",
+       "name": "CATEGORY_PROMOTIONS",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_SOCIAL",
+       "name": "CATEGORY_SOCIAL",
+       "type": "system"
+      },
+      {
+       "id": "CATEGORY_UPDATES",
+       "name": "CATEGORY_UPDATES",
+       "type": "system"
+      },
+      {
+       "id": "DRAFT",
+       "name": "DRAFT",
+       "type": "system"
+      },
+      {
+       "id": "IMPORTANT",
+       "name": "IMPORTANT",
+       "type": "system"
+      },
+      {
+       "id": "INBOX",
+       "name": "INBOX",
+       "type": "system"
+      },
+      {
+       "id": "SENT",
+       "name": "SENT",
+       "type": "system"
+      },
+      {
+       "id": "SPAM",
+       "name": "SPAM",
+       "type": "system"
+      },
+      {
+       "id": "STARRED",
+       "name": "STARRED",
+       "type": "system"
+      },
+      {
+       "id": "TRASH",
+       "name": "TRASH",
+       "type": "system"
+      },
+      {
+       "id": "UNREAD",
+       "name": "UNREAD",
+       "type": "system"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 208,
+   "as": "owner",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_hello",
+       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "date": "2026-11-27T01:00Z",
+       "from": "alice@example.com",
+       "to": "owner@example.com",
+       "subject": "Lunch on Friday?",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "Are you free for lunch on Friday?"
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 209,
+   "as": "owner",
+   "tool": "gmail_thread",
+   "answer": {
+    "structuredContent": {
+     "id": "thr_GHrG72M2LR3agALz",
+     "messages": [
+      {
+       "id": "msg_2nsY_txB2yJDbgkw",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Plan for Saturday",
+       "from": "Bob <bob@example.com>",
+       "to": "Owner <owner@example.com>",
+       "cc": "Alice <alice@example.com>",
+       "replyTo": "",
+       "labels": [
+        "INBOX"
+       ],
+       "attachments": [],
+       "text": "Shall we meet at ten?"
+      },
+      {
+       "id": "msg_rsSGCcNB0i3vClwQ",
+       "threadId": "thr_GHrG72M2LR3agALz",
+       "date": "2026-12-05T02:54Z",
+       "subject": "Re: Plan for Saturday",
+       "from": "Owner <owner@example.com>",
+       "to": "Bob <bob@example.com>",
+       "cc": "",
+       "replyTo": "",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "attachments": [],
+       "text": "Ten is fine."
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 210,
+   "as": "bob",
+   "tool": "gmail_send",
+   "answer": {
+    "structuredContent": {
+     "id": "msg_a4wT3uswm0MJaXFv",
+     "threadId": "thr_P14DCL6Cb4OmzeUh"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 211,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_IE1OxVZP0_M1Ktv8",
+       "threadId": "thr_HcJUIuhCd32AO1jC",
+       "date": "2026-12-05T02:54Z",
+       "from": "Bob <bob@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "Photo",
+       "labels": [
+        "INBOX"
+       ],
+       "snippet": "A photo."
+      }
+     ],
+     "nextPageToken": "1"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 212,
+   "as": "alice",
+   "tool": "gmail_trash",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_VA1xc4R4L52QAy-U: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_VA1xc4R4L52QAy-U: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3eca18192aa02c2f6a062e69ea2ede1f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 213,
+   "as": "bob",
+   "tool": "gmail_read",
+   "answer": {
+    "isError": true,
+    "text": "No message msg_missing: message ids come from gmail_search.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No message msg_missing: message ids come from gmail_search.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "be894491649582d93d636349bbacbe73"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 214,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 215,
+   "as": "alice",
+   "tool": "gmail_profile",
+   "answer": {
+    "isError": true,
+    "text": "No one account matches \"owner\". They are: alice@example.com.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No one account matches \"owner\". They are: alice@example.com.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "29ef19e1bcb5c59807d08ea058f4268e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 216,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_gfBZmQM2bsc7hSbG",
+       "threadId": "thr_mD6rPqNVxZabK8c5",
+       "date": "2026-12-05T02:54Z",
+       "from": "Owner <owner@example.com>",
+       "to": "Alice <alice@example.com>",
+       "subject": "For Alice",
+       "labels": [
+        "INBOX",
+        "UNREAD"
+       ],
+       "snippet": "Hello Alice."
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 217,
+   "as": "alice",
+   "tool": "gmail_search",
+   "answer": {
+    "structuredContent": {
+     "messages": [
+      {
+       "id": "msg_kzy84wkZIg84E23_",
+       "threadId": "thr_ZTTjEH3m_MsoAwsC",
+       "date": "2026-12-05T02:54Z",
+       "from": "alice@example.com",
+       "to": "",
+       "subject": "",
+       "labels": [
+        "SENT"
+       ],
+       "snippet": ""
+      }
+     ],
+     "nextPageToken": null
+    },
+    "page": {}
+   }
+  }
+ ]
+}

@@ -1,0 +1,1451 @@
+{
+ "app": "software-update",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "answer": {
+    "structuredContent": {
+     "devices": [
+      {
+       "connected": true,
+       "id": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce",
+       "name": "workspace",
+       "on": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "software-update_widget",
+   "answer": {
+    "structuredContent": {
+     "gap": 4,
+     "part": "column",
+     "parts": [
+      {
+       "part": "row",
+       "parts": [
+        {
+         "grow": true,
+         "part": "text",
+         "text": "Dev Builds",
+         "weight": "bold"
+        },
+        {
+         "part": "text",
+         "size": "sm",
+         "text": "1 of 1",
+         "tone": "muted"
+        }
+       ]
+      },
+      {
+       "inputs": {
+        "device": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce"
+       },
+       "on": true,
+       "part": "item",
+       "subtitle": "Online",
+       "title": "workspace",
+       "tool": "set_dev_build"
+      }
+     ],
+     "title": false
+    },
+    "page": {
+     "page": "home-screen/client/widget.html",
+     "tool": "software-update_widget",
+     "widget": {
+      "name": "Dev Builds",
+      "sizes": [
+       "4x4"
+      ]
+     },
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "software-update_widget",
+   "answer": {
+    "structuredContent": {
+     "gap": 4,
+     "part": "column",
+     "parts": [
+      {
+       "part": "row",
+       "parts": [
+        {
+         "grow": true,
+         "part": "text",
+         "text": "Dev Builds",
+         "weight": "bold"
+        },
+        {
+         "part": "text",
+         "size": "sm",
+         "text": "1 of 1",
+         "tone": "muted"
+        }
+       ]
+      },
+      {
+       "inputs": {
+        "device": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce"
+       },
+       "on": true,
+       "part": "item",
+       "subtitle": "Online",
+       "title": "workspace",
+       "tool": "set_dev_build"
+      }
+     ],
+     "title": false
+    },
+    "page": {
+     "page": "home-screen/client/widget.html",
+     "tool": "software-update_widget",
+     "widget": {
+      "name": "Dev Builds",
+      "sizes": [
+       "4x4"
+      ]
+     },
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "The network has no installer named <no such answer>: `installers` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3ac585c80a83201f2dd6ae6d901fd00e"
+       }
+      ],
+      "message": "The network has no installer named <no such answer>: `installers` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "The network has no installer named <no such answer>: `installers` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "87d0694a2fc0756d84b408eba51ae3d9"
+       }
+      ],
+      "message": "The network has no installer named <no such answer>: `installers` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "The network has no installer named nothing.dmg: `installers` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5d13cba2367758906f8d163eedeebe7e"
+       }
+      ],
+      "message": "The network has no installer named nothing.dmg: `installers` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "The network has no installer named : `installers` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b37619f4fadfeb81645c361194b05f66"
+       }
+      ],
+      "message": "The network has no installer named : `installers` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "name is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "12dad925558bed7b2053cd330b7ce3da"
+       }
+      ],
+      "message": "name is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "structuredContent": {
+     "devices": [
+      {
+       "connected": true,
+       "id": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce",
+       "name": "workspace",
+       "on": false
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "answer": {
+    "structuredContent": {
+     "devices": [
+      {
+       "connected": true,
+       "id": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce",
+       "name": "workspace",
+       "on": false
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "software-update_widget",
+   "answer": {
+    "structuredContent": {
+     "gap": 4,
+     "part": "column",
+     "parts": [
+      {
+       "part": "row",
+       "parts": [
+        {
+         "grow": true,
+         "part": "text",
+         "text": "Dev Builds",
+         "weight": "bold"
+        },
+        {
+         "part": "text",
+         "size": "sm",
+         "text": "0 of 1",
+         "tone": "muted"
+        }
+       ]
+      },
+      {
+       "inputs": {
+        "device": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce"
+       },
+       "on": false,
+       "part": "item",
+       "subtitle": "Online",
+       "title": "workspace",
+       "tool": "set_dev_build"
+      }
+     ],
+     "title": false
+    },
+    "page": {
+     "page": "home-screen/client/widget.html",
+     "tool": "software-update_widget",
+     "widget": {
+      "name": "Dev Builds",
+      "sizes": [
+       "4x4"
+      ]
+     },
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "structuredContent": {
+     "devices": [
+      {
+       "connected": true,
+       "id": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce",
+       "name": "workspace",
+       "on": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "structuredContent": {
+     "devices": [
+      {
+       "connected": true,
+       "id": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce",
+       "name": "workspace",
+       "on": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "There's no device with the id <no such answer>: `dev_builds` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "886da47bb16b2c94c6b59ab6843b0dc6"
+       }
+      ],
+      "message": "There's no device with the id <no such answer>: `dev_builds` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "There's no device with the id <no such answer>: `dev_builds` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "59f5d6b8934fd7617bf3dbbc71608e50"
+       }
+      ],
+      "message": "There's no device with the id <no such answer>: `dev_builds` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "There's no device with the id device_missing: `dev_builds` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "345642ea7127a2220bbddecb2b6df2c2"
+       }
+      ],
+      "message": "There's no device with the id device_missing: `dev_builds` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "on is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "eae499cadb957f713ee285132a1086d4"
+       }
+      ],
+      "message": "on is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "device is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c467499a5fa38eb60b7d60b8253ecc43"
+       }
+      ],
+      "message": "device is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "on is true or false, not text.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "064516ebde15f17b6c2e9eb570bbe103"
+       }
+      ],
+      "message": "on is true or false, not text."
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "alice",
+   "tool": "software-update_dev_builds",
+   "answer": {
+    "structuredContent": {
+     "devices": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "alice",
+   "tool": "software-update_widget",
+   "answer": {
+    "structuredContent": {
+     "gap": 4,
+     "part": "column",
+     "parts": [
+      {
+       "part": "row",
+       "parts": [
+        {
+         "grow": true,
+         "part": "text",
+         "text": "Dev Builds",
+         "weight": "bold"
+        },
+        {
+         "part": "text",
+         "size": "sm",
+         "text": "0 of 0",
+         "tone": "muted"
+        }
+       ]
+      }
+     ],
+     "title": false
+    },
+    "page": {
+     "page": "home-screen/client/widget.html",
+     "tool": "software-update_widget",
+     "widget": {
+      "name": "Dev Builds",
+      "sizes": [
+       "4x4"
+      ]
+     },
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "alice",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "There's no device with the id 0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce: `dev_builds` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "24f53474a5662861e054e166481e33a8"
+       }
+      ],
+      "message": "There's no device with the id 0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce: `dev_builds` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "bob",
+   "tool": "software-update_dev_builds",
+   "answer": {
+    "structuredContent": {
+     "devices": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "structuredContent": {
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "structuredContent": {
+     "testflight": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "isError": true,
+    "text": "A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "29746512ca4d15958cd1184d9cd89b53"
+       }
+      ],
+      "message": "A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it."
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "isError": true,
+    "text": "A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5026cc2a4057a0f36e7c347428c1c8e2"
+       }
+      ],
+      "message": "A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it."
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "isError": true,
+    "text": "link is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9560b39affa7898ede8b71621b35a546"
+       }
+      ],
+      "message": "link is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "isError": true,
+    "text": "link is text or nothing, not a whole number.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d1942466ea649c1bd526156fd18605a8"
+       }
+      ],
+      "message": "link is text or nothing, not a whole number."
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "alice",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "structuredContent": {
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "alice",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 34,
+   "as": "bob",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "caa5628d45c83bc3358828b32523c991"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2ad85ad0cb6cd06e17f0dc432ea9b688"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3e9dec592f021200b320f0cfbd104d8f"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.\nplatform is one of mac, mac-intel, windows, windows-program, linux, android.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e04f83c7313aa23d76f4c3dd7e2ac2a2"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.\nplatform is one of mac, mac-intel, windows, windows-program, linux, android."
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "af33cf8c7bce1ffb747b2882c4a82cb8"
+       }
+      ],
+      "message": "file is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "platform, name, build, file are needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "77bbe7710d0397abda79963268af48f3"
+       }
+      ],
+      "message": "platform, name, build, file are needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "alice",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "65149a35c76d67bf98c77465ad3e525f"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 44,
+   "as": "alice",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "The network has no installer named nothing.dmg: `installers` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "08d1878c34598b8fc997639216e9d9d5"
+       }
+      ],
+      "message": "The network has no installer named nothing.dmg: `installers` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 45,
+   "as": "owner",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 46,
+   "as": "bob",
+   "tool": "software-update_widget",
+   "answer": {
+    "structuredContent": {
+     "gap": 4,
+     "part": "column",
+     "parts": [
+      {
+       "part": "row",
+       "parts": [
+        {
+         "grow": true,
+         "part": "text",
+         "text": "Dev Builds",
+         "weight": "bold"
+        },
+        {
+         "part": "text",
+         "size": "sm",
+         "text": "0 of 0",
+         "tone": "muted"
+        }
+       ]
+      }
+     ],
+     "title": false
+    },
+    "page": {
+     "page": "home-screen/client/widget.html",
+     "tool": "software-update_widget",
+     "widget": {
+      "name": "Dev Builds",
+      "sizes": [
+       "4x4"
+      ]
+     },
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "bob",
+   "tool": "software-update_dev_builds",
+   "answer": {
+    "structuredContent": {
+     "devices": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "owner",
+   "tool": "software-update_widget",
+   "answer": {
+    "structuredContent": {
+     "gap": 4,
+     "part": "column",
+     "parts": [
+      {
+       "part": "row",
+       "parts": [
+        {
+         "grow": true,
+         "part": "text",
+         "text": "Dev Builds",
+         "weight": "bold"
+        },
+        {
+         "part": "text",
+         "size": "sm",
+         "text": "1 of 1",
+         "tone": "muted"
+        }
+       ]
+      },
+      {
+       "inputs": {
+        "device": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce"
+       },
+       "on": true,
+       "part": "item",
+       "subtitle": "Online",
+       "title": "workspace",
+       "tool": "set_dev_build"
+      }
+     ],
+     "title": false
+    },
+    "page": {
+     "page": "home-screen/client/widget.html",
+     "tool": "software-update_widget",
+     "widget": {
+      "name": "Dev Builds",
+      "sizes": [
+       "4x4"
+      ]
+     },
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "owner",
+   "tool": "software-update_installers",
+   "answer": {
+    "structuredContent": {
+     "installers": [],
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 50,
+   "as": "bob",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "There's no device with the id 0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce: `dev_builds` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ed43c0bbd1092f1f71fab7261bffad57"
+       }
+      ],
+      "message": "There's no device with the id 0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce: `dev_builds` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 51,
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "answer": {
+    "structuredContent": {
+     "devices": [
+      {
+       "connected": true,
+       "id": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce",
+       "name": "workspace",
+       "on": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 52,
+   "as": "bob",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4516d03fac15a635340b5108cf75a319"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 53,
+   "as": "bob",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "The network has no installer named <no such answer>: `installers` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1b88e23f29ce09b5ae62bfba898b2b56"
+       }
+      ],
+      "message": "The network has no installer named <no such answer>: `installers` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "structuredContent": {
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 55,
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "There's no device with the id <no such answer>: `dev_builds` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "326a9ccf7584c98f8428c6106ee738e8"
+       }
+      ],
+      "message": "There's no device with the id <no such answer>: `dev_builds` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "bob",
+   "tool": "software-update_widget",
+   "answer": {
+    "structuredContent": {
+     "gap": 4,
+     "part": "column",
+     "parts": [
+      {
+       "part": "row",
+       "parts": [
+        {
+         "grow": true,
+         "part": "text",
+         "text": "Dev Builds",
+         "weight": "bold"
+        },
+        {
+         "part": "text",
+         "size": "sm",
+         "text": "0 of 0",
+         "tone": "muted"
+        }
+       ]
+      }
+     ],
+     "title": false
+    },
+    "page": {
+     "page": "home-screen/client/widget.html",
+     "tool": "software-update_widget",
+     "widget": {
+      "name": "Dev Builds",
+      "sizes": [
+       "4x4"
+      ]
+     },
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "structuredContent": {
+     "testflight": "https://testflight.apple.com/join/abc123"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 58,
+   "as": "alice",
+   "tool": "software-update_set_dev_build",
+   "answer": {
+    "isError": true,
+    "text": "There's no device with the id 0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce: `dev_builds` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c5674033e1334718113bb7d1ec5b03f7"
+       }
+      ],
+      "message": "There's no device with the id 0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce: `dev_builds` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 59,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a78077f429082f6bcdb6a7d29eacce12"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "answer": {
+    "isError": true,
+    "text": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "66578171bbe3eeecc70c5b83c86a4771"
+       }
+      ],
+      "message": "file is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--file-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 61,
+   "as": "bob",
+   "tool": "software-update_set_testflight_link",
+   "answer": {
+    "isError": true,
+    "text": "A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e8ff311f0e8672d71e5955c21eb1242e"
+       }
+      ],
+      "message": "A public TestFlight link is https://testflight.apple.com/join/<code>, as App Store Connect gives it."
+     }
+    }
+   }
+  },
+  {
+   "step": 62,
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "answer": {
+    "structuredContent": {
+     "devices": [
+      {
+       "connected": true,
+       "id": "0146d4b0af608b8e50a54633cb831ac9cccf5e640ab18ebff6ddb845c24114ce",
+       "name": "workspace",
+       "on": true
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 63,
+   "as": "bob",
+   "tool": "software-update_installer",
+   "answer": {
+    "isError": true,
+    "text": "The network has no installer named <no such answer>: `installers` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1c6ad565f633cecbf566428ff94df7b0"
+       }
+      ],
+      "message": "The network has no installer named <no such answer>: `installers` lists them."
+     }
+    }
+   }
+  }
+ ]
+}

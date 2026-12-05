@@ -1,0 +1,487 @@
+{
+ "app": "software-update",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_widget",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_widget",
+   "args": {
+    "size": "4x4"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installer",
+   "args": {
+    "name": {
+     "$from": 1,
+     "path": "structuredContent.installers.0.name"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installer",
+   "args": {
+    "name": {
+     "$from": 1,
+     "path": "structuredContent.installers.1.name"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installer",
+   "args": {
+    "name": "nothing.dmg"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installer",
+   "args": {
+    "name": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installer",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    },
+    "on": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_widget",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    },
+    "on": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    },
+    "on": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.1.id"
+    },
+    "on": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.1.id"
+    },
+    "on": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": "device_missing",
+    "on": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "on": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    },
+    "on": "yes"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_widget",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    },
+    "on": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://testflight.apple.com/join/abc123"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": null
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://example.com/join/abc123"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": 5
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://testflight.apple.com/join/abc123"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "platform": "linux",
+    "name": "The App.AppImage",
+    "build": "dev",
+    "file": "uploads/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "platform": "linux",
+    "name": "folder/The App.AppImage",
+    "build": "dev",
+    "file": "uploads/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "platform": "linux",
+    "name": " padded ",
+    "build": "dev",
+    "file": "uploads/nothing",
+    "sha256": "00"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "platform": "amiga",
+    "name": "x",
+    "build": "dev",
+    "file": "uploads/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "platform": "linux",
+    "name": "x",
+    "build": "dev"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "platform": "mac",
+    "name": "x.dmg",
+    "build": "dev",
+    "file": "uploads/nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_installer",
+   "args": {
+    "name": "nothing.dmg"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_widget",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_widget",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    },
+    "on": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "name": "alpha india mike delta",
+    "file": "uploads/nothing",
+    "build": "november kilo foxtrot echo",
+    "platform": "linux"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_installer",
+   "args": {
+    "name": {
+     "$from": 1,
+     "path": "structuredContent.installers.1.name"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://testflight.apple.com/join/abc123"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.1.id"
+    },
+    "on": false
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_widget",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://testflight.apple.com/join/abc123"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": {
+     "$from": 0,
+     "path": "structuredContent.devices.0.id"
+    },
+    "on": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "name": "lima lima delta charlie",
+    "file": "uploads/nothing",
+    "build": "echo mike echo charlie",
+    "platform": "windows-program"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "name": "bravo alpha echo juliet",
+    "file": "uploads/nothing",
+    "build": "juliet bravo hotel hotel",
+    "platform": "mac-intel"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://example.com/x"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_installer",
+   "args": {
+    "name": {
+     "$from": 1,
+     "path": "structuredContent.installers.0.name"
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,4495 @@
+{
+ "app": "settings",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "settings_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "backups",
+       "app_icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "component": "backups",
+       "count": 0,
+       "group": "system",
+       "icon": "ui://backups/dirty.705096ee8942.1/client/icon.svg",
+       "id": "backups/backups",
+       "in": "settings",
+       "kinds": null,
+       "name": "Backups",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Backups"
+      },
+      {
+       "app": "encryption",
+       "app_icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "component": "device",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "encryption/device",
+       "in": "device",
+       "kinds": [
+        "app"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Encryption"
+      },
+      {
+       "app": "github-sync",
+       "app_icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "component": "repos",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "github-sync/repos",
+       "in": "app",
+       "kinds": null,
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "appearance",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/colour-mode.svg",
+       "id": "home-screen/appearance",
+       "in": "settings",
+       "kinds": null,
+       "name": "Appearance",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "general",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/general.svg",
+       "id": "home-screen/general",
+       "in": "settings",
+       "kinds": null,
+       "name": "General",
+       "needs": "login",
+       "order": 4,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "notifications",
+       "app_icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "component": "settings",
+       "count": null,
+       "group": "general",
+       "icon": "ui://notifications/dirty.d3e0f29e107f.1/client/icon.svg",
+       "id": "notifications/settings",
+       "in": "settings",
+       "kinds": null,
+       "name": "Notifications",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Notifications"
+      },
+      {
+       "app": "settings",
+       "app_icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "component": "wake-ups",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "settings/wake-ups",
+       "in": "device",
+       "kinds": [
+        "app",
+        "server"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Settings"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "passkeys",
+       "count": null,
+       "group": "you",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/security.svg",
+       "id": "sign-in/passkeys",
+       "in": "settings",
+       "kinds": null,
+       "name": "Sign In & Security",
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "devices",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/icon.svg",
+       "id": "sign-in/devices",
+       "in": "settings",
+       "kinds": null,
+       "name": "Devices",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "people",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/users.svg",
+       "id": "sign-in/people",
+       "in": "settings",
+       "kinds": null,
+       "name": "People & Groups",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "ai",
+       "count": null,
+       "group": "general",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/connect.svg",
+       "id": "sign-in/ai",
+       "in": "settings",
+       "kinds": null,
+       "name": "AI",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "soft-delete",
+       "app_icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "component": "deleted",
+       "count": null,
+       "group": "system",
+       "icon": "ui://soft-delete/dirty.fe2ed17d274d.1/client/icon.svg",
+       "id": "soft-delete/deleted",
+       "in": "settings",
+       "kinds": null,
+       "name": "Recently Deleted",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "software-update",
+       "app_icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "component": "updates",
+       "count": null,
+       "group": "system",
+       "icon": "ui://software-update/dirty.cc1b9ff590fc.1/client/updates.svg",
+       "id": "software-update/updates",
+       "in": "settings",
+       "kinds": null,
+       "name": "Updates",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Software Update"
+      },
+      {
+       "app": "vault",
+       "app_icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "component": "accounts",
+       "count": 0,
+       "group": "network",
+       "icon": "ui://vault/dirty.571e6e65f430.1/client/icon.svg",
+       "id": "vault/accounts",
+       "in": "settings",
+       "kinds": null,
+       "name": "Vault",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Vault"
+      }
+     ]
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_sections",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "settings_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "app": "network/apps/agent-board",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+       "name": "agent-board",
+       "title": "Agent Board"
+      },
+      {
+       "app": "network/apps/agent-board-google-chat",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/732fc05e33987930481293f638f5329199914ce9b525403e13cc8166e91884ae/icon.svg",
+       "name": "agent-board-google-chat",
+       "title": "Agent Board Google Chat Sync"
+      },
+      {
+       "app": "network/apps/agent-skills",
+       "category": "AI",
+       "for": "network",
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "name": "agent-skills",
+       "title": "Agent Skills"
+      },
+      {
+       "app": "network/apps/android-emulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/81d24e21cef9c22021aadf4deecdb7bb88a4063cfe1b1077d4c8788fbb90d4d3/icon.svg",
+       "name": "android-emulator",
+       "title": "Android Emulator"
+      },
+      {
+       "app": "network/apps/app-store",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "name": "app-store",
+       "title": "App Store"
+      },
+      {
+       "app": "network/apps/backups",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "name": "backups",
+       "title": "Backups"
+      },
+      {
+       "app": "network/apps/chrome",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/5a7221ae7d3a647f5cd908640eacea7cdce64cde05f9d413ed163c90aa3808e6/icon.png",
+       "name": "chrome",
+       "title": "Chrome"
+      },
+      {
+       "app": "network/apps/chrome-profiles",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/c532f65f4a5bd980600466523a2171804928e5ed2b22f4255abafa43ddc51e41/icon.svg",
+       "name": "chrome-profiles",
+       "title": "Chrome Profiles"
+      },
+      {
+       "app": "network/apps/computer-use",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/bc281ff3d0c0d1af87473b5bd822672d7550da9d9b8dcf4de24108e463e2361d/icon.svg",
+       "name": "computer-use",
+       "title": "Computer Use"
+      },
+      {
+       "app": "network/apps/containers",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/0879a37767714bf7d5c7dbbee378a59231ebcdc9b5d4ebbd5926a65bfa644e57/icon.svg",
+       "name": "containers",
+       "title": "Containers"
+      },
+      {
+       "app": "network/apps/database",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/7435e6b005e72a5564bcbdd0ef9f5fb8f63272a941f067c0b6bb23a25b920d64/icon.svg",
+       "name": "database",
+       "title": "Database"
+      },
+      {
+       "app": "network/apps/encryption",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "name": "encryption",
+       "title": "Encryption"
+      },
+      {
+       "app": "network/apps/git-repos",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/3ffcfe21bbf7f350fe9394561e615d182295d5f6e920211aced8f0e7dc6604c8/icon.svg",
+       "name": "git-repos",
+       "title": "Git Repos"
+      },
+      {
+       "app": "network/apps/github-sync",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "name": "github-sync",
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "network/apps/gmail",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "name": "gmail",
+       "title": "Gmail"
+      },
+      {
+       "app": "network/apps/google-account",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/93263c079b30c505124f1e55ca318b30114c13f128fd1f931eac83ccc4fa517f/icon.png",
+       "name": "google-account",
+       "title": "Google Account"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "name": "google-calendar",
+       "title": "Google Calendar"
+      },
+      {
+       "app": "network/apps/google-chat",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat",
+       "title": "Google Chat"
+      },
+      {
+       "app": "network/apps/google-chat-app",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat-app",
+       "title": "Google Chat App"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "name": "google-docs",
+       "title": "Google Docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "name": "google-drive",
+       "title": "Google Drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "name": "google-sheets",
+       "title": "Google Sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "name": "google-slides",
+       "title": "Google Slides"
+      },
+      {
+       "app": "network/apps/greptimedb",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/d5011aef01b02428ae143026a1bd0c8519ec855911abbd135faf658e6a9a3fdf/icon.svg",
+       "name": "greptimedb",
+       "title": "GreptimeDB"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "name": "home-screen",
+       "title": "Home Screen"
+      },
+      {
+       "app": "network/apps/images",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/cb79138869ffb903c4be14df8254d1eeca9f2cbfcb6ae2b90ccf8a7137ec370f/icon.svg",
+       "name": "images",
+       "title": "Images"
+      },
+      {
+       "app": "network/apps/inspector",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/abf8dc0ec2121e0da5b25ec766091d08abddc952c3d58d13cf7aeab031109a84/icon.svg",
+       "name": "inspector",
+       "title": "Inspector"
+      },
+      {
+       "app": "network/apps/iphone-simulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/eaf5cf0e12319a8e2d9a5ec5469b530398395ef9d3e9f15edfc7fb3e87c7b3a6/icon.svg",
+       "name": "iphone-simulator",
+       "title": "iPhone Simulator"
+      },
+      {
+       "app": "network/apps/notifications",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "name": "notifications",
+       "title": "Notifications"
+      },
+      {
+       "app": "network/apps/permissions",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/ea53570efc624972d5e4861021ea1fb7a4ed89cd70c9294144428abb58aa7024/icon.svg",
+       "name": "permissions",
+       "title": "Permissions"
+      },
+      {
+       "app": "network/apps/privacy",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "name": "privacy",
+       "title": "Privacy"
+      },
+      {
+       "app": "network/apps/soft-delete",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "name": "soft-delete",
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "network/apps/remote-shell",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/cbf6f73fc5620a3b934f8da50c7c83449c61ec4f5f40e7506999df8e6d6eb47c/icon.svg",
+       "name": "remote-shell",
+       "title": "Remote Shell"
+      },
+      {
+       "app": "network/apps/sandbox",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/58eba90cf097dc76bf3782247b2aaabd4031d2e344a2a188e546f2617a43acfb/icon.svg",
+       "name": "sandbox",
+       "title": "Sandbox"
+      },
+      {
+       "app": "network/apps/server-debug",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/9c037e7c1a30814a4e66e2e8359f7e3734fd13363431bc2d60c1a8f277d5259d/icon.svg",
+       "name": "server-debug",
+       "title": "Server Debug"
+      },
+      {
+       "app": "network/apps/settings",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "name": "settings",
+       "title": "Settings"
+      },
+      {
+       "app": "network/apps/sign-in",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "name": "sign-in",
+       "title": "Sign-In"
+      },
+      {
+       "app": "network/apps/software-update",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "name": "software-update",
+       "title": "Software Update"
+      },
+      {
+       "app": "network/apps/vault",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "name": "vault",
+       "title": "Vault"
+      },
+      {
+       "app": "network/apps/webrtc",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/9b38ab5908b2fa7fbb1d5935dad189e389aef85e8fabb59c6c566274e8b6cbfa/icon.svg",
+       "name": "webrtc",
+       "title": "WebRTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "settings_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "settings_section",
+   "answer": {
+    "structuredContent": {
+     "section": {
+      "app": "backups",
+      "app_icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+      "component": "backups",
+      "count": null,
+      "group": "system",
+      "icon": "ui://backups/dirty.705096ee8942.1/client/icon.svg",
+      "id": "backups/backups",
+      "in": "settings",
+      "kinds": null,
+      "name": "Backups",
+      "needs": null,
+      "order": 1,
+      "service": false,
+      "title": "Backups"
+     }
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "encryption adds no section device to Settings.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a16338011055335b0ee41ad4aff7393b"
+       }
+      ],
+      "message": "encryption adds no section device to Settings."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "settings_section",
+   "answer": {
+    "structuredContent": {
+     "section": {
+      "app": "backups",
+      "app_icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+      "component": "backups",
+      "count": null,
+      "group": "system",
+      "icon": "ui://backups/dirty.705096ee8942.1/client/icon.svg",
+      "id": "backups/backups",
+      "in": "settings",
+      "kinds": null,
+      "name": "Backups",
+      "needs": null,
+      "order": 1,
+      "service": false,
+      "title": "Backups"
+     }
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "nothing adds no section  to Settings.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "08281a49dd61088c4692813b2c9ec40c"
+       }
+      ],
+      "message": "nothing adds no section  to Settings."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "settings adds no section nothing to Settings.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "eb5656d5b8077738782e1c5c2e7c8e31"
+       }
+      ],
+      "message": "settings adds no section nothing to Settings."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "app is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "26687ad08cdb9e9ad962db4928655654"
+       }
+      ],
+      "message": "app is needed."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "settings_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "app": "network/apps/agent-board",
+      "category": "Agent tools",
+      "for": "network",
+      "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+      "name": "agent-board",
+      "title": "Agent Board"
+     }
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "settings_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "app": "network/apps/agent-board-google-chat",
+      "category": "Agent tools",
+      "for": "network",
+      "icon": "ui://icons/732fc05e33987930481293f638f5329199914ce9b525403e13cc8166e91884ae/icon.svg",
+      "name": "agent-board-google-chat",
+      "title": "Agent Board Google Chat Sync"
+     }
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "settings_app",
+   "answer": {
+    "isError": true,
+    "text": "You have no app agent-board-google-chat.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8bfe6f271a94eff43bbefc87f48b71df"
+       }
+      ],
+      "message": "You have no app agent-board-google-chat."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "settings_app",
+   "answer": {
+    "isError": true,
+    "text": "You have no app nothing.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0c865d777a573d502883fbf909a319e0"
+       }
+      ],
+      "message": "You have no app nothing."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "settings_app",
+   "answer": {
+    "isError": true,
+    "text": "name is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d7e68fb1095e20ed09bb07a24ed9e796"
+       }
+      ],
+      "message": "name is needed."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "settings_index",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named index. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b1e2951030e0f35ce9998d95750bfc90"
+       }
+      ],
+      "message": "settings has no tool named index. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "settings_app_section",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named app_section. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "40e0a150c568eeaaafe952cf837de4dc"
+       }
+      ],
+      "message": "settings has no tool named app_section. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "settings_app_section",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named app_section. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "540ea475bb58b935400ded67b04e38a8"
+       }
+      ],
+      "message": "settings has no tool named app_section. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "settings_app_section",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named app_section. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d8026ecdc245d1245bdbbfeb108b4b92"
+       }
+      ],
+      "message": "settings has no tool named app_section. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "settings_apps_name",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "963416d2cb194e77c984303f61f92df7"
+       }
+      ],
+      "message": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "settings_apps_name",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e7b93a5753343031bf07f4a3aa340526"
+       }
+      ],
+      "message": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "settings_apps_name",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4d52207c3a1cfd5bb75e1bfd29b37776"
+       }
+      ],
+      "message": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "alice",
+   "tool": "settings_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "encryption",
+       "app_icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "component": "device",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "encryption/device",
+       "in": "device",
+       "kinds": [
+        "app"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Encryption"
+      },
+      {
+       "app": "github-sync",
+       "app_icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "component": "repos",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "github-sync/repos",
+       "in": "app",
+       "kinds": null,
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "appearance",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/colour-mode.svg",
+       "id": "home-screen/appearance",
+       "in": "settings",
+       "kinds": null,
+       "name": "Appearance",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "general",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/general.svg",
+       "id": "home-screen/general",
+       "in": "settings",
+       "kinds": null,
+       "name": "General",
+       "needs": "login",
+       "order": 4,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "notifications",
+       "app_icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "component": "settings",
+       "count": null,
+       "group": "general",
+       "icon": "ui://notifications/dirty.d3e0f29e107f.1/client/icon.svg",
+       "id": "notifications/settings",
+       "in": "settings",
+       "kinds": null,
+       "name": "Notifications",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Notifications"
+      },
+      {
+       "app": "settings",
+       "app_icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "component": "wake-ups",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "settings/wake-ups",
+       "in": "device",
+       "kinds": [
+        "app",
+        "server"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Settings"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "passkeys",
+       "count": null,
+       "group": "you",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/security.svg",
+       "id": "sign-in/passkeys",
+       "in": "settings",
+       "kinds": null,
+       "name": "Sign In & Security",
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "devices",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/icon.svg",
+       "id": "sign-in/devices",
+       "in": "settings",
+       "kinds": null,
+       "name": "Devices",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "ai",
+       "count": null,
+       "group": "general",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/connect.svg",
+       "id": "sign-in/ai",
+       "in": "settings",
+       "kinds": null,
+       "name": "AI",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "soft-delete",
+       "app_icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "component": "deleted",
+       "count": null,
+       "group": "system",
+       "icon": "ui://soft-delete/dirty.fe2ed17d274d.1/client/icon.svg",
+       "id": "soft-delete/deleted",
+       "in": "settings",
+       "kinds": null,
+       "name": "Recently Deleted",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "software-update",
+       "app_icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "component": "updates",
+       "count": null,
+       "group": "system",
+       "icon": "ui://software-update/dirty.cc1b9ff590fc.1/client/updates.svg",
+       "id": "software-update/updates",
+       "in": "settings",
+       "kinds": null,
+       "name": "Updates",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Software Update"
+      },
+      {
+       "app": "vault",
+       "app_icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "component": "accounts",
+       "count": 0,
+       "group": "network",
+       "icon": "ui://vault/dirty.571e6e65f430.1/client/icon.svg",
+       "id": "vault/accounts",
+       "in": "settings",
+       "kinds": null,
+       "name": "Vault",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Vault"
+      }
+     ]
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_sections",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "alice",
+   "tool": "settings_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "app": "network/apps/agent-board",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+       "name": "agent-board",
+       "title": "Agent Board"
+      },
+      {
+       "app": "network/apps/agent-board-google-chat",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/732fc05e33987930481293f638f5329199914ce9b525403e13cc8166e91884ae/icon.svg",
+       "name": "agent-board-google-chat",
+       "title": "Agent Board Google Chat Sync"
+      },
+      {
+       "app": "network/apps/agent-skills",
+       "category": "AI",
+       "for": "network",
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "name": "agent-skills",
+       "title": "Agent Skills"
+      },
+      {
+       "app": "network/apps/android-emulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/81d24e21cef9c22021aadf4deecdb7bb88a4063cfe1b1077d4c8788fbb90d4d3/icon.svg",
+       "name": "android-emulator",
+       "title": "Android Emulator"
+      },
+      {
+       "app": "network/apps/app-store",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "name": "app-store",
+       "title": "App Store"
+      },
+      {
+       "app": "network/apps/backups",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "name": "backups",
+       "title": "Backups"
+      },
+      {
+       "app": "network/apps/chrome",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/5a7221ae7d3a647f5cd908640eacea7cdce64cde05f9d413ed163c90aa3808e6/icon.png",
+       "name": "chrome",
+       "title": "Chrome"
+      },
+      {
+       "app": "network/apps/chrome-profiles",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/c532f65f4a5bd980600466523a2171804928e5ed2b22f4255abafa43ddc51e41/icon.svg",
+       "name": "chrome-profiles",
+       "title": "Chrome Profiles"
+      },
+      {
+       "app": "network/apps/computer-use",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/bc281ff3d0c0d1af87473b5bd822672d7550da9d9b8dcf4de24108e463e2361d/icon.svg",
+       "name": "computer-use",
+       "title": "Computer Use"
+      },
+      {
+       "app": "network/apps/containers",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/0879a37767714bf7d5c7dbbee378a59231ebcdc9b5d4ebbd5926a65bfa644e57/icon.svg",
+       "name": "containers",
+       "title": "Containers"
+      },
+      {
+       "app": "network/apps/database",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/7435e6b005e72a5564bcbdd0ef9f5fb8f63272a941f067c0b6bb23a25b920d64/icon.svg",
+       "name": "database",
+       "title": "Database"
+      },
+      {
+       "app": "network/apps/encryption",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "name": "encryption",
+       "title": "Encryption"
+      },
+      {
+       "app": "network/apps/git-repos",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/3ffcfe21bbf7f350fe9394561e615d182295d5f6e920211aced8f0e7dc6604c8/icon.svg",
+       "name": "git-repos",
+       "title": "Git Repos"
+      },
+      {
+       "app": "network/apps/github-sync",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "name": "github-sync",
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "network/apps/gmail",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "name": "gmail",
+       "title": "Gmail"
+      },
+      {
+       "app": "network/apps/google-account",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/93263c079b30c505124f1e55ca318b30114c13f128fd1f931eac83ccc4fa517f/icon.png",
+       "name": "google-account",
+       "title": "Google Account"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "name": "google-calendar",
+       "title": "Google Calendar"
+      },
+      {
+       "app": "network/apps/google-chat",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat",
+       "title": "Google Chat"
+      },
+      {
+       "app": "network/apps/google-chat-app",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat-app",
+       "title": "Google Chat App"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "name": "google-docs",
+       "title": "Google Docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "name": "google-drive",
+       "title": "Google Drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "name": "google-sheets",
+       "title": "Google Sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "name": "google-slides",
+       "title": "Google Slides"
+      },
+      {
+       "app": "network/apps/greptimedb",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/d5011aef01b02428ae143026a1bd0c8519ec855911abbd135faf658e6a9a3fdf/icon.svg",
+       "name": "greptimedb",
+       "title": "GreptimeDB"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "name": "home-screen",
+       "title": "Home Screen"
+      },
+      {
+       "app": "network/apps/images",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/cb79138869ffb903c4be14df8254d1eeca9f2cbfcb6ae2b90ccf8a7137ec370f/icon.svg",
+       "name": "images",
+       "title": "Images"
+      },
+      {
+       "app": "network/apps/inspector",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/abf8dc0ec2121e0da5b25ec766091d08abddc952c3d58d13cf7aeab031109a84/icon.svg",
+       "name": "inspector",
+       "title": "Inspector"
+      },
+      {
+       "app": "network/apps/iphone-simulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/eaf5cf0e12319a8e2d9a5ec5469b530398395ef9d3e9f15edfc7fb3e87c7b3a6/icon.svg",
+       "name": "iphone-simulator",
+       "title": "iPhone Simulator"
+      },
+      {
+       "app": "network/apps/notifications",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "name": "notifications",
+       "title": "Notifications"
+      },
+      {
+       "app": "network/apps/permissions",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/ea53570efc624972d5e4861021ea1fb7a4ed89cd70c9294144428abb58aa7024/icon.svg",
+       "name": "permissions",
+       "title": "Permissions"
+      },
+      {
+       "app": "network/apps/privacy",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "name": "privacy",
+       "title": "Privacy"
+      },
+      {
+       "app": "network/apps/soft-delete",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "name": "soft-delete",
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "network/apps/remote-shell",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/cbf6f73fc5620a3b934f8da50c7c83449c61ec4f5f40e7506999df8e6d6eb47c/icon.svg",
+       "name": "remote-shell",
+       "title": "Remote Shell"
+      },
+      {
+       "app": "network/apps/sandbox",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/58eba90cf097dc76bf3782247b2aaabd4031d2e344a2a188e546f2617a43acfb/icon.svg",
+       "name": "sandbox",
+       "title": "Sandbox"
+      },
+      {
+       "app": "network/apps/server-debug",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/9c037e7c1a30814a4e66e2e8359f7e3734fd13363431bc2d60c1a8f277d5259d/icon.svg",
+       "name": "server-debug",
+       "title": "Server Debug"
+      },
+      {
+       "app": "network/apps/settings",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "name": "settings",
+       "title": "Settings"
+      },
+      {
+       "app": "network/apps/sign-in",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "name": "sign-in",
+       "title": "Sign-In"
+      },
+      {
+       "app": "network/apps/software-update",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "name": "software-update",
+       "title": "Software Update"
+      },
+      {
+       "app": "network/apps/vault",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "name": "vault",
+       "title": "Vault"
+      },
+      {
+       "app": "network/apps/webrtc",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/9b38ab5908b2fa7fbb1d5935dad189e389aef85e8fabb59c6c566274e8b6cbfa/icon.svg",
+       "name": "webrtc",
+       "title": "WebRTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 23,
+   "as": "alice",
+   "tool": "settings_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "alice",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "encryption adds no section device to Settings.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "afd8e7ce09d7201f2ac3e2ed48ddd3f3"
+       }
+      ],
+      "message": "encryption adds no section device to Settings."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "alice",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "encryption adds no section device to Settings.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d3d5327fbb4481bae2e8c6ae98f7f0c3"
+       }
+      ],
+      "message": "encryption adds no section device to Settings."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "alice",
+   "tool": "settings_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "app": "network/apps/agent-board",
+      "category": "Agent tools",
+      "for": "network",
+      "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+      "name": "agent-board",
+      "title": "Agent Board"
+     }
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "alice",
+   "tool": "settings_index",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named index. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fa03afb782691ba2e6f338a0db2fa494"
+       }
+      ],
+      "message": "settings has no tool named index. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "alice",
+   "tool": "settings_apps_name",
+   "answer": {
+    "isError": true,
+    "text": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups",
+    "page": {
+     "error": {
+      "code": 5,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "TOOL_NOT_FOUND"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "75f032552856bf2ef8d796512d0f9722"
+       }
+      ],
+      "message": "settings has no tool named apps_name. It has: sections, section, app, badge, apps, wake_ups, switch_wake_ups"
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "bob",
+   "tool": "settings_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "encryption",
+       "app_icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "component": "device",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "encryption/device",
+       "in": "device",
+       "kinds": [
+        "app"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Encryption"
+      },
+      {
+       "app": "github-sync",
+       "app_icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "component": "repos",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "github-sync/repos",
+       "in": "app",
+       "kinds": null,
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "appearance",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/colour-mode.svg",
+       "id": "home-screen/appearance",
+       "in": "settings",
+       "kinds": null,
+       "name": "Appearance",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "general",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/general.svg",
+       "id": "home-screen/general",
+       "in": "settings",
+       "kinds": null,
+       "name": "General",
+       "needs": "login",
+       "order": 4,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "notifications",
+       "app_icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "component": "settings",
+       "count": null,
+       "group": "general",
+       "icon": "ui://notifications/dirty.d3e0f29e107f.1/client/icon.svg",
+       "id": "notifications/settings",
+       "in": "settings",
+       "kinds": null,
+       "name": "Notifications",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Notifications"
+      },
+      {
+       "app": "settings",
+       "app_icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "component": "wake-ups",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "settings/wake-ups",
+       "in": "device",
+       "kinds": [
+        "app",
+        "server"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Settings"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "passkeys",
+       "count": null,
+       "group": "you",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/security.svg",
+       "id": "sign-in/passkeys",
+       "in": "settings",
+       "kinds": null,
+       "name": "Sign In & Security",
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "devices",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/icon.svg",
+       "id": "sign-in/devices",
+       "in": "settings",
+       "kinds": null,
+       "name": "Devices",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "ai",
+       "count": null,
+       "group": "general",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/connect.svg",
+       "id": "sign-in/ai",
+       "in": "settings",
+       "kinds": null,
+       "name": "AI",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "soft-delete",
+       "app_icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "component": "deleted",
+       "count": null,
+       "group": "system",
+       "icon": "ui://soft-delete/dirty.fe2ed17d274d.1/client/icon.svg",
+       "id": "soft-delete/deleted",
+       "in": "settings",
+       "kinds": null,
+       "name": "Recently Deleted",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "software-update",
+       "app_icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "component": "updates",
+       "count": null,
+       "group": "system",
+       "icon": "ui://software-update/dirty.cc1b9ff590fc.1/client/updates.svg",
+       "id": "software-update/updates",
+       "in": "settings",
+       "kinds": null,
+       "name": "Updates",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Software Update"
+      },
+      {
+       "app": "vault",
+       "app_icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "component": "accounts",
+       "count": 0,
+       "group": "network",
+       "icon": "ui://vault/dirty.571e6e65f430.1/client/icon.svg",
+       "id": "vault/accounts",
+       "in": "settings",
+       "kinds": null,
+       "name": "Vault",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Vault"
+      }
+     ]
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_sections",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "bob",
+   "tool": "settings_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "app": "network/apps/agent-board",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+       "name": "agent-board",
+       "title": "Agent Board"
+      },
+      {
+       "app": "network/apps/agent-board-google-chat",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/732fc05e33987930481293f638f5329199914ce9b525403e13cc8166e91884ae/icon.svg",
+       "name": "agent-board-google-chat",
+       "title": "Agent Board Google Chat Sync"
+      },
+      {
+       "app": "network/apps/agent-skills",
+       "category": "AI",
+       "for": "network",
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "name": "agent-skills",
+       "title": "Agent Skills"
+      },
+      {
+       "app": "network/apps/android-emulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/81d24e21cef9c22021aadf4deecdb7bb88a4063cfe1b1077d4c8788fbb90d4d3/icon.svg",
+       "name": "android-emulator",
+       "title": "Android Emulator"
+      },
+      {
+       "app": "network/apps/app-store",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "name": "app-store",
+       "title": "App Store"
+      },
+      {
+       "app": "network/apps/backups",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "name": "backups",
+       "title": "Backups"
+      },
+      {
+       "app": "network/apps/chrome",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/5a7221ae7d3a647f5cd908640eacea7cdce64cde05f9d413ed163c90aa3808e6/icon.png",
+       "name": "chrome",
+       "title": "Chrome"
+      },
+      {
+       "app": "network/apps/chrome-profiles",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/c532f65f4a5bd980600466523a2171804928e5ed2b22f4255abafa43ddc51e41/icon.svg",
+       "name": "chrome-profiles",
+       "title": "Chrome Profiles"
+      },
+      {
+       "app": "network/apps/computer-use",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/bc281ff3d0c0d1af87473b5bd822672d7550da9d9b8dcf4de24108e463e2361d/icon.svg",
+       "name": "computer-use",
+       "title": "Computer Use"
+      },
+      {
+       "app": "network/apps/containers",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/0879a37767714bf7d5c7dbbee378a59231ebcdc9b5d4ebbd5926a65bfa644e57/icon.svg",
+       "name": "containers",
+       "title": "Containers"
+      },
+      {
+       "app": "network/apps/database",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/7435e6b005e72a5564bcbdd0ef9f5fb8f63272a941f067c0b6bb23a25b920d64/icon.svg",
+       "name": "database",
+       "title": "Database"
+      },
+      {
+       "app": "network/apps/encryption",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "name": "encryption",
+       "title": "Encryption"
+      },
+      {
+       "app": "network/apps/git-repos",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/3ffcfe21bbf7f350fe9394561e615d182295d5f6e920211aced8f0e7dc6604c8/icon.svg",
+       "name": "git-repos",
+       "title": "Git Repos"
+      },
+      {
+       "app": "network/apps/github-sync",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "name": "github-sync",
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "network/apps/gmail",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "name": "gmail",
+       "title": "Gmail"
+      },
+      {
+       "app": "network/apps/google-account",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/93263c079b30c505124f1e55ca318b30114c13f128fd1f931eac83ccc4fa517f/icon.png",
+       "name": "google-account",
+       "title": "Google Account"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "name": "google-calendar",
+       "title": "Google Calendar"
+      },
+      {
+       "app": "network/apps/google-chat",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat",
+       "title": "Google Chat"
+      },
+      {
+       "app": "network/apps/google-chat-app",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat-app",
+       "title": "Google Chat App"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "name": "google-docs",
+       "title": "Google Docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "name": "google-drive",
+       "title": "Google Drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "name": "google-sheets",
+       "title": "Google Sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "name": "google-slides",
+       "title": "Google Slides"
+      },
+      {
+       "app": "network/apps/greptimedb",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/d5011aef01b02428ae143026a1bd0c8519ec855911abbd135faf658e6a9a3fdf/icon.svg",
+       "name": "greptimedb",
+       "title": "GreptimeDB"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "name": "home-screen",
+       "title": "Home Screen"
+      },
+      {
+       "app": "network/apps/images",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/cb79138869ffb903c4be14df8254d1eeca9f2cbfcb6ae2b90ccf8a7137ec370f/icon.svg",
+       "name": "images",
+       "title": "Images"
+      },
+      {
+       "app": "network/apps/inspector",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/abf8dc0ec2121e0da5b25ec766091d08abddc952c3d58d13cf7aeab031109a84/icon.svg",
+       "name": "inspector",
+       "title": "Inspector"
+      },
+      {
+       "app": "network/apps/iphone-simulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/eaf5cf0e12319a8e2d9a5ec5469b530398395ef9d3e9f15edfc7fb3e87c7b3a6/icon.svg",
+       "name": "iphone-simulator",
+       "title": "iPhone Simulator"
+      },
+      {
+       "app": "network/apps/notifications",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "name": "notifications",
+       "title": "Notifications"
+      },
+      {
+       "app": "network/apps/permissions",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/ea53570efc624972d5e4861021ea1fb7a4ed89cd70c9294144428abb58aa7024/icon.svg",
+       "name": "permissions",
+       "title": "Permissions"
+      },
+      {
+       "app": "network/apps/privacy",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "name": "privacy",
+       "title": "Privacy"
+      },
+      {
+       "app": "network/apps/soft-delete",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "name": "soft-delete",
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "network/apps/remote-shell",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/cbf6f73fc5620a3b934f8da50c7c83449c61ec4f5f40e7506999df8e6d6eb47c/icon.svg",
+       "name": "remote-shell",
+       "title": "Remote Shell"
+      },
+      {
+       "app": "network/apps/sandbox",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/58eba90cf097dc76bf3782247b2aaabd4031d2e344a2a188e546f2617a43acfb/icon.svg",
+       "name": "sandbox",
+       "title": "Sandbox"
+      },
+      {
+       "app": "network/apps/server-debug",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/9c037e7c1a30814a4e66e2e8359f7e3734fd13363431bc2d60c1a8f277d5259d/icon.svg",
+       "name": "server-debug",
+       "title": "Server Debug"
+      },
+      {
+       "app": "network/apps/settings",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "name": "settings",
+       "title": "Settings"
+      },
+      {
+       "app": "network/apps/sign-in",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "name": "sign-in",
+       "title": "Sign-In"
+      },
+      {
+       "app": "network/apps/software-update",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "name": "software-update",
+       "title": "Software Update"
+      },
+      {
+       "app": "network/apps/vault",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "name": "vault",
+       "title": "Vault"
+      },
+      {
+       "app": "network/apps/webrtc",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/9b38ab5908b2fa7fbb1d5935dad189e389aef85e8fabb59c6c566274e8b6cbfa/icon.svg",
+       "name": "webrtc",
+       "title": "WebRTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "bob",
+   "tool": "settings_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "settings_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dda5e07baaeed5cea3a06fbfe2c0e8b6"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "settings_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "device is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a1cac5259b83df92aa6cdfb2fbe3fb1d"
+       }
+      ],
+      "message": "device is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "alice",
+   "tool": "settings_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4c35af69b0e5405c71971820e6e1b075"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6429e9c0f69045d6d8315323d386f1a1"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "owner",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4c3fb4ec268360607b2126d0ca432d90"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "owner",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "off is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c9b88b9f3770cf704e72229ecdc3cecb"
+       }
+      ],
+      "message": "off is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "device is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0cf7e9a5e6647af249e14cfd8f02c6c3"
+       }
+      ],
+      "message": "device is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "alice",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "72c31e866ab965796580ef0785f48479"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "bob",
+   "tool": "settings_app",
+   "answer": {
+    "isError": true,
+    "text": "You have no app nothing.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "83952d1eb3cf1bbb81d024310730fa33"
+       }
+      ],
+      "message": "You have no app nothing."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": true
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "settings_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "app": "network/apps/agent-board",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+       "name": "agent-board",
+       "title": "Agent Board"
+      },
+      {
+       "app": "network/apps/agent-board-google-chat",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/732fc05e33987930481293f638f5329199914ce9b525403e13cc8166e91884ae/icon.svg",
+       "name": "agent-board-google-chat",
+       "title": "Agent Board Google Chat Sync"
+      },
+      {
+       "app": "network/apps/agent-skills",
+       "category": "AI",
+       "for": "network",
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "name": "agent-skills",
+       "title": "Agent Skills"
+      },
+      {
+       "app": "network/apps/android-emulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/81d24e21cef9c22021aadf4deecdb7bb88a4063cfe1b1077d4c8788fbb90d4d3/icon.svg",
+       "name": "android-emulator",
+       "title": "Android Emulator"
+      },
+      {
+       "app": "network/apps/app-store",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "name": "app-store",
+       "title": "App Store"
+      },
+      {
+       "app": "network/apps/backups",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "name": "backups",
+       "title": "Backups"
+      },
+      {
+       "app": "network/apps/chrome",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/5a7221ae7d3a647f5cd908640eacea7cdce64cde05f9d413ed163c90aa3808e6/icon.png",
+       "name": "chrome",
+       "title": "Chrome"
+      },
+      {
+       "app": "network/apps/chrome-profiles",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/c532f65f4a5bd980600466523a2171804928e5ed2b22f4255abafa43ddc51e41/icon.svg",
+       "name": "chrome-profiles",
+       "title": "Chrome Profiles"
+      },
+      {
+       "app": "network/apps/computer-use",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/bc281ff3d0c0d1af87473b5bd822672d7550da9d9b8dcf4de24108e463e2361d/icon.svg",
+       "name": "computer-use",
+       "title": "Computer Use"
+      },
+      {
+       "app": "network/apps/containers",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/0879a37767714bf7d5c7dbbee378a59231ebcdc9b5d4ebbd5926a65bfa644e57/icon.svg",
+       "name": "containers",
+       "title": "Containers"
+      },
+      {
+       "app": "network/apps/database",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/7435e6b005e72a5564bcbdd0ef9f5fb8f63272a941f067c0b6bb23a25b920d64/icon.svg",
+       "name": "database",
+       "title": "Database"
+      },
+      {
+       "app": "network/apps/encryption",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "name": "encryption",
+       "title": "Encryption"
+      },
+      {
+       "app": "network/apps/git-repos",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/3ffcfe21bbf7f350fe9394561e615d182295d5f6e920211aced8f0e7dc6604c8/icon.svg",
+       "name": "git-repos",
+       "title": "Git Repos"
+      },
+      {
+       "app": "network/apps/github-sync",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "name": "github-sync",
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "network/apps/gmail",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "name": "gmail",
+       "title": "Gmail"
+      },
+      {
+       "app": "network/apps/google-account",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/93263c079b30c505124f1e55ca318b30114c13f128fd1f931eac83ccc4fa517f/icon.png",
+       "name": "google-account",
+       "title": "Google Account"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "name": "google-calendar",
+       "title": "Google Calendar"
+      },
+      {
+       "app": "network/apps/google-chat",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat",
+       "title": "Google Chat"
+      },
+      {
+       "app": "network/apps/google-chat-app",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat-app",
+       "title": "Google Chat App"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "name": "google-docs",
+       "title": "Google Docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "name": "google-drive",
+       "title": "Google Drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "name": "google-sheets",
+       "title": "Google Sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "name": "google-slides",
+       "title": "Google Slides"
+      },
+      {
+       "app": "network/apps/greptimedb",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/d5011aef01b02428ae143026a1bd0c8519ec855911abbd135faf658e6a9a3fdf/icon.svg",
+       "name": "greptimedb",
+       "title": "GreptimeDB"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "name": "home-screen",
+       "title": "Home Screen"
+      },
+      {
+       "app": "network/apps/images",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/cb79138869ffb903c4be14df8254d1eeca9f2cbfcb6ae2b90ccf8a7137ec370f/icon.svg",
+       "name": "images",
+       "title": "Images"
+      },
+      {
+       "app": "network/apps/inspector",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/abf8dc0ec2121e0da5b25ec766091d08abddc952c3d58d13cf7aeab031109a84/icon.svg",
+       "name": "inspector",
+       "title": "Inspector"
+      },
+      {
+       "app": "network/apps/iphone-simulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/eaf5cf0e12319a8e2d9a5ec5469b530398395ef9d3e9f15edfc7fb3e87c7b3a6/icon.svg",
+       "name": "iphone-simulator",
+       "title": "iPhone Simulator"
+      },
+      {
+       "app": "network/apps/notifications",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "name": "notifications",
+       "title": "Notifications"
+      },
+      {
+       "app": "network/apps/permissions",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/ea53570efc624972d5e4861021ea1fb7a4ed89cd70c9294144428abb58aa7024/icon.svg",
+       "name": "permissions",
+       "title": "Permissions"
+      },
+      {
+       "app": "network/apps/privacy",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "name": "privacy",
+       "title": "Privacy"
+      },
+      {
+       "app": "network/apps/soft-delete",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "name": "soft-delete",
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "network/apps/remote-shell",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/cbf6f73fc5620a3b934f8da50c7c83449c61ec4f5f40e7506999df8e6d6eb47c/icon.svg",
+       "name": "remote-shell",
+       "title": "Remote Shell"
+      },
+      {
+       "app": "network/apps/sandbox",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/58eba90cf097dc76bf3782247b2aaabd4031d2e344a2a188e546f2617a43acfb/icon.svg",
+       "name": "sandbox",
+       "title": "Sandbox"
+      },
+      {
+       "app": "network/apps/server-debug",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/9c037e7c1a30814a4e66e2e8359f7e3734fd13363431bc2d60c1a8f277d5259d/icon.svg",
+       "name": "server-debug",
+       "title": "Server Debug"
+      },
+      {
+       "app": "network/apps/settings",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "name": "settings",
+       "title": "Settings"
+      },
+      {
+       "app": "network/apps/sign-in",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "name": "sign-in",
+       "title": "Sign-In"
+      },
+      {
+       "app": "network/apps/software-update",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "name": "software-update",
+       "title": "Software Update"
+      },
+      {
+       "app": "network/apps/vault",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "name": "vault",
+       "title": "Vault"
+      },
+      {
+       "app": "network/apps/webrtc",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/9b38ab5908b2fa7fbb1d5935dad189e389aef85e8fabb59c6c566274e8b6cbfa/icon.svg",
+       "name": "webrtc",
+       "title": "WebRTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 42,
+   "as": "alice",
+   "tool": "settings_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "app": "network/apps/agent-board",
+      "category": "Agent tools",
+      "for": "network",
+      "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+      "name": "agent-board",
+      "title": "Agent Board"
+     }
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "002f1b14fc4722047937cf7852c485e7"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "owner",
+   "tool": "settings_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "backups",
+       "app_icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "component": "backups",
+       "count": 0,
+       "group": "system",
+       "icon": "ui://backups/dirty.705096ee8942.1/client/icon.svg",
+       "id": "backups/backups",
+       "in": "settings",
+       "kinds": null,
+       "name": "Backups",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Backups"
+      },
+      {
+       "app": "encryption",
+       "app_icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "component": "device",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "encryption/device",
+       "in": "device",
+       "kinds": [
+        "app"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Encryption"
+      },
+      {
+       "app": "github-sync",
+       "app_icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "component": "repos",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "github-sync/repos",
+       "in": "app",
+       "kinds": null,
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "appearance",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/colour-mode.svg",
+       "id": "home-screen/appearance",
+       "in": "settings",
+       "kinds": null,
+       "name": "Appearance",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "general",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/general.svg",
+       "id": "home-screen/general",
+       "in": "settings",
+       "kinds": null,
+       "name": "General",
+       "needs": "login",
+       "order": 4,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "notifications",
+       "app_icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "component": "settings",
+       "count": null,
+       "group": "general",
+       "icon": "ui://notifications/dirty.d3e0f29e107f.1/client/icon.svg",
+       "id": "notifications/settings",
+       "in": "settings",
+       "kinds": null,
+       "name": "Notifications",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Notifications"
+      },
+      {
+       "app": "settings",
+       "app_icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "component": "wake-ups",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "settings/wake-ups",
+       "in": "device",
+       "kinds": [
+        "app",
+        "server"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Settings"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "passkeys",
+       "count": null,
+       "group": "you",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/security.svg",
+       "id": "sign-in/passkeys",
+       "in": "settings",
+       "kinds": null,
+       "name": "Sign In & Security",
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "devices",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/icon.svg",
+       "id": "sign-in/devices",
+       "in": "settings",
+       "kinds": null,
+       "name": "Devices",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "people",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/users.svg",
+       "id": "sign-in/people",
+       "in": "settings",
+       "kinds": null,
+       "name": "People & Groups",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "ai",
+       "count": null,
+       "group": "general",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/connect.svg",
+       "id": "sign-in/ai",
+       "in": "settings",
+       "kinds": null,
+       "name": "AI",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "soft-delete",
+       "app_icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "component": "deleted",
+       "count": null,
+       "group": "system",
+       "icon": "ui://soft-delete/dirty.fe2ed17d274d.1/client/icon.svg",
+       "id": "soft-delete/deleted",
+       "in": "settings",
+       "kinds": null,
+       "name": "Recently Deleted",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "software-update",
+       "app_icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "component": "updates",
+       "count": null,
+       "group": "system",
+       "icon": "ui://software-update/dirty.cc1b9ff590fc.1/client/updates.svg",
+       "id": "software-update/updates",
+       "in": "settings",
+       "kinds": null,
+       "name": "Updates",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Software Update"
+      },
+      {
+       "app": "vault",
+       "app_icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "component": "accounts",
+       "count": 0,
+       "group": "network",
+       "icon": "ui://vault/dirty.571e6e65f430.1/client/icon.svg",
+       "id": "vault/accounts",
+       "in": "settings",
+       "kinds": null,
+       "name": "Vault",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Vault"
+      }
+     ]
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_sections",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 45,
+   "as": "owner",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a813888fa2000ec26ecd85d61015d2ed"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "owner",
+   "tool": "settings_app",
+   "answer": {
+    "isError": true,
+    "text": "You have no app nothing.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9bac2f32936b24c889e658ea0f8207b1"
+       }
+      ],
+      "message": "You have no app nothing."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_app",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "alice",
+   "tool": "settings_section",
+   "answer": {
+    "structuredContent": {
+     "section": {
+      "app": "home-screen",
+      "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+      "component": "appearance",
+      "count": null,
+      "group": "general",
+      "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/colour-mode.svg",
+      "id": "home-screen/appearance",
+      "in": "settings",
+      "kinds": null,
+      "name": "Appearance",
+      "needs": null,
+      "order": 2,
+      "service": false,
+      "title": "Home Screen"
+     }
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 48,
+   "as": "bob",
+   "tool": "settings_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "encryption",
+       "app_icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "component": "device",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "encryption/device",
+       "in": "device",
+       "kinds": [
+        "app"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Encryption"
+      },
+      {
+       "app": "github-sync",
+       "app_icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "component": "repos",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "github-sync/repos",
+       "in": "app",
+       "kinds": null,
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "appearance",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/colour-mode.svg",
+       "id": "home-screen/appearance",
+       "in": "settings",
+       "kinds": null,
+       "name": "Appearance",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "general",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/general.svg",
+       "id": "home-screen/general",
+       "in": "settings",
+       "kinds": null,
+       "name": "General",
+       "needs": "login",
+       "order": 4,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "notifications",
+       "app_icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "component": "settings",
+       "count": null,
+       "group": "general",
+       "icon": "ui://notifications/dirty.d3e0f29e107f.1/client/icon.svg",
+       "id": "notifications/settings",
+       "in": "settings",
+       "kinds": null,
+       "name": "Notifications",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Notifications"
+      },
+      {
+       "app": "settings",
+       "app_icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "component": "wake-ups",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "settings/wake-ups",
+       "in": "device",
+       "kinds": [
+        "app",
+        "server"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Settings"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "passkeys",
+       "count": null,
+       "group": "you",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/security.svg",
+       "id": "sign-in/passkeys",
+       "in": "settings",
+       "kinds": null,
+       "name": "Sign In & Security",
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "devices",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/icon.svg",
+       "id": "sign-in/devices",
+       "in": "settings",
+       "kinds": null,
+       "name": "Devices",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "ai",
+       "count": null,
+       "group": "general",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/connect.svg",
+       "id": "sign-in/ai",
+       "in": "settings",
+       "kinds": null,
+       "name": "AI",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "soft-delete",
+       "app_icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "component": "deleted",
+       "count": null,
+       "group": "system",
+       "icon": "ui://soft-delete/dirty.fe2ed17d274d.1/client/icon.svg",
+       "id": "soft-delete/deleted",
+       "in": "settings",
+       "kinds": null,
+       "name": "Recently Deleted",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "software-update",
+       "app_icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "component": "updates",
+       "count": null,
+       "group": "system",
+       "icon": "ui://software-update/dirty.cc1b9ff590fc.1/client/updates.svg",
+       "id": "software-update/updates",
+       "in": "settings",
+       "kinds": null,
+       "name": "Updates",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Software Update"
+      },
+      {
+       "app": "vault",
+       "app_icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "component": "accounts",
+       "count": 0,
+       "group": "network",
+       "icon": "ui://vault/dirty.571e6e65f430.1/client/icon.svg",
+       "id": "vault/accounts",
+       "in": "settings",
+       "kinds": null,
+       "name": "Vault",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Vault"
+      }
+     ]
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_sections",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "bob",
+   "tool": "settings_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "78405b6d5f8bcf015c605d55811ab258"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 50,
+   "as": "bob",
+   "tool": "settings_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "app": "network/apps/agent-board",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+       "name": "agent-board",
+       "title": "Agent Board"
+      },
+      {
+       "app": "network/apps/agent-board-google-chat",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/732fc05e33987930481293f638f5329199914ce9b525403e13cc8166e91884ae/icon.svg",
+       "name": "agent-board-google-chat",
+       "title": "Agent Board Google Chat Sync"
+      },
+      {
+       "app": "network/apps/agent-skills",
+       "category": "AI",
+       "for": "network",
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "name": "agent-skills",
+       "title": "Agent Skills"
+      },
+      {
+       "app": "network/apps/android-emulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/81d24e21cef9c22021aadf4deecdb7bb88a4063cfe1b1077d4c8788fbb90d4d3/icon.svg",
+       "name": "android-emulator",
+       "title": "Android Emulator"
+      },
+      {
+       "app": "network/apps/app-store",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "name": "app-store",
+       "title": "App Store"
+      },
+      {
+       "app": "network/apps/backups",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "name": "backups",
+       "title": "Backups"
+      },
+      {
+       "app": "network/apps/chrome",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/5a7221ae7d3a647f5cd908640eacea7cdce64cde05f9d413ed163c90aa3808e6/icon.png",
+       "name": "chrome",
+       "title": "Chrome"
+      },
+      {
+       "app": "network/apps/chrome-profiles",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/c532f65f4a5bd980600466523a2171804928e5ed2b22f4255abafa43ddc51e41/icon.svg",
+       "name": "chrome-profiles",
+       "title": "Chrome Profiles"
+      },
+      {
+       "app": "network/apps/computer-use",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/bc281ff3d0c0d1af87473b5bd822672d7550da9d9b8dcf4de24108e463e2361d/icon.svg",
+       "name": "computer-use",
+       "title": "Computer Use"
+      },
+      {
+       "app": "network/apps/containers",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/0879a37767714bf7d5c7dbbee378a59231ebcdc9b5d4ebbd5926a65bfa644e57/icon.svg",
+       "name": "containers",
+       "title": "Containers"
+      },
+      {
+       "app": "network/apps/database",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/7435e6b005e72a5564bcbdd0ef9f5fb8f63272a941f067c0b6bb23a25b920d64/icon.svg",
+       "name": "database",
+       "title": "Database"
+      },
+      {
+       "app": "network/apps/encryption",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "name": "encryption",
+       "title": "Encryption"
+      },
+      {
+       "app": "network/apps/git-repos",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/3ffcfe21bbf7f350fe9394561e615d182295d5f6e920211aced8f0e7dc6604c8/icon.svg",
+       "name": "git-repos",
+       "title": "Git Repos"
+      },
+      {
+       "app": "network/apps/github-sync",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "name": "github-sync",
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "network/apps/gmail",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "name": "gmail",
+       "title": "Gmail"
+      },
+      {
+       "app": "network/apps/google-account",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/93263c079b30c505124f1e55ca318b30114c13f128fd1f931eac83ccc4fa517f/icon.png",
+       "name": "google-account",
+       "title": "Google Account"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "name": "google-calendar",
+       "title": "Google Calendar"
+      },
+      {
+       "app": "network/apps/google-chat",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat",
+       "title": "Google Chat"
+      },
+      {
+       "app": "network/apps/google-chat-app",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat-app",
+       "title": "Google Chat App"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "name": "google-docs",
+       "title": "Google Docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "name": "google-drive",
+       "title": "Google Drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "name": "google-sheets",
+       "title": "Google Sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "name": "google-slides",
+       "title": "Google Slides"
+      },
+      {
+       "app": "network/apps/greptimedb",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/d5011aef01b02428ae143026a1bd0c8519ec855911abbd135faf658e6a9a3fdf/icon.svg",
+       "name": "greptimedb",
+       "title": "GreptimeDB"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "name": "home-screen",
+       "title": "Home Screen"
+      },
+      {
+       "app": "network/apps/images",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/cb79138869ffb903c4be14df8254d1eeca9f2cbfcb6ae2b90ccf8a7137ec370f/icon.svg",
+       "name": "images",
+       "title": "Images"
+      },
+      {
+       "app": "network/apps/inspector",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/abf8dc0ec2121e0da5b25ec766091d08abddc952c3d58d13cf7aeab031109a84/icon.svg",
+       "name": "inspector",
+       "title": "Inspector"
+      },
+      {
+       "app": "network/apps/iphone-simulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/eaf5cf0e12319a8e2d9a5ec5469b530398395ef9d3e9f15edfc7fb3e87c7b3a6/icon.svg",
+       "name": "iphone-simulator",
+       "title": "iPhone Simulator"
+      },
+      {
+       "app": "network/apps/notifications",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "name": "notifications",
+       "title": "Notifications"
+      },
+      {
+       "app": "network/apps/permissions",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/ea53570efc624972d5e4861021ea1fb7a4ed89cd70c9294144428abb58aa7024/icon.svg",
+       "name": "permissions",
+       "title": "Permissions"
+      },
+      {
+       "app": "network/apps/privacy",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "name": "privacy",
+       "title": "Privacy"
+      },
+      {
+       "app": "network/apps/soft-delete",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "name": "soft-delete",
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "network/apps/remote-shell",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/cbf6f73fc5620a3b934f8da50c7c83449c61ec4f5f40e7506999df8e6d6eb47c/icon.svg",
+       "name": "remote-shell",
+       "title": "Remote Shell"
+      },
+      {
+       "app": "network/apps/sandbox",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/58eba90cf097dc76bf3782247b2aaabd4031d2e344a2a188e546f2617a43acfb/icon.svg",
+       "name": "sandbox",
+       "title": "Sandbox"
+      },
+      {
+       "app": "network/apps/server-debug",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/9c037e7c1a30814a4e66e2e8359f7e3734fd13363431bc2d60c1a8f277d5259d/icon.svg",
+       "name": "server-debug",
+       "title": "Server Debug"
+      },
+      {
+       "app": "network/apps/settings",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "name": "settings",
+       "title": "Settings"
+      },
+      {
+       "app": "network/apps/sign-in",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "name": "sign-in",
+       "title": "Sign-In"
+      },
+      {
+       "app": "network/apps/software-update",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "name": "software-update",
+       "title": "Software Update"
+      },
+      {
+       "app": "network/apps/vault",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "name": "vault",
+       "title": "Vault"
+      },
+      {
+       "app": "network/apps/webrtc",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/9b38ab5908b2fa7fbb1d5935dad189e389aef85e8fabb59c6c566274e8b6cbfa/icon.svg",
+       "name": "webrtc",
+       "title": "WebRTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 51,
+   "as": "owner",
+   "tool": "settings_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 52,
+   "as": "bob",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "github-sync adds no section repos to Settings.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6619753993f94f24e0d34e8aedb48ec5"
+       }
+      ],
+      "message": "github-sync adds no section repos to Settings."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 53,
+   "as": "bob",
+   "tool": "settings_switch_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e9f5a4732ab446f01b264681bb034e4d"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "alice",
+   "tool": "settings_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 55,
+   "as": "bob",
+   "tool": "settings_section",
+   "answer": {
+    "isError": true,
+    "text": "github-sync adds no section backups to Settings.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "395fefec8e78b28b4285e0f0d6c6723b"
+       }
+      ],
+      "message": "github-sync adds no section backups to Settings."
+     },
+     "page": "settings/client/index.html",
+     "tool": "settings_section",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "owner",
+   "tool": "settings_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4d2e5331884b805c8259f5b09e41d529"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "bob",
+   "tool": "settings_wake_ups",
+   "answer": {
+    "isError": true,
+    "text": "That device isn't yours.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "79c83a67b9a2d88f9d9fcd32ccb3e689"
+       }
+      ],
+      "message": "That device isn't yours."
+     }
+    }
+   }
+  },
+  {
+   "step": 58,
+   "as": "owner",
+   "tool": "settings_badge",
+   "answer": {
+    "structuredContent": {
+     "count": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 59,
+   "as": "owner",
+   "tool": "settings_sections",
+   "answer": {
+    "structuredContent": {
+     "sections": [
+      {
+       "app": "backups",
+       "app_icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "component": "backups",
+       "count": 0,
+       "group": "system",
+       "icon": "ui://backups/dirty.705096ee8942.1/client/icon.svg",
+       "id": "backups/backups",
+       "in": "settings",
+       "kinds": null,
+       "name": "Backups",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Backups"
+      },
+      {
+       "app": "encryption",
+       "app_icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "component": "device",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "encryption/device",
+       "in": "device",
+       "kinds": [
+        "app"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Encryption"
+      },
+      {
+       "app": "github-sync",
+       "app_icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "component": "repos",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "github-sync/repos",
+       "in": "app",
+       "kinds": null,
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "appearance",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/colour-mode.svg",
+       "id": "home-screen/appearance",
+       "in": "settings",
+       "kinds": null,
+       "name": "Appearance",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "home-screen",
+       "app_icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "component": "general",
+       "count": null,
+       "group": "general",
+       "icon": "ui://home-screen/dirty.113b38b7bcc3.1/client/general.svg",
+       "id": "home-screen/general",
+       "in": "settings",
+       "kinds": null,
+       "name": "General",
+       "needs": "login",
+       "order": 4,
+       "service": false,
+       "title": "Home Screen"
+      },
+      {
+       "app": "notifications",
+       "app_icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "component": "settings",
+       "count": null,
+       "group": "general",
+       "icon": "ui://notifications/dirty.d3e0f29e107f.1/client/icon.svg",
+       "id": "notifications/settings",
+       "in": "settings",
+       "kinds": null,
+       "name": "Notifications",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Notifications"
+      },
+      {
+       "app": "settings",
+       "app_icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "component": "wake-ups",
+       "count": null,
+       "group": null,
+       "icon": null,
+       "id": "settings/wake-ups",
+       "in": "device",
+       "kinds": [
+        "app",
+        "server"
+       ],
+       "name": null,
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Settings"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "passkeys",
+       "count": null,
+       "group": "you",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/security.svg",
+       "id": "sign-in/passkeys",
+       "in": "settings",
+       "kinds": null,
+       "name": "Sign In & Security",
+       "needs": null,
+       "order": 0,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "devices",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/icon.svg",
+       "id": "sign-in/devices",
+       "in": "settings",
+       "kinds": null,
+       "name": "Devices",
+       "needs": null,
+       "order": 1,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "people",
+       "count": null,
+       "group": "network",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/users.svg",
+       "id": "sign-in/people",
+       "in": "settings",
+       "kinds": null,
+       "name": "People & Groups",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "sign-in",
+       "app_icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "component": "ai",
+       "count": null,
+       "group": "general",
+       "icon": "ui://sign-in/dirty.131dffa015b7.1/client/connect.svg",
+       "id": "sign-in/ai",
+       "in": "settings",
+       "kinds": null,
+       "name": "AI",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Sign-In"
+      },
+      {
+       "app": "soft-delete",
+       "app_icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "component": "deleted",
+       "count": null,
+       "group": "system",
+       "icon": "ui://soft-delete/dirty.fe2ed17d274d.1/client/icon.svg",
+       "id": "soft-delete/deleted",
+       "in": "settings",
+       "kinds": null,
+       "name": "Recently Deleted",
+       "needs": null,
+       "order": 2,
+       "service": false,
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "software-update",
+       "app_icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "component": "updates",
+       "count": null,
+       "group": "system",
+       "icon": "ui://software-update/dirty.cc1b9ff590fc.1/client/updates.svg",
+       "id": "software-update/updates",
+       "in": "settings",
+       "kinds": null,
+       "name": "Updates",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Software Update"
+      },
+      {
+       "app": "vault",
+       "app_icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "component": "accounts",
+       "count": 0,
+       "group": "network",
+       "icon": "ui://vault/dirty.571e6e65f430.1/client/icon.svg",
+       "id": "vault/accounts",
+       "in": "settings",
+       "kinds": null,
+       "name": "Vault",
+       "needs": null,
+       "order": 3,
+       "service": false,
+       "title": "Vault"
+      }
+     ]
+    },
+    "page": {
+     "page": "settings/client/index.html",
+     "tool": "settings_sections",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "owner",
+   "tool": "settings_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": [
+      {
+       "app": "network/apps/agent-board",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/e28906b3e28fd163420ff53ff70be7ef23b089d5bf371593a9aa8c47f867be7f/icon.svg",
+       "name": "agent-board",
+       "title": "Agent Board"
+      },
+      {
+       "app": "network/apps/agent-board-google-chat",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/732fc05e33987930481293f638f5329199914ce9b525403e13cc8166e91884ae/icon.svg",
+       "name": "agent-board-google-chat",
+       "title": "Agent Board Google Chat Sync"
+      },
+      {
+       "app": "network/apps/agent-skills",
+       "category": "AI",
+       "for": "network",
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "name": "agent-skills",
+       "title": "Agent Skills"
+      },
+      {
+       "app": "network/apps/android-emulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/81d24e21cef9c22021aadf4deecdb7bb88a4063cfe1b1077d4c8788fbb90d4d3/icon.svg",
+       "name": "android-emulator",
+       "title": "Android Emulator"
+      },
+      {
+       "app": "network/apps/app-store",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "name": "app-store",
+       "title": "App Store"
+      },
+      {
+       "app": "network/apps/backups",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/1dc24d8f75112ea7b4abccfff76e7031577a980d047d6b79d4e78ddfa125b8e8/icon.svg",
+       "name": "backups",
+       "title": "Backups"
+      },
+      {
+       "app": "network/apps/chrome",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/5a7221ae7d3a647f5cd908640eacea7cdce64cde05f9d413ed163c90aa3808e6/icon.png",
+       "name": "chrome",
+       "title": "Chrome"
+      },
+      {
+       "app": "network/apps/chrome-profiles",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/c532f65f4a5bd980600466523a2171804928e5ed2b22f4255abafa43ddc51e41/icon.svg",
+       "name": "chrome-profiles",
+       "title": "Chrome Profiles"
+      },
+      {
+       "app": "network/apps/computer-use",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/bc281ff3d0c0d1af87473b5bd822672d7550da9d9b8dcf4de24108e463e2361d/icon.svg",
+       "name": "computer-use",
+       "title": "Computer Use"
+      },
+      {
+       "app": "network/apps/containers",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/0879a37767714bf7d5c7dbbee378a59231ebcdc9b5d4ebbd5926a65bfa644e57/icon.svg",
+       "name": "containers",
+       "title": "Containers"
+      },
+      {
+       "app": "network/apps/database",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/7435e6b005e72a5564bcbdd0ef9f5fb8f63272a941f067c0b6bb23a25b920d64/icon.svg",
+       "name": "database",
+       "title": "Database"
+      },
+      {
+       "app": "network/apps/encryption",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/401c76752630c105029ea196d0ce43d4be22cb645a103baabcec923f3e45f9ab/icon.svg",
+       "name": "encryption",
+       "title": "Encryption"
+      },
+      {
+       "app": "network/apps/git-repos",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/3ffcfe21bbf7f350fe9394561e615d182295d5f6e920211aced8f0e7dc6604c8/icon.svg",
+       "name": "git-repos",
+       "title": "Git Repos"
+      },
+      {
+       "app": "network/apps/github-sync",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/18f1f6fc908479cadfc53f36ccac4acc1dacf1703875410a2f026ae41070bd79/icon.svg",
+       "name": "github-sync",
+       "title": "GitHub Sync"
+      },
+      {
+       "app": "network/apps/gmail",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "name": "gmail",
+       "title": "Gmail"
+      },
+      {
+       "app": "network/apps/google-account",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/93263c079b30c505124f1e55ca318b30114c13f128fd1f931eac83ccc4fa517f/icon.png",
+       "name": "google-account",
+       "title": "Google Account"
+      },
+      {
+       "app": "network/apps/google-calendar",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "name": "google-calendar",
+       "title": "Google Calendar"
+      },
+      {
+       "app": "network/apps/google-chat",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat",
+       "title": "Google Chat"
+      },
+      {
+       "app": "network/apps/google-chat-app",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/9d94372c62585b50fcded8874a00f66db8f1a8f61e8afc2aa8bb0127a47c40e4/icon.png",
+       "name": "google-chat-app",
+       "title": "Google Chat App"
+      },
+      {
+       "app": "network/apps/google-docs",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "name": "google-docs",
+       "title": "Google Docs"
+      },
+      {
+       "app": "network/apps/google-drive",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "name": "google-drive",
+       "title": "Google Drive"
+      },
+      {
+       "app": "network/apps/google-sheets",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "name": "google-sheets",
+       "title": "Google Sheets"
+      },
+      {
+       "app": "network/apps/google-slides",
+       "category": "Connectors",
+       "for": "network",
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "name": "google-slides",
+       "title": "Google Slides"
+      },
+      {
+       "app": "network/apps/greptimedb",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/d5011aef01b02428ae143026a1bd0c8519ec855911abbd135faf658e6a9a3fdf/icon.svg",
+       "name": "greptimedb",
+       "title": "GreptimeDB"
+      },
+      {
+       "app": "network/apps/home-screen",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "name": "home-screen",
+       "title": "Home Screen"
+      },
+      {
+       "app": "network/apps/images",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/cb79138869ffb903c4be14df8254d1eeca9f2cbfcb6ae2b90ccf8a7137ec370f/icon.svg",
+       "name": "images",
+       "title": "Images"
+      },
+      {
+       "app": "network/apps/inspector",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/abf8dc0ec2121e0da5b25ec766091d08abddc952c3d58d13cf7aeab031109a84/icon.svg",
+       "name": "inspector",
+       "title": "Inspector"
+      },
+      {
+       "app": "network/apps/iphone-simulator",
+       "category": "Agent tools",
+       "for": "network",
+       "icon": "ui://icons/eaf5cf0e12319a8e2d9a5ec5469b530398395ef9d3e9f15edfc7fb3e87c7b3a6/icon.svg",
+       "name": "iphone-simulator",
+       "title": "iPhone Simulator"
+      },
+      {
+       "app": "network/apps/notifications",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/97c150282d3bf74027295435585452b0167f1eddef7b994d8a33c1586a3534f5/icon.svg",
+       "name": "notifications",
+       "title": "Notifications"
+      },
+      {
+       "app": "network/apps/permissions",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/ea53570efc624972d5e4861021ea1fb7a4ed89cd70c9294144428abb58aa7024/icon.svg",
+       "name": "permissions",
+       "title": "Permissions"
+      },
+      {
+       "app": "network/apps/privacy",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "name": "privacy",
+       "title": "Privacy"
+      },
+      {
+       "app": "network/apps/soft-delete",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/f6a5ac8e464553ef7179628e3ad2e66164aa68dfa6fe6892d0ec742bc0151093/icon.svg",
+       "name": "soft-delete",
+       "title": "Recently Deleted"
+      },
+      {
+       "app": "network/apps/remote-shell",
+       "category": "Devices",
+       "for": "network",
+       "icon": "ui://icons/cbf6f73fc5620a3b934f8da50c7c83449c61ec4f5f40e7506999df8e6d6eb47c/icon.svg",
+       "name": "remote-shell",
+       "title": "Remote Shell"
+      },
+      {
+       "app": "network/apps/sandbox",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/58eba90cf097dc76bf3782247b2aaabd4031d2e344a2a188e546f2617a43acfb/icon.svg",
+       "name": "sandbox",
+       "title": "Sandbox"
+      },
+      {
+       "app": "network/apps/server-debug",
+       "category": "Developer tools",
+       "for": "network",
+       "icon": "ui://icons/9c037e7c1a30814a4e66e2e8359f7e3734fd13363431bc2d60c1a8f277d5259d/icon.svg",
+       "name": "server-debug",
+       "title": "Server Debug"
+      },
+      {
+       "app": "network/apps/settings",
+       "category": "Utilities",
+       "for": "network",
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "name": "settings",
+       "title": "Settings"
+      },
+      {
+       "app": "network/apps/sign-in",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/1064110360ecb652ae1e379519191ffbfa2109a88f213939e79ca45615c439a1/icon.svg",
+       "name": "sign-in",
+       "title": "Sign-In"
+      },
+      {
+       "app": "network/apps/software-update",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "name": "software-update",
+       "title": "Software Update"
+      },
+      {
+       "app": "network/apps/vault",
+       "category": "Privacy & Security",
+       "for": "network",
+       "icon": "ui://icons/e4e4b50e60c5a79d59cbc8a4fb2b7817b4e232d8841c7333728556c71476b6a2/icon.svg",
+       "name": "vault",
+       "title": "Vault"
+      },
+      {
+       "app": "network/apps/webrtc",
+       "category": "Admin",
+       "for": "network",
+       "icon": "ui://icons/9b38ab5908b2fa7fbb1d5935dad189e389aef85e8fabb59c6c566274e8b6cbfa/icon.svg",
+       "name": "webrtc",
+       "title": "WebRTC"
+      }
+     ]
+    },
+    "page": {}
+   }
+  }
+ ]
+}

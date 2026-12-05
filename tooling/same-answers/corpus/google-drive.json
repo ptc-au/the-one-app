@@ -1,0 +1,859 @@
+{
+ "app": "google-drive",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "args": {
+    "pageSize": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "args": {
+    "q": "name contains 'Systems'"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": "root"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "args": {
+    "count": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "args": {
+    "count": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "args": {
+    "count": 0
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {
+     "name": "Receipts",
+     "mimeType": "application/vnd.google-apps.folder",
+     "parents": [
+      "root"
+     ]
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {
+     "name": "Empty note",
+     "id": {
+      "$from": 5,
+      "path": "structuredContent.ids.0"
+     }
+    },
+    "fields": "id,name,parents"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {
+     "name": "Empty note",
+     "id": {
+      "$from": 5,
+      "path": "structuredContent.ids.0"
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "hello.txt",
+     "parents": [
+      {
+       "$from": 9,
+       "path": "structuredContent.id"
+      }
+     ]
+    },
+    "data": "SGVsbG8sIERyaXZlLg==",
+    "type": "text/plain"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "budget.csv",
+     "mimeType": "text/csv"
+    },
+    "data": "YSxiCjEsMgo="
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "no data.txt"
+    },
+    "type": "text/plain"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "bad.txt"
+    },
+    "data": "!!! not base64 !!!",
+    "type": "text/plain"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "no type"
+    },
+    "data": "eA=="
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "gone.txt"
+    },
+    "upload": "uploads/nothing",
+    "type": "text/plain"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "in nowhere",
+     "parents": [
+      "folder_missing"
+     ]
+    },
+    "data": "eA==",
+    "type": "text/plain"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {
+     "name": "In nowhere",
+     "parents": [
+      "folder_missing"
+     ]
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "name contains 'hello'"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "'root' in parents and trashed = false",
+    "orderBy": "name"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "orderBy": "modifiedTime desc",
+    "pageSize": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "fullText contains 'nothing like this'"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "fields": "files(id,name)"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "corpora": "allDrives",
+    "includeItemsFromAllDrives": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "corpora": "drive"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "this isn't a query"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "pageToken": "not a page"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 9,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    },
+    "fields": "id,name,size,parents"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 13,
+     "path": "structuredContent.id"
+    },
+    "fields": "id,name,mimeType"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": "file_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": "https://drive.google.com/drive/folders/file_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    },
+    "account": "nobody@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    },
+    "body": {
+     "name": "hello again.txt"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    },
+    "body": {
+     "description": "A note.",
+     "appProperties": {
+      "kind": "greeting"
+     }
+    },
+    "fields": "id,name,parents"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 13,
+     "path": "structuredContent.id"
+    },
+    "addParents": {
+     "$from": 9,
+     "path": "structuredContent.id"
+    },
+    "removeParents": "root"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 13,
+     "path": "structuredContent.id"
+    },
+    "fields": "id,name,parents"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "'root' in parents"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 13,
+     "path": "structuredContent.id"
+    },
+    "addParents": "folder_missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": "file_missing",
+    "body": {
+     "name": "nothing"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "body": {
+     "name": "no id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 10,
+     "path": "structuredContent.id"
+    },
+    "body": {
+     "trashed": true
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "trashed = true"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 10,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 10,
+     "path": "structuredContent.id"
+    },
+    "body": {
+     "trashed": false
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 10,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "alice.txt"
+    },
+    "data": "QWxpY2Uncy4=",
+    "type": "text/plain"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    },
+    "body": {
+     "name": "Alice's now"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    },
+    "body": {
+     "trashed": true
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "name contains 'alice'"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    },
+    "body": {
+     "trashed": true
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "trashed = false"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "data": "a2lsbyBnb2xmIGtpbG8gbm92ZW1iZXI=",
+    "metadata": {
+     "name": "delta.txt"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "mimeType = 'text/plain'",
+    "fields": "id,name",
+    "account": "nobody@example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_drives_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "args": {
+    "pageSize": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": "file_missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {
+     "name": "bravo hotel"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_create",
+   "args": {
+    "fields": "files(id,name)",
+    "body": {
+     "name": "alpha charlie",
+     "parents": [
+      "root"
+     ]
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "args": {
+    "fileId": "root"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "args": {
+    "count": 2
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_drives_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "args": {
+    "body": {
+     "name": "echo bravo"
+    },
+    "fileId": {
+     "$from": 9,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 10,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "args": {
+    "body": {
+     "trashed": false
+    },
+    "fileId": "file_missing",
+    "removeParents": "root"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": "file_missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_generate_ids",
+   "args": {
+    "count": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "data": "aG90ZWwgZm94dHJvdCBraWxvIGRlbHRh",
+    "type": "text/plain",
+    "metadata": {
+     "name": "bravo.txt"
+    },
+    "fields": "files(id,name)"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "data": "YnJhdm8gZGVsdGEgbm92ZW1iZXIgaW5kaWE=",
+    "metadata": {
+     "name": "hotel.txt"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_files_list",
+   "args": {
+    "q": "mimeType = 'text/plain'",
+    "fields": "id,name,parents",
+    "orderBy": "folder,name",
+    "pageSize": 5
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {
+     "name": "hotel foxtrot",
+     "parents": [
+      "root"
+     ]
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "google-drive_generate_ids",
+   "args": {
+    "count": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_drives_list",
+   "args": {
+    "q": "mimeType = 'text/plain'",
+    "pageSize": 5
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_update",
+   "args": {
+    "account": "nobody@example.com",
+    "fileId": {
+     "$from": 10,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "google-drive_generate_ids",
+   "args": {
+    "count": 1,
+    "account": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_create",
+   "args": {
+    "body": {
+     "name": "alpha golf",
+     "parents": [
+      "root"
+     ]
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_get",
+   "args": {
+    "fileId": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "google-drive_files_upload",
+   "args": {
+    "metadata": {
+     "name": "hotel.txt"
+    }
+   }
+  }
+ ]
+}

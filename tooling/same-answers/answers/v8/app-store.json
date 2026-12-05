@@ -1,0 +1,3279 @@
+{
+ "app": "app-store",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "app-store_marketplace",
+   "answer": {
+    "structuredContent": {
+     "categories": [
+      "Connectors",
+      "Privacy & Security",
+      "Data",
+      "AI",
+      "Agent tools",
+      "Devices",
+      "Developer tools",
+      "Utilities",
+      "Admin"
+     ],
+     "apps": [
+      {
+       "name": "agent-skills",
+       "app": "network/apps/agent-skills",
+       "added": true,
+       "fork_of": null,
+       "title": "Agent Skills",
+       "forks": [],
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "subtitle": "Your AI's skills, on every device",
+       "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+       "category": "AI",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "app-store",
+       "app": "network/apps/app-store",
+       "added": true,
+       "fork_of": null,
+       "title": "App Store",
+       "forks": [],
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "subtitle": "Find apps and add them to a Home Screen",
+       "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "app-store"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "marketplace",
+        "app",
+        "details"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "gmail",
+       "app": "network/apps/gmail",
+       "added": true,
+       "fork_of": null,
+       "title": "Gmail",
+       "forks": [],
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "subtitle": "Your Gmail, for you and your AI",
+       "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "profile",
+        "search",
+        "read",
+        "thread",
+        "attachment",
+        "labels",
+        "label",
+        "trash",
+        "drafts",
+        "draft",
+        "send_draft",
+        "delete_draft",
+        "send"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your mail"
+        }
+       ]
+      },
+      {
+       "name": "google-calendar",
+       "app": "network/apps/google-calendar",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Calendar",
+       "forks": [],
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "subtitle": "Your Google calendars",
+       "about": "Your AI sees what's on across your Google calendars, and adds, moves or cancels events when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "calendars",
+        "events",
+        "event",
+        "create_event",
+        "update_event",
+        "delete_event"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your calendars"
+        }
+       ]
+      },
+      {
+       "name": "google-docs",
+       "app": "network/apps/google-docs",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Docs",
+       "forks": [],
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "subtitle": "Your Google Docs",
+       "about": "Your AI reads your Google Docs, writes in them and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read",
+        "create",
+        "write",
+        "append",
+        "replace"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your documents"
+        }
+       ]
+      },
+      {
+       "name": "google-drive",
+       "app": "network/apps/google-drive",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Drive",
+       "forks": [],
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "subtitle": "Your Drive files",
+       "about": "Your AI finds, uploads, renames, moves and trashes files in your Google Drive.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files_get",
+        "drives_list",
+        "files_list",
+        "files_create",
+        "files_upload",
+        "files_update",
+        "generate_ids"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your files"
+        }
+       ]
+      },
+      {
+       "name": "google-sheets",
+       "app": "network/apps/google-sheets",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Sheets",
+       "forks": [],
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "subtitle": "Your Google Sheets",
+       "about": "Your AI reads your spreadsheets, adds rows, changes cells and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "spreadsheet",
+        "read",
+        "append",
+        "update",
+        "create"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your spreadsheets"
+        }
+       ]
+      },
+      {
+       "name": "google-slides",
+       "app": "network/apps/google-slides",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Slides",
+       "forks": [],
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "subtitle": "Your Google Slides",
+       "about": "Your AI reads your presentations: each slide's text and speaker notes.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your presentations"
+        }
+       ]
+      },
+      {
+       "name": "home-screen",
+       "app": "network/apps/home-screen",
+       "added": true,
+       "fork_of": null,
+       "title": "Home Screen",
+       "forks": [],
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "subtitle": "Your pages of apps",
+       "about": "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Home Screen",
+         "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+         "category": "launcher"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "library",
+        "pages",
+        "reorder",
+        "tips",
+        "tip",
+        "arrange",
+        "add",
+        "remove"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "privacy",
+       "app": "network/apps/privacy",
+       "added": true,
+       "fork_of": null,
+       "title": "Privacy",
+       "forks": [],
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "subtitle": "What your network keeps, and who answers for it",
+       "about": "The network's privacy page, which anyone can open at its address, /privacy, without signing in: who runs the network and what its apps keep, each said by the app that keeps it.",
+       "category": "Utilities",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "sections"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "settings",
+       "app": "network/apps/settings",
+       "added": true,
+       "fork_of": null,
+       "title": "Settings",
+       "forks": [],
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "subtitle": "Every app's settings, in one place",
+       "about": "Your devices, people, accounts, notifications, look and updates, and every app you have, in one place. Each app brings its own settings here.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "settings",
+         "badge": "badge"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "sections",
+        "section",
+        "badge",
+        "apps",
+        "app",
+        "wake_ups",
+        "switch_wake_ups"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "software-update",
+       "app": "network/apps/software-update",
+       "added": true,
+       "fork_of": null,
+       "title": "Software Update",
+       "forks": [],
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "subtitle": "Keeps your network's edge current",
+       "about": "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds.",
+       "category": "Admin",
+       "entrypoints": [],
+       "widgets": [
+        {
+         "name": "Dev Builds",
+         "tool": "software-update_widget",
+         "sizes": [
+          "4x4"
+         ]
+        }
+       ],
+       "tools": [
+        "dev_builds",
+        "set_dev_build",
+        "installers",
+        "set_testflight_link",
+        "installer",
+        "publish_installer",
+        "widget"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "sign-in",
+         "title": "sign-in",
+         "why": "to list your devices"
+        }
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "owner",
+   "tool": "app-store_index",
+   "answer": {
+    "structuredContent": {
+     "path": "/app-store"
+    },
+    "page": {
+     "page": "app-store/client/index.html",
+     "path": "/app-store",
+     "tool": "app-store_index",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "app-store_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "agent-skills",
+      "app": "network/apps/agent-skills",
+      "added": true,
+      "fork_of": null,
+      "title": "Agent Skills",
+      "forks": [],
+      "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+      "subtitle": "Your AI's skills, on every device",
+      "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+      "category": "AI",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "files"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {
+     "tool": "app-store_app",
+     "show": false,
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fagent-skills"
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "app-store_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "app-store",
+      "app": "network/apps/app-store",
+      "added": true,
+      "fork_of": null,
+      "title": "App Store",
+      "forks": [],
+      "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+      "subtitle": "Find apps and add them to a Home Screen",
+      "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+      "category": "Utilities",
+      "entrypoints": [
+       {
+        "page": "client/index.html",
+        "name": "App Store",
+        "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+        "category": "app-store"
+       }
+      ],
+      "widgets": [],
+      "tools": [
+       "marketplace",
+       "app",
+       "details"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {
+     "tool": "app-store_app",
+     "show": false,
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fapp-store"
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "app-store_details",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "agent-skills",
+      "app": "network/apps/agent-skills",
+      "added": true,
+      "fork_of": null,
+      "title": "Agent Skills",
+      "forks": [],
+      "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+      "subtitle": "Your AI's skills, on every device",
+      "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+      "category": "AI",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "files"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "app-store_details",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "gmail",
+      "app": "network/apps/gmail",
+      "added": true,
+      "fork_of": null,
+      "title": "Gmail",
+      "forks": [],
+      "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+      "subtitle": "Your Gmail, for you and your AI",
+      "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+      "category": "Connectors",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "profile",
+       "search",
+       "read",
+       "thread",
+       "attachment",
+       "labels",
+       "label",
+       "trash",
+       "drafts",
+       "draft",
+       "send_draft",
+       "delete_draft",
+       "send"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": [
+       {
+        "name": "google-account",
+        "title": "google-account",
+        "why": "to reach your mail"
+       }
+      ]
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "answer": {
+    "structuredContent": {
+     "path": "/app-store/network%2Fapps%2Fapp-store/details"
+    },
+    "page": {
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fapp-store/details",
+     "tool": "app-store_app_details",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "answer": {
+    "structuredContent": {
+     "path": "/app-store/network%2Fapps%2Fgoogle-calendar/details"
+    },
+    "page": {
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fgoogle-calendar/details",
+     "tool": "app-store_app_details",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "alice",
+   "tool": "app-store_marketplace",
+   "answer": {
+    "structuredContent": {
+     "categories": [
+      "Connectors",
+      "Privacy & Security",
+      "Data",
+      "AI",
+      "Agent tools",
+      "Devices",
+      "Developer tools",
+      "Utilities",
+      "Admin"
+     ],
+     "apps": [
+      {
+       "name": "agent-skills",
+       "app": "network/apps/agent-skills",
+       "added": true,
+       "fork_of": null,
+       "title": "Agent Skills",
+       "forks": [],
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "subtitle": "Your AI's skills, on every device",
+       "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+       "category": "AI",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "app-store",
+       "app": "network/apps/app-store",
+       "added": true,
+       "fork_of": null,
+       "title": "App Store",
+       "forks": [],
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "subtitle": "Find apps and add them to a Home Screen",
+       "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "app-store"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "marketplace",
+        "app",
+        "details"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "gmail",
+       "app": "network/apps/gmail",
+       "added": true,
+       "fork_of": null,
+       "title": "Gmail",
+       "forks": [],
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "subtitle": "Your Gmail, for you and your AI",
+       "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "profile",
+        "search",
+        "read",
+        "thread",
+        "attachment",
+        "labels",
+        "label",
+        "trash",
+        "drafts",
+        "draft",
+        "send_draft",
+        "delete_draft",
+        "send"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your mail"
+        }
+       ]
+      },
+      {
+       "name": "google-calendar",
+       "app": "network/apps/google-calendar",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Calendar",
+       "forks": [],
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "subtitle": "Your Google calendars",
+       "about": "Your AI sees what's on across your Google calendars, and adds, moves or cancels events when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "calendars",
+        "events",
+        "event",
+        "create_event",
+        "update_event",
+        "delete_event"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your calendars"
+        }
+       ]
+      },
+      {
+       "name": "google-docs",
+       "app": "network/apps/google-docs",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Docs",
+       "forks": [],
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "subtitle": "Your Google Docs",
+       "about": "Your AI reads your Google Docs, writes in them and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read",
+        "create",
+        "write",
+        "append",
+        "replace"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your documents"
+        }
+       ]
+      },
+      {
+       "name": "google-drive",
+       "app": "network/apps/google-drive",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Drive",
+       "forks": [],
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "subtitle": "Your Drive files",
+       "about": "Your AI finds, uploads, renames, moves and trashes files in your Google Drive.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files_get",
+        "drives_list",
+        "files_list",
+        "files_create",
+        "files_upload",
+        "files_update",
+        "generate_ids"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your files"
+        }
+       ]
+      },
+      {
+       "name": "google-sheets",
+       "app": "network/apps/google-sheets",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Sheets",
+       "forks": [],
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "subtitle": "Your Google Sheets",
+       "about": "Your AI reads your spreadsheets, adds rows, changes cells and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "spreadsheet",
+        "read",
+        "append",
+        "update",
+        "create"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your spreadsheets"
+        }
+       ]
+      },
+      {
+       "name": "google-slides",
+       "app": "network/apps/google-slides",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Slides",
+       "forks": [],
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "subtitle": "Your Google Slides",
+       "about": "Your AI reads your presentations: each slide's text and speaker notes.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your presentations"
+        }
+       ]
+      },
+      {
+       "name": "home-screen",
+       "app": "network/apps/home-screen",
+       "added": true,
+       "fork_of": null,
+       "title": "Home Screen",
+       "forks": [],
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "subtitle": "Your pages of apps",
+       "about": "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Home Screen",
+         "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+         "category": "launcher"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "library",
+        "pages",
+        "reorder",
+        "tips",
+        "tip",
+        "arrange",
+        "add",
+        "remove"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "privacy",
+       "app": "network/apps/privacy",
+       "added": true,
+       "fork_of": null,
+       "title": "Privacy",
+       "forks": [],
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "subtitle": "What your network keeps, and who answers for it",
+       "about": "The network's privacy page, which anyone can open at its address, /privacy, without signing in: who runs the network and what its apps keep, each said by the app that keeps it.",
+       "category": "Utilities",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "sections"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "settings",
+       "app": "network/apps/settings",
+       "added": true,
+       "fork_of": null,
+       "title": "Settings",
+       "forks": [],
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "subtitle": "Every app's settings, in one place",
+       "about": "Your devices, people, accounts, notifications, look and updates, and every app you have, in one place. Each app brings its own settings here.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "settings",
+         "badge": "badge"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "sections",
+        "section",
+        "badge",
+        "apps",
+        "app",
+        "wake_ups",
+        "switch_wake_ups"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "software-update",
+       "app": "network/apps/software-update",
+       "added": true,
+       "fork_of": null,
+       "title": "Software Update",
+       "forks": [],
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "subtitle": "Keeps your network's edge current",
+       "about": "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds.",
+       "category": "Admin",
+       "entrypoints": [],
+       "widgets": [
+        {
+         "name": "Dev Builds",
+         "tool": "software-update_widget",
+         "sizes": [
+          "4x4"
+         ]
+        }
+       ],
+       "tools": [
+        "dev_builds",
+        "set_dev_build",
+        "installers",
+        "set_testflight_link",
+        "installer",
+        "publish_installer",
+        "widget"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "sign-in",
+         "title": "sign-in",
+         "why": "to list your devices"
+        }
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "alice",
+   "tool": "app-store_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "agent-skills",
+      "app": "network/apps/agent-skills",
+      "added": true,
+      "fork_of": null,
+      "title": "Agent Skills",
+      "forks": [],
+      "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+      "subtitle": "Your AI's skills, on every device",
+      "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+      "category": "AI",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "files"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {
+     "tool": "app-store_app",
+     "show": false,
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fagent-skills"
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "alice",
+   "tool": "app-store_details",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "app-store",
+      "app": "network/apps/app-store",
+      "added": true,
+      "fork_of": null,
+      "title": "App Store",
+      "forks": [],
+      "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+      "subtitle": "Find apps and add them to a Home Screen",
+      "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+      "category": "Utilities",
+      "entrypoints": [
+       {
+        "page": "client/index.html",
+        "name": "App Store",
+        "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+        "category": "app-store"
+       }
+      ],
+      "widgets": [],
+      "tools": [
+       "marketplace",
+       "app",
+       "details"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "alice",
+   "tool": "app-store_index",
+   "answer": {
+    "structuredContent": {
+     "path": "/app-store"
+    },
+    "page": {
+     "page": "app-store/client/index.html",
+     "path": "/app-store",
+     "tool": "app-store_index",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "bob",
+   "tool": "app-store_marketplace",
+   "answer": {
+    "structuredContent": {
+     "categories": [
+      "Connectors",
+      "Privacy & Security",
+      "Data",
+      "AI",
+      "Agent tools",
+      "Devices",
+      "Developer tools",
+      "Utilities",
+      "Admin"
+     ],
+     "apps": [
+      {
+       "name": "agent-skills",
+       "app": "network/apps/agent-skills",
+       "added": true,
+       "fork_of": null,
+       "title": "Agent Skills",
+       "forks": [],
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "subtitle": "Your AI's skills, on every device",
+       "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+       "category": "AI",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "app-store",
+       "app": "network/apps/app-store",
+       "added": true,
+       "fork_of": null,
+       "title": "App Store",
+       "forks": [],
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "subtitle": "Find apps and add them to a Home Screen",
+       "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "app-store"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "marketplace",
+        "app",
+        "details"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "gmail",
+       "app": "network/apps/gmail",
+       "added": true,
+       "fork_of": null,
+       "title": "Gmail",
+       "forks": [],
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "subtitle": "Your Gmail, for you and your AI",
+       "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "profile",
+        "search",
+        "read",
+        "thread",
+        "attachment",
+        "labels",
+        "label",
+        "trash",
+        "drafts",
+        "draft",
+        "send_draft",
+        "delete_draft",
+        "send"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your mail"
+        }
+       ]
+      },
+      {
+       "name": "google-calendar",
+       "app": "network/apps/google-calendar",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Calendar",
+       "forks": [],
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "subtitle": "Your Google calendars",
+       "about": "Your AI sees what's on across your Google calendars, and adds, moves or cancels events when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "calendars",
+        "events",
+        "event",
+        "create_event",
+        "update_event",
+        "delete_event"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your calendars"
+        }
+       ]
+      },
+      {
+       "name": "google-docs",
+       "app": "network/apps/google-docs",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Docs",
+       "forks": [],
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "subtitle": "Your Google Docs",
+       "about": "Your AI reads your Google Docs, writes in them and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read",
+        "create",
+        "write",
+        "append",
+        "replace"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your documents"
+        }
+       ]
+      },
+      {
+       "name": "google-drive",
+       "app": "network/apps/google-drive",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Drive",
+       "forks": [],
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "subtitle": "Your Drive files",
+       "about": "Your AI finds, uploads, renames, moves and trashes files in your Google Drive.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files_get",
+        "drives_list",
+        "files_list",
+        "files_create",
+        "files_upload",
+        "files_update",
+        "generate_ids"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your files"
+        }
+       ]
+      },
+      {
+       "name": "google-sheets",
+       "app": "network/apps/google-sheets",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Sheets",
+       "forks": [],
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "subtitle": "Your Google Sheets",
+       "about": "Your AI reads your spreadsheets, adds rows, changes cells and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "spreadsheet",
+        "read",
+        "append",
+        "update",
+        "create"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your spreadsheets"
+        }
+       ]
+      },
+      {
+       "name": "google-slides",
+       "app": "network/apps/google-slides",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Slides",
+       "forks": [],
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "subtitle": "Your Google Slides",
+       "about": "Your AI reads your presentations: each slide's text and speaker notes.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your presentations"
+        }
+       ]
+      },
+      {
+       "name": "home-screen",
+       "app": "network/apps/home-screen",
+       "added": true,
+       "fork_of": null,
+       "title": "Home Screen",
+       "forks": [],
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "subtitle": "Your pages of apps",
+       "about": "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Home Screen",
+         "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+         "category": "launcher"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "library",
+        "pages",
+        "reorder",
+        "tips",
+        "tip",
+        "arrange",
+        "add",
+        "remove"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "privacy",
+       "app": "network/apps/privacy",
+       "added": true,
+       "fork_of": null,
+       "title": "Privacy",
+       "forks": [],
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "subtitle": "What your network keeps, and who answers for it",
+       "about": "The network's privacy page, which anyone can open at its address, /privacy, without signing in: who runs the network and what its apps keep, each said by the app that keeps it.",
+       "category": "Utilities",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "sections"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "settings",
+       "app": "network/apps/settings",
+       "added": true,
+       "fork_of": null,
+       "title": "Settings",
+       "forks": [],
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "subtitle": "Every app's settings, in one place",
+       "about": "Your devices, people, accounts, notifications, look and updates, and every app you have, in one place. Each app brings its own settings here.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "settings",
+         "badge": "badge"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "sections",
+        "section",
+        "badge",
+        "apps",
+        "app",
+        "wake_ups",
+        "switch_wake_ups"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "software-update",
+       "app": "network/apps/software-update",
+       "added": true,
+       "fork_of": null,
+       "title": "Software Update",
+       "forks": [],
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "subtitle": "Keeps your network's edge current",
+       "about": "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds.",
+       "category": "Admin",
+       "entrypoints": [],
+       "widgets": [
+        {
+         "name": "Dev Builds",
+         "tool": "software-update_widget",
+         "sizes": [
+          "4x4"
+         ]
+        }
+       ],
+       "tools": [
+        "dev_builds",
+        "set_dev_build",
+        "installers",
+        "set_testflight_link",
+        "installer",
+        "publish_installer",
+        "widget"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "sign-in",
+         "title": "sign-in",
+         "why": "to list your devices"
+        }
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "bob",
+   "tool": "app-store_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "agent-skills",
+      "app": "network/apps/agent-skills",
+      "added": true,
+      "fork_of": null,
+      "title": "Agent Skills",
+      "forks": [],
+      "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+      "subtitle": "Your AI's skills, on every device",
+      "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+      "category": "AI",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "files"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {
+     "tool": "app-store_app",
+     "show": false,
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fagent-skills"
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "bob",
+   "tool": "app-store_app_details",
+   "answer": {
+    "structuredContent": {
+     "path": "/app-store/network%2Fapps%2Fagent-skills/details"
+    },
+    "page": {
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fagent-skills/details",
+     "tool": "app-store_app_details",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "app-store_app",
+   "answer": {
+    "isError": true,
+    "text": "network/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "network/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6e74beb132fae468d0aaaa37bcf0a1fc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "app-store_app",
+   "answer": {
+    "isError": true,
+    "text": "nothing isn't in the Marketplace. `marketplace` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "nothing isn't in the Marketplace. `marketplace` lists what is.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "735f2d1abcefb71b56d6e59dd94cf1df"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "app-store_app",
+   "answer": {
+    "isError": true,
+    "text": " isn't in the Marketplace. `marketplace` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": " isn't in the Marketplace. `marketplace` lists what is.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4e9e709e69fa425fa12e4cd0210a3f78"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "app-store_app",
+   "answer": {
+    "isError": true,
+    "text": "app is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "app is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "31d196c6333415c038e01c47bffd5063"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "app-store_app",
+   "answer": {
+    "isError": true,
+    "text": "app is text, not a whole number.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "app is text, not a whole number.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "35c6c828cbf92c2c1323ce4509a2f1b9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "app-store_details",
+   "answer": {
+    "isError": true,
+    "text": "users/nobody/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "users/nobody/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "50e0abdeb0a394a4eaa2a11896bfc6cb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "app-store_details",
+   "answer": {
+    "isError": true,
+    "text": "app is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "app is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "328e7cf50120b2649d2e59113bedd287"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "answer": {
+    "structuredContent": {
+     "path": "/app-store/network%2Fapps%2Fnothing/details"
+    },
+    "page": {
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fnothing/details",
+     "tool": "app-store_app_details",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "app-store_app_details",
+   "answer": {
+    "isError": true,
+    "text": "app is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "app is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d91e147b73177d411191c58d7e73bec6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "alice",
+   "tool": "app-store_app",
+   "answer": {
+    "isError": true,
+    "text": "network/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "network/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ada5d8b00e9e0e902df88a26f887183f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "alice",
+   "tool": "app-store_details",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "app-store",
+      "app": "network/apps/app-store",
+      "added": true,
+      "fork_of": null,
+      "title": "App Store",
+      "forks": [],
+      "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+      "subtitle": "Find apps and add them to a Home Screen",
+      "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+      "category": "Utilities",
+      "entrypoints": [
+       {
+        "page": "client/index.html",
+        "name": "App Store",
+        "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+        "category": "app-store"
+       }
+      ],
+      "widgets": [],
+      "tools": [
+       "marketplace",
+       "app",
+       "details"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "app-store_marketplace",
+   "answer": {
+    "structuredContent": {
+     "categories": [
+      "Connectors",
+      "Privacy & Security",
+      "Data",
+      "AI",
+      "Agent tools",
+      "Devices",
+      "Developer tools",
+      "Utilities",
+      "Admin"
+     ],
+     "apps": [
+      {
+       "name": "agent-skills",
+       "app": "network/apps/agent-skills",
+       "added": true,
+       "fork_of": null,
+       "title": "Agent Skills",
+       "forks": [],
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "subtitle": "Your AI's skills, on every device",
+       "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+       "category": "AI",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "app-store",
+       "app": "network/apps/app-store",
+       "added": true,
+       "fork_of": null,
+       "title": "App Store",
+       "forks": [],
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "subtitle": "Find apps and add them to a Home Screen",
+       "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "app-store"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "marketplace",
+        "app",
+        "details"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "gmail",
+       "app": "network/apps/gmail",
+       "added": true,
+       "fork_of": null,
+       "title": "Gmail",
+       "forks": [],
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "subtitle": "Your Gmail, for you and your AI",
+       "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "profile",
+        "search",
+        "read",
+        "thread",
+        "attachment",
+        "labels",
+        "label",
+        "trash",
+        "drafts",
+        "draft",
+        "send_draft",
+        "delete_draft",
+        "send"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your mail"
+        }
+       ]
+      },
+      {
+       "name": "google-calendar",
+       "app": "network/apps/google-calendar",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Calendar",
+       "forks": [],
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "subtitle": "Your Google calendars",
+       "about": "Your AI sees what's on across your Google calendars, and adds, moves or cancels events when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "calendars",
+        "events",
+        "event",
+        "create_event",
+        "update_event",
+        "delete_event"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your calendars"
+        }
+       ]
+      },
+      {
+       "name": "google-docs",
+       "app": "network/apps/google-docs",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Docs",
+       "forks": [],
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "subtitle": "Your Google Docs",
+       "about": "Your AI reads your Google Docs, writes in them and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read",
+        "create",
+        "write",
+        "append",
+        "replace"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your documents"
+        }
+       ]
+      },
+      {
+       "name": "google-drive",
+       "app": "network/apps/google-drive",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Drive",
+       "forks": [],
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "subtitle": "Your Drive files",
+       "about": "Your AI finds, uploads, renames, moves and trashes files in your Google Drive.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files_get",
+        "drives_list",
+        "files_list",
+        "files_create",
+        "files_upload",
+        "files_update",
+        "generate_ids"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your files"
+        }
+       ]
+      },
+      {
+       "name": "google-sheets",
+       "app": "network/apps/google-sheets",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Sheets",
+       "forks": [],
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "subtitle": "Your Google Sheets",
+       "about": "Your AI reads your spreadsheets, adds rows, changes cells and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "spreadsheet",
+        "read",
+        "append",
+        "update",
+        "create"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your spreadsheets"
+        }
+       ]
+      },
+      {
+       "name": "google-slides",
+       "app": "network/apps/google-slides",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Slides",
+       "forks": [],
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "subtitle": "Your Google Slides",
+       "about": "Your AI reads your presentations: each slide's text and speaker notes.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your presentations"
+        }
+       ]
+      },
+      {
+       "name": "home-screen",
+       "app": "network/apps/home-screen",
+       "added": true,
+       "fork_of": null,
+       "title": "Home Screen",
+       "forks": [],
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "subtitle": "Your pages of apps",
+       "about": "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Home Screen",
+         "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+         "category": "launcher"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "library",
+        "pages",
+        "reorder",
+        "tips",
+        "tip",
+        "arrange",
+        "add",
+        "remove"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "privacy",
+       "app": "network/apps/privacy",
+       "added": true,
+       "fork_of": null,
+       "title": "Privacy",
+       "forks": [],
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "subtitle": "What your network keeps, and who answers for it",
+       "about": "The network's privacy page, which anyone can open at its address, /privacy, without signing in: who runs the network and what its apps keep, each said by the app that keeps it.",
+       "category": "Utilities",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "sections"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "settings",
+       "app": "network/apps/settings",
+       "added": true,
+       "fork_of": null,
+       "title": "Settings",
+       "forks": [],
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "subtitle": "Every app's settings, in one place",
+       "about": "Your devices, people, accounts, notifications, look and updates, and every app you have, in one place. Each app brings its own settings here.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "settings",
+         "badge": "badge"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "sections",
+        "section",
+        "badge",
+        "apps",
+        "app",
+        "wake_ups",
+        "switch_wake_ups"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "software-update",
+       "app": "network/apps/software-update",
+       "added": true,
+       "fork_of": null,
+       "title": "Software Update",
+       "forks": [],
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "subtitle": "Keeps your network's edge current",
+       "about": "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds.",
+       "category": "Admin",
+       "entrypoints": [],
+       "widgets": [
+        {
+         "name": "Dev Builds",
+         "tool": "software-update_widget",
+         "sizes": [
+          "4x4"
+         ]
+        }
+       ],
+       "tools": [
+        "dev_builds",
+        "set_dev_build",
+        "installers",
+        "set_testflight_link",
+        "installer",
+        "publish_installer",
+        "widget"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "sign-in",
+         "title": "sign-in",
+         "why": "to list your devices"
+        }
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "bob",
+   "tool": "app-store_details",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "agent-skills",
+      "app": "network/apps/agent-skills",
+      "added": true,
+      "fork_of": null,
+      "title": "Agent Skills",
+      "forks": [],
+      "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+      "subtitle": "Your AI's skills, on every device",
+      "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+      "category": "AI",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "files"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "alice",
+   "tool": "app-store_marketplace",
+   "answer": {
+    "structuredContent": {
+     "categories": [
+      "Connectors",
+      "Privacy & Security",
+      "Data",
+      "AI",
+      "Agent tools",
+      "Devices",
+      "Developer tools",
+      "Utilities",
+      "Admin"
+     ],
+     "apps": [
+      {
+       "name": "agent-skills",
+       "app": "network/apps/agent-skills",
+       "added": true,
+       "fork_of": null,
+       "title": "Agent Skills",
+       "forks": [],
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "subtitle": "Your AI's skills, on every device",
+       "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+       "category": "AI",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "app-store",
+       "app": "network/apps/app-store",
+       "added": true,
+       "fork_of": null,
+       "title": "App Store",
+       "forks": [],
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "subtitle": "Find apps and add them to a Home Screen",
+       "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "app-store"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "marketplace",
+        "app",
+        "details"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "gmail",
+       "app": "network/apps/gmail",
+       "added": true,
+       "fork_of": null,
+       "title": "Gmail",
+       "forks": [],
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "subtitle": "Your Gmail, for you and your AI",
+       "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "profile",
+        "search",
+        "read",
+        "thread",
+        "attachment",
+        "labels",
+        "label",
+        "trash",
+        "drafts",
+        "draft",
+        "send_draft",
+        "delete_draft",
+        "send"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your mail"
+        }
+       ]
+      },
+      {
+       "name": "google-calendar",
+       "app": "network/apps/google-calendar",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Calendar",
+       "forks": [],
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "subtitle": "Your Google calendars",
+       "about": "Your AI sees what's on across your Google calendars, and adds, moves or cancels events when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "calendars",
+        "events",
+        "event",
+        "create_event",
+        "update_event",
+        "delete_event"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your calendars"
+        }
+       ]
+      },
+      {
+       "name": "google-docs",
+       "app": "network/apps/google-docs",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Docs",
+       "forks": [],
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "subtitle": "Your Google Docs",
+       "about": "Your AI reads your Google Docs, writes in them and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read",
+        "create",
+        "write",
+        "append",
+        "replace"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your documents"
+        }
+       ]
+      },
+      {
+       "name": "google-drive",
+       "app": "network/apps/google-drive",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Drive",
+       "forks": [],
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "subtitle": "Your Drive files",
+       "about": "Your AI finds, uploads, renames, moves and trashes files in your Google Drive.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files_get",
+        "drives_list",
+        "files_list",
+        "files_create",
+        "files_upload",
+        "files_update",
+        "generate_ids"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your files"
+        }
+       ]
+      },
+      {
+       "name": "google-sheets",
+       "app": "network/apps/google-sheets",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Sheets",
+       "forks": [],
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "subtitle": "Your Google Sheets",
+       "about": "Your AI reads your spreadsheets, adds rows, changes cells and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "spreadsheet",
+        "read",
+        "append",
+        "update",
+        "create"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your spreadsheets"
+        }
+       ]
+      },
+      {
+       "name": "google-slides",
+       "app": "network/apps/google-slides",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Slides",
+       "forks": [],
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "subtitle": "Your Google Slides",
+       "about": "Your AI reads your presentations: each slide's text and speaker notes.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your presentations"
+        }
+       ]
+      },
+      {
+       "name": "home-screen",
+       "app": "network/apps/home-screen",
+       "added": true,
+       "fork_of": null,
+       "title": "Home Screen",
+       "forks": [],
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "subtitle": "Your pages of apps",
+       "about": "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Home Screen",
+         "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+         "category": "launcher"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "library",
+        "pages",
+        "reorder",
+        "tips",
+        "tip",
+        "arrange",
+        "add",
+        "remove"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "privacy",
+       "app": "network/apps/privacy",
+       "added": true,
+       "fork_of": null,
+       "title": "Privacy",
+       "forks": [],
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "subtitle": "What your network keeps, and who answers for it",
+       "about": "The network's privacy page, which anyone can open at its address, /privacy, without signing in: who runs the network and what its apps keep, each said by the app that keeps it.",
+       "category": "Utilities",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "sections"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "settings",
+       "app": "network/apps/settings",
+       "added": true,
+       "fork_of": null,
+       "title": "Settings",
+       "forks": [],
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "subtitle": "Every app's settings, in one place",
+       "about": "Your devices, people, accounts, notifications, look and updates, and every app you have, in one place. Each app brings its own settings here.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "settings",
+         "badge": "badge"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "sections",
+        "section",
+        "badge",
+        "apps",
+        "app",
+        "wake_ups",
+        "switch_wake_ups"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "software-update",
+       "app": "network/apps/software-update",
+       "added": true,
+       "fork_of": null,
+       "title": "Software Update",
+       "forks": [],
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "subtitle": "Keeps your network's edge current",
+       "about": "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds.",
+       "category": "Admin",
+       "entrypoints": [],
+       "widgets": [
+        {
+         "name": "Dev Builds",
+         "tool": "software-update_widget",
+         "sizes": [
+          "4x4"
+         ]
+        }
+       ],
+       "tools": [
+        "dev_builds",
+        "set_dev_build",
+        "installers",
+        "set_testflight_link",
+        "installer",
+        "publish_installer",
+        "widget"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "sign-in",
+         "title": "sign-in",
+         "why": "to list your devices"
+        }
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 29,
+   "as": "alice",
+   "tool": "app-store_app",
+   "answer": {
+    "isError": true,
+    "text": "network/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "network/apps/nothing isn't in the Marketplace. `marketplace` lists what is.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "aa604c0e318ffe6511f4666a5e462ceb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "app-store_details",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "agent-skills",
+      "app": "network/apps/agent-skills",
+      "added": true,
+      "fork_of": null,
+      "title": "Agent Skills",
+      "forks": [],
+      "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+      "subtitle": "Your AI's skills, on every device",
+      "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+      "category": "AI",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "files"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "alice",
+   "tool": "app-store_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "agent-skills",
+      "app": "network/apps/agent-skills",
+      "added": true,
+      "fork_of": null,
+      "title": "Agent Skills",
+      "forks": [],
+      "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+      "subtitle": "Your AI's skills, on every device",
+      "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+      "category": "AI",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "files"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": []
+     }
+    },
+    "page": {
+     "tool": "app-store_app",
+     "show": true,
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fagent-skills"
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "bob",
+   "tool": "app-store_marketplace",
+   "answer": {
+    "structuredContent": {
+     "categories": [
+      "Connectors",
+      "Privacy & Security",
+      "Data",
+      "AI",
+      "Agent tools",
+      "Devices",
+      "Developer tools",
+      "Utilities",
+      "Admin"
+     ],
+     "apps": [
+      {
+       "name": "agent-skills",
+       "app": "network/apps/agent-skills",
+       "added": true,
+       "fork_of": null,
+       "title": "Agent Skills",
+       "forks": [],
+       "icon": "ui://icons/dbc927f166fe05b8fa5ad32e2b8513fd15425e5372c09700427dbd2239cebade/icon.svg",
+       "subtitle": "Your AI's skills, on every device",
+       "about": "Gives the AI tools on your devices, like Claude Code and Codex, what they need to use your apps here, even when they aren't connected. It keeps them up to date as your apps change.",
+       "category": "AI",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "app-store",
+       "app": "network/apps/app-store",
+       "added": true,
+       "fork_of": null,
+       "title": "App Store",
+       "forks": [],
+       "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+       "subtitle": "Find apps and add them to a Home Screen",
+       "about": "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "App Store",
+         "icon": "ui://icons/49aa05efe250b71fd8a87b8366b8208eaa6731a2a0eb720a403a31fe05026e22/icon.svg",
+         "category": "app-store"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "marketplace",
+        "app",
+        "details"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "gmail",
+       "app": "network/apps/gmail",
+       "added": true,
+       "fork_of": null,
+       "title": "Gmail",
+       "forks": [],
+       "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+       "subtitle": "Your Gmail, for you and your AI",
+       "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "profile",
+        "search",
+        "read",
+        "thread",
+        "attachment",
+        "labels",
+        "label",
+        "trash",
+        "drafts",
+        "draft",
+        "send_draft",
+        "delete_draft",
+        "send"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your mail"
+        }
+       ]
+      },
+      {
+       "name": "google-calendar",
+       "app": "network/apps/google-calendar",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Calendar",
+       "forks": [],
+       "icon": "ui://icons/bf3c7c98163015f1ca65c0556b50b4b54e824f26761a622bc45b9534c5320763/icon.png",
+       "subtitle": "Your Google calendars",
+       "about": "Your AI sees what's on across your Google calendars, and adds, moves or cancels events when you ask.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "calendars",
+        "events",
+        "event",
+        "create_event",
+        "update_event",
+        "delete_event"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your calendars"
+        }
+       ]
+      },
+      {
+       "name": "google-docs",
+       "app": "network/apps/google-docs",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Docs",
+       "forks": [],
+       "icon": "ui://icons/76abdeb9fec96aa502c3bc8ea359130b1a02687b313bdab3c3e146d247a15ee4/icon.png",
+       "subtitle": "Your Google Docs",
+       "about": "Your AI reads your Google Docs, writes in them and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read",
+        "create",
+        "write",
+        "append",
+        "replace"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your documents"
+        }
+       ]
+      },
+      {
+       "name": "google-drive",
+       "app": "network/apps/google-drive",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Drive",
+       "forks": [],
+       "icon": "ui://icons/c7a32bc990171ed59b1e4c3b85769a7822306402f3869d15efc4959eb6f7ee31/icon.png",
+       "subtitle": "Your Drive files",
+       "about": "Your AI finds, uploads, renames, moves and trashes files in your Google Drive.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "files_get",
+        "drives_list",
+        "files_list",
+        "files_create",
+        "files_upload",
+        "files_update",
+        "generate_ids"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your files"
+        }
+       ]
+      },
+      {
+       "name": "google-sheets",
+       "app": "network/apps/google-sheets",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Sheets",
+       "forks": [],
+       "icon": "ui://icons/d250d084640e217b481c9188026f13ad19ccabde92e252851012c6a29d288266/icon.png",
+       "subtitle": "Your Google Sheets",
+       "about": "Your AI reads your spreadsheets, adds rows, changes cells and makes new ones.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "spreadsheet",
+        "read",
+        "append",
+        "update",
+        "create"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your spreadsheets"
+        }
+       ]
+      },
+      {
+       "name": "google-slides",
+       "app": "network/apps/google-slides",
+       "added": true,
+       "fork_of": null,
+       "title": "Google Slides",
+       "forks": [],
+       "icon": "ui://icons/dec005b6d7c97e8966d8282c55c7a376345147f1cdb5673b791bf648e00e0a59/icon.png",
+       "subtitle": "Your Google Slides",
+       "about": "Your AI reads your presentations: each slide's text and speaker notes.",
+       "category": "Connectors",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "read"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "google-account",
+         "title": "google-account",
+         "why": "to reach your presentations"
+        }
+       ]
+      },
+      {
+       "name": "home-screen",
+       "app": "network/apps/home-screen",
+       "added": true,
+       "fork_of": null,
+       "title": "Home Screen",
+       "forks": [],
+       "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+       "subtitle": "Your pages of apps",
+       "about": "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Home Screen",
+         "icon": "ui://icons/783e4e200b0fa6d1b777334e813fa76b856ab480e711f507d8e81adcd7698fab/icon.svg",
+         "category": "launcher"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "library",
+        "pages",
+        "reorder",
+        "tips",
+        "tip",
+        "arrange",
+        "add",
+        "remove"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "privacy",
+       "app": "network/apps/privacy",
+       "added": true,
+       "fork_of": null,
+       "title": "Privacy",
+       "forks": [],
+       "icon": "ui://icons/b47b664911dba142aa0fa6dba8ab7396511cb6e29b7023308fcdbd20c90003c4/icon.svg",
+       "subtitle": "What your network keeps, and who answers for it",
+       "about": "The network's privacy page, which anyone can open at its address, /privacy, without signing in: who runs the network and what its apps keep, each said by the app that keeps it.",
+       "category": "Utilities",
+       "entrypoints": [],
+       "widgets": [],
+       "tools": [
+        "sections"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "settings",
+       "app": "network/apps/settings",
+       "added": true,
+       "fork_of": null,
+       "title": "Settings",
+       "forks": [],
+       "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+       "subtitle": "Every app's settings, in one place",
+       "about": "Your devices, people, accounts, notifications, look and updates, and every app you have, in one place. Each app brings its own settings here.",
+       "category": "Utilities",
+       "entrypoints": [
+        {
+         "page": "client/index.html",
+         "name": "Settings",
+         "icon": "ui://icons/d8d3b02e4112daf439a72cd7359945e24c6b1a7f2ed83ce2c0eac02c05dba48d/icon.svg",
+         "category": "settings",
+         "badge": "badge"
+        }
+       ],
+       "widgets": [],
+       "tools": [
+        "sections",
+        "section",
+        "badge",
+        "apps",
+        "app",
+        "wake_ups",
+        "switch_wake_ups"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": []
+      },
+      {
+       "name": "software-update",
+       "app": "network/apps/software-update",
+       "added": true,
+       "fork_of": null,
+       "title": "Software Update",
+       "forks": [],
+       "icon": "ui://icons/fc72fb48fc65ae6457b7ecaf154facffe707f3d55c6f658b69af9a901f514a88/icon.svg",
+       "subtitle": "Keeps your network's edge current",
+       "about": "Updates your network's web address, sign-in pages and web app to the build your servers run, by itself, after every update. Choose which of your devices get dev builds.",
+       "category": "Admin",
+       "entrypoints": [],
+       "widgets": [
+        {
+         "name": "Dev Builds",
+         "tool": "software-update_widget",
+         "sizes": [
+          "4x4"
+         ]
+        }
+       ],
+       "tools": [
+        "dev_builds",
+        "set_dev_build",
+        "installers",
+        "set_testflight_link",
+        "installer",
+        "publish_installer",
+        "widget"
+       ],
+       "trusted": true,
+       "runs_for": [
+        "network"
+       ],
+       "requires": [
+        {
+         "name": "sign-in",
+         "title": "sign-in",
+         "why": "to list your devices"
+        }
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "bob",
+   "tool": "app-store_app",
+   "answer": {
+    "structuredContent": {
+     "app": {
+      "name": "gmail",
+      "app": "network/apps/gmail",
+      "added": true,
+      "fork_of": null,
+      "title": "Gmail",
+      "forks": [],
+      "icon": "ui://icons/9893f3642355f8fc4e29e6c49eb17e97d963e3013fbbb3d5ca2a8c9ceebd1cca/icon.png",
+      "subtitle": "Your Gmail, for you and your AI",
+      "about": "Your AI searches, reads, labels and drafts email in all your Gmail accounts. It sends one only when you ask.",
+      "category": "Connectors",
+      "entrypoints": [],
+      "widgets": [],
+      "tools": [
+       "profile",
+       "search",
+       "read",
+       "thread",
+       "attachment",
+       "labels",
+       "label",
+       "trash",
+       "drafts",
+       "draft",
+       "send_draft",
+       "delete_draft",
+       "send"
+      ],
+      "trusted": true,
+      "runs_for": [
+       "network"
+      ],
+      "requires": [
+       {
+        "name": "google-account",
+        "title": "google-account",
+        "why": "to reach your mail"
+       }
+      ]
+     }
+    },
+    "page": {
+     "tool": "app-store_app",
+     "show": true,
+     "page": "app-store/client/index.html",
+     "path": "/app-store/network%2Fapps%2Fgmail"
+    }
+   }
+  }
+ ]
+}
