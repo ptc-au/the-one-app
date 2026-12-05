@@ -1055,6 +1055,7 @@ export const remove_passkey = mutation({
 // ---- For other apps ----
 
 export const calling_device = query({
+  internal: true,
   description:
     "The device this call came from, as `devices` lists its person's (`kind` app, assistant or browser), or null for one that's none of theirs; whether it's their own screen (the One App on a device of theirs, or the web client in a browser they signed in), and whether it's the `one` command on a device of theirs. What the Vault and Encryption ask before they show or hand on what's only a person's",
   args: none,
@@ -1074,6 +1075,7 @@ export const calling_device = query({
 });
 
 export const device_name = query({
+  internal: true,
   description:
     "What the device whose key is `device` is called where its person let it in, as `devices` lists it for them, or null for one that's nobody's: for an app that shows a person's device to whoever else may use it, by the name its person knows it by",
   args: { type: "object", properties: { device: { type: "string", description: "The device's key" } }, required: ["device"] },
