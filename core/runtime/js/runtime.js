@@ -819,8 +819,8 @@ globalThis[Symbol.for("one.runtime")] = {
   },
   /** A JSON value, as structured-clone bytes. */
   encode: (json) => core.serialize(JSON.parse(json)),
-  /** Structured-clone bytes, as JSON (a BigInt as its digits). */
-  decode: (bytes) => JSON.stringify(core.deserialize(bytes), (_, v) => (typeof v === "bigint" ? String(v) : v)),
+  /** Structured-clone bytes, as JSON (a BigInt as its digits, and nothing, as a function that returns nothing gives, as null). */
+  decode: (bytes) => JSON.stringify(core.deserialize(bytes) ?? null, (_, v) => (typeof v === "bigint" ? String(v) : v)),
 };
 
 // An app reaches the host only through its bindings.
