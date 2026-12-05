@@ -201,6 +201,17 @@ impl Lifecycle {
             if active.as_ref().is_none_or(|(_, was)| *was < epoch) {
                 *active = Some((key.map(String::from), epoch));
                 self.daemon.say(&Said::Active(key == Some(me.as_str())));
+                // The network's active server takes its core apps to the build it runs, as it starts on one or is
+                // made active: once per network, and a server that runs its build takes them again only where
+                // they're still behind it (`Server::update_core_apps`).
+                if key == Some(me.as_str()) && self.installed {
+                    let server = self.server.clone();
+                    tokio::spawn(async move {
+                        if let Err(why) = server.update_core_apps().await {
+                            eprintln!("{why}");
+                        }
+                    });
+                }
             }
         }
         if let Some(devices) = heard["devices"].as_object() {

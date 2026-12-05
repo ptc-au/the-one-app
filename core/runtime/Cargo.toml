@@ -108,6 +108,12 @@ path = "checks/fetch_routing.rs"
 name = "encryption_open"
 path = "checks/encryption_open.rs"
 
+# The network's core apps taken to its active server's build (`checks/core_apps.rs`):
+# `cargo test -p runtime --test core_apps`.
+[[test]]
+name = "core_apps"
+path = "checks/core_apps.rs"
+
 # A code mode script's run, checked in every order what it hears may come in (`checks/code_mode.rs`):
 # `cargo test -p runtime --test code_mode`.
 [[test]]

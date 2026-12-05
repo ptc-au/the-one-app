@@ -5,7 +5,7 @@
 //! (`<owner>/apps/<name>/commits/<commit>/<generation>/`: `source.zip` and `build.zip`), and its listing is written
 //! over the one this read, which is what makes it live for the network's other servers (`listed`).
 use super::listed::Seen;
-use super::{Principal, Server};
+use super::{Principal, Server, core_apps};
 use crate::database::bucket::{BucketStore, WriteStatus};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -16,6 +16,9 @@ use std::sync::Arc;
 fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
 }
+
+/// The repo the core's apps are deployed from (`Server::update_core_apps`).
+const CORE: &str = "https://github.com/ptc-au/the-one-app";
 
 /// Git's own, as a deploy reads a repo: a file is its committed bytes whatever machine reads it.
 const BYTES: [&str; 4] = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
@@ -307,6 +310,87 @@ impl Server {
                 }))
             }
         }
+    }
+
+    /// Takes the network's core apps to this server's build, as the network's active server does once it runs one
+    /// (`Lifecycle::heard`), as One Core's `update_core_apps` did: each app of the core's repo at the build's commit
+    /// that's behind it (`core_apps::behind`) is deployed for the network from git, so a release of the core is a
+    /// release of its apps to every network, with nothing told which networks there are. Each is decided on the
+    /// listing it's then written over, so one deployed meanwhile, by a person or another server, isn't written over.
+    pub async fn update_core_apps(self: &Arc<Self>) -> Result<(), String> {
+        let build = self.build_name();
+        // A network being built runs a build with no commit.
+        let Some(short) = build.split_once('+').and_then(|(_, m)| m.split('.').nth(1)).map(String::from) else {
+            return Ok(());
+        };
+        let fetches = self.config.work.join("fetches");
+        let mut random = [0u8; 8];
+        getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+        let copy = fetches.join(hex::encode(random));
+        let cloned = {
+            let (fetches, copy, short) = (fetches.clone(), copy.clone(), short.clone());
+            tokio::task::spawn_blocking(move || -> Result<(String, Vec<String>), String> {
+                std::fs::create_dir_all(&fetches).map_err(|e| e.to_string())?;
+                let copy = copy.to_string_lossy();
+                git(&fetches, &[], &["clone", "--quiet", "--bare", "--filter=blob:none", "--", CORE, &copy])?;
+                let copy = Path::new(&*copy);
+                let commit = trimmed(git(copy, &[], &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{short}^{{commit}}")])?);
+                let names = trimmed(git(copy, &[], &["ls-tree", "-d", "--name-only", "--end-of-options", &commit, "apps/"])?);
+                Ok((commit, names.lines().filter_map(|l| l.strip_prefix("apps/")).map(String::from).collect()))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        };
+        let result = match cloned {
+            Ok((commit, names)) => {
+                for name in names {
+                    match self.update_core_app(&copy, &name, &commit).await {
+                        Ok(true) => eprintln!("{name} is deployed for the network at the core's {short}"),
+                        Ok(false) => {}
+                        Err(why) => eprintln!("{name} wasn't deployed for the network at the core's {short}: {why}"),
+                    }
+                }
+                Ok(())
+            }
+            Err(why) => Err(format!("The core's apps weren't taken to {short}: {why}")),
+        };
+        let _ = std::fs::remove_dir_all(&copy);
+        result
+    }
+
+    /// Deploys the core's app `name` for the network at `commit` of the core's repo cloned at `copy`, where it's behind
+    /// it: whether it was deployed.
+    async fn update_core_app(self: &Arc<Self>, copy: &Path, name: &str, commit: &str) -> Result<bool, String> {
+        let app = self.listed_app("network", name)?;
+        let core = repo_of(&json!({ "source": CORE }));
+        let listed = match &app {
+            None => core_apps::Listed::Absent,
+            Some((_, _, listed)) => match (repo_of(&listed["from"]), listed["from"]["commit"].as_str()) {
+                (repo @ Some(_), Some(was)) if repo == core => core_apps::Listed::Core(was.to_string()),
+                (Some(_), Some(_)) => core_apps::Listed::Other,
+                _ => core_apps::Listed::NoCommit,
+            },
+        };
+        let (copy, path, commit) = (copy.to_path_buf(), format!("apps/{name}"), commit.to_string());
+        let source = tokio::task::spawn_blocking(move || -> Result<Option<Source>, String> {
+            let behind = core_apps::behind(&listed, &commit, |was| {
+                let newer = git(&copy, &[], &["merge-base", "--is-ancestor", &commit, was]).is_ok();
+                let tree = |at: &str| git(&copy, &[], &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{at}:{path}")]).ok();
+                (newer, tree(was) == tree(&commit))
+            });
+            if !behind {
+                return Ok(None);
+            }
+            let zip = git(&copy, &[], &["archive", "--format=zip", "--end-of-options", &format!("{commit}:{path}")])?;
+            let root = trimmed(git(&copy, &[], &["rev-list", "--max-parents=0", "--reverse", "--end-of-options", &commit])?);
+            let from = json!({ "source": CORE, "ref": null, "commit": commit, "path": path, "root": root.lines().next() });
+            Ok(Some(Source { zip, from, commit }))
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        let Some(source) = source else { return Ok(false) };
+        self.go_live("network", name, source, true, app).await?;
+        Ok(true)
     }
 
     /// What `deploy` and `apps_update` answer: the app as it's loaded now.
