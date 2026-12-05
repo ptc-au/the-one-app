@@ -29,7 +29,7 @@ drop an old protocol only once none of them speaks only it.
 
 | Changed | Release |
 | --- | --- |
-| One of this repo's apps (`apps/<name>/`) | `tooling/release server`: every network's servers take the core's apps from the build they start on |
+| One of this repo's apps (`apps/<name>/`) | `one deploy --name <name> --files-from apps/<name>` once it's on `main`, and `ptc deploy` the same where PTC runs it: seconds, and no server restarts. A server release doesn't deploy it on a network on the runtime (6 Dec: personal took 0.52.273 for a greptimedb fix and kept the app it had) |
 | An app of a network's own repo | `ONE_SUBJECT=network one deploy --name <name> --files-from apps/<name>`, from that repo. If someone else's newer change is live, rebase and deploy again, never `--force` |
 | An app's native code (`server/nif/`, `server/bin/`) | `tooling/nifs`, then `tooling/publish-nifs` once it's on `main` |
 | An app's container image (`server/<folder>/Dockerfile` or what it copies) | `tooling/publish-images` once it's on `main`, so a network with no server that has Podman (PTC, on its Cloudflare fallback) deploys it; then the app's release as above |
@@ -56,7 +56,8 @@ server, and its Vault items (the skill `live-network`).
 ## Mistakes already made
 
 - Releasing everything when one app changed. A server release is minutes and restarts every server; an app is
-  seconds.
+  seconds. On 5 Dec, 76 server releases restarted every server about every 19 minutes, and 18 of them changed only
+  apps or clients, nothing a server runs: a 40-minute check on the runtime never had a clean run.
 - Releasing a server build onto storage whose stored names it had renamed. A rename of anything kept (a blob prefix,
   a database, a table) needs a one-time rename of what's stored first; say so in the commit and do it before
   releasing.
