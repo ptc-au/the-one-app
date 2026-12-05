@@ -44,8 +44,8 @@
 # with them, One Core's Rust NIFs built for that machine (by `tooling/nifs`), and the UI library's build, and the Bun it
 # builds apps with, and on Windows Git, named by their SHA-256, which it downloads the first time (`OneCore.Programs`).
 # Beside it is the runtime that serves the apps written for it (`core/runtime`): its binaries `serve`, `isolate` and
-# `convert` in `runtime/`, which `serve` finds its bundler (`runtime/bundle`), route lister (`runtime/check`) and the UI
-# library (`ui/`) beside.
+# `convert` in `v8/` (`runtime` is the file naming the build's runtime part), which `serve` finds its bundler
+# (`v8/bundle`), route lister (`v8/check`) and the UI library (`ui/`) beside.
 # The builds are in
 # target/builds/<build> of the checkout it builds in, ~/.cache/the-one-app/release-<server or client>.
 #
@@ -717,8 +717,8 @@ assemble() {
   # What it ships with: the UI library's build, which it builds apps against and serves, and the network's edge, which
   # it deploys.
   cp -R core/ui/dist "$release/ui"
-  mkdir -p "$release/runtime"
-  (cd core/runtime && tar -c --exclude=node_modules bundle check codemode) | tar -x -C "$release/runtime"
+  mkdir -p "$release/v8"
+  (cd core/runtime && tar -c --exclude=node_modules bundle check codemode) | tar -x -C "$release/v8"
   cp -R "$out/edge" "$release/edge"
 
   if [[ -z ${runtime_of[$kind]} ]]; then
@@ -740,17 +740,17 @@ assemble() {
     # The runtime's binaries for that machine, for the same glibc as the VM.
     rustup target add "$(triple "$kind")" >/dev/null
     cargo zigbuild --release --quiet --target "$(triple "$kind").2.35" -p runtime --bin serve --bin isolate --bin convert
-    cp "$target/$(triple "$kind")/release"/{serve,isolate,convert} "$release/runtime/"
+    cp "$target/$(triple "$kind")/release"/{serve,isolate,convert} "$release/v8/"
     bun_line "$kind" >"$release/bun"
     echo "$build" >"$release/runtime"
     echo "${inputs_of[$kind]}" >"$out/server-runtime-$kind.inputs"
-    (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' ! -path './runtime/bundle/*' ! -path './runtime/check/*' ! -path './runtime/codemode/*' \
+    (cd "$release" && find . -type f ! -path './releases/*' ! -path './ui/*' ! -path './edge/*' ! -path './v8/bundle/*' ! -path './v8/check/*' ! -path './v8/codemode/*' \
       \( ! -path './lib/one_core-*' -o -path './lib/one_core-*/priv/native/*' \) -print0 |
       tar -czf "$out/server-runtime-$kind.tar.gz" --null --no-recursion -T -) &
     packs+=($!)
   fi
   if [[ $kind == "$code_kind" ]]; then
-    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge ./runtime/bundle ./runtime/check ./runtime/codemode $(cd "$release" && echo ./lib/one_core-*) &
+    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' ./releases ./ui ./edge ./v8/bundle ./v8/check ./v8/codemode $(cd "$release" && echo ./lib/one_core-*) &
     packs+=($!)
   fi
   for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done

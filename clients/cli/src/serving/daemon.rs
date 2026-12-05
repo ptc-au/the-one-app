@@ -226,7 +226,7 @@ impl Launch {
     pub(super) fn start(&self, here: &Here, pair: &Pair, record: &Record, standby: bool) -> Result<Server> {
         let build = here.build(&pair.build);
         // The runtime's server ships in the same build as One Core's release.
-        let program = if self.runs == Runs::Elixir { release(&build) } else { build.join("bin/serve") };
+        let program = if self.runs == Runs::Elixir { release(&build) } else { build.join("v8/serve") };
         let mut server = Command::from(command(program));
         if self.runs == Runs::Elixir {
             server.args(["eval", "OneCore.Release.serve()"]);

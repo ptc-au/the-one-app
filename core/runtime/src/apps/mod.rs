@@ -19,7 +19,7 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// Where a server build has them: `runtime/` is the folder the binary is in, and `ui/` is beside it.
+    /// Where a server build has them: `v8/` is the folder the binary is in, and `ui/` is beside it.
     pub fn beside(exe: &Path) -> Tools {
         let runtime = exe.parent().map(Path::to_path_buf).unwrap_or_default();
         Tools { ui: runtime.join("../ui"), runtime }

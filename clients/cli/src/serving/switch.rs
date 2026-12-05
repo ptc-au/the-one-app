@@ -1,4 +1,4 @@
-//! Which server this machine runs for its network: One Core's release (`bin/one_core`) or the runtime's (`bin/serve`),
+//! Which server this machine runs for its network: One Core's release (`bin/one_core`) or the runtime's (`v8/serve`),
 //! as the network's `network/server` says (`core/runtime/src/serve/switch.rs`), read before each start. The two never
 //! serve the network at once: a switch is a restart of each server, and one of the new kind starts only once none of
 //! the old is left.
