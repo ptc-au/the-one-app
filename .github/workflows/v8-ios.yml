@@ -19,6 +19,9 @@ on:
 permissions:
   contents: write
 
+# A change to Cargo.lock while a build runs waits for it, then finds its release and skips.
+concurrency: v8-ios
+
 jobs:
   version:
     runs-on: ubuntu-latest
@@ -49,7 +52,9 @@ jobs:
     timeout-minutes: 180
     steps:
       - run: git clone --depth 1 --branch v${{ needs.version.outputs.version }} --recurse-submodules --shallow-submodules https://github.com/denoland/rusty_v8 rusty_v8
-      - run: rustup target add ${{ matrix.target }}
+      # In its folder: it pins the Rust it builds with (`rust-toolchain.toml`).
+      - working-directory: rusty_v8
+        run: rustup target add ${{ matrix.target }}
       - run: brew install ccache
       # Kept whether or not the run succeeds: V8 from nothing takes an hour, with these in it a few minutes.
       - uses: actions/cache@v4
