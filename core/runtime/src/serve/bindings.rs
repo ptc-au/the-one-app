@@ -65,9 +65,10 @@ impl Server {
         let number = |k: &str, or: u64| args[k].as_u64().unwrap_or(or);
         let observe = &self.held.observe;
         let answer = match call.what.as_str() {
-            // This server says nothing to the network's edge yet, so the edge names it nothing: the One Core servers
-            // beside it are the ones it names.
-            "network.active" => Value::Null,
+            "network.active" => match &*self.active.lock().unwrap() {
+                Some((key, epoch)) => json!({ "key": key, "epoch": epoch }),
+                None => Value::Null,
+            },
             "devices.owner" => self.whose(text("device")).await?,
             "apps.deploy" => {
                 self.deploy_tool(text("name"), &json!({ "from": args["from"], "new": true }), who).await?;

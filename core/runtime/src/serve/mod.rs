@@ -194,6 +194,8 @@ pub struct Server {
     pub owners: std::sync::Mutex<BTreeMap<String, (String, std::time::Instant)>>,
     /// The network's update, as the edge last told this server (`notifications/one/update`, `presence`).
     pub network_update: tokio::sync::watch::Sender<Value>,
+    /// The network's active server and its epoch, as the edge last said (`presence`): `env.NETWORK.active`.
+    pub active: std::sync::Mutex<Option<(Option<String>, i64)>>,
     /// What it tells the clients watching, which the browsers listening through the edge hear (`listen`).
     pub told: tokio::sync::broadcast::Sender<String>,
 }
@@ -232,6 +234,7 @@ impl Server {
             listed: Default::default(),
             owners: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,
+            active: Default::default(),
             told: tokio::sync::broadcast::channel(listen::TOLD).0,
         });
         server.tell_updates();

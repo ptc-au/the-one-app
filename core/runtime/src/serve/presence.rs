@@ -48,9 +48,8 @@ pub struct Lifecycle {
     /// The pair it said `prepare` for, said once until the program says it began.
     asked: Mutex<Option<Pair>>,
     looking: AtomicBool,
-    /// The network's update as the updater last said it, and the active server and its epoch as the edge last said.
+    /// The network's update as the updater last said it.
     update: Mutex<Option<Value>>,
-    active: Mutex<Option<(Option<String>, i64)>>,
     /// Whether it's the network's fallback with another of the network's servers ready, so it takes no calls
     /// (`OneCore.Servers.Aside`): said at the edge, which then takes it as not ready.
     aside: AtomicBool,
@@ -74,7 +73,6 @@ impl Lifecycle {
             asked: Mutex::default(),
             looking: AtomicBool::new(false),
             update: Mutex::default(),
-            active: Mutex::default(),
             aside: AtomicBool::new(false),
             written: Mutex::default(),
         }))
@@ -191,7 +189,7 @@ impl Lifecycle {
         let me = &self.server.config.key;
         self.tunnel.relay(heard["relay"].as_str() == Some(me), Some(&self.daemon), &self.network, &self.key).await;
         if let (Some(epoch), key) = (heard["active"]["epoch"].as_i64(), heard["active"]["key"].as_str()) {
-            let mut active = self.active.lock().unwrap();
+            let mut active = self.server.active.lock().unwrap();
             if active.as_ref().is_none_or(|(_, was)| *was < epoch) {
                 *active = Some((key.map(String::from), epoch));
                 self.daemon.say(&Said::Active(key == Some(me.as_str())));
