@@ -51,7 +51,7 @@ export function pageFolder(built, page, folder, uses = []) {
   return at
 }
 
-/// What a server serves of an app's client as it was deployed, beside what it built (`OneCore.Entrypoint.build`): its
+/// What a server serves of an app's client as it was deployed, beside what it built (`core/runtime/src/serve/mod.rs`'s `read`): its
 /// pictures, sounds, videos and fonts, which a page names by their paths (Settings' `updates.svg`), put in `built` as
 /// the server has them.
 const AS_IS = /\.(svg|png|jpe?g|gif|webp|avif|ico|mp3|wav|ogg|m4a|aac|mp4|webm|mov|woff2?|ttf|otf)$/i

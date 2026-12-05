@@ -2,7 +2,7 @@
 //
 // It runs the real choice (`relay/holder.ts`'s `active`) as `Presence.active` makes it, each time the edge looks: a
 // home server and the network's Cloudflare fallback, each of which may become ready, step aside (the fallback, once
-// the home server is ready, `OneCore.Servers.Aside`), restart onto an update by the same key (taken for restarting for
+// the home server is ready, `core/runtime/src/serve/presence.rs`'s `look_others`), restart onto an update by the same key (taken for restarting for
 // a while, then for stopped), stop, or die, and come back, with the edge looking between any two of those. Each does
 // a few things at most; then everything settles and the edge looks once more.
 //

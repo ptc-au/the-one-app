@@ -2,7 +2,7 @@
 //
 // It runs the real decisions (`updater/rules.ts`) with a few servers, each its real `one serve` record and the steps
 // that change it (`clients/cli/src/serving/record.rs`, built for WebAssembly by `clients/cli/checks/record-wasm`), told
-// what to do as `OneCore.Release.decide/5` tells it, while the environment publishes newer builds before an update ends, as
+// what to do as `core/runtime/src/serve/presence.rs`'s `decide` tells it, while the environment publishes newer builds before an update ends, as
 // PTC's did every 4 to 5 minutes on 30 Nov, stops a server at any step, hangs any server (it answers nothing and does
 // nothing again, as PTC's systems server did for hours on 30 Nov), loses a server's report, which it says again as it
 // passes its liveness check every 15 s, fails a server's update, and
@@ -162,7 +162,7 @@ type Server = {
   /** What the updater last told every server, as this one heard it: its instruction, and the build it's to take. */
   told?: Instruction;
   target?: string;
-  /** The pair it said `prepare` for, once until it says it began (`OneCore.Release`'s `asked`). */
+  /** The pair it said `prepare` for, once until it says it began (`core/runtime/src/serve/presence.rs`'s `asked`). */
   asked?: string;
   /** Whether it stopped once already, and came back. */
   stopped?: boolean;
@@ -223,7 +223,7 @@ function machine(setup: Setup): Machine<World> {
         {
           connected: server.up === "running" || server.up === "going",
           server_membership: "active",
-          // A server says it's running once its apps have started (`OneCore.Release.serve/0`): it's ready as it answers.
+          // A server says it's running once its apps have started (`core/runtime/src/bin/serve.rs`): it's ready as it answers.
           server_ready: server.up === "running" && running(server),
           version: server.build,
           said_daemon_status: running(server) && server.up !== "going" ? "running" : "starting",
@@ -242,7 +242,7 @@ function machine(setup: Setup): Machine<World> {
   };
 
   /**
-   * Server `key` becomes `server` and says what its record says (`OneCore.Servers.say/0`), unless the environment
+   * Server `key` becomes `server` and says what its record says (`core/runtime/src/serve/presence.rs`'s `report`), unless the environment
    * loses it.
    */
   const says = (world: World, key: string, server: Server, status: Status, lost: boolean): World => {
@@ -347,7 +347,7 @@ function machine(setup: Setup): Machine<World> {
           out.push([`${key} goes, and its connection closes before what it says arrives`, says(tell({ ...world, servers: { ...world.servers, [key]: gone } }, { seen: key }), key, gone, status, false)]);
         }
         // It says what it is again each time it passes its liveness check, every 15 s once its apps have started
-        // (`OneCore.Liveness`), so a report that was lost is said again. Where the edge has what it'd say, that changes
+        // (`core/runtime/src/serve/presence.rs`), so a report that was lost is said again. Where the edge has what it'd say, that changes
         // nothing, so it's a move only where it hasn't.
         if (server.answering) {
           const { status } = serve(server.record, world.now, { step: "status" });

@@ -12,7 +12,7 @@
 set -euo pipefail
 exec > >(tee -a /data/start.log) 2>&1
 # Cgroups beneath this one, for untrusted apps' programs each to have their own memory limit
-# (`OneCore.Container.Bubblewrap`): a cgroup gives its children controllers only while it holds no process itself, so
+# (`core/runtime/src/untrusted.rs`): a cgroup gives its children controllers only while it holds no process itself, so
 # every process moves to one of its own first, as docker-in-docker's entrypoint does; a kernel thread that can't move
 # stays. What its Durable Object runs in it (`container.exec`) starts in this cgroup whenever it's asked, so one may
 # arrive between the move and the write (4 Dec: the write said "Device or resource busy"), and both go again.

@@ -28,8 +28,8 @@ export const assumptions = [
   },
   {
     id: "server-ready-answers",
-    says: "A server says it's running, so it's ready at the edge, only once its apps have started and it answers calls (`OneCore.Release.running/0`, called from `OneCore.Application`).",
-    doc: "core/server/lib/one_core/application.ex",
+    says: "A server says it's running, so it's ready at the edge, only once its apps have started and it answers calls (`core/runtime/src/bin/serve.rs`, called from `core/runtime/src/serve/mod.rs`'s `start`).",
+    doc: "core/runtime/src/bin/serve.rs",
     rulesOut: "the network's update taking a server that's still starting its apps as cover (`answersLate` in `checks/update.ts` shows what breaks without it)",
   },
   {
@@ -58,8 +58,8 @@ export const assumptions = [
   },
   {
     id: "server-says-last-call",
-    says: "A server says when it last took a call each time it says what it is, as its program stops too, as that changes its status (`OneCore.Servers.say/0`, which `OneCore.Release` has it do on each change); a program that restarted says none until it takes one, as it's kept in the program's memory.",
-    doc: "core/server/lib/one_core/servers.ex",
+    says: "A server says when it last took a call each time it says what it is, as its program stops too, as that changes its status (`core/runtime/src/serve/daemon.rs`'s `presence`, which `core/runtime/src/serve/presence.rs`'s `report` sends on each change); a program that restarted says none until it takes one, as it's kept in the program's memory.",
+    doc: "core/runtime/src/serve/daemon.rs",
     rulesOut: "the fallback taken as idle and stopped right after its program restarted onto an update: `Presence.report` keeps the last call it was told (`checks/fallback.ts`, mutant: Presence forgets the calls a server's program took before it restarted)",
   },
   {

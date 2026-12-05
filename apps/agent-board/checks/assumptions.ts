@@ -22,7 +22,7 @@ export const assumptions = [
   {
     id: "clocks",
     says: "A server's clock may be set or slewed at any time, and two servers' clocks may differ by any amount.",
-    doc: "core/server/checks/assumptions.exs (clocks)",
+    doc: "core/runtime/checks/assumptions (clocks)",
     rules_out: "nothing: a lease running out or a schedule falling due only paces who may claim and when it fires",
   },
 ] as const;

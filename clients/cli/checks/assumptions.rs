@@ -28,7 +28,7 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         id: "pipe-order",
         says: "What's written to a pipe is read from it in the order it was written, and once every write end is closed a read sees the end of it.",
         doc: "https://man7.org/linux/man-pages/man7/pipe.7.html",
-        rules_out: "a server's `running` line read before what it said earlier, or lost while it runs; a server whose program is gone reading on, so it stops (`OneCore.Release.read/0`)",
+        rules_out: "a server's `running` line read before what it said earlier, or lost while it runs; a server whose program is gone reading on, so it stops (`core/runtime/src/serve/daemon.rs`'s `read`)",
     },
     Assumption {
         id: "unit-stops-children",

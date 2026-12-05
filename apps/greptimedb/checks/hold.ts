@@ -5,7 +5,7 @@
 // edge names takes or renews the hold, and starts its container or keeps it up, renewing again where it just started it;
 // one that can't reach the hold runs on while it lasts, and stops it after; one the edge doesn't name, or that didn't
 // get the hold, stops its container where it runs one, and then lets the hold go. Each change is a conditional write
-// (`conditional-writes`, `core/server/checks/assumptions`). Either server may stop at any step, and a request to the
+// (`conditional-writes`, `core/runtime/checks/assumptions`). Either server may stop at any step, and a request to the
 // bucket may be lost. b's clock runs 20 s ahead of a's.
 //
 // A container starts GreptimeDB only where the hold is its server's and hasn't run out, and stops it within 30 s of the

@@ -2,7 +2,7 @@
 //
 // It runs the real choice (`relay/holder.ts`) as `Presence` makes it (`relay/presence.ts`): each time a server says
 // what it is, the edge names the relay's server, which the server takes from the answer and runs the relay or stops it
-// (`OneCore.Tunnel`). Two network servers and a person's computer, which is on the network's list of servers but not
+// (`core/runtime/src/serve/tunnel.rs`'s `relay`). Two network servers and a person's computer, which is on the network's list of servers but not
 // one of its own, each of which may say what it is, stall (alive, saying nothing, as one whose liveness check fails
 // does, still running what it ran), die (its relay with it), be taken for gone by the edge once it's said nothing for
 // 45 s, and come back; or stop for good, saying so first, as `one serve run` does as its machine stops it. Each says what it is a few times at most; then 45 s pass, so the edge takes one that's dead for

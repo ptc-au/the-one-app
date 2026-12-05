@@ -17,7 +17,7 @@
 // was told, which that program's last word said (`Presence.report`). Each look asks the tunnel first (`Presence.probe`): a server that's
 // ready answers, one restarting has no replica for a moment, and one gone answers 502 or nothing, which `Presence`
 // takes as none once it has lasted `DEAD`, or none once Cloudflare drops its replica, and then takes it as gone. The fallback steps aside while the server is
-// ready as `Presence` has it, and back once it isn't (`OneCore.Servers.Aside`), as it looks, by `ASIDE`; aside, it takes
+// ready as `Presence` has it, and back once it isn't (`core/runtime/src/serve/presence.rs`'s `look_others`), as it looks, by `ASIDE`; aside, it takes
 // no call and is no replica, so the tunnel is the server's alone.
 //
 // Invariants: it starts only while no other server is ready or restarting onto an update, as `Presence` has it once
@@ -92,7 +92,7 @@ type State = {
 const AFTER = [LOOK * 3, IDLE * 2];
 /** How long `Presence` takes to notice a server that went without a word: it says nothing for 45 s, and it looks every 15 s. */
 const NOTICED = 60_000;
-/** How often the fallback looks whether to step aside (`OneCore.Servers.Aside`'s `@every`). */
+/** How often the fallback looks whether to step aside (`core/runtime/src/serve/presence.rs`'s `EVERY`). */
 const ASIDE = 15_000;
 
 /** Whether `Presence` has the server as ready. */

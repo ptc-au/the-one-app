@@ -3,8 +3,8 @@
 //! it, the device stopping at any point (losing what it hadn't kept) and starting again, and the clock. What the device
 //! does is its real code (`client::Wakes` and `client::wakes::arrived`), with small limits. The network is the
 //! environment, bound by its assumptions: `events/poll` gives every event after a cursor, in order, for seven days
-//! (`OneCore.Events.poll/3`), and `events_read` gives an event's text only to whoever may read it as it's read
-//! (`OneCore.Events.read/3`), so a wake-up, which carries no text, is all a destination is sent.
+//! (`core/runtime/src/serve/events.rs`'s `events_poll`), and `events_read` gives an event's text only to whoever may read it as it's read
+//! (`core/runtime/src/serve/events.rs`'s `events_read`), so a wake-up, which carries no text, is all a destination is sent.
 //!
 //! `cargo test -p client --test wakes`.
 use std::collections::BTreeSet;
