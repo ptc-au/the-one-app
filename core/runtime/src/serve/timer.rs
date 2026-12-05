@@ -78,7 +78,10 @@ impl Server {
         let me = self.clone();
         self.rt.spawn_blocking(move || {
             let class = me.served(&id.app).and_then(|s| s.described["app"]["database"].as_str().map(String::from));
-            let codec = match me.codec_for_db(&id.app, &id.key, None) {
+            // An app's events database (`events.rs`) has no class: its alarm tries again what was due, as a database's
+            // alarm runs its class's `alarm()`.
+            let events = id.key.strip_prefix("events/");
+            let codec = match me.codec_for_db(&id.app, events.unwrap_or(&id.key), None) {
                 Ok(codec) => codec,
                 Err(why) => {
                     eprintln!("{}'s alarm for {} couldn't open its keys: {why}", id.app, id.key);
@@ -87,6 +90,9 @@ impl Server {
                 }
             };
             let rung = me.actors.alarm(&id, &codec, now, |_at| {
+                if let Some(subject) = events {
+                    return me.rt.block_on(me.redeliver(&id.app, subject)).map_err(|why| anyhow::anyhow!(why));
+                }
                 let Some(class) = class else { return Ok(()) };
                 let key = ActorKey { app: id.app.clone(), class, name: id.key.clone() };
                 let (_task, answer) = me.node.message(key, "alarm", &json!([]), Some(&id.key));

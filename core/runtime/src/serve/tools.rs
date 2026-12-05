@@ -4,7 +4,7 @@
 use super::{Principal, Server, search};
 use crate::mcp;
 use serde_json::{Map, Value, json};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 /// Every one of them, as `tools/list` gives them.
 static TOOLS: LazyLock<Vec<Value>> =
@@ -39,7 +39,7 @@ fn owner(who: &str) -> Option<String> {
 
 impl Server {
     /// Calls one of One Core's tools for `who`, or says it isn't one with `None`.
-    pub(super) async fn core_call(&self, name: &str, args: &Value, who: &Principal, mode: &str) -> Option<Value> {
+    pub(super) async fn core_call(self: &Arc<Self>, name: &str, args: &Value, who: &Principal, mode: &str) -> Option<Value> {
         let tool = TOOLS.iter().find(|t| t["name"] == name)?;
         if let Err(why) = mcp::check(&tool["inputSchema"], args) {
             return Some(mcp::invalid(&why));
@@ -73,6 +73,10 @@ impl Server {
             },
             "call" => self.code_calls(&args["calls"], who).await,
             "skills" => match self.skills_run(args) {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
+            "events_read" => match self.events_read(args["id"].as_str().unwrap_or_default(), who).await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
             },
@@ -134,7 +138,7 @@ impl Server {
     /// `call`: one call, or several at once, each by its path as `search` gives it, answered in order with `ok` and its
     /// value or its error. What isn't text of an answer, a picture, comes after as MCP's content. Fails with them all where
     /// every one failed.
-    async fn code_calls(&self, calls: &Value, who: &Principal) -> Value {
+    async fn code_calls(self: &Arc<Self>, calls: &Value, who: &Principal) -> Value {
         let list: Vec<Value> = match calls {
             Value::Array(list) => list.clone(),
             one => vec![one.clone()],

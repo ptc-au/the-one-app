@@ -57,6 +57,7 @@ tar = "0.4"
 # OTLP's messages, which `env.TELEMETRY` records as.
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace", "logs", "metrics"] }
 prost = "0.14"
+hmac = "0.12"
 md5 = { package = "md-5", version = "0.11" }
 mime_guess = "2"
 
@@ -90,6 +91,10 @@ path = "checks/database_lease.rs"
 [[test]]
 name = "database_timers"
 path = "checks/database_timers.rs"
+
+[[test]]
+name = "tasks_events"
+path = "checks/tasks_events.rs"
 
 [[test]]
 name = "fetch_routing"

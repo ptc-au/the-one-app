@@ -29,7 +29,7 @@ export class Client {
   static http(url: string, as: string, subject?: string): Client {
     const client = Object.create(Client.prototype) as Client;
     client.request = async (method, params: any = {}) => {
-      const body = { jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: { as, ...(subject && { subject }), "io.modelcontextprotocol/clientInfo": CLIENT } } };
+      const body = { jsonrpc: "2.0", id: 1, method, params: { ...params, _meta: { ...params._meta, as, ...(subject && { subject }), "io.modelcontextprotocol/clientInfo": CLIENT } } };
       // As long as a call over the CLI is waited for (`request`), so one that hangs is an answer, not the end of the play.
       const signal = AbortSignal.timeout(120_000);
       const answer = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
@@ -58,6 +58,11 @@ export class Client {
   // What an app answers to a call. `_meta.session` (revision counters) and `_meta.server` (a hash) are the network's
   // own bookkeeping, not the app's answer: they are left out.
   async call(name: string, args: unknown): Promise<Answer> {
+    // A name with a slash is a method of MCP's own (`events/poll`, `tasks/get`), asked as it is: its result is the answer.
+    if (name.includes("/")) {
+      const message = await this.request(name, args);
+      return message.error ? { error: message.error } : { structuredContent: message.result };
+    }
     const message = await this.request("tools/call", { name, arguments: args });
     if (message.error) return { error: message.error };
     const { content, structuredContent, isError, _meta } = message.result;

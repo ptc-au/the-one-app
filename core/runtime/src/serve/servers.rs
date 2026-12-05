@@ -20,7 +20,7 @@ const WITHIN: Duration = Duration::from_secs(5);
 impl Server {
     /// Whether the server `key` answers: it wrote its address (`servers/<key>/address`) and answers MCP's `ping` there. A
     /// server that can't reach anyone (it isn't listening over iroh) knows only whether others wrote an address.
-    async fn answers(&self, key: &str) -> bool {
+    pub(super) async fn answers(&self, key: &str) -> bool {
         let bucket = self.config.bucket.clone();
         let at = format!("servers/{key}/address");
         let address = tokio::task::spawn_blocking(move || bucket.read(&at).ok().flatten()).await.ok().flatten();

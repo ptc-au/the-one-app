@@ -5,6 +5,7 @@
 pub mod bindings;
 pub mod device;
 pub mod encryption;
+pub mod events;
 pub mod iroh;
 pub mod listed;
 pub mod network;
@@ -16,6 +17,7 @@ pub mod search;
 pub mod security;
 pub mod skills;
 pub mod servers;
+pub mod tasks;
 pub mod timer;
 pub mod tools;
 
@@ -413,7 +415,7 @@ impl Server {
 
     /// The answer to one JSON-RPC message, or `None` for a notification. `trusted` is whether it came from the
     /// network's edge or a server acting for whoever asked (`one-origin`).
-    pub async fn handle(&self, message: &Value, trusted: bool) -> Option<Value> {
+    pub async fn handle(self: &std::sync::Arc<Self>, message: &Value, trusted: bool) -> Option<Value> {
         let id = message.get("id")?.clone();
         let method = message["method"].as_str().unwrap_or_default();
         let params = &message["params"];
@@ -433,12 +435,51 @@ impl Server {
                 &id,
                 json!({
                     "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                    "capabilities": { "tools": {}, "resources": {} },
+                    "capabilities": { "tools": {}, "resources": {}, "extensions": { tasks::EXTENSION: {}, events::EXTENSION: {} } },
                     "serverInfo": { "name": "one-runtime", "version": env!("CARGO_PKG_VERSION") },
                 }),
             ),
             "tools/list" => mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str()) })),
-            "tools/call" => mcp::reply(&id, self.tools_call(params, &who).await),
+            "tools/call" => {
+                let name = params["name"].as_str().unwrap_or_default();
+                // A person's client that takes tasks is answered one for a tool its app made a task; one that doesn't is
+                // answered as always, unless the tool needs one.
+                match self.task_support(name) {
+                    Some(support) if who.actor.as_deref().is_some_and(|a| !is_link(a)) && who.caller["app"].is_null() => {
+                        if tasks::capable(params) {
+                            match self.task_start(params, &who).await {
+                                Ok(task) => mcp::reply(&id, task),
+                                Err(why) => mcp::error(&id, -32603, &why),
+                            }
+                        } else if support == "required" {
+                            tasks::required(&id)
+                        } else {
+                            mcp::reply(&id, self.tools_call(params, &who).await)
+                        }
+                    }
+                    _ => mcp::reply(&id, self.tools_call(params, &who).await),
+                }
+            }
+            "events/list" | "events/poll" | "events/subscribe" | "events/unsubscribe" => {
+                let done = match method {
+                    "events/list" => self.events_list(params),
+                    "events/poll" => self.events_poll(params, &who).await,
+                    "events/subscribe" => self.events_subscribe(params, &who).await,
+                    _ => self.events_unsubscribe(params, &who).await,
+                };
+                match done {
+                    Ok(result) => mcp::reply(&id, result),
+                    Err((events::NOT_FOUND, why)) => mcp::missing(&id, &why),
+                    Err((code, why)) => mcp::error(&id, code, &why),
+                }
+            }
+            "tasks/get" | "tasks/update" | "tasks/cancel" => {
+                if tasks::capable(params) {
+                    self.task_handle(&id, &method["tasks/".len()..], params, &who).await
+                } else {
+                    tasks::required(&id)
+                }
+            }
             "resources/list" => mcp::reply(&id, json!({ "resources": self.resources() })),
             "resources/read" => match self.read(params["uri"].as_str().unwrap_or_default()) {
                 Some(contents) => mcp::reply(&id, json!({ "contents": [contents] })),
@@ -509,7 +550,7 @@ impl Server {
         Ok(json!({ "method": "PUT", "url": url.to_string(), "headers": { "if-none-match": "*" }, "upload": name }))
     }
 
-    pub(super) async fn tools_call(&self, params: &Value, who: &Principal) -> Value {
+    pub(super) async fn tools_call(self: &Arc<Self>, params: &Value, who: &Principal) -> Value {
         let name = params["name"].as_str().unwrap_or_default();
         let mut args = params["arguments"].clone();
         let show = args.as_object_mut().and_then(|a| a.remove("show"));
@@ -658,7 +699,7 @@ impl Server {
         request.headers().iter().any(|h| h.field.equiv("one-origin") && h.value.as_str() == want)
     }
 
-    fn respond(&self, mut request: tiny_http::Request) {
+    fn respond(self: &Arc<Self>, mut request: tiny_http::Request) {
         let path = request.url().split('?').next().unwrap_or_default().to_string();
         let trusted = self.origin(&request);
         let method = request.method().clone();

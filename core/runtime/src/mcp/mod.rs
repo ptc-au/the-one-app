@@ -85,7 +85,7 @@ pub fn answered(answer: Value) -> Value {
 }
 
 /// A status, as AIP-193 has it (`OneCore.Status`): its code and, where known, why.
-fn status(code: u32, message: &str, reason: Option<&str>) -> Value {
+pub fn status(code: u32, message: &str, reason: Option<&str>) -> Value {
     let mut details = vec![];
     if let Some(reason) = reason {
         details.push(json!({ "@type": "type.googleapis.com/google.rpc.ErrorInfo", "domain": "core", "metadata": {}, "reason": reason }));
@@ -384,14 +384,17 @@ pub fn reply(id: &Value, result: Value) -> Value {
 
 /// A JSON-RPC error answering `id`, its `data` the status it is.
 pub fn error(id: &Value, code: i64, why: &str) -> Value {
-    let status_code = if code == -32602 {
-        3
-    } else if code == -32601 {
-        12
-    } else {
-        2
+    let (status_code, reason) = match code {
+        -32602 => (3, Some("INVALID_PARAMS")),
+        -32601 => (12, None),
+        _ => (2, None),
     };
-    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why, "data": status(status_code, why, None) } })
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why, "data": status(status_code, why, reason) } })
+}
+
+/// A JSON-RPC error saying what was asked for isn't there (`NOT_FOUND`).
+pub fn missing(id: &Value, why: &str) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": why, "data": status(5, why, Some("NOT_FOUND")) } })
 }
 
 /// An object's fields, for an answer's `_meta`.

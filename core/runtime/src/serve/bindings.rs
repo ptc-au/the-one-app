@@ -22,6 +22,8 @@ pub struct Held {
     pub edge: std::sync::Mutex<Option<(String, String)>>,
     /// When each server on the network's list was first found not answering, until it answers (`prune`).
     pub silent: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+    /// The tasks it's running (`tasks`).
+    pub tasks: super::tasks::Tasks,
 }
 
 impl Held {
@@ -33,6 +35,7 @@ impl Held {
             reach: Default::default(),
             edge: Default::default(),
             silent: Default::default(),
+            tasks: Default::default(),
         }
     }
 }
@@ -49,7 +52,7 @@ fn refused(why: impl Into<String>) -> String {
 }
 
 impl Server {
-    pub(super) async fn bindings(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+    pub(super) async fn bindings(self: &Arc<Self>, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
         let text = |k: &str| args[k].as_str().unwrap_or_default();
         let number = |k: &str, or: u64| args[k].as_u64().unwrap_or(or);
@@ -391,23 +394,6 @@ struct Hooked {
 }
 
 impl Server {
-    /// `env.EVENTS.emit`: `<app>.<event>` with `payload`, to each app here that subscribes to it (`onEvent`), as
-    /// whoever the call that emitted it was for.
-    async fn emitted(&self, app: &str, event: &str, payload: &Value, who: &Principal) -> Result<(), String> {
-        let named = format!("{app}.{event}");
-        let apps: Vec<Arc<super::Served>> = self.apps.read().unwrap().values().cloned().collect();
-        for to in apps {
-            let triggers = to.described["triggers"].as_array().cloned().unwrap_or_default();
-            for t in triggers.iter().filter(|t| t["kind"] == "event" && t["event"] == named.as_str()) {
-                let export = t["export"].as_str().unwrap_or_default();
-                let (_task, answer) =
-                    self.node.call_as(&to.name, export, payload, who.subject.as_deref(), Some(&who.caller));
-                answer.await?;
-            }
-        }
-        Ok(())
-    }
-
     /// The bucket's key of what a webhook's token leads to, and of its token by whose it is and its name.
     fn hooked_key(token: &str) -> String {
         format!("webhooks/tokens/{token}")
@@ -600,7 +586,7 @@ impl Server {
     }
 
     /// `one/runtime` from another of the network's servers, `from`: what this runtime answers its `env.RUNTIME`.
-    pub(super) async fn runtime_for(&self, from: &str, params: &Value) -> Result<Value, String> {
+    pub(super) async fn runtime_for(self: &Arc<Self>, from: &str, params: &Value) -> Result<Value, String> {
         let bucket = self.config.bucket.clone();
         let listed = tokio::task::spawn_blocking(move || bucket.read("network/servers").ok().flatten())
             .await

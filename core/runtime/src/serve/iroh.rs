@@ -88,7 +88,7 @@ impl Server {
     /// The answer to a message from the run whose key is `from`: what `handle` answers, with what's only asked over
     /// iroh first: a device saying it's watching and what it is, and a device function asking for what its server
     /// gives (`one/platform`).
-    async fn over_iroh(&self, from: &iroh::PublicKey, mut message: Value) -> Option<Value> {
+    async fn over_iroh(self: &Arc<Self>, from: &iroh::PublicKey, mut message: Value) -> Option<Value> {
         let meta = message["params"]["_meta"].clone();
         let device = device(from, &meta);
         message["params"]["_meta"]["device"] = json!(device);
@@ -155,7 +155,7 @@ impl Server {
 
     /// What a device function asks of its server (`env.BLOBS`, `env.APPS`, ...), as its person's own request: for the
     /// subject they may ask for (`principal`), its bytes in base64 each way.
-    async fn platform_for_device(&self, who: &Principal, params: &Value) -> Result<Value, String> {
+    async fn platform_for_device(self: &Arc<Self>, who: &Principal, params: &Value) -> Result<Value, String> {
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD;
         let app = params["app"].as_str().unwrap_or_default().to_string();

@@ -86,7 +86,7 @@ const DEVICE_WAITS: Duration = Duration::from_secs(60);
 
 impl Server {
     /// What a binding the server gives answers, for an app's code here or on a device of the caller's.
-    pub(super) async fn given(&self, call: PlatformCall) -> PlatformAnswer {
+    pub(super) async fn given(self: &Arc<Self>, call: PlatformCall) -> PlatformAnswer {
         let caller: Value = call.caller.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
         let who = Principal {
             actor: caller["user"].as_str().or(caller["link"].as_str()).map(String::from),

@@ -1,6 +1,6 @@
 // One Core's own tools: what they answer to the people of a network, and what they refuse (`rw core tools`). Not made
 // from schemas: each is a call to one of the tools of `core/runtime/src/serve/tools.json`.
-import type { Builder } from "../lib/generate.ts";
+import { from, type Builder } from "../lib/generate.ts";
 
 export function generate(b: Builder) {
   for (const as of ["owner", "alice"]) {
@@ -43,5 +43,68 @@ export function generate(b: Builder) {
     b.add(as, "upload", { app: "nothing" });
   }
   b.add("owner", "apps", { name: 1 });
+  events(b);
+  tasks(b);
   return b.corpus();
+}
+
+// MCP's Events (`events/list`, `events/poll`, `events/subscribe`, `events/unsubscribe`) and `events_read`, over Agent Board's.
+function events(b: Builder) {
+  const secret = "whsec_" + Buffer.alloc(32, 7).toString("base64");
+  const hook = { mode: "webhook", url: "https://example.com/hooks/agent-board", secret };
+  const name = "agent-board.message_posted";
+  b.add("owner", "events/list", {});
+  b.add("owner", "events/list", { cursor: "agent-board.labels_changed" });
+  b.add("owner", "events/list", { cursor: 5 });
+  const begun = b.add("owner", "events/poll", { name });
+  const cursor = from(begun, "structuredContent.cursor");
+  b.add("owner", "agent-board_post", { channel: "events", body: "first thing that happened", profile: "claude", labels: {} });
+  const polled = b.add("owner", "events/poll", { name, cursor });
+  b.add("owner", "agent-board_post", { channel: "events", body: "second thing that happened", profile: "claude", labels: {} });
+  b.add("owner", "events/poll", { name, cursor, maxEvents: 1 });
+  b.add("owner", "events/poll", { name, cursor, arguments: { channel: "nowhere" } });
+  b.add("owner", "events/poll", { name, cursor: "ev_9999" });
+  const id = from(polled, "structuredContent.events.0.eventId");
+  b.add("owner", "events_read", { id });
+  b.add("owner", "events_read", { id: "nonsense" });
+  b.add("owner", "events_read", { id: "evt_agent-board_network_AAAAAAAAAAAAAAAA" });
+  b.add("alice", "events_read", { id });
+  b.add("owner", "events/poll", {});
+  b.add("owner", "events/poll", { name: "agent-board.nothing" });
+  b.add("owner", "events/poll", { name, cursor: "twelve" });
+  b.add("owner", "events/poll", { name, cursor: 12 });
+  b.add("owner", "events/poll", { name, cursor: "ev_1", maxEvents: 0 });
+  b.add("owner", "events/poll", { name, cursor: "ev_1", maxAgeMs: -1 });
+  b.add("owner", "events/poll", { name, cursor: "ev_1", arguments: [] });
+  b.add("owner", "events/subscribe", { name, delivery: hook });
+  b.add("owner", "events/subscribe", { name, delivery: hook });
+  b.add("owner", "events/subscribe", { name, delivery: { ...hook, secret: "whsec_" + Buffer.alloc(32, 8).toString("base64") }, ttlMs: null });
+  b.add("owner", "events/subscribe", { name, delivery: hook, ttlMs: 60_000, arguments: { channel: "events" }, cursor: "ev_1" });
+  b.add("owner", "events/subscribe", { name, delivery: { mode: "poll" } });
+  b.add("owner", "events/subscribe", { name, delivery: { ...hook, url: "http://example.com/hook" } });
+  b.add("owner", "events/subscribe", { name, delivery: { ...hook, secret: "whsec_c2hvcnQ=" } });
+  b.add("owner", "events/subscribe", { name, delivery: { mode: "webhook" } });
+  b.add("owner", "events/subscribe", { name, delivery: hook, ttlMs: 0 });
+  b.add("owner", "events/subscribe", { name, delivery: hook, ttlMs: 172_800_000 });
+  b.add("owner", "events/subscribe", { name: "agent-board.nothing", delivery: hook });
+  b.add("owner", "events/unsubscribe", { name, delivery: hook });
+  b.add("owner", "events/unsubscribe", { name, delivery: hook });
+  b.add("owner", "events/unsubscribe", { name, delivery: {} });
+}
+
+// MCP's Tasks, over Backups' `check`, which says it can run as one.
+function tasks(b: Builder) {
+  const _meta = { "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } } };
+  const started = b.add("owner", "tools/call", { name: "backups_check", arguments: {}, _meta });
+  const taskId = from(started, "structuredContent.taskId");
+  b.add("owner", "tasks/get", { taskId, _meta }, undefined, { path: "structuredContent.status", isNot: "working" });
+  b.add("owner", "tasks/get", { taskId });
+  b.add("owner", "tasks/get", { taskId, _meta });
+  b.add("alice", "tasks/get", { taskId, _meta });
+  b.add("owner", "tasks/cancel", { taskId, _meta });
+  b.add("owner", "tasks/update", { taskId, inputResponses: {}, _meta });
+  b.add("owner", "tasks/get", { _meta });
+  b.add("owner", "tasks/get", { taskId: "network/tasks/1-nothing", _meta });
+  b.add("owner", "tasks/get", { taskId: "elsewhere", _meta });
+  b.add("owner", "backups_check", {});
 }

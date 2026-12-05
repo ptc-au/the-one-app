@@ -21,9 +21,6 @@ const B: f64 = 0.75;
 const BREVITY: f64 = 0.5;
 const PREFIX: f64 = 0.3;
 
-/// The tools of One Core's own that run as a task, as `task_support` says in `definitions.ex`.
-const TASKS: [&str; 4] = ["execute", "deploy", "apps_update", "update"];
-
 static CAMEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*").unwrap());
 static HUMP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z0-9])([A-Z])").unwrap());
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").unwrap());
@@ -231,7 +228,7 @@ impl Server {
                 };
                 let description = listed["description"].as_str().unwrap_or_default().to_string();
                 let about = app.as_ref().and_then(|a| apps.get(a)).and_then(|a| self.app_skill(a)).map(|(_, d)| d);
-                let task = app.is_none() && TASKS.contains(&name.as_str());
+                let task = app.is_none() && super::tasks::OWN.contains(&name.as_str());
                 Entry {
                     path: app.iter().cloned().chain([name.clone()]).collect::<Vec<_>>().join("."),
                     fields: vec![

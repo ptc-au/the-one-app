@@ -568,6 +568,515 @@
    "args": {
     "name": 1
    }
+  },
+  {
+   "as": "owner",
+   "tool": "events/list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "events/list",
+   "args": {
+    "cursor": "agent-board.labels_changed"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/list",
+   "args": {
+    "cursor": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "events",
+    "body": "first thing that happened",
+    "profile": "claude",
+    "labels": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": {
+     "$from": 78,
+     "path": "structuredContent.cursor"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "events",
+    "body": "second thing that happened",
+    "profile": "claude",
+    "labels": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": {
+     "$from": 78,
+     "path": "structuredContent.cursor"
+    },
+    "maxEvents": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": {
+     "$from": 78,
+     "path": "structuredContent.cursor"
+    },
+    "arguments": {
+     "channel": "nowhere"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": "ev_9999"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events_read",
+   "args": {
+    "id": {
+     "$from": 80,
+     "path": "structuredContent.events.0.eventId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events_read",
+   "args": {
+    "id": "nonsense"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events_read",
+   "args": {
+    "id": "evt_agent-board_network_AAAAAAAAAAAAAAAA"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "events_read",
+   "args": {
+    "id": {
+     "$from": 80,
+     "path": "structuredContent.events.0.eventId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": "twelve"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": 12
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": "ev_1",
+    "maxEvents": 0
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": "ev_1",
+    "maxAgeMs": -1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/poll",
+   "args": {
+    "name": "agent-board.message_posted",
+    "cursor": "ev_1",
+    "arguments": []
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_CAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAg="
+    },
+    "ttlMs": null
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    },
+    "ttlMs": 60000,
+    "arguments": {
+     "channel": "events"
+    },
+    "cursor": "ev_1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "poll"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "http://example.com/hook",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_c2hvcnQ="
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    },
+    "ttlMs": 0
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    },
+    "ttlMs": 172800000
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/subscribe",
+   "args": {
+    "name": "agent-board.nothing",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/unsubscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/unsubscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {
+     "mode": "webhook",
+     "url": "https://example.com/hooks/agent-board",
+     "secret": "whsec_BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc="
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "events/unsubscribe",
+   "args": {
+    "name": "agent-board.message_posted",
+    "delivery": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tools/call",
+   "args": {
+    "name": "backups_check",
+    "arguments": {},
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/get",
+   "args": {
+    "taskId": {
+     "$from": 110,
+     "path": "structuredContent.taskId"
+    },
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   },
+   "until": {
+    "path": "structuredContent.status",
+    "isNot": "working"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/get",
+   "args": {
+    "taskId": {
+     "$from": 110,
+     "path": "structuredContent.taskId"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/get",
+   "args": {
+    "taskId": {
+     "$from": 110,
+     "path": "structuredContent.taskId"
+    },
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "tasks/get",
+   "args": {
+    "taskId": {
+     "$from": 110,
+     "path": "structuredContent.taskId"
+    },
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/cancel",
+   "args": {
+    "taskId": {
+     "$from": 110,
+     "path": "structuredContent.taskId"
+    },
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/update",
+   "args": {
+    "taskId": {
+     "$from": 110,
+     "path": "structuredContent.taskId"
+    },
+    "inputResponses": {},
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/get",
+   "args": {
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/get",
+   "args": {
+    "taskId": "network/tasks/1-nothing",
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "tasks/get",
+   "args": {
+    "taskId": "elsewhere",
+    "_meta": {
+     "io.modelcontextprotocol/clientCapabilities": {
+      "extensions": {
+       "io.modelcontextprotocol/tasks": {}
+      }
+     }
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "backups_check",
+   "args": {}
   }
  ]
 }
