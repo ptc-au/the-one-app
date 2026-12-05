@@ -362,12 +362,20 @@ export interface DeployedApp {
   readonly runsFor: readonly Subject[];
 }
 
+export interface AppSkill {
+  readonly uri: string;
+  readonly resources: readonly { readonly uri: string }[];
+}
+
 /** `env.APPS`: calls another app's query or mutation as the same subject, and lists the apps installed for it. */
 export interface Apps {
   call<T = JsonValue>(app: string, tool: string, args?: JsonObject, options?: { readonly idempotencyKey?: string }): Promise<T>;
   list(options?: { readonly subject?: Subject }): Promise<readonly InstalledApp[]>;
   /** Every deployed app visible to the caller across the network, with who each runs for. */
   deployed(): Promise<readonly DeployedApp[]>;
+  /** Skills exposed by the apps visible to the caller (`skill://...`), and reading a resource's text by URI. */
+  skills(): Promise<readonly AppSkill[]>;
+  readSkill(uri: string): Promise<string | null>;
 }
 
 /** `env.ASSETS`: the files deployed with the app (templates, fonts), as Workers' static assets. */
@@ -414,6 +422,14 @@ export interface Webhooks {
   delete(name: string): Promise<void>;
 }
 
+/** `env.NETWORK`: this network's public address and the servers acting for it. */
+export interface Network {
+  /** This network's public address (e.g. `https://one.example.com`), or `null` when it has none. */
+  readonly address: string | null;
+  /** The servers currently acting for this network, with each server's own device id if it has one. */
+  servers(): Promise<readonly { readonly key: string; readonly device?: string | null }[]>;
+}
+
 export interface Bindings<D extends Actor<any> = Actor> {
   // Anywhere.
   readonly DB: Database<D>;
@@ -429,10 +445,11 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly PROGRAM: Program;
   readonly DEVICES: Devices;
   readonly WEBHOOKS: Webhooks;
+  readonly NETWORK: Network;
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS";
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK";
 export type AllowedBindings<P extends Placement> = P extends "device" ? Exclude<BindingName, ServerBinding> : BindingName;
 
 /** The bindings a function uses, by name: `Env<"DB" | "AI">`, or `Env<"DB", Board>` for the app's own `Actor`. */
