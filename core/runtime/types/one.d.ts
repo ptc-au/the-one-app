@@ -446,7 +446,7 @@ export interface Program {
 
 /**
  * `env.DEVICES`: the subject's devices, and calling a tool on one of them: this app's `placement: "device"` functions,
- * or the device's built-in tools (`events_subscriptions`, `events_switch`).
+ * or the device's built-in tools (`events_subscriptions`, `events_switch`, `load_now` and `ai-usage_read`, which the One App on a computer and `one` on a server answer).
  */
 export interface Devices {
   /** The person a device belongs to, or `null` where it's nobody's. */
