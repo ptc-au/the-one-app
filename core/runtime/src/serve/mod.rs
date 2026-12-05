@@ -101,6 +101,23 @@ impl Served {
     }
 }
 
+/// One Core's `upload`, as `core/server/lib/one_core/tools/definitions.ex` lists it.
+static UPLOAD: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+    json!({
+        "name": "upload",
+        "description": "Gives somewhere to send a file that's too large to go in a call: a link that takes it once, within a minute.\nSend the file as the link says, by its `method` to its `url` with its `headers`, then give `upload`, its\nname, to the app's tool that takes one. `one <app> <tool> --<input>-from <path>` does all of this.\n",
+        "inputSchema": { "type": "object", "properties": { "app": { "type": "string", "description": "The app whose tool the file is for" } }, "required": ["app"] },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "method": { "type": "string" }, "url": { "type": "string" }, "headers": { "type": "object" },
+                "upload": { "type": "string", "description": "The file's name, which the tool takes" },
+            },
+            "required": ["method", "url", "headers", "upload"],
+        },
+    })
+});
+
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
 pub const DEVICE_BINDINGS: [&str; 7] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "DEVICE"];
 
@@ -377,13 +394,39 @@ impl Server {
                 }
             }
         }
+        if !link {
+            out.push(UPLOAD.clone());
+        }
         out
+    }
+
+    /// `upload`: somewhere to send a file too large to go in a call, a link that takes it once within a minute, in
+    /// the app's own blobs for whoever its calls are for, under a name nobody could guess (`uploads/<32 hex>`), which
+    /// the app's tool takes (`format: "upload"`) and reads with `env.BLOBS`.
+    fn upload(&self, app: &str, who: &Principal) -> Result<Value, String> {
+        if self.served(app).is_none() {
+            return Err(format!("There's no app named {app}"));
+        }
+        let mut id = [0u8; 16];
+        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+        let name = format!("uploads/{}", hex::encode(id));
+        let key = format!("{}blobs/{}/own/{app}/{name}", self.config.prefix, who.subject.as_deref().unwrap_or("network"));
+        use rusty_s3::S3Action;
+        let bucket = &self.config.bucket;
+        let url = bucket.bucket.put_object(Some(&bucket.credentials), &key).sign(std::time::Duration::from_secs(60));
+        Ok(json!({ "method": "PUT", "url": url.to_string(), "headers": {}, "upload": name }))
     }
 
     async fn tools_call(&self, params: &Value, who: &Principal) -> Value {
         let name = params["name"].as_str().unwrap_or_default();
         let mut args = params["arguments"].clone();
         let show = args.as_object_mut().and_then(|a| a.remove("show"));
+        if name == "upload" {
+            return match self.upload(args["app"].as_str().unwrap_or_default(), who) {
+                Ok(link) => mcp::answered(link),
+                Err(why) => mcp::failed(&why, 9, None),
+            };
+        }
         let Some((app, tool)) = self.of(name) else { return mcp::failed(&format!("There's no tool {name}."), 2, None) };
         let route = app.route(&tool).cloned();
         if let Some(route) = &route

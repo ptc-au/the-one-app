@@ -376,6 +376,29 @@ impl Server {
         Ok((json!({ "status": status, "headers": headers }), Some(bytes)))
     }
 
+    /// `env.BLOBS.open(name, relation)`: another artifact's blobs, where whoever the call is by may reach it so: one
+    /// its subject made (`<subject>/made/…`), or one the permissions app says they may (`permissions_check`).
+    async fn blobs_open(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+        let name = call.args["name"].as_str().unwrap_or_default();
+        let relation = call.args["relation"].as_str().unwrap_or("viewer");
+        if !matches!(relation, "viewer" | "editor") {
+            return Err(refused(format!("An artifact's blobs are opened as its viewer or editor, not {relation}")));
+        }
+        let made = name.split('/').collect::<Vec<_>>();
+        if name.contains("..") || !made.iter().position(|p| *p == "made").is_some_and(|at| at > 0 && made.len() > at + 2) {
+            return Err(refused(format!("{name} isn't an artifact's name")));
+        }
+        let subject = call.subject.as_deref().unwrap_or("network");
+        if !name.starts_with(&format!("{subject}/made/")) {
+            let asked = json!({ "artifact": name, "relation": relation });
+            let checked = self.apps_call("permissions", "check", asked, who).await?;
+            if checked["may"] != true {
+                return Err(refused(format!("You may not open {name} as its {relation}.")));
+            }
+        }
+        Ok((json!({ "name": name }), None))
+    }
+
     /// The bucket's key of an artifact's blob: the app's own for its subject (`""`), or one it made or was given.
     fn blob_key(&self, call: &PlatformCall, artifact: &str, key: &str) -> Result<String, String> {
         if key.contains("..") || key.starts_with('/') {
@@ -390,7 +413,7 @@ impl Server {
     }
 
     /// `env.BLOBS`: an artifact's blobs, as an R2 bucket's, in the network's bucket.
-    async fn blobs(&self, call: &PlatformCall, _who: &Principal) -> PlatformAnswer {
+    async fn blobs(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = call.args.clone();
         let artifact = args["artifact"].as_str().unwrap_or_default().to_string();
         let bucket = self.config.bucket.clone();
@@ -402,7 +425,7 @@ impl Server {
                 let subject = call.subject.as_deref().unwrap_or("network");
                 return Ok((json!({ "name": format!("{subject}/made/{}/{id}", call.app) }), None));
             }
-            "blobs.open" => return Ok((json!({ "name": args["name"] }), None)),
+            "blobs.open" => return self.blobs_open(call, who).await,
             "blobs.list" => {
                 let base = self.blob_key(call, &artifact, "")?;
                 let starting = format!("{base}{}", args["prefix"].as_str().unwrap_or_default());
