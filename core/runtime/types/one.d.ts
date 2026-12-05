@@ -316,6 +316,20 @@ export interface SettingsDeclaration {
   readonly owner?: boolean;
 }
 
+export interface AppEntrypoint {
+  readonly page: string;
+  readonly name: string;
+  readonly icon: string | null;
+  readonly category?: string;
+  readonly badge?: string;
+}
+
+export interface AppWidget {
+  readonly name: string;
+  readonly tool: string;
+  readonly sizes: readonly ("2x2" | "4x2" | "4x4")[];
+}
+
 export interface InstalledApp {
   readonly name: string;
   readonly app: string;
@@ -327,12 +341,14 @@ export interface InstalledApp {
   readonly code?: string;
   readonly trusted: boolean;
   readonly settings?: readonly SettingsDeclaration[];
+  readonly entrypoints?: readonly AppEntrypoint[];
+  readonly widgets?: readonly AppWidget[];
 }
 
 /** `env.APPS`: calls another app's query or mutation as the same subject, and lists the apps installed for it. */
 export interface Apps {
   call<T = JsonValue>(app: string, tool: string, args?: JsonObject, options?: { readonly idempotencyKey?: string }): Promise<T>;
-  list(): Promise<readonly InstalledApp[]>;
+  list(options?: { readonly subject?: Subject }): Promise<readonly InstalledApp[]>;
 }
 
 /** `env.ASSETS`: the files deployed with the app (templates, fonts), as Workers' static assets. */
