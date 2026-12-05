@@ -147,7 +147,16 @@ impl Server {
                     .as_object()
                     .into_iter()
                     .flatten()
-                    .map(|(field, kept)| (field.clone(), json!({ "sealed": kept["sealed"] })))
+                    // Another item's may give one, as the person's own OAuth client gives its client_secret: the edge
+                    // opens it as that item's field (`artifact`, `field`), which it was sealed as.
+                    .map(|(field, kept)| {
+                        let mut given = json!({ "sealed": kept["sealed"] });
+                        if kept["item"].is_string() {
+                            given["artifact"] = kept["item"].clone();
+                            given["field"] = kept["field"].clone();
+                        }
+                        (field.clone(), given)
+                    })
                     .collect();
                 let body = json!({
                     "artifact": args["item"], "url": asked["url"], "form": asked["form"], "secret": secret,
