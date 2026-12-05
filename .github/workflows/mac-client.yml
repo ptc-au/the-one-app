@@ -15,9 +15,22 @@ on:
 
 permissions:
   contents: read
+  statuses: read
 
 jobs:
+  # A Mac that built it signed the commit off (`tooling/on-mac`), as basecamp/gh-signoff does: nothing builds it again.
+  signoff:
+    runs-on: ubuntu-latest
+    outputs:
+      signed: ${{ steps.status.outputs.signed }}
+    steps:
+      - id: status
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "signed=$(gh api repos/${{ github.repository }}/commits/${{ inputs.commit }}/statuses --jq '[.[] | select(.context == "signoff/one-macos-aarch64" and .state == "success")] | length > 0')" >>"$GITHUB_OUTPUT"
   build:
+    needs: signoff
+    if: needs.signoff.outputs.signed != 'true'
     runs-on: macos-26
     steps:
       # Its build is named from the commits that lead to it (`tooling/version`).
