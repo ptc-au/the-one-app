@@ -21,7 +21,7 @@ const says = (e: Simulator) => (e.state === "stopped" && e.why ? "Couldn't start
 // What its menu offers in each state: none while it's being removed.
 const ACTIONS: Record<State, ("start" | "stop" | "remove")[]> = { stopped: ["start", "remove"], starting: ["stop", "remove"], running: ["stop", "remove"], stopping: ["remove"], removing: [], gone: ["remove"] };
 
-const open = (simulator?: string) => navigate(simulator ? "iphone-simulator_simulator" : "iphone-simulator_index", simulator ? { simulator } : {});
+const open = (simulator?: string) => navigate(simulator ? `/${encodeURIComponent(simulator)}` : "/");
 
 function Detail(props: { simulator: Simulator; again: () => void }) {
   const e = () => props.simulator;
