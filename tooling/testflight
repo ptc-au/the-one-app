@@ -11,7 +11,7 @@
 # network's repo>` takes the newest build there, once Apple has processed it, to the app's external group, submits it
 # to Apple's beta review, which that group's testers take it after, turns on the group's public link, and sets it as
 # the network's download page's TestFlight link (Software Update's `set_testflight_link`, as this machine's client of
-# that network, `tooling/client-home`). Only a build's own review is asked for, so a milestone is the only time one is.
+# that network). Only a build's own review is asked for, so a milestone is the only time one is.
 #
 # Its `app/`, as that repo's main has it on the remote, says the app's name, bundle identifier and the schemes and
 # hosts of its links, as Tauri's config says them (`tauri.conf.json`: `productName`, `identifier`,
@@ -102,7 +102,7 @@ if [[ -n $milestone ]]; then
     echo "$version is submitted to beta review for $(jq -r '.[0].attributes.name' <<<"$external")"
   fi
   link=$(asc "/v1/betaGroups/$group" PATCH "$(jq -nc --arg group "$group" '{data: {type: "betaGroups", id: $group, attributes: {publicLinkEnabled: true}}}')" | jq -r .data.attributes.publicLink)
-  home=$(tooling/client-home "$network")
+  home=$(grep -lFm1 "\"address\":\"$(git -C "$network" show origin/main:app/address)\"" "$HOME"/.local/share/*/network "$HOME"/*/client/network 2>/dev/null | head -1 | xargs dirname)
   [[ $(ONE_HOME=$home one software-update installers | tail -1 | jq -r .testflight) == "$link" ]] ||
     ONE_HOME=$home one software-update set_testflight_link --link "$link" >/dev/null
   echo "The download page's TestFlight link is $link"

@@ -218,12 +218,15 @@ publish() {
 # with a lower one.
 count() { sed -n 's/.*+\([0-9]*\)\..*/\1/p' <<<"$1"; }
 
-# Tells the edge of every network (`tooling/networks`, by `app/address`) that the core has published, as it reads what the core
+# The networks' repos: each folder in the home folder whose main has an `app/address`.
+network_repos() { local repo; for repo in "$HOME"/*/; do git -C "$repo" cat-file -e origin/main:app/address 2>/dev/null && echo "${repo%/}"; done; return 0; }
+
+# Tells the edge of every network (`network_repos`, by `app/address`) that the core has published, as it reads what the core
 # released then (`core/edge/updater/core.ts`), where it did within five minutes. A network the release doesn't know of,
 # or whose edge doesn't answer, hears it by that. It names no build, so what a network takes is the core's own.
 tell_edges() {
   local repo address told
-  for repo in $(tooling/networks); do
+  for repo in $(network_repos); do
     address=$(git -C "$repo" show origin/main:app/address) || continue
     told=$(curl -fsS -X POST --max-time 30 "$address/relay/released" | jq -r '.published // "no build"') &&
       echo "$address's edge read the core's release: $told" ||
@@ -298,7 +301,7 @@ part=client
 # Each line says how many seconds into the release it is, so where a release's time goes is in what it printed.
 [[ $(uname) != Linux ]] || exec > >(while IFS= read -r line; do printf '%4ds %s\n' "$SECONDS" "$line"; done) 2>&1
 
-# The devices that get dev builds (Software Update's `dev_builds`) in every network of `tooling/networks`, each with the
+# The devices that get dev builds (Software Update's `dev_builds`) in every network of `network_repos`, each with the
 # target `one builds` says it runs, as `{devices: [{name, target}]}`: those that are on, and the networks' servers'
 # targets whatever their devices say, since a server runs `one` too and gets every release (`device` is the device a
 # server is on, `OneCore.Builds.say/1`), so a server's own device is no one's to switch off. Each network has its own
@@ -308,13 +311,13 @@ part=client
 getting_dev_builds() {
   local network home
   while IFS= read -r network; do
-    home=$(tooling/client-home "$network") || return 1
+    home=$(grep -lFm1 "\"address\":\"$(git -C "$network" show origin/main:app/address)\"" "$HOME"/.local/share/*/network "$HOME"/*/client/network 2>/dev/null | head -1 | xargs dirname) || return 1
     ONE_HOME=$home one software-update dev_builds | jq -c --argjson builds "$(ONE_HOME=$home one builds)" '
       [.devices[] | . as $device
        | {name, on, target: ([$builds.devices[] | select(.device == $device.id) | .target][0]),
           server: any($builds.servers[]; .device == $device.id)}] as $devices
       | [$devices[] | select(.server | not)] + [$builds.servers[] | select(.target) | {name, on: true, target}]' || return 1
-  done < <(tooling/networks) | jq -sc '
+  done < <(network_repos) | jq -sc '
     add as $all
     | ([$all[] | select(.on and .target)] | unique_by(.target)) as $on
     | {devices: $on,
@@ -323,14 +326,14 @@ getting_dev_builds() {
 }
 
 # Every network's iPhone app goes to TestFlight beside its computers' clients, where its native code changed
-# (`tooling/testflight`), each built from its network's repo (`tooling/networks`; the PTC pilot had its upload only when
+# (`tooling/testflight`), each built from its network's repo (`network_repos`; the PTC pilot had its upload only when
 # someone remembered, 23 Nov: 5208). The release ends once Apple has taken every upload, and fails if one isn't taken.
 # Every network's installers are made once the release has ended, published or covered by another, from the builds the
 # core has then (`tooling/installers`), while the uploads go on: a desktop app takes its network's installer, so
 # waiting for Apple first (24 Nov: 17 min) held it back that long.
 iphones=() networks=()
 if [[ $part == client && " ${wanted[*]} " == *" client "* && -z $dry ]]; then
-  mapfile -t networks < <(tooling/networks)
+  mapfile -t networks < <(network_repos)
   for network in "${networks[@]}"; do
     tooling/testflight "$network" > >(sed -u "s|^|iphone $(basename "$network"): |") 2>&1 &
     iphones+=($!)

@@ -13,10 +13,11 @@
 # never printed. The Vault keeps what `.env.schema` doesn't name: an item's other fields, which apps it's switched on
 # for, and every person's own items. Setting a value it has already changes nothing, so it's safe to run any time.
 #
-#     tooling/vault-sync [<the network's repo>...]     (each of `tooling/networks` without one)
+#     tooling/vault-sync [<the network's repo>...]     (each network's repo in the home folder without one)
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
-if (($#)); then networks=("$@"); else mapfile -t networks < <("$root/tooling/networks"); fi
+networks=()
+if (($#)); then networks=("$@"); else for repo in "$HOME"/*/; do git -C "$repo" cat-file -e origin/main:app/address 2>/dev/null && networks+=("${repo%/}"); done; fi
 refused=()
 tmp=$(umask 077 && mktemp -d) && trap 'rm -rf "$tmp"' EXIT
 for network in "${networks[@]}"; do
@@ -31,7 +32,7 @@ for network in "${networks[@]}"; do
       continue
     fi
   fi
-  ONE_HOME=$("$root/tooling/client-home" "$network") && export ONE_HOME
+  ONE_HOME=$(grep -lFm1 "\"address\":\"$(git -C "$network" show origin/main:app/address)\"" "$HOME"/.local/share/*/network "$HOME"/*/client/network 2>/dev/null | head -1 | xargs dirname) && export ONE_HOME
   if ! resolved=$(varlock load --path "$schema" --filter="VAULT_*" --format json-full 2>&1); then
     refused+=("$host: varlock load failed: ${resolved//$'\n'/ }")
     continue

@@ -37,9 +37,9 @@
 // edge and every other part are set to be logged, which `deployer/deploy.ts`'s job sends to it at its path, so it hears what each
 // did. A Tail Worker did as well, billed as a request for each invocation of every Worker.
 import { createPrivateKey, generateKeyPairSync, sign } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, relative, resolve } from "node:path";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { $, Glob } from "bun";
 import { RELEASES } from "./updater/releases.ts";
 
@@ -51,10 +51,13 @@ if (what === "build" && !rest[0]) throw new Error("bun edge.js build <folder>: a
 if (what === "deploy" && !rest[0]) throw new Error("bun edge.js deploy https://<address>: a deploy is to a network, by its address");
 const at = what === "deploy" ? new URL(rest[0]) : null;
 if (at && (at.protocol !== "https:" || at.pathname !== "/")) throw new Error("A network's address is https://<name>, with no path");
-/** This machine's repo of the network at `at`, of those `tooling/networks` lists, or `null`. */
+/** This machine's repo of the network at `at`: a checkout in the home folder (a worktree's `.git` is a file) whose main says its address, or `null`. */
 async function networkRepo(/** @type {URL} */ at) {
-  for (const repo of (await $`${root}/tooling/networks`.quiet()).text().trim().split("\n").filter(Boolean))
+  for (const entry of readdirSync(homedir(), { withFileTypes: true })) {
+    const repo = join(homedir(), entry.name);
+    if (!entry.isDirectory() || !statSync(join(repo, ".git"), { throwIfNoEntry: false })?.isDirectory()) continue;
     if ((await $`git -C ${repo} show origin/main:app/address`.quiet().nothrow()).text().trim() === at.origin) return repo;
+  }
   return null;
 }
 const repo = at && (await networkRepo(at));
@@ -62,8 +65,12 @@ const repo = at && (await networkRepo(at));
 // (`updater/rules.ts`, `deployer/`): one by hand beside its own rolled one back over the other (both networks, 3 Dec).
 // So a deploy by hand, as a network's first is, is refused while the edge's own is under way, which this machine's client of it says (`one builds`).
 if (repo) {
-  const home = await $`${root}/tooling/client-home ${repo}`.quiet().nothrow();
-  const builds = home.exitCode ? null : await $`one builds`.env({ ...process.env, ONE_HOME: home.text().trim() }).quiet().nothrow();
+  // This machine's client of it: a folder in ~/.local/share, or a `client` folder in a home folder, whose `network` file has its address.
+  const home = [".local/share/*/network", "*/client/network"]
+    .flatMap((pattern) => [...new Glob(pattern).scanSync({ cwd: homedir(), dot: true })])
+    .map((file) => join(homedir(), dirname(file)))
+    .find((folder) => JSON.parse(readFileSync(join(folder, "network"), "utf8")).address === at.origin);
+  const builds = home ? await $`one builds`.env({ ...process.env, ONE_HOME: home }).quiet().nothrow() : null;
   const deploying = builds?.exitCode === 0 ? JSON.parse(builds.text()).edge_update : null;
   if (deploying?.status === "deploying")
     throw new Error(`${at.host}'s edge is deploying ${deploying.build} itself until ${new Date(deploying.until).toISOString()}, so nothing was deployed: deploy once it's ended`);
