@@ -74,8 +74,8 @@ export default {
     };
     try {
       const answer = await handle(request, env, ctx);
-      // No server to answer (530, 502, 503) is the network's alert for that (`origin.ts`), not the Worker failing.
-      failed(answer.status >= 500 && ![502, 503, 530].includes(answer.status));
+      // No server to answer (530, 502, 503, 504) is the network's alert for that (`origin.ts`), not the Worker failing.
+      failed(answer.status >= 500 && ![502, 503, 504, 530].includes(answer.status));
       return answer;
     } catch (error) {
       failed(true);

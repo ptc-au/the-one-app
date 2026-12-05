@@ -28,16 +28,15 @@
 // has taken no call for `IDLE`, with no alarm due within it that no other server is ready for; and once it has stepped
 // aside for a server that's ready, it has stopped by the first look `IDLE` after its last call.
 //
-// And the alert the edge raises where there's no server (`relay/outage.ts`), as `Presence` looks each time a request
-// finds no server, a server reports while it keeps an outage, and every so often (here, as time passes), with a
-// person's app that reconnects to the relay every 250 ms until the person closes it, and calls again every `HOLD`
-// until a server answers or they stop trying, and a fallback that may be unable to start (a network with none, or one
-// that fails): it fires only while no server is ready, once, and resolves once after it fired, by the look that finds
-// one ready; it fires once calls have found no server, each within `HOLD` of the last, with none ready, for
-// `NO_SERVER`; and while the fallback can start, only for a server stuck restarting onto an update.
+// And, with the same fallback, the alert the edge raises where calls find no server (`relay/outage.ts`), as `Presence`
+// looks each time a call finds none, and every so often (here, as time passes), with a person's app that reconnects
+// to the relay every 250 ms until the person closes it, and calls again every `HOLD` until a server answers or they
+// stop trying, and a fallback that may be unable to start (a network with none, or one that fails): it fires once calls
+// have found no server, each within `ASK` of the last, for `NO_SERVER`, whatever a server's ready flag says, once, and
+// resolves once after it fired, when no call has found none for `ASK`.
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { decide, HOLD, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../fallback/decide.ts";
-import { NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
+import { ASK, NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
 
 /** `gone`: it went without a word, so it takes no call, but `Presence` has it as ready still. */
 type Server = "ready" | "restarting" | "gone" | "off";
@@ -123,10 +122,10 @@ const RETRY = HOLD;
 function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, learns = true, outage: typeof alerted = alerted, forgets = false): Machine<State> {
   /** `Presence` looks whether there's a server, and sends what that says. */
   const alert = (state: State): State => {
-    const { kept, send } = outage(state.outage, { now: state.now, ready: ready(state), unserved: state.unserved });
+    const { kept, send } = outage(state.outage, { now: state.now, unserved: state.unserved });
     const firing = send === "no_server" ? true : send === "no_server_resolved" ? false : state.firing;
-    const asking = state.unserved !== null && state.now - state.unserved < HOLD;
-    return { ...state, outage: kept, sent: send, firing, spell: ready(state) || !asking ? null : (state.spell ?? state.now) };
+    const asking = state.unserved !== null && state.now - state.unserved < ASK;
+    return { ...state, outage: kept, sent: send, firing, spell: !asking ? null : (state.spell ?? state.now) };
   };
   /** Its Durable Object looks, as it does every `LOOK`, and `Presence` with it. */
   const look = (state: State): State => alert(decides(state));
@@ -191,12 +190,11 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     ],
     moves: (state) => {
       const moves: [string, State][] = [];
-      // A server that comes back says so to `Presence`, which looks while it keeps an outage.
       // `tells`: the edge tells the fallback it changed (`Presence.tell`), which it may not: both are steps.
       const env = (label: string, after: Partial<State>, looks = false, tells = false) => {
         if (state.left <= 0) return;
         const next = { ...state, sent: null, did: false, ...after, left: state.left - 1 };
-        const then = looks || (!ready(state) && ready(next) && next.outage !== null) ? alert(next) : next;
+        const then = looks ? alert(next) : next;
         moves.push([label, then]);
         if (tells) moves.push([`${label}, and the edge tells the fallback`, decides(then)]);
       };
@@ -253,11 +251,10 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     always: (before, label, after) => {
       const looked = after.now > before.now;
       if (after.sent === "no_server" && before.firing) return `${label}: it fired again, with no server since ${after.outage?.since}, having fired already`;
-      if (after.sent === "no_server" && ready(after)) return `${label}: it fired while a server is ready`;
+      if (after.sent === "no_server" && (after.spell === null || after.now - after.spell < NO_SERVER)) return `${label}: it fired at ${after.now}, with calls finding no server only since ${after.spell}, short of ${NO_SERVER}`;
       if (after.sent === "no_server_resolved" && !before.firing) return `${label}: it resolved what never fired`;
-      if (after.sent === "no_server" && !after.broken && after.server !== "restarting") return `${label}: it fired while the fallback could take over, with the server ${after.server}`;
-      if (looked && after.firing && ready(after)) return `${label}: it still fires at ${after.now}, with a server ready`;
-      if (looked && !after.firing && after.spell !== null && after.now - after.spell >= NO_SERVER) return `${label}: requests found no server from ${after.spell} to ${after.unserved}, with none ready, and it hasn't fired at ${after.now}`;
+      if (looked && after.firing && (after.unserved === null || after.now - after.unserved >= ASK)) return `${label}: it still fires at ${after.now}, with no call finding no server since ${after.unserved}`;
+      if (looked && !after.firing && after.spell !== null && after.now - after.spell >= NO_SERVER) return `${label}: requests found no server from ${after.spell} to ${after.unserved}, and it hasn't fired at ${after.now}`;
       const slept = before.kept.slept ?? 0;
       if (!before.running && after.running) {
         // As its look saw the server, once it had asked the tunnel.
@@ -293,7 +290,7 @@ export const machines: Machine<State>[] = [
   machine("the network's fallback server, run while it's used", decide),
   // Mutants: each must break an invariant.
   machine("mutant: the alert fires as soon as a request finds no server", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, since: was.since - NO_SERVER }, seen)),
-  machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, true, (was, seen) => alerted(was && seen.unserved !== null && seen.now - seen.unserved >= HOLD ? null : was, seen)),
+  machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, true, (was, seen) => alerted(was && seen.unserved !== null && seen.now - seen.unserved >= ASK ? null : was, seen)),
   machine("mutant: the alert fires again each time requests come back", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, fired: false }, seen)),
   machine("mutant: it starts whenever no server is ready, as one restarting onto an update isn't", (seen, kept) => decide({ ...seen, restarting: false }, kept), probed, missed, true),
   machine("mutant: it stops once it has run for 5 min, whatever it was asked", (seen, kept) => decide({ ...seen, called: null }, kept), probed, missed, true),

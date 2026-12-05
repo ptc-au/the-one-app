@@ -2,32 +2,33 @@
 // GreptimeDB's alerts are raised by its servers (`apps/greptimedb`). A pure step, of what `Presence` saw as it looked
 // and what it kept, which `checks/fallback.ts` runs through every interleaving with the fallback server's.
 //
-// The network's alert, `network down`, for what its own servers can't say: they're the ones that are down. It has two
-// causes, each its own step here: no server for its people, and the edge's own Worker failing most of its requests.
+// The network's alert, `network down`, for what its own servers can't say, as GreptimeDB's alerts are raised by them
+// (`apps/greptimedb`): what people feel. A pure step, of what `Presence` saw as it looked and what it kept, which
+// `checks/outage.ts` runs through every interleaving. It has two causes, each its own step here: calls finding no
+// server, and the edge's own Worker failing most of its requests.
 //
-// No server fires once calls have found no server for `NO_SERVER`, each within `HOLD` of the one before, while none is
-// ready: longer than the fallback server takes to start for a call (`fallback/decide.ts`), so it fires only where
-// that can't take over either (a network with no fallback, one that fails to start, or a server stuck restarting onto
-// an update), and not while nobody asks, as a network whose one machine sleeps at night with its fallback stopped. It
-// resolves once a server is ready, once, and only if it fired.
+// No server fires once calls have found no server (530, 502, 503 or 504 from the network's tunnel, `origin.ts`) for
+// `NO_SERVER`, each within `ASK` of the one before, whatever a server's ready flag says: a server can say it's ready
+// and answer nobody. A network whose server sleeps and wakes for a call is not down, as the first call is answered in
+// seconds; it resolves once `ASK` passes with no call finding none, once, and only if it fired.
 import { HOLD } from "../fallback/decide.ts";
 
-/** How long requests find no server, with none ready, before it's an alert, in milliseconds. */
+/** How long calls find no server before it's an alert, in milliseconds. */
 export const NO_SERVER = 10 * 60_000;
 
-/** Since when requests have found no server, with none ready, and whether it fired. */
+/** How long after a call found no server another still counts as the same outage: a person's app calls again once the edge stops holding the last, every `HOLD`. */
+export const ASK = 2 * HOLD;
+
+/** Since when calls have found no server, and whether it fired. */
 export type Outage = { since: number; fired: boolean };
 
-/** What `Presence` saw as it looked: whether any server is ready, and when a request last found none. */
-export type Looked = { now: number; ready: boolean; unserved: number | null };
+/** What `Presence` saw as it looked: when a call last found no server. */
+export type Looked = { now: number; unserved: number | null };
 
 /** What to keep, and what to send: `"no_server"`, `"no_server_resolved"`, or nothing. */
 export function outage(was: Outage | null, seen: Looked): { kept: Outage | null; send: "no_server" | "no_server_resolved" | null } {
-  const { now, ready, unserved } = seen;
-  if (ready) return { kept: null, send: was?.fired ? "no_server_resolved" : null };
-  const asking = unserved !== null && now - unserved < HOLD;
-  // Nobody asked for a while: one that fired stays so until a server is ready, and one that didn't is forgotten.
-  if (!asking) return { kept: was?.fired ? was : null, send: null };
+  const { now, unserved } = seen;
+  if (unserved === null || now - unserved >= ASK) return { kept: null, send: was?.fired ? "no_server_resolved" : null };
   const since = was?.since ?? unserved;
   if (!was?.fired && now - since >= NO_SERVER) return { kept: { since, fired: true }, send: "no_server" };
   return { kept: { since, fired: was?.fired ?? false }, send: null };

@@ -8,7 +8,7 @@
 //
 // Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's fallback server is starting,
 // or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. Each time any request
-// finds none (530, 502 or 503, `reached`), `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how
+// finds none (530, 502, 503 or 504, `reached`), `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how
 // long held calls have found none is how a server that went without a word is taken as gone.
 import { hex } from "./ask.ts";
 import type { Request } from "./fallback/decide.ts";
@@ -54,7 +54,7 @@ export function step(parent: string | undefined, name: string, start: number, at
  * stop left with a replica were held and failed for a minute before one woke it (PTC, 4 Dec).
  */
 export async function reached(env: Env, request: Request, answer: Response): Promise<Response> {
-  if (answer.status === 530 || answer.status === 502 || answer.status === 503) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
+  if (answer.status === 530 || answer.status === 502 || answer.status === 503 || answer.status === 504) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
   return answer;
 }
 
@@ -105,7 +105,7 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
       // 530: no server is connected. 503: the one reached is stopping, or stepped aside. 502: the replica reached
       // couldn't reach its server, as a stopping server's cloudflared is still sent requests in its grace period after
       // its origin closed (`tunnel-502`); a server's origin never answers 502 itself (`origin.rs`).
-      if (answer.status !== 530 && answer.status !== 503 && answer.status !== 502) return { why: `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}` };
+      if (answer.status !== 530 && answer.status !== 503 && answer.status !== 502) return gaveUp(env, request, `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}`, answer.status === 504);
       why = STARTING;
     } catch (error) {
       if (signal?.aborted) return { why: "Whoever asked went away" };
@@ -113,11 +113,18 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
     }
     if (Date.now() + AGAIN > until) {
       step(parent, "origin call", start, { "one.tries": tries }, why);
-      return { why };
+      return gaveUp(env, request, why, true);
     }
     await scheduler.wait(AGAIN);
   }
 }
+
+/** `why` no server took a call, which `Presence` is told where it's no server's answer (`unserved`): a call the edge gave up on counts, as one that found none (`reached`) does. */
+async function gaveUp(env: Env, request: Request, why: string, unanswered: boolean): Promise<Forwarded> {
+  if (unanswered) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
+  return { why };
+}
+
 
 /** Tells the network's servers `message`, a JSON-RPC notification: the one it reaches tells the others
  * (`core/runtime/src/mcp/mod.rs`). */

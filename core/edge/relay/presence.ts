@@ -332,16 +332,14 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Whether there's a server for the network's people (`outage.ts`), as a request finds none, a server says what it
-   * is while there was none, and every `SILENT / 3` meanwhile; and what that sends, sent.
+   * Whether calls find a server (`outage.ts`), as a call finds none and every `SILENT / 3` while it keeps an outage; and
+   * what that sends, sent.
    */
   async look() {
     const { storage } = this.ctx;
     const now = Date.now();
-    const keys = [...this.heard.keys()];
-    const here = await this.presence(keys);
     const was = (await storage.get<Outage>("outage")) ?? null;
-    const { kept, send } = outage(was, { now, ready: keys.some((key) => here[key]?.server_ready), unserved: await this.lastUnserved() });
+    const { kept, send } = outage(was, { now, unserved: await this.lastUnserved() });
     if (kept) await storage.put("outage", kept);
     else if (was) await storage.delete("outage");
     if (send) await this.alerted(send, (kept ?? was)!.since, now);
