@@ -1,12 +1,16 @@
 //! Encrypted artifacts and databases: opening an artifact's keys from the network's edge (`/encryption/keys/open`)
 //! for one call and letting go of them with the call (`Codec::Encrypted`).
 use super::{Principal, Server};
+use crate::bindings::edge;
 use crate::database::bucket::{BucketStore, Codec, WriteStatus};
+use crate::database::format::{LogEntry, SQLITE_MAGIC, decode_snapshot, log_key, parse_numbered_key, snapshot_key};
+use crate::database::storage::apply_entries;
 use base64::Engine as _;
 use encryption_client::cipher;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::sync::Arc;
 
 /// Which machines open an encrypted artifact, as kept in `<artifact>/keys/chosen`.
@@ -527,4 +531,156 @@ impl Server {
         }
         self.open_encrypted(artifact, who).await.map(|(codec, _)| codec)
     }
+}
+
+/// Fetches `artifact`'s keys from the network's edge as the server `own` (`/encryption/keys/edge`, then
+/// `/encryption/keys/open`), for `convert network` converting encrypted databases on a server.
+pub async fn edge_codec(
+    bucket: &dyn BucketStore,
+    address: &str,
+    own: &iroh::SecretKey,
+    artifact: &str,
+) -> Result<(Codec, u32), String> {
+    let owner = owner_of(artifact).ok_or_else(|| format!("{artifact} has no owner"))?;
+    let (status, edge_ans) = edge::ask(address, "/encryption/keys/edge", "{}".into(), own, "network").await?;
+    let edge_key = match (status, edge_ans["edge"].as_str()) {
+        (200, Some(k)) => k.to_string(),
+        _ => return Err(format!("edge /encryption/keys/edge returned {status}")),
+    };
+    let chosen_bytes = bucket
+        .read(&format!("{artifact}/keys/chosen"))
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("{artifact}/keys/chosen is absent"))?
+        .0;
+    let chosen: Chosen = serde_json::from_slice(&chosen_bytes).map_err(|e| format!("bad keys/chosen: {e}"))?;
+    let slot = chosen
+        .slots
+        .get(&edge_key)
+        .ok_or_else(|| format!("edge {edge_key} has no slot in {artifact}/keys/chosen"))?;
+    let keyed_owner = bucket
+        .read(&format!("{owner}/made/encryption/key/name"))
+        .ok()
+        .flatten()
+        .and_then(|(b, _)| String::from_utf8(b).ok())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| owner.to_string());
+    let keyed_artifact = keyed_name(artifact, owner, &keyed_owner);
+    let x_wing = cipher::x_wing(own);
+    let body = json!({
+        "keyed": keyed_artifact,
+        "slot": slot,
+        "x_wing": x_wing,
+        "signed": Value::Null,
+    });
+    let (status, open_ans) = edge::ask(address, "/encryption/keys/open", body.to_string(), own, "network").await?;
+    if status != 200 {
+        return Err(format!("edge /encryption/keys/open returned {status}: {open_ans}"));
+    }
+    let sealed = open_ans["sealed"].as_str().ok_or("edge /encryption/keys/open missing sealed")?;
+    let server_key = own.public().to_string();
+    let keys = open_sealed_keys(own, &server_key, &keyed_artifact, sealed)?;
+    Ok((codec_from_keys(keys, owner, &keyed_owner), chosen.epoch))
+}
+
+/// Rebuilds an encrypted One Core (Elixir) SQLite database at `prefix` (e.g. `users/alice/made/vault/items/`) into
+/// `out_file`, decrypting its newest snapshot and subsequent ETF log entries with `codec`. Returns `true` if a
+/// database existed and was rebuilt.
+pub fn rebuild_encrypted_elixir_db(
+    bucket: &dyn BucketStore,
+    prefix: &str,
+    codec: &Codec,
+    out_file: &Path,
+    decode_etf: impl Fn(&[u8]) -> anyhow::Result<LogEntry>,
+) -> anyhow::Result<bool> {
+    let numbers = |kind: &str| -> anyhow::Result<Vec<u64>> {
+        let mut n: Vec<u64> = bucket
+            .list(&format!("{prefix}{kind}/"))?
+            .iter()
+            .filter_map(|k| parse_numbered_key(k))
+            .collect();
+        n.sort();
+        Ok(n)
+    };
+    let (snapshots, logs) = (numbers("snapshot")?, numbers("log")?);
+    let _ = std::fs::remove_file(out_file);
+    let from = snapshots.last().copied().unwrap_or(0);
+    if from > 0 {
+        let key = snapshot_key(prefix, from);
+        let (raw, _) = bucket.read(&key)?.ok_or_else(|| anyhow::anyhow!("snapshot {key} is gone"))?;
+        let plain = codec.open(&key, &raw)?;
+        anyhow::ensure!(plain.starts_with(SQLITE_MAGIC), "decrypted snapshot {key} is not SQLite");
+        std::fs::write(out_file, &plain)?;
+    }
+    let mut entries = Vec::new();
+    for number in logs.into_iter().filter(|n| *n > from) {
+        let key = log_key(prefix, number);
+        let Some((raw, _)) = bucket.read(&key)? else { continue };
+        let plain = codec.open(&key, &raw)?;
+        entries.push(decode_etf(&plain)?);
+    }
+    if entries.iter().any(|e| e.size.is_some()) {
+        apply_entries(&entries, out_file)?;
+    }
+    Ok(out_file.exists())
+}
+
+/// Reads back an encrypted runtime database at `prefix` (e.g. `users/alice/own/vault/` inside `Prefixed("runtime/")`)
+/// into `out_file`, decrypting its newest zstd snapshot and subsequent CBOR+zstd log entries with `codec`.
+pub fn read_back_encrypted_runtime_db(
+    bucket: &dyn BucketStore,
+    prefix: &str,
+    codec: &Codec,
+    out_file: &Path,
+) -> anyhow::Result<()> {
+    let numbers = |kind: &str| -> anyhow::Result<Vec<u64>> {
+        let mut n: Vec<u64> = bucket
+            .list(&format!("{prefix}{kind}/"))?
+            .iter()
+            .filter_map(|k| parse_numbered_key(k))
+            .collect();
+        n.sort();
+        Ok(n)
+    };
+    let _ = std::fs::remove_file(out_file);
+    let from = numbers("snapshot")?.last().copied().unwrap_or(0);
+    if from > 0 {
+        let key = snapshot_key(prefix, from);
+        let (raw, _) = bucket.read(&key)?.ok_or_else(|| anyhow::anyhow!("snapshot {key} is gone"))?;
+        let plain = codec.open(&key, &raw)?;
+        decode_snapshot(plain.as_slice(), std::fs::File::create(out_file)?)?;
+    }
+    let mut entries = Vec::new();
+    for number in numbers("log")?.into_iter().filter(|n| *n > from) {
+        let key = log_key(prefix, number);
+        let (raw, _) = bucket.read(&key)?.ok_or_else(|| anyhow::anyhow!("log {key} is gone"))?;
+        let plain = codec.open(&key, &raw)?;
+        entries.push(LogEntry::decode(&plain)?);
+    }
+    apply_entries(&entries, out_file)
+}
+
+/// Compares every non-internal table's sorted rows between two SQLite files, row for row.
+pub fn compare_sqlite_rows(a: &Path, b: &Path) -> anyhow::Result<bool> {
+    fn rows(file: &Path) -> anyhow::Result<BTreeMap<String, Vec<String>>> {
+        let db = rusqlite::Connection::open_with_flags(file, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let tables: BTreeSet<String> = db
+            .prepare(
+                "select name from main.sqlite_schema where type = 'table' and name not like 'sqlite_%' and name not in ('actor_alarm', 'database_alarm', 'database_timers', 'database_scheduled', 'events_log')",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut all = BTreeMap::new();
+        for table in tables {
+            let mut stmt = db.prepare(&format!("select * from \"{table}\""))?;
+            let width = stmt.column_count();
+            let mut list: Vec<String> = stmt
+                .query_map([], |r| (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>())?
+                .map(|row| row.map(|values| format!("{values:?}")))
+                .collect::<rusqlite::Result<_>>()?;
+            list.sort();
+            all.insert(table, list);
+        }
+        Ok(all)
+    }
+    Ok(rows(a)? == rows(b)?)
 }
