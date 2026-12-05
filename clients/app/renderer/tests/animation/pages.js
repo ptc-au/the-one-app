@@ -157,11 +157,11 @@ export async function build(whole, built) {
   const unbuilt = await bundle(join(target, "client"), at)
   if (unbuilt) return `its components: ${unbuilt}`
   for (const component of named) {
-    // Drawn as Settings draws a section: told its screen's own arguments, and how to go to another (`settings_section`).
+    // Drawn as Settings draws a section: told its screen's own arguments, the device it's on (`device`), and how to go to another (`settings_section`).
     writeFileSync(join(at, `${component}.scene.js`), `import { ListStyle, navigate, render, toolInput } from "/ui/client/ui.js"
 import Shown from "./${component}.js"
 const first = "${basename(whole)}_${component}"
-render(() => ListStyle({ value: "insetGrouped", get children() { return Shown({ get inputs() { return toolInput(first).arguments }, show: (inputs) => navigate(first, inputs) }) } }))
+render(() => ListStyle({ value: "insetGrouped", get children() { return Shown({ get inputs() { return toolInput(first).arguments }, get device() { return toolInput(first).arguments.device }, show: (inputs) => navigate(first, inputs) }) } }))
 `)
     writeFileSync(join(at, `${component}.html`), `<!doctype html>
 <html lang="en">
