@@ -4,7 +4,6 @@
 //! their own.
 pub mod actor;
 pub mod bindings;
-pub mod check;
 pub mod code;
 pub mod database;
 pub mod engine;

@@ -115,6 +115,23 @@ if (!blob) throw new RefusedError(`No file ${args.key}.`);
 return new Response(blob.body, { headers: { "content-type": blob.httpMetadata?.contentType ?? "application/octet-stream" } });
 ```
 
+## Heavy work
+
+A step that runs past 50 ms without an `await` is stopped so other calls on the thread stay fast. Offload heavy pure
+CPU work with the Web's `Worker` (`postMessage` / `onmessage`, plain data in and out):
+
+```ts
+const worker = new Worker(new URL("./heavy.ts", import.meta.url), { type: "module" });
+const result = await new Promise((resolve, reject) => {
+  worker.onmessage = (e) => resolve(e.data);
+  worker.onerror = (e) => reject(new Error(e.message));
+  worker.postMessage(input);
+});
+worker.terminate();
+```
+
+A worker runs on the host's worker pool (no bindings, clock or randomness) and is killed if its caller is killed.
+
 ## Callers, schedules, events and hooks
 
 Every call carries `ctx.subject` and `ctx.caller` (a person, a sharing link, or housekeeping); nothing hides in

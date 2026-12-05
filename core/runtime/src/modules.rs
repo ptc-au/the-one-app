@@ -47,12 +47,37 @@ pub fn strip(path: &str, source: &str) -> anyhow::Result<String> {
 
 struct Linked {
     module: v8::Global<v8::Module>,
+    url: String,
     imports: HashMap<String, v8::Global<v8::Module>>,
 }
 
 thread_local! {
-    /// Each module's imports, by its identity hash, for V8's resolve callback; one isolate per thread.
+    /// Each module's imports and URL, by its identity hash, for V8's resolve and `import.meta` callbacks; one isolate
+    /// per thread.
     static LINKS: RefCell<HashMap<i32, Vec<Linked>>> = RefCell::new(HashMap::new());
+}
+
+/// Populates `import.meta.url` (e.g. `app:///server/index.ts`) so `new URL("./heavy.ts", import.meta.url)` resolves
+/// relative to the module's path in the app's files.
+pub extern "C" fn import_meta(
+    context: v8::Local<v8::Context>,
+    module: v8::Local<v8::Module>,
+    meta: v8::Local<v8::Object>,
+) {
+    v8::callback_scope!(unsafe scope, context);
+    let url = LINKS.with(|links| {
+        let links = links.borrow();
+        links
+            .get(&module.get_identity_hash().get())?
+            .iter()
+            .find(|l| v8::Local::new(scope, &l.module) == module)
+            .map(|l| l.url.clone())
+    });
+    if let Some(url) = url {
+        let key = v8::String::new(scope, "url").unwrap();
+        let val = v8::String::new(scope, &url).unwrap();
+        meta.create_data_property(scope, key.into(), val.into());
+    }
 }
 
 fn resolve<'s>(
@@ -230,6 +255,8 @@ impl Modules {
             imports.push((specifier, child));
         }
         let mut hasher = Sha256::new();
+        hasher.update(path.as_bytes());
+        hasher.update(b"\0");
         hasher.update(source_hash);
         for (specifier, child) in &imports {
             hasher.update(specifier.as_bytes());
@@ -241,12 +268,13 @@ impl Modules {
         if !self.modules.contains_key(&id) {
             let global = v8::Global::new(scope, module);
             let imports = imports.into_iter().map(|(s, c)| (s, self.modules[&c].global.clone())).collect();
+            let url = format!("app:///{path}");
             LINKS.with(|links| {
                 links
                     .borrow_mut()
                     .entry(module.get_identity_hash().get())
                     .or_default()
-                    .push(Linked { module: global.clone(), imports })
+                    .push(Linked { module: global.clone(), url, imports })
             });
             self.modules.insert(id, Module { global, held: 0 });
         }

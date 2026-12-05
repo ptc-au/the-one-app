@@ -218,6 +218,7 @@ async fn run(
                 subject: None,
                 json: false,
                 reply: Some(o.answer),
+                guard: o.guard,
             };
             let _ = txs[thread].send(Command::Submit { task, inv });
         }

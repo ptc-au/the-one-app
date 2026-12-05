@@ -12,14 +12,12 @@ import {
   op_random,
   op_random_bytes,
   op_settled,
-  op_table_get,
-  op_table_put,
   op_time,
-  op_wasm,
-  op_work,
+  op_worker_cancel,
+  op_worker_post,
 } from "ext:core/ops";
 
-const { ObjectDefineProperty, SafeMap, Promise, PromisePrototypeThen, BigInt } = primordials;
+const { ObjectDefineProperty, SafeMap, SafeSet, Promise, PromisePrototypeThen, BigInt } = primordials;
 
 const event = core.loadExtScript("ext:deno_web/02_event.js");
 const timersWeb = core.loadExtScript("ext:deno_web/02_timers.js");
@@ -99,27 +97,61 @@ async function blob(from) {
   return new HostBlob(op_blob_make(task(), parts));
 }
 
-/** The table every isolate reads, held by the host: any plain data by table and key. */
-const TABLE = Object.freeze({
-  get(table, key) {
-    const b = op_table_get(task(), table, key);
-    return b.length === 0 ? null : core.deserialize(b);
-  },
-  put(table, key, value) {
-    op_table_put(task(), table, key, core.serialize(value));
-  },
-  delete(table, key) {
-    op_table_put(task(), table, key, new Uint8Array());
-  },
-});
+class MessageEvent extends event.Event {
+  constructor(type, init = {}) {
+    super(type, init);
+    this.data = init.data;
+  }
+}
 
-/** Heavy pure work: a function the app exports, run by a worker off this thread, with plain data in and out. */
-const WORKERS = Object.freeze({
-  run: async (fn, ...args) => {
+/** Heavy pure work off the scheduler threads: the Web's `Worker` (`{ type: "module" }`), backed by the host's worker
+ * pool. Killing the caller task or calling `terminate()` cancels queued work and terminates a running worker. */
+class Worker extends event.EventTarget {
+  #entry;
+  #closed = false;
+  #inflight = new SafeSet();
+  onmessage = null;
+  onerror = null;
+  constructor(specifier, options) {
+    super();
+    if (options?.type !== "module") throw new TypeError('Worker requires { type: "module" }');
+    const href = specifier instanceof url.URL ? specifier.href : String(specifier);
+    if (!href.startsWith("app:///")) throw new TypeError(`Worker script must be an app module URL, got ${href}`);
+    this.#entry = href.slice("app:///".length);
+  }
+  postMessage(data) {
+    if (this.#closed) return;
     const t = task();
-    return core.deserialize(await wait(t, op_work(t, fn, core.serialize(args))));
-  },
-});
+    const id = op_worker_post(t, this.#entry, core.serialize(data));
+    this.#inflight.add(id);
+    PromisePrototypeThen(
+      wait(t, id),
+      (bytes) => {
+        this.#inflight.delete(id);
+        if (this.#closed) return;
+        const ev = new MessageEvent("message", { data: core.deserialize(bytes) });
+        if (typeof this.onmessage === "function") this.onmessage(ev);
+        this.dispatchEvent(ev);
+      },
+      (err) => {
+        this.#inflight.delete(id);
+        if (this.#closed) return;
+        const ev = new event.ErrorEvent("error", { message: err?.message ?? String(err), error: err });
+        if (typeof this.onerror === "function") this.onerror(ev);
+        this.dispatchEvent(ev);
+      },
+    );
+  }
+  terminate() {
+    if (this.#closed) return;
+    this.#closed = true;
+    for (const id of this.#inflight) {
+      waits.delete(id);
+      op_worker_cancel(id);
+    }
+    this.#inflight.clear();
+  }
+}
 
 /** The app's database Actor for a subject: its RPC methods, each called by message on the thread it lives on. */
 function database(app, cls, subject) {
@@ -154,13 +186,10 @@ function databaseClass(ns) {
   return (named ?? (actors.length === 1 ? actors[0] : undefined))?.[0];
 }
 
-/**
- * The bindings in `env` for a version of an app and a call's subject. `TABLE` is for One Core's own trusted code, not
- * in apps' types; the storage half of `DB` is the database's (`src/actor`).
- */
+/** The bindings in `env` for a version of an app and a call's subject; the storage half of `DB` is `src/actor`. */
 function bindingsFor(ns, app, subject) {
   const cls = databaseClass(ns);
-  const env = { FETCH: fetch, TABLE, WORKERS };
+  const env = { FETCH: fetch };
   if (cls !== undefined) env.DB = database(app, cls, subject);
   return Object.freeze(env);
 }
@@ -236,6 +265,8 @@ async function fetch(input, init = {}) {
   const headers = {};
   for (const [k, v] of new Headers(init.headers ?? {})) headers[k] = v;
   const args = { url: href, method: init.method ?? "GET", headers };
+  if (typeof init.vault === "string") args.vault = init.vault;
+  if (typeof init.account === "string") args.account = init.account;
   if (typeof init.body === "string") args.body = init.body;
   else if (init.body != null) args.blob = (await blob(init.body)).id;
   const r = await binding("fetch", args);
@@ -285,6 +316,9 @@ const globals = {
   EventTarget: event.EventTarget,
   CustomEvent: event.CustomEvent,
   ErrorEvent: event.ErrorEvent,
+  MessageEvent,
+  Worker,
+  self: globalThis,
   AbortController: abortSignal.AbortController,
   AbortSignal: abortSignal.AbortSignal,
   DOMException: domException.DOMException,
@@ -323,6 +357,22 @@ for (const [name, value] of Object.entries(globals)) {
 void timersWeb;
 void performanceWeb;
 void BigInt;
+
+// Worker isolate side: handlers registered at module load by a Worker script, keyed by code id.
+const workerHandlers = new SafeMap();
+let workerListeners = [];
+let workerReply = null;
+let workerError = null;
+globalThis.onmessage = null;
+globalThis.postMessage = (value) => {
+  workerReply = core.serialize(value);
+};
+globalThis.addEventListener = (type, fn) => {
+  if (type === "message" && typeof fn === "function") workerListeners.push(fn);
+};
+globalThis.removeEventListener = (type, fn) => {
+  if (type === "message") workerListeners = workerListeners.filter((f) => f !== fn);
+};
 
 // What the engine calls. Each version's module namespace and env by id, each actor's instance by id.
 const codes = new SafeMap();
@@ -402,12 +452,45 @@ globalThis[Symbol.for("one.runtime")] = {
     pending.delete(actor);
   },
   code: (id, ns, app) => codes.set(id, { ns, app }),
-  drop: (id) => codes.delete(id),
-  /** A pure function an app exports, run by a worker: plain data in and out, as structured-clone bytes. */
-  work: (code, fn, args) => {
-    const f = codes.get(code).ns[fn];
-    if (typeof f !== "function") throw new Error(`no function ${fn}`);
-    return core.serialize(f(...core.deserialize(args)));
+  drop: (id) => {
+    codes.delete(id);
+    workerHandlers.delete(id);
+  },
+  workerBegin: () => {
+    globalThis.onmessage = null;
+    workerListeners = [];
+  },
+  workerEnd: (id) => {
+    workerHandlers.set(id, { onmessage: globalThis.onmessage, listeners: workerListeners });
+  },
+  workerDeliver: (id, data) => {
+    const h = workerHandlers.get(id);
+    if (h === undefined) throw new Error(`no worker ${id}`);
+    workerReply = null;
+    workerError = null;
+    const ev = new MessageEvent("message", { data: core.deserialize(data) });
+    const run = (fn) => {
+      try {
+        PromisePrototypeThen(Promise.resolve(fn(ev)), () => {}, (e) => {
+          if (workerError === null) workerError = e;
+        });
+      } catch (e) {
+        if (workerError === null) workerError = e;
+      }
+    };
+    if (typeof h.onmessage === "function") run(h.onmessage);
+    for (const fn of h.listeners) run(fn);
+  },
+  workerTake: () => {
+    if (workerError !== null) {
+      const e = workerError;
+      workerError = null;
+      throw e;
+    }
+    if (workerReply === null) throw new Error("worker did not call postMessage");
+    const r = workerReply;
+    workerReply = null;
+    return r;
   },
   /** A JSON value, as structured-clone bytes. */
   encode: (json) => core.serialize(JSON.parse(json)),

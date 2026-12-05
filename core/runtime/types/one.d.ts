@@ -1,8 +1,9 @@
 // The app model of One Core's V8 runtime (`core/runtime`): what an app's `server/` and `client/routes/` import as "one".
 // Its words are its ecosystems': Convex's `query`, `mutation` and `args`; a Durable Object's `ctx.storage.sql`,
 // `alarm()` and `env` bindings; Workers' `Request`, `Response` and streams; MCP's tools, progress and elicitation.
-// Every bit of I/O goes through `env` or `ctx`, or the Web APIs the runtime records (`Date.now()`, `crypto`, timers),
-// so replay and the model checker control time, randomness and every answer.
+// Every bit of I/O goes through `env` or `ctx`, or the Web APIs the runtime records (`Date.now()`, `crypto`, timers,
+// and `new Worker(new URL("./heavy.ts", import.meta.url), { type: "module" })` for heavy pure work off the scheduler
+// threads), so replay and the model checker control time, randomness and every answer.
 
 // JSON Schema, as MCP's `inputSchema`, with the TypeScript type it describes inferred.
 

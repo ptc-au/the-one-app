@@ -26,12 +26,12 @@ struct Host {
 struct Pipe(Rc<Host>);
 
 impl Forward for Pipe {
-    fn call(&self, name: String, args: Value) -> std::pin::Pin<Box<dyn Future<Output = Got>>> {
+    fn call(&self, app: String, name: String, args: Value) -> std::pin::Pin<Box<dyn Future<Output = Got>>> {
         let id = self.0.next.get() + 1;
         self.0.next.set(id);
         let (tx, rx) = oneshot::channel();
         self.0.waiting.borrow_mut().insert(id, tx);
-        say(json!({ "binding": { "id": id, "name": name, "args": args } }));
+        say(json!({ "binding": { "id": id, "app": app, "name": name, "args": args } }));
         Box::pin(async move { rx.await.unwrap_or_else(|_| Got::Failed("the host stopped".into())) })
     }
 }

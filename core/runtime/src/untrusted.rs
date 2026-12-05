@@ -29,14 +29,15 @@ pub struct Untrusted {
     child: Child,
     stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
     waiting: Waiting,
+    app: Arc<Mutex<String>>,
     next: std::sync::atomic::AtomicU64,
     reader: tokio::task::JoinHandle<()>,
 }
 
 /// A binding the child asked for, done by the host if the app's permissions name it.
-async fn binding(permissions: &[String], client: &reqwest::Client, name: &str, args: &Value) -> Got {
-    if !permissions.iter().any(|p| p == name) {
-        return Got::Failed(format!("{name} isn't among this app's permissions"));
+async fn binding(_app: &str, permissions: &[String], client: &reqwest::Client, name: &str, args: &Value) -> Got {
+    if let Err(reason) = crate::bindings::check_permission(permissions, name, args) {
+        return Got::Failed(reason);
     }
     match name {
         "fetch" => {
@@ -101,7 +102,8 @@ impl Untrusted {
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("piped")));
         let stdout = child.stdout.take().expect("piped");
         let waiting: Waiting = Arc::default();
-        let (w, s) = (waiting.clone(), stdin.clone());
+        let app: Arc<Mutex<String>> = Arc::default();
+        let (w, s, a) = (waiting.clone(), stdin.clone(), app.clone());
         let reader = tokio::spawn(async move {
             let client = reqwest::Client::new();
             let permissions = Arc::new(permissions);
@@ -110,9 +112,16 @@ impl Untrusted {
                 let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
                 if let Some(b) = msg.get("binding").cloned() {
                     let (s, client, permissions) = (s.clone(), client.clone(), permissions.clone());
+                    let app_name = a.lock().unwrap().clone();
                     tokio::spawn(async move {
-                        let got =
-                            binding(&permissions, &client, b["name"].as_str().unwrap_or_default(), &b["args"]).await;
+                        let got = binding(
+                            &app_name,
+                            &permissions,
+                            &client,
+                            b["name"].as_str().unwrap_or_default(),
+                            &b["args"],
+                        )
+                        .await;
                         let line = json!({ "got": { "id": b["id"], "got": got } }).to_string() + "\n";
                         let _ = s.lock().await.write_all(line.as_bytes()).await;
                     });
@@ -124,7 +133,7 @@ impl Untrusted {
                 }
             }
         });
-        Ok(Self { child, stdin, waiting, next: 1.into(), reader })
+        Ok(Self { child, stdin, waiting, app, next: 1.into(), reader })
     }
 
     async fn send(&self, msg: Value, id: u64) -> anyhow::Result<Value> {
@@ -135,6 +144,7 @@ impl Untrusted {
     }
 
     pub async fn load(&self, app: &str, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<()> {
+        *self.app.lock().unwrap() = app.to_string();
         let files: serde_json::Map<String, Value> =
             files.iter().map(|(p, b)| (p.clone(), Value::String(hex(b)))).collect();
         let r = self.send(json!({ "load": { "app": app, "entry": entry, "files": files } }), 0).await?;

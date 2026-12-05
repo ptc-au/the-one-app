@@ -378,3 +378,91 @@ fn pure() {
     let found = pure::impure(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
     assert!(found.is_empty(), "a pure module reaches the world:\n{}", found.join("\n"));
 }
+
+/// The host refuses any binding use an untrusted app didn't declare in `permissions` before calling the binding,
+/// leaves trusted apps unlimited, and passes the calling app's identity to the binding.
+#[test]
+fn untrusted_permissions_enforced_before_binding() {
+    use runtime::engine::{Engine, Forward, Got, Options};
+    use serde_json::{Value, json};
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    struct Spy(Rc<RefCell<Vec<(String, String, Value)>>>);
+    impl Forward for Spy {
+        fn call(&self, app: String, name: String, args: Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Got>>> {
+            self.0.borrow_mut().push((app, name, args));
+            Box::pin(async { Got::Value(json!({ "status": 200, "headers": {}, "body": "" })) })
+        }
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    rt.block_on(async {
+        let mut engine = Engine::new(Options::default()).unwrap();
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        engine.host.borrow_mut().forward = Some(Rc::new(Spy(seen.clone())));
+
+        let app_js = r#"
+import { query } from "one";
+export const go = query({
+  description: "fetches",
+  handler: async (a, env) => (await env.FETCH(a.url, a.vault ? { vault: a.vault } : {})).status,
+});
+"#;
+        let files = BTreeMap::from([("main.ts".to_string(), app_js.as_bytes().to_vec())]);
+        engine.load("untrusted-app", &files, "main.ts").unwrap();
+        engine.set_permissions("untrusted-app", Some(vec!["fetch:api.example.com".into(), "vault:github".into()]));
+
+        engine.load("wildcard-app", &files, "main.ts").unwrap();
+        engine.set_permissions("wildcard-app", Some(vec!["fetch:*".into()]));
+
+        engine.load("trusted-app", &files, "main.ts").unwrap();
+
+        let call = |e: &mut Engine, app: &str, args: Value| {
+            let (_t, rx) = e.call(app, "go", &args, Some("users/andre"));
+            rx
+        };
+
+        // 1. Untrusted: undeclared host refused BEFORE binding runs.
+        let r = call(&mut engine, "untrusted-app", json!({ "url": "https://evil.example.com/x" }));
+        engine.settle().await.unwrap();
+        let err = r.await.unwrap().unwrap_err();
+        assert!(err.contains("fetch:evil.example.com"), "expected refusal, got: {err}");
+        assert!(seen.borrow().is_empty(), "binding must not be called on refused host");
+
+        // 2. Untrusted: undeclared vault item refused BEFORE binding runs.
+        let r = call(&mut engine, "untrusted-app", json!({ "url": "https://gmail.googleapis.com/x", "vault": "gmail" }));
+        engine.settle().await.unwrap();
+        let err = r.await.unwrap().unwrap_err();
+        assert!(err.contains("vault:gmail"), "expected vault refusal, got: {err}");
+        assert!(seen.borrow().is_empty(), "binding must not be called on refused vault");
+
+        // 3. Untrusted: fetch:* still refuses undeclared vault:<item>.
+        let r = call(&mut engine, "wildcard-app", json!({ "url": "https://any.example.com/x", "vault": "gmail" }));
+        engine.settle().await.unwrap();
+        let err = r.await.unwrap().unwrap_err();
+        assert!(err.contains("vault:gmail"), "fetch:* must not grant vault:gmail, got: {err}");
+        assert!(seen.borrow().is_empty(), "binding must not be called for vault under fetch:*");
+
+        // 4. Untrusted: declared host and declared vault item pass, carrying the calling app.
+        let r = call(&mut engine, "untrusted-app", json!({ "url": "https://api.example.com/ok" }));
+        engine.settle().await.unwrap();
+        assert_eq!(r.await.unwrap().unwrap(), b"200");
+        let r = call(&mut engine, "untrusted-app", json!({ "url": "https://api.github.com/u", "vault": "github" }));
+        engine.settle().await.unwrap();
+        assert_eq!(r.await.unwrap().unwrap(), b"200");
+
+        // 5. Trusted app is unlimited and passes its own app identity.
+        let r = call(&mut engine, "trusted-app", json!({ "url": "https://any.example.com/x", "vault": "gmail" }));
+        engine.settle().await.unwrap();
+        assert_eq!(r.await.unwrap().unwrap(), b"200");
+
+        let calls = seen.borrow();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0].0, "untrusted-app");
+        assert_eq!(calls[1].0, "untrusted-app");
+        assert_eq!(calls[1].2["vault"], json!("github"));
+        assert_eq!(calls[2].0, "trusted-app");
+        assert_eq!(calls[2].2["vault"], json!("gmail"));
+    });
+}

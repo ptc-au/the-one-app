@@ -2,7 +2,7 @@
 //! for done by the host and recorded, JavaScript that runs too long cut off by V8's `TerminateExecution`, an isolate
 //! that reaches its heap limit made again, and app code loaded as ES modules by content, beside older versions until
 //! nothing holds them.
-use crate::bindings::{self, Blobs, Table};
+use crate::bindings::{self, ActorWaits, Blobs, Table, WaitGuard};
 use crate::modules::Modules;
 use crate::scheduler::{Action, ActorId, App, Binding, Code, Event, Scheduler, Task, Why};
 use crate::watchdog::Watchdog;
@@ -72,6 +72,8 @@ pub struct Invocation {
     /// Whether its arguments come and its answer goes as JSON text.
     pub json: bool,
     pub reply: Option<Reply>,
+    /// Wait-graph edge to release as soon as this actor message answers.
+    pub guard: Option<Arc<WaitGuard>>,
 }
 
 pub enum What {
@@ -89,6 +91,7 @@ impl Invocation {
             subject: subject.map(Into::into),
             json: true,
             reply: Some(reply),
+            guard: None,
         }
     }
 
@@ -106,17 +109,25 @@ pub struct Outgoing {
     pub method: String,
     pub args: Vec<u8>,
     pub answer: Reply,
+    pub guard: Option<Arc<WaitGuard>>,
 }
 
-/// Where an untrusted app's bindings go: to the host, over its pipe.
+/// Where an untrusted app's bindings go: to the host, over its pipe (or a test double), carrying the calling app.
 pub trait Forward {
-    fn call(&self, name: String, args: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Got>>>;
+    fn call(
+        &self,
+        app: String,
+        name: String,
+        args: serde_json::Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Got>>>;
 }
 
 /// A started task.
 pub struct Running {
     pub app: App,
+    pub app_name: String,
     pub code: Code,
+    pub actor: Option<ActorKey>,
     pub log: CallLog,
     pub replay: Option<Rc<bindings::Replay>>,
     pub calls: u32,
@@ -136,14 +147,14 @@ pub struct Host {
     pub settled: Vec<(Task, Result<Vec<u8>, String>)>,
     pub outgoing: Vec<Outgoing>,
     pub apps: HashMap<String, App>,
+    /// Declared permissions per app: `None` (or absent) = trusted/unlimited; `Some(perms)` = untrusted.
+    pub permissions: HashMap<App, Option<Vec<String>>>,
     pub table: Arc<Table>,
+    pub actor_waits: Arc<ActorWaits>,
     pub blobs: Blobs,
     pub client: reqwest::Client,
     /// The database Actors this server holds (`src/actor`).
     pub actors: Option<Arc<crate::actor::ActorHost>>,
-    /// WebAssembly modules' bytes by hash, and each version's by path.
-    pub wasm: HashMap<String, Vec<u8>>,
-    pub wasm_paths: HashMap<(Code, String), String>,
     pub forward: Option<Rc<dyn Forward>>,
     /// Each loaded version's app, files and entry, to load it again in a new isolate or a worker's.
     pub files: HashMap<Code, Loaded>,
@@ -152,10 +163,6 @@ pub struct Host {
 /// A version's app, files by path, and entry.
 pub type Loaded = (String, Arc<BTreeMap<String, Vec<u8>>>, String);
 
-/// WebAssembly modules V8 compiled, by hash, for every isolate in the process.
-pub static COMPILED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, v8::CompiledWasmModule>>> =
-    std::sync::LazyLock::new(Default::default);
-
 pub type Shared = Rc<RefCell<Host>>;
 
 deno_core::extension!(
@@ -163,9 +170,7 @@ deno_core::extension!(
     deps = [deno_web, deno_crypto],
     ops = [
         bindings::op_binding,
-                bindings::op_actor,
-        bindings::op_table_get,
-        bindings::op_table_put,
+        bindings::op_actor,
         bindings::op_blob_read,
         bindings::op_blob_size,
         bindings::op_blob_make,
@@ -173,8 +178,8 @@ deno_core::extension!(
         bindings::op_random,
         bindings::op_random_bytes,
         bindings::op_settled,
-        bindings::op_wasm,
-        crate::pool::op_work,
+        crate::pool::op_worker_post,
+        crate::pool::op_worker_cancel,
     ],
     esm_entry_point = "ext:one_runtime/runtime.js",
     esm = [dir "js", "runtime.js"],
@@ -188,7 +193,10 @@ struct Fns {
     evict: v8::Global<v8::Function>,
     code: v8::Global<v8::Function>,
     drop: v8::Global<v8::Function>,
-    work: v8::Global<v8::Function>,
+    worker_begin: v8::Global<v8::Function>,
+    worker_end: v8::Global<v8::Function>,
+    worker_deliver: v8::Global<v8::Function>,
+    worker_take: v8::Global<v8::Function>,
     encode: v8::Global<v8::Function>,
     decode: v8::Global<v8::Function>,
 }
@@ -202,6 +210,7 @@ pub struct Options {
     /// Whether each call is kept with what it was handed, to replay it.
     pub record: bool,
     pub table: Arc<Table>,
+    pub actor_waits: Arc<ActorWaits>,
     /// Where heavy pure work goes, off the scheduler threads.
     pub pool: Option<Arc<crate::pool::Pool>>,
     pub tasks: Arc<AtomicU64>,
@@ -217,6 +226,7 @@ impl Default for Options {
             heap: 512 << 20,
             record: false,
             table: Arc::default(),
+            actor_waits: Arc::default(),
             pool: None,
             tasks: Arc::new(1.into()),
             actors: None,
@@ -330,6 +340,7 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
         create_params: Some(v8::CreateParams::default().heap_limits(0, options.heap)),
         ..Default::default()
     });
+    js.v8_isolate().set_host_initialize_import_meta_object_callback(crate::modules::import_meta);
     js.op_state().borrow_mut().put::<Shared>(host.clone());
     if let Some(pool) = &options.pool {
         js.op_state().borrow_mut().put::<Arc<crate::pool::Pool>>(pool.clone());
@@ -358,7 +369,10 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
             evict: get("evict")?,
             code: get("code")?,
             drop: get("drop")?,
-            work: get("work")?,
+            worker_begin: get("workerBegin")?,
+            worker_end: get("workerEnd")?,
+            worker_deliver: get("workerDeliver")?,
+            worker_take: get("workerTake")?,
             encode: get("encode")?,
             decode: get("decode")?,
         }
@@ -392,12 +406,12 @@ impl Engine {
             settled: vec![],
             outgoing: vec![],
             apps: HashMap::new(),
+            permissions: HashMap::new(),
             table: options.table.clone(),
+            actor_waits: options.actor_waits.clone(),
             blobs: Blobs::default(),
             client: reqwest::Client::new(),
             actors: options.actors.clone(),
-            wasm: HashMap::new(),
-            wasm_paths: HashMap::new(),
             forward: None,
             files: HashMap::new(),
         }));
@@ -467,6 +481,9 @@ impl Engine {
             watchdog,
         };
         let files = std::mem::take(&mut e.host.borrow_mut().files);
+        e.host.borrow_mut().settled.clear();
+        e.host.borrow_mut().outgoing.clear();
+        e.results.clear();
         let actions = e.host.borrow_mut().sched.step(Event::Restart);
         e.apply_dead(actions);
         let current: Vec<(App, Code)> = e.host.borrow().sched.current.iter().map(|(&a, &c)| (a, c)).collect();
@@ -491,7 +508,6 @@ impl Engine {
                 _ => {}
             }
         }
-        self.host.borrow_mut().wasm_paths.clear();
     }
 
     /// An app's id here, made on first use.
@@ -499,6 +515,12 @@ impl Engine {
         let mut host = self.host.borrow_mut();
         let next = host.apps.len() as App + 1;
         *host.apps.entry(name.to_string()).or_insert(next)
+    }
+
+    /// Sets an app's declared permissions (`Some(perms)` for untrusted apps; `None` for trusted/unlimited apps).
+    pub fn set_permissions(&mut self, name: &str, permissions: Option<Vec<String>>) {
+        let app = self.app(name);
+        self.host.borrow_mut().permissions.insert(app, permissions);
     }
 
     /// Loads a version of an app its publisher signed, its files from `store`.
@@ -531,12 +553,6 @@ impl Engine {
             self.modules.load(scope, &files, entry)?
         };
         self.check_heap()?;
-        for (path, bytes) in files.iter().filter(|(p, _)| p.ends_with(".wasm")) {
-            let hash = crate::modules::hex(&crate::modules::sha256(bytes));
-            let mut host = self.host.borrow_mut();
-            host.wasm.insert(hash.clone(), bytes.clone());
-            host.wasm_paths.insert((code, path.clone()), hash);
-        }
         if self.modules.fresh(code) {
             let ns = self.modules.namespace(code);
             self.js_call(|scope, fns| {
@@ -630,14 +646,48 @@ impl Engine {
         Ok(v8::Local::new(scope, v).to_rust_string_lossy(scope))
     }
 
-    /// Runs a pure function an app exports, with structured-clone arguments, as a worker of the pool does.
-    pub fn work(&mut self, code: Code, function: &str, args: Vec<u8>) -> anyhow::Result<Vec<u8>> {
-        let work = self.fns.work.clone();
-        let function = function.to_string();
-        let v = self.js_call(|scope, _| {
-            let f = v8::String::new(scope, &function).unwrap().into();
-            (work, vec![v8::Integer::new_from_unsigned(scope, code).into(), f, uint8(scope, args)])
+    pub fn isolate_handle(&mut self) -> v8::IsolateHandle {
+        self.js.v8_isolate().thread_safe_handle()
+    }
+
+    pub fn cancel_terminate(&mut self) {
+        self.js.v8_isolate().cancel_terminate_execution();
+    }
+
+    /// Loads a Web `Worker` module script in a worker isolate, capturing the `onmessage` / `addEventListener` handlers
+    /// it registers at top level.
+    pub fn load_worker(
+        &mut self,
+        name: &str,
+        files: Arc<BTreeMap<String, Vec<u8>>>,
+        entry: &str,
+    ) -> anyhow::Result<Code> {
+        let app = self.app(name);
+        let begin = self.fns.worker_begin.clone();
+        self.js_call(|_, _| (begin, vec![]))?;
+        let code = {
+            deno_core::scope!(scope, &mut self.js);
+            self.modules.load(scope, &files, entry)?
+        };
+        self.check_heap()?;
+        if self.modules.fresh(code) {
+            let end = self.fns.worker_end.clone();
+            self.js_call(|scope, _| (end, vec![v8::Integer::new_from_unsigned(scope, code).into()]))?;
+            self.host.borrow_mut().files.insert(code, (name.to_string(), files, entry.to_string()));
+        }
+        let actions = self.host.borrow_mut().sched.step(Event::Load { app, code });
+        self.apply(actions)?;
+        Ok(code)
+    }
+
+    /// Delivers a `postMessage` payload to a loaded Web `Worker` script and returns its `postMessage` reply bytes.
+    pub fn worker_deliver(&mut self, code: Code, data: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        let deliver = self.fns.worker_deliver.clone();
+        self.js_call(|scope, _| {
+            (deliver, vec![v8::Integer::new_from_unsigned(scope, code).into(), uint8(scope, data)])
         })?;
+        let take = self.fns.worker_take.clone();
+        let v = self.js_call(|_, _| (take, vec![]))?;
         deno_core::scope!(scope, &mut self.js);
         bytes(v8::Local::new(scope, v))
     }
@@ -735,9 +785,7 @@ impl Engine {
                     let drop = self.fns.drop.clone();
                     self.js_call(|scope, _| (drop, vec![v8::Integer::new_from_unsigned(scope, code).into()]))?;
                     self.modules.drop(code);
-                    let mut h = self.host.borrow_mut();
-                    h.files.remove(&code);
-                    h.wasm_paths.retain(|(c, _), _| *c != code);
+                    self.host.borrow_mut().files.remove(&code);
                 }
                 // Done by the bindings' ops, where they're asked.
                 Action::Wait { .. } | Action::Refuse { .. } | Action::Resume { .. } => {}
@@ -748,10 +796,11 @@ impl Engine {
 
     fn start(&mut self, task: Task, code: Code) -> anyhow::Result<()> {
         let inv = self.invocations.get(&task).expect("a started task was submitted");
-        let (name, args, subject, json) = (inv.name(), inv.args.clone(), inv.subject.clone(), inv.json);
-        let (kind, actor, member) = match &inv.what {
-            What::Call { function } => (0, 0, function.clone()),
-            What::Message { actor, method } => (1, self.actors[actor], method.clone()),
+        let (app_name, name, args, subject, json) =
+            (inv.app.clone(), inv.name(), inv.args.clone(), inv.subject.clone(), inv.json);
+        let (kind, actor, actor_key, member) = match &inv.what {
+            What::Call { function } => (0, 0, None, function.clone()),
+            What::Message { actor, method } => (1, self.actors[actor], Some(actor.clone()), method.clone()),
         };
         let app = self.host.borrow().sched.tasks[&task].app;
         let args = if json { self.encode(&serde_json::from_slice(&args).unwrap_or_default())? } else { args };
@@ -765,7 +814,10 @@ impl Engine {
             answer: Ok(vec![]),
         };
         let replay = self.replaying.take();
-        self.host.borrow_mut().tasks.insert(task, Running { app, code, log, replay, calls: 0, returned: 0 });
+        self.host.borrow_mut().tasks.insert(
+            task,
+            Running { app, app_name, code, actor: actor_key, log, replay, calls: 0, returned: 0 },
+        );
         let start = self.fns.start.clone();
         let r = self.js_call_cut(|scope, _| {
             let member = v8::String::new(scope, &member).unwrap().into();
@@ -829,6 +881,9 @@ impl Engine {
             self.log.push(running.log);
         }
         let Some(inv) = self.invocations.remove(&task) else { return };
+        if let Some(guard) = inv.guard {
+            guard.release();
+        }
         let Some(reply) = inv.reply else { return };
         let result = match result {
             Ok(b) if inv.json => self.decode(&b).map(String::into_bytes).map_err(|e| e.to_string()),
@@ -952,7 +1007,15 @@ impl Engine {
                 let what = What::Message { actor: o.to.clone(), method: o.method };
                 self.submit(
                     task,
-                    Invocation { app: o.to.app, what, args: o.args, subject: None, json: false, reply: Some(o.answer) },
+                    Invocation {
+                        app: o.to.app,
+                        what,
+                        args: o.args,
+                        subject: None,
+                        json: false,
+                        reply: Some(o.answer),
+                        guard: o.guard,
+                    },
                 );
             }
             match r {
@@ -981,7 +1044,15 @@ impl Engine {
         let what = What::Call { function: log.function.clone() };
         self.submit(
             task,
-            Invocation { app, what, args: log.args.clone(), subject: log.subject.clone(), json: false, reply: None },
+            Invocation {
+                app,
+                what,
+                args: log.args.clone(),
+                subject: log.subject.clone(),
+                json: false,
+                reply: None,
+                guard: None,
+            },
         );
         self.settle().await?;
         self.log.pop().filter(|l| l.task == task).ok_or_else(|| anyhow::anyhow!("the replayed call left no log"))

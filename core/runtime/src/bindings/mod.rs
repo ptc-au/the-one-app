@@ -4,14 +4,15 @@
 //! follows its `await` never runs.
 pub mod fetch;
 
-use crate::engine::{Asked, Got, Shared};
+use crate::engine::{ActorKey, Asked, Got, Shared};
 use crate::scheduler::{Action, Event, Task};
-use deno_core::{OpState, op2, v8};
+use deno_core::{OpState, op2};
 use deno_error::JsErrorBox;
 use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
 /// Aborts one binding's work.
@@ -77,8 +78,94 @@ impl Replay {
     }
 }
 
+/// Tracks which actor is currently awaiting another actor across all threads of a node, so a cycle (`A -> B -> A`,
+/// self-call `A -> A`, or concurrent `A <-> B`) fails fast with a clear error instead of hanging.
+#[derive(Default)]
+pub struct ActorWaits {
+    edges: Mutex<HashMap<ActorKey, HashMap<ActorKey, usize>>>,
+}
+
+/// Removes one `from -> to` wait edge on first release or drop (whichever happens first: target replies or caller is
+/// killed).
+pub struct WaitGuard {
+    waits: Arc<ActorWaits>,
+    edge: Mutex<Option<(ActorKey, ActorKey)>>,
+}
+
+impl WaitGuard {
+    pub fn release(&self) {
+        if let Some((from, to)) = self.edge.lock().unwrap().take() {
+            self.waits.remove(&from, &to);
+        }
+    }
+}
+
+impl Drop for WaitGuard {
+    fn drop(&mut self) {
+        self.release();
+    }
+}
+
+fn actor_label(k: &ActorKey) -> String {
+    format!("{}/{}/{}", k.app, k.class, k.name)
+}
+
+impl ActorWaits {
+    /// Registers `from` awaiting `to`, or returns an error naming the cycle if `to` already waits on `from`.
+    pub fn enter(self: &Arc<Self>, from: ActorKey, to: ActorKey) -> Result<Arc<WaitGuard>, String> {
+        let mut edges = self.edges.lock().unwrap();
+        if from == to {
+            return Err(format!("actor cycle: {} -> {}", actor_label(&from), actor_label(&to)));
+        }
+        // BFS from `to` looking for `from`.
+        let mut prev: HashMap<ActorKey, ActorKey> = HashMap::new();
+        let mut seen: HashSet<ActorKey> = HashSet::from([to.clone()]);
+        let mut q: VecDeque<ActorKey> = VecDeque::from([to.clone()]);
+        while let Some(cur) = q.pop_front() {
+            if let Some(nexts) = edges.get(&cur) {
+                for next in nexts.keys() {
+                    if *next == from {
+                        let mut chain = vec![from.clone(), cur.clone()];
+                        let mut back = &cur;
+                        while let Some(p) = prev.get(back) {
+                            chain.push(p.clone());
+                            back = p;
+                        }
+                        chain.push(from.clone());
+                        chain.reverse();
+                        let path = chain.iter().map(actor_label).collect::<Vec<_>>().join(" -> ");
+                        return Err(format!("actor cycle: {path}"));
+                    }
+                    if seen.insert(next.clone()) {
+                        prev.insert(next.clone(), cur.clone());
+                        q.push_back(next.clone());
+                    }
+                }
+            }
+        }
+        *edges.entry(from.clone()).or_default().entry(to.clone()).or_default() += 1;
+        Ok(Arc::new(WaitGuard { waits: self.clone(), edge: Mutex::new(Some((from, to))) }))
+    }
+
+    fn remove(&self, from: &ActorKey, to: &ActorKey) {
+        let mut edges = self.edges.lock().unwrap();
+        if let Some(nexts) = edges.get_mut(from) {
+            if let Some(n) = nexts.get_mut(to) {
+                *n -= 1;
+                if *n == 0 {
+                    nexts.remove(to);
+                }
+            }
+            if nexts.is_empty() {
+                edges.remove(from);
+            }
+        }
+    }
+}
+
 /// A table every isolate on every thread reads at once, held by the host: what ETS and persistent_term are for, since
-/// isolates share no JavaScript objects. Values are structured-clone bytes, so any plain data, bytes too.
+/// isolates share no JavaScript objects. Values are structured-clone bytes, so any plain data, bytes too. Kept for the
+/// runtime's own shared state, not exposed to apps in `env`.
 #[derive(Default)]
 pub struct Table {
     rows: dashmap::DashMap<(String, String), Arc<[u8]>>,
@@ -139,10 +226,71 @@ fn killed() -> JsErrorBox {
     JsErrorBox::generic("killed")
 }
 
+/// Checks whether an untrusted app's declared `permissions` (`one.d.ts` `Permission`) cover a binding call.
+/// Returns `Ok(())` when allowed or `Err(reason)` when refused. Trusted apps are unlimited and skip this check.
+pub fn check_permission(permissions: &[String], name: &str, args: &Value) -> Result<(), String> {
+    let has = |needed: &str| permissions.iter().any(|p| p == needed);
+    match name {
+        "sleep" => Ok(()),
+        "fetch" => {
+            if let Some(vault) = args["vault"].as_str() {
+                let needed = format!("vault:{vault}");
+                if has(&needed) {
+                    Ok(())
+                } else {
+                    Err(format!("{needed} isn't among this app's permissions"))
+                }
+            } else {
+                let raw = args["url"].as_str().ok_or_else(|| "fetch needs a url".to_string())?;
+                let parsed = url::Url::parse(raw).map_err(|e| format!("invalid fetch url: {e}"))?;
+                let host = parsed.host_str().ok_or_else(|| "fetch url has no host".to_string())?;
+                let needed = format!("fetch:{host}");
+                if has(&needed) || has("fetch:*") {
+                    Ok(())
+                } else {
+                    Err(format!("{needed} isn't among this app's permissions"))
+                }
+            }
+        }
+        "ai" => has("ai").then_some(()).ok_or_else(|| "ai isn't among this app's permissions".into()),
+        "notify" => has("notify").then_some(()).ok_or_else(|| "notify isn't among this app's permissions".into()),
+        "apps" => {
+            let app = args["app"].as_str().ok_or_else(|| "apps.call needs an app".to_string())?;
+            let tool = args["tool"].as_str();
+            let broad = format!("app:{app}");
+            let exact = tool.map(|t| format!("app:{app}:{t}"));
+            if has(&broad) || exact.as_deref().is_some_and(has) {
+                Ok(())
+            } else {
+                let needed = exact.unwrap_or(broad);
+                Err(format!("{needed} isn't among this app's permissions"))
+            }
+        }
+        "event" => {
+            let ev = args["event"].as_str().ok_or_else(|| "event needs a name".to_string())?;
+            let needed = format!("event:{ev}");
+            if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
+        }
+        "hook" => {
+            let hook = args["hook"].as_str().ok_or_else(|| "hook needs a name".to_string())?;
+            let needed = format!("hook:{hook}");
+            if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
+        }
+        "artifact" => {
+            let mode = args["mode"].as_str().ok_or_else(|| "artifact needs a mode".to_string())?;
+            let art = args["name"].as_str().ok_or_else(|| "artifact needs a name".to_string())?;
+            let needed = format!("artifact:{mode}:{art}");
+            if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
+        }
+        _ => Err(format!("{name} isn't among this app's permissions")),
+    }
+}
+
 /// A request, its body from a blob in the host or a string; the response's body is kept in the host as a blob, and
 /// the task reads it in parts. Dropping the future closes the request.
 async fn fetch(
     client: reqwest::Client,
+    _app: &str,
     args: &Value,
     body: Option<bytes::Bytes>,
 ) -> Result<(Value, bytes::Bytes), String> {
@@ -204,13 +352,20 @@ pub(crate) fn ask(
 #[op2]
 pub fn op_binding(
     state: &mut OpState,
-    #[smi] task: u32,
+    #[number] task: u64,
     #[string] name: String,
     #[serde] args: serde_json::Value,
 ) -> Result<f64, JsErrorBox> {
     let host = host(state);
-    let task = task as Task;
-    let forward = host.borrow().forward.clone();
+    let (app_name, permissions, forward) = {
+        let h = host.borrow();
+        let running = h.tasks.get(&task).ok_or_else(killed)?;
+        let perms = h.permissions.get(&running.app).and_then(|p| p.clone());
+        (running.app_name.clone(), perms, h.forward.clone())
+    };
+    if let Some(perms) = &permissions {
+        check_permission(perms, &name, &args).map_err(JsErrorBox::generic)?;
+    }
     let (h, n, a) = (host.clone(), name.clone(), args.clone());
     let work = async move {
         let (host, name, args) = (h, n, a);
@@ -220,7 +375,7 @@ pub fn op_binding(
             if let Some(b) = args["blob"].as_u64().and_then(|b| host.borrow().blobs.get(b)) {
                 args["body"] = json!(crate::untrusted::hex(&b));
             }
-            return match forward.call(name.clone(), args).await {
+            return match forward.call(app_name.clone(), name.clone(), args).await {
                 Got::Value(mut v) if name == "fetch" => {
                     let body = crate::untrusted::unhex(v["body"].as_str().unwrap_or_default());
                     v["body"] = Value::Null;
@@ -246,7 +401,7 @@ pub fn op_binding(
                             .or_else(|| args["body"].as_str().map(|s| bytes::Bytes::from(s.to_string()))),
                     )
                 };
-                match fetch(client, &args, body).await {
+                match fetch(client, &app_name, &args, body).await {
                     Ok((mut head, bytes)) => {
                         head["blob"] = json!(host.borrow().blobs.put(task, bytes));
                         Got::Value(head)
@@ -264,36 +419,61 @@ pub fn op_binding(
 #[op2]
 pub fn op_actor(
     state: &mut OpState,
-    #[smi] task: u32,
+    #[number] task: u64,
     #[serde] to: crate::engine::ActorKey,
     #[string] method: String,
     #[buffer(copy)] args: Vec<u8>,
 ) -> Result<f64, JsErrorBox> {
     let host = host(state);
-    if host.borrow().forward.is_some() {
+    let (forward, from_actor, replaying, actor_waits) = {
+        let h = host.borrow();
+        let running = h.tasks.get(&task).ok_or_else(killed)?;
+        (h.forward.is_some(), running.actor.clone(), running.replay.is_some(), h.actor_waits.clone())
+    };
+    if forward {
         return Err(JsErrorBox::generic("an untrusted app reaches no actor"));
     }
-    let (answer, wait) = tokio::sync::oneshot::channel();
     let record = json!({ "actor": [to.app, to.class, to.name], "method": method });
-    host.borrow_mut().outgoing.push(crate::engine::Outgoing { to, method, args, answer });
+    if replaying {
+        return ask(&host, task, "actor", record, async { Got::Failed("replay".into()) });
+    }
+    let guard = match from_actor {
+        Some(from) => match actor_waits.enter(from, to.clone()) {
+            Ok(g) => Some(g),
+            Err(cycle) => return ask(&host, task, "actor", record, async move { Got::Failed(cycle) }),
+        },
+        None => None,
+    };
+    let (answer, wait) = tokio::sync::oneshot::channel::<Result<Vec<u8>, String>>();
+    let work_guard = guard.clone();
     let work = async move {
+        struct DropGuard(Option<Arc<WaitGuard>>);
+        impl Drop for DropGuard {
+            fn drop(&mut self) {
+                if let Some(g) = self.0.take() {
+                    g.release();
+                }
+            }
+        }
+        let _dg = DropGuard(work_guard);
         wait.await
             .map(|r| r.map(Got::Bytes).unwrap_or_else(Got::Failed))
             .unwrap_or_else(|_| Got::Failed("the actor's thread stopped".into()))
     };
-    ask(&host, task as Task, "actor", record, work)
+    let id = ask(&host, task, "actor", record, work)?;
+    host.borrow_mut().outgoing.push(crate::engine::Outgoing { to, method, args, answer, guard });
+    Ok(id)
 }
 
 /// Records a binding that answered at once (its `order` is `u32::MAX`), or hands back what it got when replaying.
 fn answered(
     state: &OpState,
-    task: u32,
+    task: Task,
     name: &str,
     args: Value,
     now: impl FnOnce(&Shared) -> Got,
 ) -> Result<Got, JsErrorBox> {
     let host = host(state);
-    let task = task as Task;
     let replay = host.borrow().tasks.get(&task).ok_or_else(killed)?.replay.clone();
     let got = match replay {
         Some(r) => r.take_sync(name),
@@ -305,59 +485,6 @@ fn answered(
     let call = running.calls - 1;
     running.log.asked.push(Asked { call, order: u32::MAX, name: name.to_string(), args, got: got.clone() });
     Ok(got)
-}
-
-/// Refuses a binding only the host's own apps have: an untrusted app's process holds none of the host's state.
-fn untrusted(state: &OpState) -> Result<(), JsErrorBox> {
-    match host(state).borrow().forward {
-        Some(_) => Err(JsErrorBox::generic("an untrusted app reaches the host only through its permissions")),
-        None => Ok(()),
-    }
-}
-
-/// The shared table: a value's structured-clone bytes, or none (empty).
-#[op2]
-#[buffer]
-pub fn op_table_get(
-    state: &mut OpState,
-    #[smi] task: u32,
-    #[string] table: &str,
-    #[string] key: &str,
-) -> Result<Vec<u8>, JsErrorBox> {
-    untrusted(state)?;
-    let got =
-        answered(state, task, "table.get", json!([table, key]), |host| match host.borrow().table.get(table, key) {
-            Some(v) => Got::Bytes(v.to_vec()),
-            None => Got::Value(Value::Null),
-        })?;
-    match got {
-        Got::Bytes(b) => Ok(b),
-        Got::Value(_) => Ok(vec![]),
-        Got::Failed(e) => Err(JsErrorBox::generic(e)),
-        _ => Err(JsErrorBox::generic("replay: the task read the table where it didn't")),
-    }
-}
-
-/// Puts a value in the shared table, or deletes it when `value` is empty.
-#[op2(fast)]
-pub fn op_table_put(
-    state: &mut OpState,
-    #[smi] task: u32,
-    #[string] table: &str,
-    #[string] key: &str,
-    #[buffer] value: &[u8],
-) -> Result<(), JsErrorBox> {
-    untrusted(state)?;
-    answered(state, task, "table.put", json!([table, key]), |host| {
-        let h = host.borrow();
-        if value.is_empty() {
-            h.table.delete(table, key);
-        } else {
-            h.table.put(table, key, value);
-        }
-        Got::Value(Value::Null)
-    })?;
-    Ok(())
 }
 
 /// Part of a blob held in the host: `len` bytes from `at`, fewer at its end.
@@ -388,18 +515,18 @@ pub fn op_blob_size(state: &mut OpState, #[number] blob: u64) -> Result<u64, JsE
 /// Joins parts a task wrote into one blob in the host; the parts' memory is the isolate's until they're collected.
 #[op2]
 #[number]
-pub fn op_blob_make(state: &mut OpState, #[smi] task: u32, #[serde] parts: Vec<deno_core::JsBuffer>) -> u64 {
+pub fn op_blob_make(state: &mut OpState, #[number] task: u64, #[serde] parts: Vec<deno_core::JsBuffer>) -> u64 {
     let mut out = bytes::BytesMut::new();
     for p in &parts {
         out.extend_from_slice(p);
     }
-    host(state).borrow().blobs.put(task as Task, out.freeze())
+    host(state).borrow().blobs.put(task, out.freeze())
 }
 
 /// Nanoseconds since the Unix epoch.
 #[op2(fast)]
 #[bigint]
-pub fn op_time(state: &mut OpState, #[smi] task: u32) -> Result<u64, JsErrorBox> {
+pub fn op_time(state: &mut OpState, #[number] task: u64) -> Result<u64, JsErrorBox> {
     let got = answered(state, task, "time", Value::Null, |_| {
         Got::Time(
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64
@@ -412,7 +539,7 @@ pub fn op_time(state: &mut OpState, #[smi] task: u32) -> Result<u64, JsErrorBox>
 }
 
 #[op2(fast)]
-pub fn op_random(state: &mut OpState, #[smi] task: u32) -> Result<f64, JsErrorBox> {
+pub fn op_random(state: &mut OpState, #[number] task: u64) -> Result<f64, JsErrorBox> {
     let got = answered(state, task, "random", Value::Null, |_| {
         let mut b = [0u8; 8];
         getrandom::fill(&mut b).expect("the OS has randomness");
@@ -425,7 +552,7 @@ pub fn op_random(state: &mut OpState, #[smi] task: u32) -> Result<f64, JsErrorBo
 }
 
 #[op2(fast)]
-pub fn op_random_bytes(state: &mut OpState, #[smi] task: u32, #[buffer] out: &mut [u8]) -> Result<(), JsErrorBox> {
+pub fn op_random_bytes(state: &mut OpState, #[number] task: u64, #[buffer] out: &mut [u8]) -> Result<(), JsErrorBox> {
     let len = out.len();
     let got = answered(state, task, "randomBytes", json!(len), |_| {
         let mut b = vec![0u8; len];
@@ -443,54 +570,7 @@ pub fn op_random_bytes(state: &mut OpState, #[smi] task: u32, #[buffer] out: &mu
 
 /// A task's promise settled: what it returned as structured-clone bytes, or why it threw.
 #[op2(fast)]
-pub fn op_settled(state: &mut OpState, #[smi] task: u32, ok: bool, #[buffer] value: &[u8]) {
+pub fn op_settled(state: &mut OpState, #[number] task: u64, ok: bool, #[buffer] value: &[u8]) {
     let answer = if ok { Ok(value.to_vec()) } else { Err(String::from_utf8_lossy(value).into_owned()) };
-    host(state).borrow_mut().settled.push((task as Task, answer));
-}
-
-/// A WebAssembly module of the task's app, by its path: compiled by V8 once for every isolate in this process (the
-/// compiled code shared between threads), its hash recorded so a replay takes the same one.
-#[op2]
-pub fn op_wasm<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    #[smi] task: u32,
-    #[string] path: String,
-) -> Result<v8::Local<'s, v8::Value>, JsErrorBox> {
-    let host = deno_core::JsRuntime::op_state_from(scope).borrow().borrow::<Shared>().clone();
-    let state = deno_core::JsRuntime::op_state_from(scope);
-    let got = answered(&state.borrow(), task, "wasm", json!(path), |host| {
-        let h = host.borrow();
-        let code = h.tasks.get(&(task as Task)).map(|r| r.code);
-        match code.and_then(|c| h.wasm_paths.get(&(c, path.clone()))) {
-            Some(hash) => Got::Value(json!(hash)),
-            None => Got::Failed(format!("no WebAssembly module {path}")),
-        }
-    })?;
-    let hash = match got {
-        Got::Value(v) => v.as_str().unwrap_or_default().to_string(),
-        Got::Failed(e) => return Err(JsErrorBox::generic(e)),
-        _ => return Err(JsErrorBox::generic("a wasm binding's result is a hash")),
-    };
-    let shared = crate::engine::COMPILED
-        .lock()
-        .unwrap()
-        .get(&hash)
-        .map(|c| v8::WasmModuleObject::from_compiled_module(scope, c));
-    let module = match shared {
-        Some(m) => m,
-        None => {
-            let bytes = host
-                .borrow()
-                .wasm
-                .get(&hash)
-                .cloned()
-                .ok_or_else(|| JsErrorBox::generic(format!("no WebAssembly module {hash}")))?;
-            let m = v8::WasmModuleObject::compile(scope, &bytes);
-            if let Some(m) = m {
-                crate::engine::COMPILED.lock().unwrap().insert(hash, m.get_compiled_module());
-            }
-            m
-        }
-    };
-    module.map(Into::into).ok_or_else(|| JsErrorBox::generic(format!("{path} doesn't compile")))
+    host(state).borrow_mut().settled.push((task, answer));
 }
