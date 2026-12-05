@@ -49,7 +49,7 @@ jobs:
       matrix:
         target: [aarch64-apple-ios, aarch64-apple-ios-sim]
     runs-on: macos-15
-    timeout-minutes: 180
+    timeout-minutes: 240
     steps:
       - run: git clone --depth 1 --branch v${{ needs.version.outputs.version }} --recurse-submodules --shallow-submodules https://github.com/denoland/rusty_v8 rusty_v8
       # In its folder: it pins the Rust it builds with (`rust-toolchain.toml`).
