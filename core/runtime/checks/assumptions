@@ -6,3 +6,4 @@ V8 calls the near-heap-limit callback before an out-of-memory crash, and raising
 Dropping a reqwest request's future closes its connection: https://docs.rs/reqwest/latest/reqwest/struct.RequestBuilder.html#method.send
 bubblewrap's --unshare-all leaves the child no network and --die-with-parent ends it with its host: https://github.com/containers/bubblewrap/blob/main/bwrap.xml
 Which of a person's online devices they're at is theirs to know, with no doc: a function placed on a device runs on the one that asked, else the one its input names, else the one they used last, and is right on any of them, since each is theirs.
+A thread's CPU time can be read from another thread on Linux with pthread_getcpuclockid and clock_gettime, which the watchdog counts a step's time in: https://man7.org/linux/man-pages/man3/pthread_getcpuclockid.3.html
