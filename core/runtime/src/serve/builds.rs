@@ -17,9 +17,10 @@ const PRESENCE: [&str; 6] = ["connected", "server_membership", "server_daemon_st
 const UPDATE: [&str; 3] = ["server_update_status", "server_update_stage", "went_back"];
 
 impl Server {
-    /// This server's build, as the program that started it says (`ONE_BUILD`).
+    /// This server's build: the program that started it says which (`ONE_BUILD`), and it's the code's it took in
+    /// place since (`code.rs`).
     pub fn build_name(&self) -> String {
-        std::env::var("ONE_BUILD").unwrap_or_else(|_| concat!("runtime-", env!("CARGO_PKG_VERSION")).into())
+        self.code().build.clone()
     }
 
     /// Asks the network's edge `path`, signed as this server, with `body` (a POST) or none (a GET), and gives its

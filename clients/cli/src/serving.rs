@@ -62,20 +62,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use std::{env, fs};
 
 use anyhow::{Context, Result, bail, ensure};
-use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{Map, Value, json};
-use sha2::{Digest, Sha256};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, Command};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
 use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Told};
+use client::builds::fetch;
 use client::{Client, target};
 
-/// The public half of the key the platform signs each build it publishes with, BUILD_SIGNING_KEY in `tooling/release`
-/// (`BUILD_SIGNING_KEY` in `.env.schema`).
-const KEY: &str = "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d2f2";
 /// Where the core's latest builds are, for a new network's first server, which has no network to download from yet:
 /// a list for each kind of machine, `<target>.json`, as the network's `download` gives it, which `tooling/release`
 /// keeps as the network's latest.

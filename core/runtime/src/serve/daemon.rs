@@ -15,8 +15,6 @@ const RELEASES: &str = "https://github.com/ptc-au/the-one-app/releases/latest/do
 
 /// What the program keeping this server running said of it, and what this server waits on of it.
 pub struct Daemon {
-    /// The build it was started as, which it says it is at the edge (`ONE_BUILD`).
-    pub build: String,
     status: Mutex<Status>,
     /// Started beside the build it takes over from (`ONE_SERVER_STANDBY`), until it's told to take over.
     standby: AtomicBool,
@@ -39,7 +37,6 @@ impl Daemon {
         let status = std::env::var("ONE_SERVER_STATUS").ok()?;
         let status = serde_json::from_str(&status).ok()?;
         Some(Daemon {
-            build: std::env::var("ONE_BUILD").unwrap_or_else(|_| concat!("runtime-", env!("CARGO_PKG_VERSION")).into()),
             status: Mutex::new(status),
             standby: AtomicBool::new(std::env::var("ONE_SERVER_STANDBY").is_ok_and(|s| s == "1")),
             taken_over: Notify::new(),
@@ -154,11 +151,11 @@ pub async fn released(target: &str) -> anyhow::Result<Map<String, Value>> {
 }
 
 /// What a server tells its network's edge it is, beside its status.
-pub fn presence(daemon: &Daemon, name: &str, installed: bool, devices: Value, last_call: Option<i64>) -> Value {
+pub fn presence(daemon: &Daemon, build: &str, name: &str, installed: bool, devices: Value, last_call: Option<i64>) -> Value {
     let mut said = serde_json::to_value(daemon.status()).unwrap_or_default();
     let protocol: Value = serde_json::from_str(include_str!("../../../protocol.json")).expect("core/protocol.json");
     said.as_object_mut().expect("a status is an object").extend([
-        ("version".into(), json!(daemon.build)),
+        ("version".into(), json!(build)),
         ("protocol".into(), protocol),
         ("name".into(), json!(name)),
         ("installed".into(), json!(installed)),

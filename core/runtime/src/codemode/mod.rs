@@ -6,19 +6,13 @@ pub mod run;
 pub mod runner;
 
 use anyhow::{Context, Result};
-use std::sync::OnceLock;
 
 /// The interpreter as one script: `codemode.js` beside the runtime's tools, which a server build ships bundled, or in a
-/// checkout bundled once from `codemode/` by Bun.
-pub fn bundle(tools: &crate::apps::Tools) -> Result<&'static str> {
-    static BUNDLE: OnceLock<String> = OnceLock::new();
-    if let Some(bundle) = BUNDLE.get() {
-        return Ok(bundle);
-    }
+/// checkout bundled from `codemode/` by Bun. The server's code keeps it (`serve/code.rs`).
+pub fn bundle(tools: &crate::apps::Tools) -> Result<String> {
     let shipped = tools.runtime.join("codemode.js");
     if shipped.is_file() {
-        let built = std::fs::read_to_string(&shipped).with_context(|| format!("{}", shipped.display()))?;
-        return Ok(BUNDLE.get_or_init(|| built));
+        return std::fs::read_to_string(&shipped).with_context(|| format!("{}", shipped.display()));
     }
     let dir = tools.runtime.join("codemode");
     let run = |args: &[&str]| -> Result<Vec<u8>> {
@@ -30,5 +24,5 @@ pub fn bundle(tools: &crate::apps::Tools) -> Result<&'static str> {
         run(&["install", "--frozen-lockfile"])?;
     }
     let built = run(&["build", "run.js", "--target=browser", "--format=iife", "--minify"])?;
-    Ok(BUNDLE.get_or_init(|| String::from_utf8_lossy(&built).into_owned()))
+    Ok(String::from_utf8_lossy(&built).into_owned())
 }

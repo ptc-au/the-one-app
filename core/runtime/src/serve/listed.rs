@@ -125,7 +125,7 @@ impl Server {
 
     /// Loads the app `listing` names from its kept build. Fails where it has no code (`code`).
     async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<()> {
-        let (tools, images, builds) = (self.config.tools.clone(), self.images(), self.config.work.join("builds"));
+        let (tools, images, builds) = (self.code().tools.clone(), self.images(), self.config.work.join("builds"));
         let built = {
             let (listing, bucket) = (listing.clone(), self.config.bucket.clone());
             tokio::task::spawn_blocking(move || listing.built(&*bucket, &tools, &root, images.as_deref(), &builds))

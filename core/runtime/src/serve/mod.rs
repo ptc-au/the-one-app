@@ -3,6 +3,7 @@
 //! a client's request to (`POST /server/call`, as `core/edge/mcp/origin.ts` sends it) and at `POST /mcp` for an agent.
 //! Every call carries its caller and subject, which a request says in `_meta`.
 pub mod bindings;
+pub mod code;
 pub mod core_apps;
 pub mod builds;
 pub mod daemon;
@@ -31,7 +32,7 @@ pub mod timer;
 pub mod tools;
 pub mod tunnel;
 
-use crate::apps::{self, Built, Route};
+use crate::apps::{Built, Route};
 use crate::mcp;
 use crate::node::Node;
 use anyhow::{Context, Result};
@@ -48,8 +49,6 @@ use std::sync::{Arc, OnceLock, RwLock, Weak};
 
 /// What a server is started with.
 pub struct Config {
-    /// The runtime's own files: its bundler, route lister and the UI library.
-    pub tools: apps::Tools,
     /// Where builds are made and databases' copies kept.
     pub work: PathBuf,
     /// `TUNNEL_TOKEN`: a request at `/server/call` carries `one-origin`, a hash of it, as the edge's do.
@@ -187,6 +186,8 @@ pub struct Principal {
 
 pub struct Server {
     pub config: Config,
+    /// The code it runs (`code.rs`), which each call holds as it begins.
+    code: RwLock<Arc<code::Code>>,
     pub node: Node,
     pub apps: RwLock<BTreeMap<String, Arc<Served>>>,
     pub rt: tokio::runtime::Handle,
@@ -228,7 +229,7 @@ pub struct Server {
 
 impl Server {
     /// Starts the runtime's threads and loads every app the network has deployed (`listings`).
-    pub async fn start(config: Config, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
+    pub async fn start(config: Config, code: code::Code, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
         let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
         let held = bindings::Held::new(&config.key, config.bucket.clone());
@@ -248,6 +249,7 @@ impl Server {
             apps: RwLock::default(),
             rt,
             config,
+            code: RwLock::new(Arc::new(code)),
             endpoint: OnceLock::new(),
             devices: Default::default(),
             watching: Default::default(),

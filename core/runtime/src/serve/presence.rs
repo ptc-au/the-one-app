@@ -53,8 +53,8 @@ pub struct Lifecycle {
     /// Whether it's the network's fallback with another of the network's servers ready, so it takes no calls
     /// said at the edge, which then takes it as not ready.
     aside: AtomicBool,
-    /// The status it last wrote in `servers/<key>/build`.
-    written: Mutex<Option<Status>>,
+    /// The status and build it last wrote in `servers/<key>/build`.
+    written: Mutex<Option<(Status, String)>>,
 }
 
 impl Lifecycle {
@@ -151,7 +151,7 @@ impl Lifecycle {
                 asked.push(run);
             }
         }
-        let mut said = daemon::presence(&self.daemon, &self.server.config.name, self.installed, json!(devices), None);
+        let mut said = daemon::presence(&self.daemon, &self.server.build_name(), &self.server.config.name, self.installed, json!(devices), None);
         said["aside"] = json!(self.aside.load(Ordering::SeqCst));
         let said = said.to_string();
         let path = "/presence";
@@ -164,20 +164,20 @@ impl Lifecycle {
         let heard: Value = response.json().await?;
         self.write_build().await?;
         self.heard(heard).await;
-        self.daemon.say(&Said::Reported { build: self.daemon.build.clone() });
+        self.daemon.say(&Said::Reported { build: self.server.build_name() });
         Ok(())
     }
 
     /// Writes what this server says of itself in `servers/<key>/build`, where it changed:
     /// which build it is, and its status.
     async fn write_build(&self) -> anyhow::Result<()> {
-        let status = self.daemon.status();
-        if self.written.lock().unwrap().as_ref() == Some(&status) {
+        let (status, build) = (self.daemon.status(), self.server.build_name());
+        if self.written.lock().unwrap().as_ref() == Some(&(status.clone(), build.clone())) {
             return Ok(());
         }
         let protocol: Value = serde_json::from_str(include_str!("../../../protocol.json"))?;
         let mut said = json!({
-            "build": self.daemon.build,
+            "build": build,
             "target": format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
             "device": std::env::var("ONE_DEVICE").ok(),
             "installed": self.installed,
@@ -187,7 +187,7 @@ impl Lifecycle {
         said.as_object_mut().expect("an object").extend(serde_json::to_value(&status)?.as_object().cloned().unwrap_or_default());
         let (bucket, blob) = (self.server.config.bucket.clone(), format!("servers/{}/build", self.server.config.key));
         tokio::task::spawn_blocking(move || bucket.write(&blob, said.to_string().as_bytes())).await??;
-        *self.written.lock().unwrap() = Some(status);
+        *self.written.lock().unwrap() = Some((status, build));
         self.server.tell_built();
         Ok(())
     }
@@ -235,12 +235,15 @@ impl Lifecycle {
         let target = target(&update, &status);
         let told = if self.installed { update["servers"][&self.server.config.key].as_str() } else { None };
         let asked = self.asked.lock().unwrap().clone();
-        match decide(told, &target, &status, &self.daemon.build, asked.as_ref()) {
+        match decide(told, &target, &status, &self.server.build_name(), asked.as_ref()) {
             Decided::Prepare(from) => {
                 if self.looking.load(Ordering::SeqCst) {
                     return;
                 }
-                if listed(&status, &from).await {
+                if let Some(code) = self.code_only(&target, &status).await {
+                    *self.asked.lock().unwrap() = Some(target);
+                    tokio::spawn(self.take_code(code));
+                } else if listed(&status, &from).await {
                     *self.asked.lock().unwrap() = Some(target);
                     self.daemon.say(&Said::Prepare);
                 } else {
@@ -258,6 +261,43 @@ impl Lifecycle {
             }
             Decided::Go => self.daemon.say(&Said::Go),
             Decided::Nothing => {}
+        }
+    }
+
+    /// The `server-code` of `target`, where it's all that changes: the core's release lists it with the runtime this
+    /// server runs, and this server's `one` is the one the update takes it to. Such a build is taken in place
+    /// (`take_code`), and any other by the program keeping this server running, which restarts it.
+    async fn code_only(&self, target: &Pair, status: &Status) -> Option<Value> {
+        let runtime = super::code::runtime_of(&self.server.code().tools)?;
+        let (_, kind) = status.program_name.as_deref()?.split_once('/')?;
+        let list = daemon::released(kind).await.ok()?;
+        let build = |name: &str| list.get(name).and_then(|b| b["build"].as_str());
+        super::code::in_place_to(Some(&runtime), build("server-runtime"), build("server-code"), target, status.program.as_deref())
+            .then(|| list["server-code"].clone())
+    }
+
+    /// Takes the `server-code` build `code` in place (`code.rs`), and says it's on it. One it couldn't take is
+    /// prepared by the program keeping this server running, as any build is, which says why where that fails too.
+    async fn take_code(self: Arc<Self>, code: Value) {
+        let began = std::time::Instant::now();
+        let booted = self.server.code().tools.clone();
+        match super::code::take(&self.server.config.work, &booted, &code).await {
+            Ok(code) => {
+                self.server.run_code(code);
+                eprintln!("Took the code in place in {} ms", began.elapsed().as_millis());
+                self.daemon.changed.notify_one();
+                // The network's active server takes its core apps to the build it runs, as it does as it starts on one.
+                let active = self.server.active.lock().unwrap().as_ref().and_then(|(key, _)| key.clone());
+                if self.installed && active.as_deref() == Some(self.server.config.key.as_str()) {
+                    if let Err(why) = self.server.update_core_apps().await {
+                        eprintln!("{why}");
+                    }
+                }
+            }
+            Err(why) => {
+                eprintln!("Couldn't take the code of {} in place, so its program prepares it: {why:#}", code["build"]);
+                self.daemon.say(&Said::Prepare);
+            }
         }
     }
 }

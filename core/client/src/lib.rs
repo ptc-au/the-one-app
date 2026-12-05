@@ -16,6 +16,7 @@ pub mod agent_files;
 /// The AI plans signed in on a computer, read from their providers.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod ai_usage;
+pub mod builds;
 mod auth;
 mod cache;
 /// Wake-ups: the events this device's person subscribed it to, sent to destinations on this computer.

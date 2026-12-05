@@ -7,7 +7,6 @@ use super::{Server, icon};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::OnceLock;
 
 /// The UI library's build: its id, as an app's code names its version, and each file by its path and SHA-256.
 pub struct Library {
@@ -37,32 +36,29 @@ fn loaded(path: &str) -> bool {
             || ["image/", "audio/", "video/", "font/"].iter().any(|k| kind.starts_with(k)))
 }
 
-impl Server {
-    /// The UI library's build, read once.
-    pub fn library(&self) -> &Library {
-        static LIBRARY: OnceLock<Library> = OnceLock::new();
-        LIBRARY.get_or_init(|| {
-            let folder = self.config.tools.ui.clone();
-            let files: Vec<(String, String)> = crate::apps::files(&folder)
-                .into_iter()
-                .filter_map(|path| {
-                    Some((path.clone(), hex::encode(Sha256::digest(std::fs::read(folder.join(&path)).ok()?))))
-                })
-                .collect();
-            let mut all = Sha256::new();
-            for (path, hash) in &files {
-                all.update(format!("{path}\0{hash}\n"));
-            }
-            let tokens = std::fs::read(folder.join("client/tokens.json")).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok());
-            let runtime_version = tokens.and_then(|t| t["v"].as_u64());
-            Library { code: hex::encode(all.finalize()), folder, files, runtime_version }
-        })
+impl Library {
+    /// The UI library's build in `folder`, its files by their hashes, and its own hash of them all.
+    pub fn read(folder: &std::path::Path) -> Library {
+        let files: Vec<(String, String)> = crate::apps::files(folder)
+            .into_iter()
+            .filter_map(|path| Some((path.clone(), hex::encode(Sha256::digest(std::fs::read(folder.join(&path)).ok()?)))))
+            .collect();
+        let mut all = Sha256::new();
+        for (path, hash) in &files {
+            all.update(format!("{path}\0{hash}\n"));
+        }
+        let tokens = std::fs::read(folder.join("client/tokens.json")).ok().and_then(|t| serde_json::from_slice::<Value>(&t).ok());
+        let runtime_version = tokens.and_then(|t| t["v"].as_u64());
+        Library { code: hex::encode(all.finalize()), folder: folder.to_path_buf(), files, runtime_version }
     }
+}
 
+impl Server {
     /// `resources/list`: the UI library's files, then the built page and what it loads of each app that runs for
     /// whoever asks (`seen`).
     pub fn resources(&self, seen: &super::visible::Seen) -> Vec<Value> {
-        let library = self.library();
+        let code = self.code();
+        let library = code.library();
         let mut out: Vec<Value> = library
             .files
             .iter()
@@ -77,7 +73,8 @@ impl Server {
 
     /// A file of the UI library's build, `ui://ui/<code>/<path>`, where `code` is its build's.
     pub fn library_file(&self, code: &str, path: &str) -> Option<(Vec<u8>, String)> {
-        let library = self.library();
+        let running = self.code();
+        let library = running.library();
         (code == library.code && library.files.iter().any(|(p, _)| p == path))
             .then(|| Some((std::fs::read(library.folder.join(path)).ok()?, kind(path))))?
     }

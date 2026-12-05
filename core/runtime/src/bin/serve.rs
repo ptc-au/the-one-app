@@ -19,7 +19,7 @@ use client::serve::Said;
 use runtime::serve::daemon::Daemon;
 use runtime::serve::presence::Lifecycle;
 use runtime::serve::tunnel::Tunnel;
-use runtime::serve::{Config, Server, switch};
+use runtime::serve::{Config, Server, code, switch};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -86,12 +86,11 @@ fn main() -> Result<()> {
     let given = |name: &str, variable: &str| flag(name).or_else(|| daemon.as_ref().and(std::env::var(variable).ok()));
     let work: std::path::PathBuf = given("work", "ONE_SERVER_HOME").context("--work is needed")?.into();
     let bucket = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
+    let tools = runtime::apps::Tools::given(&std::env::current_exe()?, flag("runtime").map(Into::into), flag("ui").map(Into::into));
+    let build = std::env::var("ONE_BUILD").unwrap_or_else(|_| concat!("runtime-", env!("CARGO_PKG_VERSION")).into());
+    // Started by its program, it runs the newest code it took in place since that put this build in place.
+    let code = if daemon.is_some() { code::started(&work, build, tools) } else { code::Code::booted(build, tools) };
     let config = Config {
-        tools: runtime::apps::Tools::given(
-            &std::env::current_exe()?,
-            flag("runtime").map(Into::into),
-            flag("ui").map(Into::into),
-        ),
         work: work.clone(),
         origin_token: std::env::var("TUNNEL_TOKEN").ok(),
         // A network being built has its person's commands say who they act as (`ONE_AS`), as One Core's config says.
@@ -127,11 +126,11 @@ fn main() -> Result<()> {
         }
         let network = client::Network { address: config.address.clone().unwrap_or_default(), token: runtime::serve::presence::token("network") };
         let key = client::key(&work.join("key"))?;
-        let edge = switch::Edge { network: &network, key: &key, name: &config.name, installed: !config.development };
+        let edge = switch::Edge { network: &network, key: &key, name: &config.name, build: &code.build, installed: !config.development };
         rt.block_on(switch::converted(&bucket, daemon, &config.key, &convert, &work.join("convert"), &args, &edge))?;
     }
     let started = std::time::Instant::now();
-    let server = rt.block_on(Server::start(config, rt.handle().clone()))?;
+    let server = rt.block_on(Server::start(config, code, rt.handle().clone()))?;
     eprintln!("loaded {} apps in {:?}", server.apps.read().unwrap().len(), started.elapsed());
     if let Some(daemon) = &daemon {
         rt.block_on(daemon.take_over());

@@ -79,12 +79,14 @@ pub struct Edge<'a> {
     pub network: &'a client::Network,
     pub key: &'a ::iroh::SecretKey,
     pub name: &'a str,
+    /// The build it says it is.
+    pub build: &'a str,
     pub installed: bool,
 }
 
 impl Edge<'_> {
     async fn says(&self, daemon: &Daemon) {
-        let said = super::daemon::presence(daemon, self.name, self.installed, json!({}), None).to_string();
+        let said = super::daemon::presence(daemon, self.build, self.name, self.installed, json!({}), None).to_string();
         let path = "/presence";
         let sent = async {
             let mut request = client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/'))).body(said.clone());

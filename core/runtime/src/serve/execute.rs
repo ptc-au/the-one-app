@@ -35,8 +35,8 @@ impl Server {
             .map(|t| sorted(json!({ "name": t["name"], "app": t["_meta"]["app"], "description": t["description"], "input": t["inputSchema"], "output": t["outputSchema"] })))
             .collect();
         let script = json!({ "code": code, "tools": listed, "namespaces": namespaces }).to_string();
-        let tools = self.config.tools.clone();
-        let bundle = tokio::task::spawn_blocking(move || crate::codemode::bundle(&tools)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
+        let running = self.code();
+        let bundle = tokio::task::spawn_blocking(move || running.codemode().map(String::from)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
 
         let (tell, mut said) = mpsc::unbounded_channel();
         let runner = Runner::start(bundle, script, tell);

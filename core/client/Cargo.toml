@@ -36,6 +36,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 serde_urlencoded = "0.7"
 sha2 = "0.11"
+# Checking a build is the platform's, by its signature (`src/builds.rs`).
+ed25519-dalek = "3"
 # Names the key file without replacing one that's there, on every system, a phone included.
 tempfile = "3"
 # What the client records of itself, with OpenTelemetry's own SDK, exported as OTLP (`src/telemetry.rs`).

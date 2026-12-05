@@ -100,7 +100,7 @@ impl Drop for Runner {
 
 impl Runner {
     /// Starts `script`, the JSON run.js's `run` is given, with the interpreter's `bundle`, telling `said` what it says.
-    pub fn start(bundle: &'static str, script: String, said: mpsc::UnboundedSender<Said>) -> Self {
+    pub fn start(bundle: String, script: String, said: mpsc::UnboundedSender<Said>) -> Self {
         let (replies, answers) = mpsc::unbounded_channel();
         let stop = Arc::new(StopFlag::default());
         let flag = stop.clone();
@@ -132,7 +132,7 @@ impl Runner {
     }
 }
 
-fn run(bundle: &'static str, script: String, said: mpsc::UnboundedSender<Said>, mut answers: mpsc::UnboundedReceiver<String>, flag: &Arc<StopFlag>) -> Said {
+fn run(bundle: String, script: String, said: mpsc::UnboundedSender<Said>, mut answers: mpsc::UnboundedReceiver<String>, flag: &Arc<StopFlag>) -> Said {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
     rt.block_on(async {
         let mut js = JsRuntime::new(RuntimeOptions {

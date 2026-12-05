@@ -47,7 +47,7 @@ impl Server {
         if def["kind"] != "mutation" {
             return;
         }
-        let mut params = json!({ "library": self.library().code, "apps": {}, "app": app });
+        let mut params = json!({ "library": self.code().library().code, "apps": {}, "app": app });
         if let Some(changes) = def["changes"].as_array() {
             if changes.is_empty() {
                 return;
@@ -68,7 +68,7 @@ impl Server {
         for app in self.apps.read().unwrap().values() {
             apps.entry(app.owner.clone()).or_insert_with(|| json!({}))[&app.name] = json!(app.code);
         }
-        self.tell("changed", json!({ "library": self.library().code, "apps": apps }), None);
+        self.tell("changed", json!({ "library": self.code().library().code, "apps": apps }), None);
     }
 
     /// The network's update, told to the clients watching as it changes, from the
@@ -91,7 +91,7 @@ impl Server {
 
     /// Tells the clients watching that this server's build or status changed: what only `builds` answers.
     pub fn tell_built(self: &Arc<Self>) {
-        self.tell("changed", json!({ "library": self.library().code, "apps": {}, "tools": ["builds"] }), None);
+        self.tell("changed", json!({ "library": self.code().library().code, "apps": {}, "tools": ["builds"] }), None);
     }
 
     /// What this server tells from now on, as the body of a server-sent events response: a comment at once, so whoever

@@ -166,7 +166,7 @@ impl Server {
     /// Every skill there is, One Core's own first, then the UI library's, then each app's in the order of their names.
     pub fn skills_found(&self, seen: &super::visible::Seen) -> Vec<Skill> {
         let mut found = vec![own("building-apps", BUILDING_APPS), own("adding-apps", ADDING_APPS)];
-        for skill in in_folder(&self.library().folder, "ui", "ui", None) {
+        for skill in in_folder(&self.code().library().folder, "ui", "ui", None) {
             found.push(skill);
         }
         let apps = self.apps.read().unwrap();
