@@ -16,10 +16,13 @@ export function Router(props: { routes: Route[] }): JSX.Element {
     // A page opened with no path, as by its app's name, is at its first screen.
     const at = where() ?? { path: "/", query: {} }
     const found = match(props.routes, at.path)
+    // An app with no first screen draws nothing until the link it was opened to arrives, which names one.
+    if (!found && at.path === "/") return { found: [], query: at.query }
     if (!found) throw new Error(`No route at ${at.path}`)
     return { found, query: at.query }
   })
   const draw = (found: Matched[], query: Record<string, unknown>): JSX.Element => {
+    if (!found.length) return undefined
     const [{ route, params }, ...inside] = found
     return route.component({ params: { ...query, ...params }, get children() { return inside.length ? draw(inside, query) : undefined } })
   }
