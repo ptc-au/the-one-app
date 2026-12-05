@@ -17,6 +17,7 @@ defmodule GreptimeDB.Rules do
     "create table if not exists alert_candidates (id integer primary key autoincrement, at integer not null, rule text not null, labels text not null, value real, sent integer, kind text, reason text, model text)",
     "create table if not exists alert_settings (id integer primary key, model text, prompt text, notes text)",
     "alter table alert_candidates add column answers text",
+    "alter table alert_candidates add column judged integer",
     "alter table alert_settings drop column prompt",
     "alter table alert_settings drop column notes"
   ]
@@ -409,8 +410,9 @@ defmodule GreptimeDB.Rules do
       if action do
         query(
           db,
-          "insert into alert_candidates (at, rule, labels, value, sent, kind, reason, answers, model) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          "insert into alert_candidates (at, judged, rule, labels, value, sent, kind, reason, answers, model) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
           [
+            alert["since"],
             now,
             rule["name"],
             JSON.encode!(alert["labels"]),
@@ -444,6 +446,7 @@ defmodule GreptimeDB.Rules do
   defp candidate(row) do
     %{
       "at" => row["at"],
+      "judged" => row["judged"],
       "rule" => row["rule"],
       "labels" => JSON.decode!(row["labels"]),
       "value" => row["value"],

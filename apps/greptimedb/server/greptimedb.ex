@@ -208,7 +208,7 @@ defmodule GreptimeDB do
       %{
         name: "alert_candidates",
         description:
-          "What the alert rules found and the judge decided, newest first, kept 30 days: each candidate's rule, labels, value, whether it was sent, the kind of problem, the judge's reason and the probability the model gave each question. For tuning the rules and the judge",
+          "What the alert rules found and the judge decided, newest first, kept 30 days: each candidate's rule, labels, value, when it began (`at`) and when it was judged (`judged`), whether it was sent, the kind of problem, the judge's reason and the probability the model gave each question. For tuning the rules and the judge",
         read_only: true,
         inputs: %{
           type: "object",

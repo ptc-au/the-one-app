@@ -141,6 +141,7 @@ export function remove(db: ActorStorage, name: string) {
 export function candidates(db: ActorStorage, since: number, limit: number) {
   return all(db, "select * from alert_candidates where at >= ? order by at desc limit ?", since, limit).map((r) => ({
     at: r.at,
+    judged: r.judged,
     rule: r.rule,
     labels: JSON.parse(r.labels as string),
     value: r.value,
@@ -379,7 +380,8 @@ async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: Ru
     if (!action) return;
     all(
       db,
-      "insert into alert_candidates (at, rule, labels, value, sent, kind, reason, answers, model) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      "insert into alert_candidates (at, judged, rule, labels, value, sent, kind, reason, answers, model) values (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      alert.since,
       at,
       rule.name,
       JSON.stringify(alert.labels),

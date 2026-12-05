@@ -46,6 +46,7 @@ export const app = defineApp({
     "create table alert_instances (rule text not null, key text not null, alert text not null, primary key (rule, key))",
     "create table alert_candidates (id integer primary key autoincrement, at integer not null, rule text not null, labels text not null, value real, sent integer, kind text, reason text, model text, answers text)",
     "create table alert_settings (id integer primary key, model text)",
+    "alter table alert_candidates add column judged integer",
   ],
   // Alerts, as Prometheus's alerting rules fire and resolve them, each once per incident.
   events: [
@@ -205,7 +206,7 @@ export const removeAlertRule = mutation({
 export const alertCandidates = query({
   name: "alert_candidates",
   description:
-    "What the alert rules found and the judge decided, newest first, kept 30 days: each candidate's rule, labels, value, whether it was sent, the kind of problem, the judge's reason and the probability the model gave each question. For tuning the rules and the judge",
+    "What the alert rules found and the judge decided, newest first, kept 30 days: each candidate's rule, labels, value, when it began (`at`) and when it was judged (`judged`), whether it was sent, the kind of problem, the judge's reason and the probability the model gave each question. For tuning the rules and the judge",
   args: {
     type: "object",
     properties: {
