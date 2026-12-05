@@ -56,3 +56,7 @@ path = "checks/database_timers.rs"
 [[test]]
 name = "database_keys"
 path = "checks/database_keys.rs"
+
+[[test]]
+name = "fetch_routing"
+path = "checks/fetch_routing.rs"
