@@ -23,7 +23,8 @@ pub fn unhex(s: &str) -> Vec<u8> {
     (0..s.len()).step_by(2).filter_map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect()
 }
 
-type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+/// The calls waiting on its answer, by id: `None` once its process ended, which fails them and any after.
+type Waiting = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Value>>>>>;
 
 pub struct Untrusted {
     child: Child,
@@ -83,6 +84,10 @@ pub fn lacks() -> Option<String> {
     bubblewrap().is_none().then(|| "bubblewrap isn't installed, which runs untrusted apps' isolates here".into())
 }
 
+fn ended() -> anyhow::Error {
+    anyhow::anyhow!("The untrusted app's process ended")
+}
+
 impl Untrusted {
     /// Starts `isolate` (the runtime's child binary) for one app, which may use no binding until `permit` says which.
     pub async fn start(isolate: &Path) -> anyhow::Result<Self> {
@@ -110,7 +115,7 @@ impl Untrusted {
             cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn()?;
         let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("piped")));
         let stdout = child.stdout.take().expect("piped");
-        let waiting: Waiting = Arc::default();
+        let waiting: Waiting = Arc::new(Mutex::new(Some(HashMap::new())));
         let app: Arc<Mutex<String>> = Arc::default();
         let permissions: Arc<Mutex<Arc<Vec<String>>>> = Arc::default();
         let (w, s, a, p) = (waiting.clone(), stdin.clone(), app.clone(), permissions.clone());
@@ -136,20 +141,21 @@ impl Untrusted {
                     });
                 } else if let Some(id) =
                     msg.get("answer").and_then(|a| a["id"].as_u64()).or_else(|| msg.get("loaded").map(|_| 0))
-                    && let Some(tx) = w.lock().unwrap().remove(&id)
+                    && let Some(tx) = w.lock().unwrap().as_mut().and_then(|w| w.remove(&id))
                 {
                     let _ = tx.send(msg);
                 }
             }
+            *w.lock().unwrap() = None;
         });
         Ok(Self { child, stdin, waiting, app, permissions, next: 1.into(), reader })
     }
 
     async fn send(&self, msg: Value, id: u64) -> anyhow::Result<Value> {
         let (tx, rx) = oneshot::channel();
-        self.waiting.lock().unwrap().insert(id, tx);
+        self.waiting.lock().unwrap().as_mut().ok_or_else(ended)?.insert(id, tx);
         self.stdin.lock().await.write_all((msg.to_string() + "\n").as_bytes()).await?;
-        Ok(rx.await?)
+        rx.await.map_err(|_| ended())
     }
 
     /// Sets what it may reach: the bindings these `permissions` name.
