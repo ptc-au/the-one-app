@@ -302,13 +302,31 @@ export interface Hooks {
   mutate<T extends JsonObject = JsonObject>(hook: string, about: T): Promise<T>;
 }
 
+export interface SettingsDeclaration {
+  readonly in: "settings" | "device" | "app";
+  readonly component: string;
+  readonly name?: string;
+  readonly icon?: string;
+  readonly group?: "you" | "network" | "general" | "system";
+  readonly order?: number;
+  readonly badge?: string;
+  readonly kinds?: readonly string[];
+  readonly service?: boolean;
+  readonly needs?: string;
+  readonly owner?: boolean;
+}
+
 export interface InstalledApp {
   readonly name: string;
+  readonly app: string;
+  readonly for: Subject;
   readonly title: string;
   readonly subtitle?: string;
   readonly category: AppCategory;
   readonly icon: string | null;
+  readonly code?: string;
   readonly trusted: boolean;
+  readonly settings?: readonly SettingsDeclaration[];
 }
 
 /** `env.APPS`: calls another app's query or mutation as the same subject, and lists the apps installed for it. */
@@ -404,6 +422,8 @@ export interface CallContext {
   changed(queries?: readonly string[]): void;
   /** Work that finishes after the answer, as Workers' `ctx.waitUntil`. */
   waitUntil(promise: Promise<unknown>): void;
+  /** Whether the caller owns `subject` (e.g. `"network"` for owner-only settings and admin actions). */
+  owns(subject: Subject): Promise<boolean>;
 }
 
 /** A refusal for what the caller asked or may do, which isn't a server error. */
@@ -594,6 +614,7 @@ export interface AppManifest {
   readonly widgets?: readonly { readonly name: string; readonly query: QueryHandle<any, any>; readonly sizes: readonly ("2x2" | "4x2" | "4x4")[] }[];
   readonly badge?: QueryHandle<any, { readonly count: number }>;
   readonly menuBarExtra?: { readonly icon: string; readonly route: string };
+  readonly settings?: readonly SettingsDeclaration[];
 }
 
 export declare function defineApp(manifest: AppManifest): AppManifest;
