@@ -155,6 +155,7 @@ impl Lifecycle {
         let (bucket, blob) = (self.server.config.bucket.clone(), format!("servers/{}/build", self.server.config.key));
         tokio::task::spawn_blocking(move || bucket.write(&blob, said.to_string().as_bytes())).await??;
         *self.written.lock().unwrap() = Some(status);
+        self.server.tell_built();
         Ok(())
     }
 

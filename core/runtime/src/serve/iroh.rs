@@ -18,6 +18,8 @@ pub struct Watching {
     pub name: String,
     pub os: String,
     pub seen: Instant,
+    /// The tools its views read, where it says, so it's told only of a change to those (`client::watched`).
+    pub reads: Option<std::collections::BTreeSet<String>>,
 }
 
 /// How long a device that said it's watching is taken to be there without saying so again: a client says it again
@@ -129,7 +131,10 @@ impl Server {
                         let was = devices.get(&device).map(|w| (w.name.clone(), w.os.clone()));
                         let (name, os) =
                             was.or_else(|| self.named.lock().unwrap().get(&device).cloned()).unwrap_or_default();
-                        devices.insert(device, Watching { user, address, name, os, seen: Instant::now() });
+                        let reads = params["reads"]
+                            .as_array()
+                            .map(|reads| reads.iter().filter_map(|r| r.as_str().map(String::from)).collect());
+                        devices.insert(device, Watching { user, address, name, os, seen: Instant::now(), reads });
                         self.watching.notify_waiters();
                     }
                     Err(_) => {

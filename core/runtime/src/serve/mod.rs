@@ -11,6 +11,7 @@ pub mod encryption;
 pub mod events;
 pub mod execute;
 pub mod iroh;
+pub mod listen;
 pub mod listed;
 pub mod visible;
 pub mod network;
@@ -188,6 +189,8 @@ pub struct Server {
     pub listed: tokio::sync::Mutex<BTreeMap<String, listed::Seen>>,
     /// The network's update, as the edge last told this server (`notifications/one/update`, `presence`).
     pub network_update: tokio::sync::watch::Sender<Value>,
+    /// What it tells the clients watching, which the browsers listening through the edge hear (`listen`).
+    pub told: tokio::sync::broadcast::Sender<String>,
 }
 
 impl Server {
@@ -225,7 +228,9 @@ impl Server {
             held,
             listed: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,
+            told: tokio::sync::broadcast::channel(listen::TOLD).0,
         });
+        server.tell_updates();
         let _ = me.set(Arc::downgrade(&server));
         std::fs::create_dir_all(server.config.work.join("builds"))?;
         server.start_timer();
@@ -624,6 +629,9 @@ impl Server {
         };
         match self.call(&app, &tool, args, who, false).await {
             Ok(answer) => {
+                if let Some(def) = app.tool(&tool) {
+                    self.changed_by(&app.name, def, who);
+                }
                 let refresh = answer["refresh"].as_f64().filter(|r| *r > 0.0);
                 let mut result = mcp::answered(answer);
                 unkept(&mut result);
@@ -762,7 +770,7 @@ impl Server {
                 match serde_json::from_slice::<Value>(&body) {
                     Ok(mut message) => {
                         // Only a request over iroh says it came that way (`over_iroh`).
-                        if let Some(meta) = message["params"]["_meta"].as_object_mut() {
+                        if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(|m| m.as_object_mut()) {
                             meta.remove("one/iroh");
                         }
                         self.rt.block_on(self.handle(&message, trusted)).map(|a| (200, a.to_string()))
@@ -770,6 +778,28 @@ impl Server {
                     Err(e) => Some((400, mcp::error(&Value::Null, -32700, &e.to_string()).to_string())),
                 }
             }
+            (tiny_http::Method::Get, "/server/listen") if trusted => {
+                let mut events = self.events();
+                // A stream stays open as long as whoever listens does, so it has a thread of its own, not a worker. It's
+                // written as it comes, which a response's body isn't (tiny_http flushes it at its end), and ends as the
+                // connection does.
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut out = request.into_writer();
+                    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-store\r\nconnection: close\r\n\r\n";
+                    if out.write_all(head.as_bytes()).and_then(|()| out.flush()).is_err() {
+                        return;
+                    }
+                    let mut chunk = [0u8; 8192];
+                    while let Ok(n @ 1..) = events.read(&mut chunk) {
+                        if out.write_all(&chunk[..n]).and_then(|()| out.flush()).is_err() {
+                            return;
+                        }
+                    }
+                });
+                return;
+            }
+            (tiny_http::Method::Get, "/server/listen") => Some((403, String::new())),
             (_, at) if at.starts_with("/webhooks/") => {
                 let mut body = vec![];
                 let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);

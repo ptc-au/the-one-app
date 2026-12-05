@@ -29,7 +29,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
         let name = flag.trim_start_matches("--").to_string();
-        if name == "development" || name == "device" {
+        if matches!(name.as_str(), "development" | "device" | "check") {
             flags.insert(name, "true".into());
         } else {
             flags.insert(name, args.next().with_context(|| format!("{flag} takes a value"))?);
@@ -54,6 +54,23 @@ fn main() -> Result<()> {
         }
         Err(_) => Default::default(),
     };
+    // The program keeping servers running checks a build it took before it starts it (`Here::take`): its files are
+    // here and its tools install, as One Core's release checks its own, and it says which build it is.
+    if flags.contains_key("check") {
+        let exe = std::env::current_exe()?;
+        let beside = runtime::apps::Tools::beside(&exe);
+        runtime::apps::Tools {
+            runtime: flag("runtime").map_or(beside.runtime, Into::into),
+            ui: flag("ui").map_or(beside.ui, Into::into),
+        }
+        .install()?;
+        for program in ["isolate", "convert"] {
+            anyhow::ensure!(exe.with_file_name(program).is_file(), "{program} isn't beside serve");
+        }
+        let build = std::env::var("ONE_BUILD").context("ONE_BUILD says which build this is")?;
+        println!("{}", Said::Checked { build });
+        return Ok(());
+    }
     client::set_build(concat!("runtime-", env!("CARGO_PKG_VERSION")));
     let threads = flag("threads").map(|t| t.parse()).transpose()?.unwrap_or(4);
     if flags.contains_key("device") {

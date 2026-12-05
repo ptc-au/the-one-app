@@ -204,9 +204,29 @@ impl Here {
         let kept = self.runtime(&builds["server-runtime"]).await?;
         linked(&kept, &unpacking).with_context(|| format!("the build {name} couldn't be put together"))?;
         unpack("server-code", &builds["server-code"], &unpacking).await?;
-        let mut check = command(release(&unpacking));
-        check.args(["eval", "OneCore.Release.check()"]).env("ONE_SERVER_STATUS", told.to_string());
-        let output = ran(check, Duration::from_secs(300)).await?;
+        // Each server the build has is checked: One Core's release, and the runtime's (`serve --check`).
+        let mut checks = vec![];
+        if release(&unpacking).exists() {
+            let mut check = command(release(&unpacking));
+            check.args(["eval", "OneCore.Release.check()"]).env("ONE_SERVER_STATUS", told.to_string());
+            checks.push(check);
+        }
+        if unpacking.join("v8/serve").exists() {
+            let mut check = command(unpacking.join("v8/serve"));
+            check.arg("--check").env("ONE_SERVER_STATUS", told.to_string()).env("ONE_BUILD", &name);
+            checks.push(check);
+        }
+        ensure!(!checks.is_empty(), "the build {name} has no server to run");
+        let mut output = None;
+        for check in checks {
+            let done = ran(check, Duration::from_secs(300)).await?;
+            let said = String::from_utf8_lossy(&done.stdout).lines().filter_map(Said::read).any(|said| matches!(said, Said::Checked { build } if build == name));
+            output = Some(done);
+            if !said {
+                break;
+            }
+        }
+        let output = output.expect("a check ran");
         let (out, errors) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         let out = out
             .lines()
