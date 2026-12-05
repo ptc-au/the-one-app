@@ -126,7 +126,7 @@ export type Subject = `users/${string}` | `groups/${string}` | "network" | `link
 
 /** Who made the call: a person, a sharing link, or housekeeping, which has no subject and declares `permissions`. */
 export type Caller =
-  | { readonly kind: "person"; readonly user: `users/${string}`; readonly device?: string }
+  | { readonly kind: "person"; readonly user: `users/${string}`; readonly device?: string; readonly app?: string }
   | { readonly kind: "link"; readonly link: `links/${string}` }
   | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] };
 
@@ -431,8 +431,33 @@ export interface Program {
  * or the device's built-in tools (`events_subscriptions`, `events_switch`).
  */
 export interface Devices {
+  /** The person a device belongs to, or `null` where it's nobody's. */
+  owner(device: string): Promise<`users/${string}` | null>;
   list(): Promise<readonly { readonly id: string; readonly name: string; readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web"; readonly online: boolean }[]>;
   call<T = JsonValue>(device: string, tool: string, args?: JsonObject): Promise<T>;
+}
+
+/** A phone or browser to wake through its push service (`apns`, `fcm`, `webpush`), by its token there. */
+export interface PushDevice {
+  readonly via: "apns" | "fcm" | "webpush";
+  readonly token: string;
+  /** Its notification key and the X-Wing key of it (signed by it), which what's shown is sealed to. Not given, to wake it with nothing to show. */
+  readonly key?: string;
+  readonly xWing?: string | null;
+}
+
+/**
+ * `env.PUSH`: wakes devices through their push services, which only the network's edge holds the keys to. What's shown
+ * is sealed to each device's key first, so neither the edge nor a push service reads it.
+ */
+export interface Push {
+  send(devices: readonly PushDevice[], notification?: JsonObject): Promise<{
+    /** The tokens their push service says are gone. */
+    readonly gone: readonly string[];
+    readonly failed: readonly { readonly token: string; readonly why: string }[];
+  }>;
+  /** The X-Wing key in `signed`, if `key` signed it; `null` if not. */
+  xWing(key: string, signed: string): Promise<string | null>;
 }
 
 /** `env.WEBHOOKS`: an address outside services post to, answered by this app's `webhook` of that name. */
@@ -730,6 +755,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly ENVIRONMENT: Environment;
   readonly CONTAINER: Container;
   readonly TELEMETRY: Telemetry;
+  readonly PUSH: Push;
   // Devices only.
   readonly INSPECTOR: Inspector;
   readonly CHROME: Chrome;
@@ -741,7 +767,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY";
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH";
 export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
