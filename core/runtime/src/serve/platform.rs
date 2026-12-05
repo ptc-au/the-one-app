@@ -215,15 +215,18 @@ impl Server {
         let title = &app.described["app"]["title"];
         app.routes
             .iter()
-            .filter_map(|r| {
-                let category = r.category.as_ref()?;
+            .filter(|r| r.route().is_empty() || r.category.is_some() || r.badge.is_some())
+            .map(|r| {
                 let route = r.route();
                 let page = if route.is_empty() { "client/index.html".into() } else { format!("client/index.html?route=/{route}") };
-                let mut e = json!({ "page": page, "name": title, "icon": self.file(app, app.described["app"]["icon"].as_str()), "category": category });
+                let mut e = json!({ "page": page, "name": title, "icon": self.file(app, app.described["app"]["icon"].as_str()) });
+                if let Some(category) = &r.category {
+                    e["category"] = json!(category);
+                }
                 if let Some(badge) = &r.badge {
                     e["badge"] = json!(badge);
                 }
-                Some(e)
+                e
             })
             .collect()
     }
