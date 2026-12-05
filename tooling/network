@@ -225,7 +225,7 @@ step() {
 # Where the build was copied from, which `tooling/copy-build` may have been run for before (a `cargo build` that fails with
 # E0460 is traced to it).
 [[ ! -e $root/target/copied-from ]] || cat "$root/target/copied-from" >>"$folder/setup.log"
-[[ -e $one ]] || step "copies the build of a worktree beside this one" "$root" "$root/tooling/copy-build"
+[[ -e $root/target/debug ]] || step "copies the build of a worktree beside this one" "$root" "$root/tooling/copy-build"
 # What's installed or built here depends on none of the rest, so it's all done at once, and the network goes on once
 # every step has.
 installing=()
