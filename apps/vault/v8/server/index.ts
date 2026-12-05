@@ -41,6 +41,7 @@ import {
   sha256,
   sitesOf,
   status,
+  stillSealed,
   taken,
   typeOf,
   types,
@@ -405,12 +406,15 @@ export const set = mutation({
     const made = password(given);
     const more = there ? await resealed(env, there, artifact(ctx, id), given) : { hosts: made.hosts, fields: [] };
     const [kept] = await sealed(env, artifact(ctx, id), more.hosts, [[args.field, { typed: args.value }, secret]]);
-    if (there && holds(there, kept, given)) return { item: args.item, field: args.field };
+    // Checked and written in one turn, against the item as it is now.
+    const now = stillSealed(env.DB, there, more.hosts, more.fields);
+    if (now && holds(now, kept, given)) return { item: args.item, field: args.field };
     // Only a field that's there is replaced: one the item lacks is added whenever the item changed.
-    if (there && args.if_unmodified_since !== undefined && field(there, args.field) && there.changed > args.if_unmodified_since)
+    if (now && args.if_unmodified_since !== undefined && field(now, args.field) && now.changed > args.if_unmodified_since)
       refuse(`${args.item} was changed in the Vault after ${args.if_unmodified_since}, so ${args.field} isn't replaced.`);
-    if (there && field(there, args.field) && !holds(there, kept, [])) await replaced(env, ctx, there, args.field, "replaced");
+    const replacing = now !== null && field(now, args.field) !== undefined && !holds(now, kept, []);
     write(env.DB, id, args.item, made, { fields: [...more.fields, kept], hosts: more.hosts });
+    if (replacing) await replaced(env, ctx, now, args.field, "replaced");
     await madeArtifact(env, ctx, id);
     return { item: args.item, field: args.field };
   },
@@ -481,6 +485,7 @@ export const save_from_browser = mutation({
     const made = password(given);
     const all = [...new Set([...(there?.hosts ?? []), ...made.hosts])];
     const fields = await sealed(env, artifact(ctx, id), all, Object.entries(values).map(([name, value]) => [name, value, secret[name] ?? true] as const));
+    stillSealed(env.DB, there, all);
     const saved = write(env.DB, id, args.item, made, { fields, hosts: made.hosts, set: { added: { by: args.by ?? null, from: site, at: now() } } });
     await madeArtifact(env, ctx, id);
     ctx.changed();
@@ -713,8 +718,9 @@ export const answer = mutation({
     let fields: Item["fields"] = [];
     let made: Made | null = null;
     let more: readonly string[];
+    let there: Item | null = null;
     if (args.item !== undefined) {
-      const there = found(env.DB, args.item);
+      there = found(env.DB, args.item);
       const resealedFor = await resealed(env, there, artifact(ctx, there.id), hostsAsked);
       ({ id, name } = there);
       fields = resealedFor.fields;
@@ -738,6 +744,7 @@ export const answer = mutation({
     } else return refuse("Answer with one of your items, with values, or by declining.");
     // Allowed with an item, in one turn: access for whichever app asked, or agents if none did, and its sites too.
     if (!waiting()) refuse("That request isn't waiting any more.");
+    stillSealed(env.DB, there, null, fields);
     const access = byId(env.DB, id)?.access ?? made?.access ?? [];
     write(env.DB, id, name, made, { fields, hosts: more, set: { access: [...new Set([...access, who])] } });
     await madeArtifact(env, ctx, id);
@@ -1205,6 +1212,7 @@ export const keep = mutation({
     const all = there ? [...new Set([...there.hosts, ...made.hosts])] : made.hosts;
     const k = Object.keys(values).length === 0 ? {} : await env.SECRETS.seal(artifact(ctx, id), values, all);
     const fields = Object.entries(k).map(([name, s]) => ({ name, secret: true, value: null, sealed: s.sealed, length: s.length, sha256: s.sha256 }));
+    stillSealed(env.DB, there, all);
     write(env.DB, id, args.item, made, { fields, ...(made.hosts.length > 0 ? { hosts: made.hosts } : {}) });
     await madeArtifact(env, ctx, id);
     return {};

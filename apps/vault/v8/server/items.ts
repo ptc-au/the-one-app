@@ -381,6 +381,20 @@ export async function resealed(env: Env<"SECRETS">, item: Item, artifactName: st
 
 export const field = (item: Item, name: string) => item.fields.find((f) => f.name === name);
 
+/**
+ * The item as it is now, in the turn its sealed fields are written: refused where another call changed it while they
+ * were sealed (or its person was asked), as one may at any `await`, so that a site added since that `hosts` (what they
+ * were sealed for) lacks, or a field `resealed` from `before` that's since changed, isn't lost by this write.
+ */
+export function stillSealed(db: Db, before: Item | null, hosts: readonly string[] | null, resealed: readonly Field[] = []): Item | null {
+  if (before === null) return null;
+  const now = byId(db, before.id) ?? refuse(`${before.name} was removed from the Vault while this was being saved.`);
+  const added = hosts !== null && now.hosts.some((h) => !hosts.includes(h));
+  if (added || resealed.some((f) => field(now, f.name)?.sealed !== field(before, f.name)?.sealed))
+    refuse(`${before.name} was changed in the Vault while this was being saved: try again.`);
+  return now;
+}
+
 /** Whether `item` keeps `made` as it is, and sends its secrets to all of `hosts` already. */
 export function holds(item: Item, made: Field, hosts: readonly string[]): boolean {
   const kept = field(item, made.name);
