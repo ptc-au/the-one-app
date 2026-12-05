@@ -70,7 +70,7 @@ snapshot() {
 # one started with no metadata would make tables that take the bucket's data of others for their own, by the same
 # numbers. A bucket it couldn't read stops the start.
 case $(OUT=$snapshots/metadata.metadata.fb s3 "$GREPTIMEDB_BUCKET/snapshot/metadata.fb") in
-  200) snapshot restore "$data/metadata" ;;
+  200) saved=$(sha256sum "$snapshots/metadata.metadata.fb" | cut -d' ' -f1); snapshot restore "$data/metadata" ;;
   404)
     listed=$(OUT=/dev/stdout s3 "$GREPTIMEDB_BUCKET?list-type=2&max-keys=1&prefix=data%2F")
     case "$listed" in
@@ -86,8 +86,11 @@ save() {
   rm -rf "$data/metadata_copy" "$snapshots/metadata.metadata.fb"
   cp -r "$data/metadata" "$data/metadata_copy" && rm -f "$data/metadata_copy/LOCK"
   if snapshot save "$data/metadata_copy" >/dev/null 2>&1; then
+    # Put where it changed from the one in the bucket: each put is a billed write.
+    now=$(sha256sum "$snapshots/metadata.metadata.fb" | cut -d' ' -f1)
+    [ "$now" = "${saved:-}" ] && return 0
     status=$(put "$snapshots/metadata.metadata.fb" "$GREPTIMEDB_BUCKET/snapshot/metadata.fb")
-    if [ "$status" != 200 ]; then echo "The bucket didn't keep GreptimeDB's snapshot: $status" >&2; fi
+    if [ "$status" = 200 ]; then saved=$now; else echo "The bucket didn't keep GreptimeDB's snapshot: $status" >&2; fi
   else
     echo "GreptimeDB's snapshot wasn't made" >&2
   fi
