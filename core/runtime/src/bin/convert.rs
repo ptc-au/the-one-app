@@ -74,7 +74,7 @@ enum Old {
 struct Converted {
     lines: Vec<String>,
     failed: bool,
-    /// When One Core's next timer of it was due (`database_timers`), which the Actor's alarm takes over.
+    /// When One Core's next timer of it was due (`database_timers`, in seconds), in milliseconds, which the Actor's alarm takes over.
     alarm: Option<i64>,
     /// Whether it has no rows at all, so nothing need be written.
     empty: bool,
@@ -483,11 +483,15 @@ fn build(
         total += count("main", table)?;
     }
     converted.empty = total == 0 && old.is_none();
-    if was.contains("database_timers") {
-        converted.alarm = db.query_row("select min(at) from old.database_timers", [], |r| r.get(0))?;
+    if tables_named(&db, "old", "database_timers")? {
+        converted.alarm = db.query_row("select min(at) * 1000 from old.database_timers", [], |r| r.get(0))?;
     }
     db.execute("detach database old", [])?;
     Ok(converted)
+}
+
+fn tables_named(db: &rusqlite::Connection, schema: &str, name: &str) -> Result<bool> {
+    Ok(db.query_row(&format!("select count(*) from {schema}.sqlite_schema where type = 'table' and name = ?1"), [name], |r| r.get::<_, i64>(0))? > 0)
 }
 
 /// A database's tables, but SQLite's own, and the runtime's alarm and One Core's: its timers become the alarm, a
