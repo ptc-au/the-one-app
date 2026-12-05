@@ -8,8 +8,9 @@
 // screen there says which of that app's tools acts on it and with what inputs; acting is a call of that tool, as the same
 // caller, with the action's inputs added. So who may use a screen is the app's to decide, and nothing here checks it again.
 //
-// Each device is its person's: only they use it. What each person's screens were last used for, by whom, is kept in this
-// app's database, and the phones that answered once, so one that sleeps is still listed.
+// The devices are those `env.DEVICES.list()` gives: the caller's own, and for a network's owner, every one. What a
+// computer's or a phone's screen was last used for, by whom, is kept on that device, written by the action that used it,
+// so a query only reads.
 import { defineApp, mutation, query, RefusedError, ToolResult, type CallContext, type Env, type JsonObject, type JsonSchema } from "one";
 import * as Desktop from "./desktop.ts";
 
@@ -20,10 +21,6 @@ export const app = defineApp({
   about: "Lets your AI see a screen and use it with clicks, typing and keys, for any app, not only web pages. You can watch what it does.",
   category: "Agent tools",
   icon: "icon.svg",
-  migrations: [
-    "CREATE TABLE used (screen TEXT PRIMARY KEY, by TEXT, doing TEXT, at INTEGER NOT NULL)",
-    "CREATE TABLE phones (device TEXT PRIMARY KEY, name TEXT NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL, on_ INTEGER NOT NULL, tv INTEGER NOT NULL)",
-  ],
   requires: { webrtc: "to show a computer's screen live" },
   hooks: [
     {
@@ -43,20 +40,51 @@ const LOOKS = ["screenshot", "windows", "elements"];
 
 // ---- On the device ----
 
-/** The screen of this computer: its picture's size, and what macOS doesn't allow it yet. */
+interface Use {
+  readonly by: string | null;
+  readonly doing: string | null;
+}
+
+const usedAt = (env: Env<"FILES">) => `${env.FILES.folder}/used.json`;
+
+// What this device's screen was last used for, by whom, and when, or null where it never was.
+async function lastUse(env: Env<"FILES">): Promise<(Use & { readonly at: number }) | null> {
+  try {
+    return JSON.parse(await new Response((await env.FILES.read(usedAt(env))).body).text());
+  } catch {
+    return null;
+  }
+}
+
+// Writes who uses this device's screen and for what, when that changed or was last written a while ago.
+async function noteUse(env: Env<"FILES">, use: Use | undefined) {
+  if (!use) return;
+  const was = await lastUse(env);
+  const now = Date.now();
+  const next = { by: use.by, doing: use.doing ?? (was?.by === use.by ? was.doing : null), at: now };
+  if (!was || was.by !== next.by || was.doing !== next.doing || now - was.at > WRITTEN_EVERY_MS)
+    await env.FILES.write(usedAt(env), new Blob([JSON.stringify(next)]).stream(), { kind: "file", name: "used.json" });
+}
+
+const used = { type: "object", properties: { by: { type: ["string", "null"] }, doing: { type: ["string", "null"] } } } as const;
+
+/** The screen of this computer: its picture's size, what macOS doesn't allow it yet, and its last use. */
 export const desktopStatus = query({
   internal: true,
   args: { type: "object" },
   placement: "device",
-  handler: (_args, env: Env<"DESKTOP" | "DEVICE">) => Desktop.status(env),
+  handler: async (_args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => ({ ...(await Desktop.status(env)), used: await lastUse(env) }),
 });
 
-/** One of Computer Use's actions on this computer's screen. */
+/** One of Computer Use's actions on this computer's screen, noting its use where it's one. */
 export const desktopAct = mutation({
   internal: true,
   placement: "device",
-  args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" } } },
-  handler: (args, env: Env<"DESKTOP" | "DEVICE">) => Desktop.act(env, args.action, args.inputs as JsonObject),
+  args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
+  handler: async (args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => {
+    await noteUse(env, args.used as Use | undefined);
+    return Desktop.act(env, args.action, args.inputs as JsonObject);
+  },
 });
 
 /** This computer's screen as live video, for the viewer whose offer is in `request`. */
@@ -67,20 +95,23 @@ export const desktopStream = mutation({
   handler: (args, env: Env<"DESKTOP">) => env.DESKTOP.stream(args.request as JsonObject),
 });
 
-/** This phone's screen, as its accessibility service sees it. */
+/** This phone's screen, as its accessibility service sees it, and its last use. */
 export const phoneStatus = query({
   internal: true,
   args: { type: "object" },
   placement: "device",
-  handler: (_args, env: Env<"ACCESSIBILITY">) => env.ACCESSIBILITY.screen(),
+  handler: async (_args, env: Env<"ACCESSIBILITY" | "FILES">) => ({ ...(await env.ACCESSIBILITY.screen()), used: await lastUse(env) }),
 });
 
-/** One of Computer Use's actions on this phone's screen. */
+/** One of Computer Use's actions on this phone's screen, noting its use where it's one. */
 export const phoneAct = mutation({
   internal: true,
   placement: "device",
-  args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" } } },
-  handler: (args, env: Env<"ACCESSIBILITY">) => env.ACCESSIBILITY.perform(args.action, args.inputs as JsonObject),
+  args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
+  handler: async (args, env: Env<"ACCESSIBILITY" | "FILES">) => {
+    await noteUse(env, args.used as Use | undefined);
+    return env.ACCESSIBILITY.perform(args.action, args.inputs as JsonObject);
+  },
 });
 
 // ---- On the server ----
@@ -100,7 +131,7 @@ interface Screen {
   readonly inputs?: JsonObject;
 }
 
-type Dependencies = Env<"DB" | "DEVICES" | "HOOKS" | "APPS">;
+type Dependencies = Env<"DEVICES" | "HOOKS" | "APPS">;
 
 const within = <T>(ms: number, why: string, promise: Promise<T>): Promise<T> => {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -122,7 +153,7 @@ async function desktops(env: Env<"DEVICES">, status: boolean) {
     found.map(async (d): Promise<Screen | null> => {
       if (!status) return { name: d.name, app: "computer-use", description: "", width: 0, height: 0, device: d.id, kind: "desktop", os: d.os };
       try {
-        const s = await env.DEVICES.call<{ width: number; height: number; missing: string[] }>(d.id, "desktopStatus");
+        const s = await env.DEVICES.call<{ width: number; height: number; missing: string[]; used: Screen["used"] }>(d.id, "desktopStatus");
         return {
           name: d.name,
           app: "computer-use",
@@ -132,6 +163,7 @@ async function desktops(env: Env<"DEVICES">, status: boolean) {
           device: d.id,
           kind: "desktop",
           os: d.os,
+          used: s.used,
         };
       } catch (why) {
         failed[d.name] = message(why);
@@ -142,49 +174,34 @@ async function desktops(env: Env<"DEVICES">, status: boolean) {
   return { screens: screens.filter((s): s is Screen => s !== null), failed };
 }
 
-interface Phone {
-  readonly device: string;
-  readonly name: string;
-  readonly width: number;
-  readonly height: number;
-  readonly on_: number;
-  readonly tv: number;
-}
-
-// Each phone that's the caller's: one that answers is kept as it said, so one that sleeps or is off is still listed, saying so.
-async function phones(env: Env<"DB" | "DEVICES">, status: boolean) {
+// Each Android device listed: one that answers as it says, and one that sleeps or is off still listed, saying so.
+async function phones(env: Env<"DEVICES">, status: boolean) {
   const found = (await env.DEVICES.list()).filter((d) => d.os === "android");
-  const kept = new Map((env.DB.sql.exec("SELECT * FROM phones").toArray() as unknown as Phone[]).map((p) => [p.device, p]));
   const failed: Record<string, string> = {};
   const screens: Screen[] = [];
   await Promise.all(
     found.map(async (d) => {
-      let phone = kept.get(d.id);
-      let awake = false;
+      let phone: { width: number; height: number; on: boolean; tv: boolean; used: Screen["used"] } | null = null;
       if (d.online && status) {
         try {
-          const s = await env.DEVICES.call<{ width: number; height: number; on: boolean; tv: boolean }>(d.id, "phoneStatus");
-          phone = { device: d.id, name: d.name, width: s.width, height: s.height, on_: s.on ? 1 : 0, tv: s.tv ? 1 : 0 };
-          env.DB.sql.exec("INSERT OR REPLACE INTO phones VALUES (?, ?, ?, ?, ?, ?)", d.id, d.name, phone.width, phone.height, phone.on_, phone.tv);
-          awake = true;
+          phone = await env.DEVICES.call(d.id, "phoneStatus");
         } catch (why) {
           failed[d.name] = message(why);
         }
       }
-      if (!status && !phone) phone = { device: d.id, name: d.name, width: 0, height: 0, on_: 1, tv: 0 };
-      if (!phone) return;
       screens.push({
         name: d.name,
         app: "computer-use",
         description:
           `${d.name}'s own screen, ` +
-          (phone.tv === 1 ? "an Android TV, which its remote's D-pad drives: `key` Up, Down, Left and Right move the focus, and Return presses what has it" : "an Android phone") +
+          (phone?.tv ? "an Android TV, which its remote's D-pad drives: `key` Up, Down, Left and Right move the focus, and Return presses what has it" : "an Android phone") +
           ", as its person sees it" +
-          (!status || awake ? (phone.on_ === 0 ? "; its person hasn't turned on the One App in Settings → Accessibility yet" : "") : "; its app isn't running, and it's woken as it's used"),
-        width: phone.width,
-        height: phone.height,
+          (!status || phone ? (phone?.on === false ? "; its person hasn't turned on the One App in Settings → Accessibility yet" : "") : "; its app isn't running, and it's woken as it's used"),
+        width: phone?.width ?? 0,
+        height: phone?.height ?? 0,
         device: d.id,
         kind: "phone",
+        used: phone?.used ?? null,
       });
     }),
   );
@@ -246,21 +263,6 @@ async function find(env: Dependencies, name: string): Promise<Screen> {
   throw new RefusedError(`You have no screen called ${name}${why ? `, and ${why}` : ".\n\n`screens` lists yours."}`);
 }
 
-const keyOf = (s: Pick<Screen, "app" | "name">) => `${s.app}/${s.name}`;
-
-// The later of a screen's use noted here and the use its app says (a browser is used by its own tools too).
-const latest = (noted: Screen["used"], said: Screen["used"]) => (!noted ? (said ?? null) : !said ? noted : noted.at >= said.at ? noted : said);
-
-// Writes who uses a screen and for what, when that changed or was last written a while ago.
-function note(env: Env<"DB">, ctx: CallContext, s: Screen, doing: string | undefined) {
-  const by = ctx.caller.kind === "person" ? ctx.caller.user : null;
-  const now = Date.now();
-  const was = env.DB.sql.exec<{ by: string | null; doing: string | null; at: number }>("SELECT by, doing, at FROM used WHERE screen = ?", keyOf(s)).toArray()[0];
-  const next = { by, doing: doing ?? (was?.by === by ? was.doing : null), at: now };
-  if (!was || was.by !== next.by || was.doing !== next.doing || now - was.at > WRITTEN_EVERY_MS)
-    env.DB.sql.exec("INSERT OR REPLACE INTO used VALUES (?, ?, ?, ?)", keyOf(s), next.by, next.doing, next.at);
-}
-
 const picture = (png: string) => new ToolResult({ mimeType: "image/png", size: Math.floor((png.length * 3) / 4) }, [{ data: png, mimeType: "image/png" }]);
 
 function did(action: string, inputs: { x?: number; y?: number; button?: string; path?: readonly unknown[]; direction?: string; amount?: number; text?: string; keys?: string; element_token?: string; window_id?: number; pid?: number; value?: string }): string {
@@ -291,10 +293,10 @@ function did(action: string, inputs: { x?: number; y?: number; button?: string; 
 // Does an action on a screen, as the screen's own kind does it.
 async function use(env: Dependencies, ctx: CallContext, screenName: string, action: string, inputs: JsonObject, doing: string | undefined) {
   const s = await find(env, screenName);
-  if (!LOOKS.includes(action) || doing) note(env, ctx, s, doing);
+  const used = !LOOKS.includes(action) || doing ? { by: ctx.caller.kind === "person" ? ctx.caller.user : null, doing: doing ?? null } : undefined;
   const aimed = ["pid", "window_id", "element_token"].some((name) => inputs[name] !== undefined);
   if (s.kind === "desktop") {
-    const done = await env.DEVICES.call<JsonObject & { png?: string }>(s.device!, "desktopAct", { action, inputs });
+    const done = await env.DEVICES.call<JsonObject & { png?: string }>(s.device!, "desktopAct", { action, inputs, ...(used && { used }) });
     if (action === "screenshot") return picture(done.png!);
     if (action === "windows" || action === "elements") return done;
     return { ...done, done: did(action, inputs) };
@@ -302,7 +304,7 @@ async function use(env: Dependencies, ctx: CallContext, screenName: string, acti
   if (["windows", "elements", "set_value"].includes(action) || aimed) throw new RefusedError(`Only a computer's own screen has windows and elements to aim at: ${s.name} is used whole`);
   if (["click", "double_click", "scroll"].includes(action) && (inputs.x === undefined || inputs.y === undefined)) throw new RefusedError(`Give x and y: on ${s.name} it's at a point`);
   if (s.kind === "phone") {
-    const done = await env.DEVICES.call<{ png?: string; done?: string }>(s.device!, "phoneAct", { action, inputs });
+    const done = await env.DEVICES.call<{ png?: string; done?: string }>(s.device!, "phoneAct", { action, inputs, ...(used && { used }) });
     return action === "screenshot" ? picture(done.png!) : { done: done.done ?? did(action, inputs) };
   }
   // Another app's screen, acted on by its own tool, as the same caller.
@@ -385,11 +387,8 @@ const listed = {
 
 async function listScreens(env: Dependencies) {
   const { screens, failed } = await everyScreen(env, true);
-  const noted = new Map(
-    (env.DB.sql.exec<{ screen: string; by: string | null; doing: string | null; at: number }>("SELECT * FROM used").toArray()).map((u) => [u.screen, { by: u.by, doing: u.doing, at: u.at }]),
-  );
   return {
-    screens: screens.map((s) => ({ name: s.name, description: s.description, width: s.width, height: s.height, app: s.app, used: latest(noted.get(keyOf(s)), s.used) })),
+    screens: screens.map((s) => ({ name: s.name, description: s.description, width: s.width, height: s.height, app: s.app, used: s.used ?? null })),
     failed,
   };
 }
