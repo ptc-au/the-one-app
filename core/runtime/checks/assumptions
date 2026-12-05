@@ -5,3 +5,4 @@ V8 drops every microtask still queued when execution is terminated during a chec
 V8 calls the near-heap-limit callback before an out-of-memory crash, and raising the limit there lets terminated JavaScript stop cleanly: https://v8.github.io/api/head/classv8_1_1Isolate.html#a6a3f4ec0bd5d2a2e3a8e6b2b5c7c0f6e
 Dropping a reqwest request's future closes its connection: https://docs.rs/reqwest/latest/reqwest/struct.RequestBuilder.html#method.send
 bubblewrap's --unshare-all leaves the child no network and --die-with-parent ends it with its host: https://github.com/containers/bubblewrap/blob/main/bwrap.xml
+Which of a person's online devices they're at is theirs to know, with no doc: a function placed on a device runs on the one that asked, else the one its input names, else the one they used last, and is right on any of them, since each is theirs.

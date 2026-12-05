@@ -80,6 +80,11 @@ impl Server {
         let meta = message["params"]["_meta"].clone();
         let device = device(from, &meta);
         message["params"]["_meta"]["device"] = json!(device);
+        // A device that asks anything is in use: the one its person used last is where a function runs for them
+        // when nothing says which (`device_for`).
+        if let Some(watching) = self.devices.lock().unwrap().get_mut(&device) {
+            watching.seen = Instant::now();
+        }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message["method"].as_str().unwrap_or_default().to_string();
         if !matches!(method.as_str(), "notifications/one/watch" | "one/device" | "one/platform") {

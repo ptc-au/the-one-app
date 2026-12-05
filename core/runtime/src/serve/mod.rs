@@ -322,7 +322,7 @@ impl Server {
         }
         let export = def["export"].as_str().unwrap_or(tool);
         let answer = if app.on_device(def) {
-            let device = self.device_for(who, &name)?;
+            let device = self.device_for(who, &name, &args)?;
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60)).await?
         } else {
             let (_task, answer) = self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
@@ -344,19 +344,19 @@ impl Server {
         Ok(answer)
     }
 
-    /// The device a function placed on one runs on for `who`: the device that asked, if it's one of theirs that's
-    /// online, else the only one of theirs that is.
-    fn device_for(&self, who: &Principal, name: &str) -> Result<String, String> {
-        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
-        let online: Vec<String> = self.reachable(who).into_iter().map(|(id, _)| id).collect();
-        if let Some(asking) = who.caller["device"].as_str().filter(|d| online.iter().any(|o| o == d)) {
-            return Ok(asking.to_string());
-        }
-        match online.as_slice() {
-            [only] => Ok(only.clone()),
-            [] => Err(refused(format!("{name} runs on a device, and none of yours with the One App open is online."))),
-            _ => Err(refused(format!("{name} runs on a device, and more than one of yours is online: ask from the one it's to run on."))),
-        }
+    /// The device a function placed on one runs on for `who`, among theirs that are online: the device that asked,
+    /// else the one its `device` input names, else the one they used last. Which one they're at is theirs to know,
+    /// so the last used is a guess (`checks/assumptions`), and each is theirs to run it on.
+    fn device_for(&self, who: &Principal, name: &str, args: &Value) -> Result<String, String> {
+        let online = self.reachable(who);
+        let named = |d: Option<&str>| d.filter(|d| online.iter().any(|(o, _)| o == d)).map(String::from);
+        named(who.caller["device"].as_str())
+            .or_else(|| named(args["device"].as_str()))
+            .or_else(|| online.iter().max_by_key(|(_, w)| w.seen).map(|(id, _)| id.clone()))
+            .ok_or_else(|| {
+                let why = format!("{name} runs on a device, and none of yours with the One App open is online.");
+                json!({ "name": "RefusedError", "message": why }).to_string()
+            })
     }
 
     /// The answer to one JSON-RPC message, or `None` for a notification. `trusted` is whether it came from the
