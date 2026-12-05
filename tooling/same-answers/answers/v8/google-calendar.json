@@ -56,7 +56,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b1739d7f15c068c9f12bdf0100f5c780"
+        "requestId": "515cba469e48a224edc2ac69e2948008"
        }
       ]
      }
@@ -87,8 +87,8 @@
     "structuredContent": {
      "calendar": "owner@example.com",
      "timeZone": "UTC",
-     "timeMin": "2026-12-05T02:56:28.496Z",
-     "timeMax": "2026-12-12T02:56:28.496Z",
+     "timeMin": "2026-12-05T02:58:23.304Z",
+     "timeMax": "2026-12-12T02:58:23.304Z",
      "events": [],
      "nextPageToken": null
     },
@@ -101,7 +101,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "0ubr2iqmao01ebmmq8bbkls6v9",
+     "id": "kb2kqs3pqe50pnoqrg1jjs2bjn",
      "status": "confirmed",
      "summary": "Dentist",
      "start": {
@@ -115,7 +115,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=0ubr2iqmao01ebmmq8bbkls6v9",
+     "htmlLink": "https://www.google.com/calendar/event?eid=kb2kqs3pqe50pnoqrg1jjs2bjn",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -130,7 +130,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "phebe3ti4t4sm6u560tl4f0iec",
+     "id": "v0g8npodbir3s50o3n12jo4ivi",
      "status": "confirmed",
      "summary": "Lunch",
      "start": {
@@ -159,7 +159,7 @@
        "optional": true
       }
      ],
-     "htmlLink": "https://www.google.com/calendar/event?eid=phebe3ti4t4sm6u560tl4f0iec",
+     "htmlLink": "https://www.google.com/calendar/event?eid=v0g8npodbir3s50o3n12jo4ivi",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -174,7 +174,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "429evmmtorl9png2ha2uguv3fd",
+     "id": "se1ibfm7eo12ghofbba74hs2tv",
      "status": "confirmed",
      "summary": "Holiday",
      "start": {
@@ -186,7 +186,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=429evmmtorl9png2ha2uguv3fd",
+     "htmlLink": "https://www.google.com/calendar/event?eid=se1ibfm7eo12ghofbba74hs2tv",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -201,7 +201,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "kqpd37jh1l6ls6jvd86oq8vk6b",
+     "id": "1fvdft9m2qrfj9fbbv7c1g80cm",
      "status": "confirmed",
      "summary": "Standup",
      "start": {
@@ -215,7 +215,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=kqpd37jh1l6ls6jvd86oq8vk6b",
+     "htmlLink": "https://www.google.com/calendar/event?eid=1fvdft9m2qrfj9fbbv7c1g80cm",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -230,7 +230,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "8vko4lsekgnastkmckphqsagf3",
+     "id": "7vnelemlftl8im6uiqns4eaune",
      "status": "confirmed",
      "summary": "Alice's run",
      "start": {
@@ -244,7 +244,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=8vko4lsekgnastkmckphqsagf3",
+     "htmlLink": "https://www.google.com/calendar/event?eid=7vnelemlftl8im6uiqns4eaune",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -265,7 +265,7 @@
      "timeMax": "2026-12-14T00:00:00.000Z",
      "events": [
       {
-       "id": "kqpd37jh1l6ls6jvd86oq8vk6b",
+       "id": "1fvdft9m2qrfj9fbbv7c1g80cm",
        "status": "confirmed",
        "summary": "Standup",
        "start": {
@@ -279,14 +279,14 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=kqpd37jh1l6ls6jvd86oq8vk6b",
+       "htmlLink": "https://www.google.com/calendar/event?eid=1fvdft9m2qrfj9fbbv7c1g80cm",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
        "conferenceData": null
       },
       {
-       "id": "0ubr2iqmao01ebmmq8bbkls6v9",
+       "id": "kb2kqs3pqe50pnoqrg1jjs2bjn",
        "status": "confirmed",
        "summary": "Dentist",
        "start": {
@@ -300,14 +300,14 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=0ubr2iqmao01ebmmq8bbkls6v9",
+       "htmlLink": "https://www.google.com/calendar/event?eid=kb2kqs3pqe50pnoqrg1jjs2bjn",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
        "conferenceData": null
       },
       {
-       "id": "phebe3ti4t4sm6u560tl4f0iec",
+       "id": "v0g8npodbir3s50o3n12jo4ivi",
        "status": "confirmed",
        "summary": "Lunch",
        "start": {
@@ -336,14 +336,14 @@
          "optional": true
         }
        ],
-       "htmlLink": "https://www.google.com/calendar/event?eid=phebe3ti4t4sm6u560tl4f0iec",
+       "htmlLink": "https://www.google.com/calendar/event?eid=v0g8npodbir3s50o3n12jo4ivi",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
        "conferenceData": null
       },
       {
-       "id": "429evmmtorl9png2ha2uguv3fd",
+       "id": "se1ibfm7eo12ghofbba74hs2tv",
        "status": "confirmed",
        "summary": "Holiday",
        "start": {
@@ -355,7 +355,7 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=429evmmtorl9png2ha2uguv3fd",
+       "htmlLink": "https://www.google.com/calendar/event?eid=se1ibfm7eo12ghofbba74hs2tv",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
@@ -379,7 +379,7 @@
      "timeMax": "2026-12-14T00:00:00.000Z",
      "events": [
       {
-       "id": "phebe3ti4t4sm6u560tl4f0iec",
+       "id": "v0g8npodbir3s50o3n12jo4ivi",
        "status": "confirmed",
        "summary": "Lunch",
        "start": {
@@ -408,7 +408,7 @@
          "optional": true
         }
        ],
-       "htmlLink": "https://www.google.com/calendar/event?eid=phebe3ti4t4sm6u560tl4f0iec",
+       "htmlLink": "https://www.google.com/calendar/event?eid=v0g8npodbir3s50o3n12jo4ivi",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
@@ -432,7 +432,7 @@
      "timeMax": "2026-12-14T00:00:00.000Z",
      "events": [
       {
-       "id": "kqpd37jh1l6ls6jvd86oq8vk6b",
+       "id": "1fvdft9m2qrfj9fbbv7c1g80cm",
        "status": "confirmed",
        "summary": "Standup",
        "start": {
@@ -446,7 +446,7 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=kqpd37jh1l6ls6jvd86oq8vk6b",
+       "htmlLink": "https://www.google.com/calendar/event?eid=1fvdft9m2qrfj9fbbv7c1g80cm",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
@@ -520,7 +520,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9a32b2538e81d5f4a4fd05699ffaa833"
+        "requestId": "5b7b0ccc1aa624b7e25e20158e0d3186"
        }
       ]
      }
@@ -541,7 +541,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5248fdd4977c1c868b1ada389a7fb4bb"
+        "requestId": "937aef2ab7a230c1ece4b876138c5ba5"
        }
       ]
      }
@@ -554,7 +554,7 @@
    "tool": "google-calendar_event",
    "answer": {
     "structuredContent": {
-     "id": "0ubr2iqmao01ebmmq8bbkls6v9",
+     "id": "kb2kqs3pqe50pnoqrg1jjs2bjn",
      "status": "confirmed",
      "summary": "Dentist",
      "start": {
@@ -568,7 +568,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=0ubr2iqmao01ebmmq8bbkls6v9",
+     "htmlLink": "https://www.google.com/calendar/event?eid=kb2kqs3pqe50pnoqrg1jjs2bjn",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -588,7 +588,7 @@
    "tool": "google-calendar_event",
    "answer": {
     "structuredContent": {
-     "id": "phebe3ti4t4sm6u560tl4f0iec",
+     "id": "v0g8npodbir3s50o3n12jo4ivi",
      "status": "confirmed",
      "summary": "Lunch",
      "start": {
@@ -617,7 +617,7 @@
        "optional": true
       }
      ],
-     "htmlLink": "https://www.google.com/calendar/event?eid=phebe3ti4t4sm6u560tl4f0iec",
+     "htmlLink": "https://www.google.com/calendar/event?eid=v0g8npodbir3s50o3n12jo4ivi",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -637,7 +637,7 @@
    "tool": "google-calendar_event",
    "answer": {
     "structuredContent": {
-     "id": "kqpd37jh1l6ls6jvd86oq8vk6b",
+     "id": "1fvdft9m2qrfj9fbbv7c1g80cm",
      "status": "confirmed",
      "summary": "Standup",
      "start": {
@@ -651,7 +651,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=kqpd37jh1l6ls6jvd86oq8vk6b",
+     "htmlLink": "https://www.google.com/calendar/event?eid=1fvdft9m2qrfj9fbbv7c1g80cm",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -681,7 +681,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3113be25e4733edca5d386a25006edc8"
+        "requestId": "71304d9a9a0f8d7575ba1bd72ca37cce"
        }
       ]
      }
@@ -694,15 +694,15 @@
    "tool": "google-calendar_event",
    "answer": {
     "isError": true,
-    "text": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in calendar nobody@example.com: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in calendar nobody@example.com: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in calendar nobody@example.com: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in calendar nobody@example.com: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7219c81beaf3405bc3406f480320fec9"
+        "requestId": "05287064055ea4929827f2462a67df3c"
        }
       ]
      }
@@ -729,7 +729,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "94031e95df5be4399b02cb451f2c9803"
+        "requestId": "c947bad9c4cda81bb310e155ef274207"
        }
       ]
      }
@@ -748,7 +748,7 @@
      "timeMax": "2026-12-14T00:00:00.000Z",
      "events": [
       {
-       "id": "8vko4lsekgnastkmckphqsagf3",
+       "id": "7vnelemlftl8im6uiqns4eaune",
        "status": "confirmed",
        "summary": "Alice's run",
        "start": {
@@ -762,7 +762,7 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=8vko4lsekgnastkmckphqsagf3",
+       "htmlLink": "https://www.google.com/calendar/event?eid=7vnelemlftl8im6uiqns4eaune",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
@@ -780,7 +780,7 @@
    "tool": "google-calendar_event",
    "answer": {
     "structuredContent": {
-     "id": "8vko4lsekgnastkmckphqsagf3",
+     "id": "7vnelemlftl8im6uiqns4eaune",
      "status": "confirmed",
      "summary": "Alice's run",
      "start": {
@@ -794,7 +794,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=8vko4lsekgnastkmckphqsagf3",
+     "htmlLink": "https://www.google.com/calendar/event?eid=7vnelemlftl8im6uiqns4eaune",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -814,15 +814,15 @@
    "tool": "google-calendar_event",
    "answer": {
     "isError": true,
-    "text": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f663502a3e08538058c7a5e1189c3be8"
+        "requestId": "e8008ca065491815384fa544d7db3321"
        }
       ]
      }
@@ -851,15 +851,15 @@
    "tool": "google-calendar_event",
    "answer": {
     "isError": true,
-    "text": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "326c22183670c32fd508cf324955759e"
+        "requestId": "3cfed1c0175c7194f629e44d5f2e7f4b"
        }
       ]
      }
@@ -928,7 +928,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "dcded391131b47e0c94e28df606d4095"
+        "requestId": "da324460a2fbba5019cf939fd05e6e87"
        }
       ]
      }
@@ -941,7 +941,7 @@
    "tool": "google-calendar_update_event",
    "answer": {
     "structuredContent": {
-     "id": "phebe3ti4t4sm6u560tl4f0iec",
+     "id": "v0g8npodbir3s50o3n12jo4ivi",
      "status": "confirmed",
      "summary": "Lunch",
      "start": {
@@ -965,7 +965,7 @@
        "responseStatus": "needsAction"
       }
      ],
-     "htmlLink": "https://www.google.com/calendar/event?eid=phebe3ti4t4sm6u560tl4f0iec",
+     "htmlLink": "https://www.google.com/calendar/event?eid=v0g8npodbir3s50o3n12jo4ivi",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -980,7 +980,7 @@
    "tool": "google-calendar_update_event",
    "answer": {
     "structuredContent": {
-     "id": "429evmmtorl9png2ha2uguv3fd",
+     "id": "se1ibfm7eo12ghofbba74hs2tv",
      "status": "confirmed",
      "summary": "Holiday",
      "start": {
@@ -992,7 +992,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=429evmmtorl9png2ha2uguv3fd",
+     "htmlLink": "https://www.google.com/calendar/event?eid=se1ibfm7eo12ghofbba74hs2tv",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -1007,7 +1007,7 @@
    "tool": "google-calendar_update_event",
    "answer": {
     "structuredContent": {
-     "id": "kqpd37jh1l6ls6jvd86oq8vk6b",
+     "id": "1fvdft9m2qrfj9fbbv7c1g80cm",
      "status": "confirmed",
      "summary": "Standup",
      "start": {
@@ -1021,7 +1021,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=kqpd37jh1l6ls6jvd86oq8vk6b",
+     "htmlLink": "https://www.google.com/calendar/event?eid=1fvdft9m2qrfj9fbbv7c1g80cm",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -1044,7 +1044,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "04a939402f455fa94bae16a7a9bc2ca6"
+        "requestId": "4ceca3d65e77eacd2f72b1d6935a882b"
        }
       ]
      }
@@ -1065,7 +1065,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "32eb958237970a0756c1dfa267fede2c"
+        "requestId": "3ee7bc449278a0125c454e161f6a8e15"
        }
       ]
      }
@@ -1092,7 +1092,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "affb74d604a828b2cdbf3c99d19957a5"
+        "requestId": "5b119ab31660fb087e44776581b78772"
        }
       ]
      }
@@ -1105,15 +1105,15 @@
    "tool": "google-calendar_update_event",
    "answer": {
     "isError": true,
-    "text": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "0aa955b13d35c2dbca1e389252aebefe"
+        "requestId": "6c9c7ff9571cac3d5368355fc1436259"
        }
       ]
      }
@@ -1126,7 +1126,7 @@
    "tool": "google-calendar_event",
    "answer": {
     "structuredContent": {
-     "id": "0ubr2iqmao01ebmmq8bbkls6v9",
+     "id": "kb2kqs3pqe50pnoqrg1jjs2bjn",
      "status": "confirmed",
      "summary": "Dentist",
      "start": {
@@ -1140,7 +1140,7 @@
      "location": null,
      "recurringEventId": null,
      "attendees": [],
-     "htmlLink": "https://www.google.com/calendar/event?eid=0ubr2iqmao01ebmmq8bbkls6v9",
+     "htmlLink": "https://www.google.com/calendar/event?eid=kb2kqs3pqe50pnoqrg1jjs2bjn",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -1166,7 +1166,7 @@
      "timeMax": "2026-12-14T00:00:00.000Z",
      "events": [
       {
-       "id": "kqpd37jh1l6ls6jvd86oq8vk6b",
+       "id": "1fvdft9m2qrfj9fbbv7c1g80cm",
        "status": "confirmed",
        "summary": "Standup",
        "start": {
@@ -1180,14 +1180,14 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=kqpd37jh1l6ls6jvd86oq8vk6b",
+       "htmlLink": "https://www.google.com/calendar/event?eid=1fvdft9m2qrfj9fbbv7c1g80cm",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
        "conferenceData": null
       },
       {
-       "id": "0ubr2iqmao01ebmmq8bbkls6v9",
+       "id": "kb2kqs3pqe50pnoqrg1jjs2bjn",
        "status": "confirmed",
        "summary": "Dentist",
        "start": {
@@ -1201,14 +1201,14 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=0ubr2iqmao01ebmmq8bbkls6v9",
+       "htmlLink": "https://www.google.com/calendar/event?eid=kb2kqs3pqe50pnoqrg1jjs2bjn",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
        "conferenceData": null
       },
       {
-       "id": "phebe3ti4t4sm6u560tl4f0iec",
+       "id": "v0g8npodbir3s50o3n12jo4ivi",
        "status": "confirmed",
        "summary": "Lunch",
        "start": {
@@ -1232,14 +1232,14 @@
          "responseStatus": "needsAction"
         }
        ],
-       "htmlLink": "https://www.google.com/calendar/event?eid=phebe3ti4t4sm6u560tl4f0iec",
+       "htmlLink": "https://www.google.com/calendar/event?eid=v0g8npodbir3s50o3n12jo4ivi",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
        "conferenceData": null
       },
       {
-       "id": "429evmmtorl9png2ha2uguv3fd",
+       "id": "se1ibfm7eo12ghofbba74hs2tv",
        "status": "confirmed",
        "summary": "Holiday",
        "start": {
@@ -1251,7 +1251,7 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=429evmmtorl9png2ha2uguv3fd",
+       "htmlLink": "https://www.google.com/calendar/event?eid=se1ibfm7eo12ghofbba74hs2tv",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
@@ -1269,7 +1269,7 @@
    "tool": "google-calendar_delete_event",
    "answer": {
     "structuredContent": {
-     "id": "429evmmtorl9png2ha2uguv3fd",
+     "id": "se1ibfm7eo12ghofbba74hs2tv",
      "summary": "Holiday",
      "start": {
       "date": "2026-12-10"
@@ -1284,15 +1284,15 @@
    "tool": "google-calendar_delete_event",
    "answer": {
     "isError": true,
-    "text": "No event 429evmmtorl9png2ha2uguv3fd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event se1ibfm7eo12ghofbba74hs2tv in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event 429evmmtorl9png2ha2uguv3fd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event se1ibfm7eo12ghofbba74hs2tv in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e9d1033511cbad6f2055ccb88bb5e898"
+        "requestId": "7def364d6ef9b57591623c4def26125a"
        }
       ]
      }
@@ -1305,15 +1305,15 @@
    "tool": "google-calendar_event",
    "answer": {
     "isError": true,
-    "text": "No event 429evmmtorl9png2ha2uguv3fd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event se1ibfm7eo12ghofbba74hs2tv in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event 429evmmtorl9png2ha2uguv3fd in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event se1ibfm7eo12ghofbba74hs2tv in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "10e367e3024acd10619dfb26a3b3e976"
+        "requestId": "327de4496c8c2d2d05a852091acc9597"
        }
       ]
      }
@@ -1334,7 +1334,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "28655b807f8b18c3a14b44c0d8182f47"
+        "requestId": "b28538391c6a51810d9f0c14a42266e0"
        }
       ]
      }
@@ -1347,7 +1347,7 @@
    "tool": "google-calendar_delete_event",
    "answer": {
     "structuredContent": {
-     "id": "phebe3ti4t4sm6u560tl4f0iec",
+     "id": "v0g8npodbir3s50o3n12jo4ivi",
      "summary": "Lunch",
      "start": {
       "dateTime": "2026-12-09T12:00:00+11:00",
@@ -1363,7 +1363,7 @@
    "tool": "google-calendar_delete_event",
    "answer": {
     "structuredContent": {
-     "id": "8vko4lsekgnastkmckphqsagf3",
+     "id": "7vnelemlftl8im6uiqns4eaune",
      "summary": "Alice's run",
      "start": {
       "dateTime": "2026-12-08T06:00:00Z",
@@ -1379,15 +1379,15 @@
    "tool": "google-calendar_delete_event",
    "answer": {
     "isError": true,
-    "text": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e4c94565dd3e5a93f934ff9f8668d794"
+        "requestId": "316f16bec84e500daebaa1c3ec1d51db"
        }
       ]
      }
@@ -1406,7 +1406,7 @@
      "timeMax": "2026-12-14T00:00:00.000Z",
      "events": [
       {
-       "id": "kqpd37jh1l6ls6jvd86oq8vk6b",
+       "id": "1fvdft9m2qrfj9fbbv7c1g80cm",
        "status": "confirmed",
        "summary": "Standup",
        "start": {
@@ -1420,14 +1420,14 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=kqpd37jh1l6ls6jvd86oq8vk6b",
+       "htmlLink": "https://www.google.com/calendar/event?eid=1fvdft9m2qrfj9fbbv7c1g80cm",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
        "conferenceData": null
       },
       {
-       "id": "0ubr2iqmao01ebmmq8bbkls6v9",
+       "id": "kb2kqs3pqe50pnoqrg1jjs2bjn",
        "status": "confirmed",
        "summary": "Dentist",
        "start": {
@@ -1441,7 +1441,7 @@
        "location": null,
        "recurringEventId": null,
        "attendees": [],
-       "htmlLink": "https://www.google.com/calendar/event?eid=0ubr2iqmao01ebmmq8bbkls6v9",
+       "htmlLink": "https://www.google.com/calendar/event?eid=kb2kqs3pqe50pnoqrg1jjs2bjn",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
@@ -1473,7 +1473,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5866fe5d59cad2f74cd6a8398cf59677"
+        "requestId": "c992fbd5b0afd714b93c057fa47e3ff2"
        }
       ]
      }
@@ -1500,7 +1500,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "57d318f041ff33a943f201648437a361"
+        "requestId": "5c9105d7ba8e46548a55eb7dba8d68d0"
        }
       ]
      }
@@ -1521,7 +1521,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "82dd776a942a0af6988a41770e2efa63"
+        "requestId": "ed50e3ffad32d8aa9eb8ec8929143bf9"
        }
       ]
      }
@@ -1542,7 +1542,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "63065a3624cd2634159f6aeabfb23f6d"
+        "requestId": "b0f40a0220b75db8ed0ea1528d114b37"
        }
       ]
      }
@@ -1563,7 +1563,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9b7630da519504fdf6f769413d0a24e8"
+        "requestId": "6a7a943e9395d59b33ef763e0c10f16f"
        }
       ]
      }
@@ -1584,7 +1584,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f7a2ad9a0cbda48d612e0a5020ac0bbb"
+        "requestId": "8ce4d55b670752ac1d487b1b5b7d898b"
        }
       ]
      }
@@ -1605,7 +1605,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "10ccb427a151fd18ca0bd3801a463e5a"
+        "requestId": "48b5884e2c588bf7eb31fdbb14112120"
        }
       ]
      }
@@ -1618,15 +1618,15 @@
    "tool": "google-calendar_event",
    "answer": {
     "isError": true,
-    "text": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event 0ubr2iqmao01ebmmq8bbkls6v9 in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event kb2kqs3pqe50pnoqrg1jjs2bjn in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e7d3d4bc0cd26a939f8dd0ca3277dfc0"
+        "requestId": "e5ee95882b029fbbc8f8e69e35e29d70"
        }
       ]
      }
@@ -1647,7 +1647,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4b80a1a7114d71dbefd4739e62e6f203"
+        "requestId": "ac854ee1f495c3c6a6d48a1ce2dc80c1"
        }
       ]
      }
@@ -1660,15 +1660,15 @@
    "tool": "google-calendar_update_event",
    "answer": {
     "isError": true,
-    "text": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a8862a88f22b79844cb57c906026edd2"
+        "requestId": "5625534efe2fe8d206d5e986d5983f99"
        }
       ]
      }
@@ -1689,7 +1689,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8921fc91dca411c36b04398789b611cc"
+        "requestId": "051dd8f7c776dca8663ebd24d164f8a3"
        }
       ]
      }
@@ -1704,7 +1704,7 @@
     "structuredContent": {
      "calendar": "owner@example.com",
      "timeZone": "UTC",
-     "timeMin": "2026-12-05T02:56:29.098Z",
+     "timeMin": "2026-12-05T02:58:23.948Z",
      "timeMax": "2026-12-21T00:00:00.000Z",
      "events": [],
      "nextPageToken": null
@@ -1718,15 +1718,15 @@
    "tool": "google-calendar_event",
    "answer": {
     "isError": true,
-    "text": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "655b7339c195fd6bdc41c6ed92fd3c4f"
+        "requestId": "800363af2ac7f9817c3ee17e4647f67e"
        }
       ]
      }
@@ -1747,7 +1747,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "c3f746ae5b59f9895500d16bc2a0cb26"
+        "requestId": "e13f7b4fab2b54dc4da4cc67a8d5c470"
        }
       ]
      }
@@ -1780,15 +1780,15 @@
    "tool": "google-calendar_update_event",
    "answer": {
     "isError": true,
-    "text": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "06769e037e3534bd9a61f0be1170a867"
+        "requestId": "fd8cad74a07f7c5c5c4ba671ab17c280"
        }
       ]
      }
@@ -1857,7 +1857,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "qbahe0fpic0s1s18bimet48fa3",
+     "id": "rr5vl0n057a6h1esh5f37pq1hp",
      "status": "confirmed",
      "summary": "alpha echo",
      "start": {
@@ -1881,7 +1881,7 @@
        "responseStatus": "needsAction"
       }
      ],
-     "htmlLink": "https://www.google.com/calendar/event?eid=qbahe0fpic0s1s18bimet48fa3",
+     "htmlLink": "https://www.google.com/calendar/event?eid=rr5vl0n057a6h1esh5f37pq1hp",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -1904,7 +1904,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "19ecdcee7fbd22b173de6f31c48dd8ca"
+        "requestId": "6d0b59142f4ec9cc0c6af76c34c5d2c6"
        }
       ]
      }
@@ -1917,7 +1917,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "ivhiuplb77ffc403fe654c299h",
+     "id": "6sh5f64ojissi9ip20ccfp0qcm",
      "status": "confirmed",
      "summary": "kilo delta",
      "start": {
@@ -1941,7 +1941,7 @@
        "responseStatus": "needsAction"
       }
      ],
-     "htmlLink": "https://www.google.com/calendar/event?eid=ivhiuplb77ffc403fe654c299h",
+     "htmlLink": "https://www.google.com/calendar/event?eid=6sh5f64ojissi9ip20ccfp0qcm",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,
@@ -1958,11 +1958,11 @@
     "structuredContent": {
      "calendar": "alice@example.com",
      "timeZone": "UTC",
-     "timeMin": "2026-12-05T02:56:29.207Z",
+     "timeMin": "2026-12-05T02:58:24.063Z",
      "timeMax": "2026-12-21T00:00:00.000Z",
      "events": [
       {
-       "id": "qbahe0fpic0s1s18bimet48fa3",
+       "id": "rr5vl0n057a6h1esh5f37pq1hp",
        "status": "confirmed",
        "summary": "alpha echo",
        "start": {
@@ -1986,7 +1986,7 @@
          "responseStatus": "needsAction"
         }
        ],
-       "htmlLink": "https://www.google.com/calendar/event?eid=qbahe0fpic0s1s18bimet48fa3",
+       "htmlLink": "https://www.google.com/calendar/event?eid=rr5vl0n057a6h1esh5f37pq1hp",
        "colorId": null,
        "eventType": "default",
        "hangoutLink": null,
@@ -2012,7 +2012,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "50c82af9f923c634fe2e8ac60a284ae0"
+        "requestId": "a2efe294204b50c4e693efb6ebdc97a7"
        }
       ]
      }
@@ -2039,7 +2039,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "fb5b85f7a591e5326a8f5d24acf7a4ef"
+        "requestId": "0585fab6a138a04811f212f3d54a6256"
        }
       ]
      }
@@ -2060,7 +2060,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b5fd638845f08a9100a9d4efc8e6789a"
+        "requestId": "a111557182588f750203d6d8132bdfd0"
        }
       ]
      }
@@ -2073,15 +2073,15 @@
    "tool": "google-calendar_update_event",
    "answer": {
     "isError": true,
-    "text": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event phebe3ti4t4sm6u560tl4f0iec in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event v0g8npodbir3s50o3n12jo4ivi in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "564503d05ab6c4db41ac9240beefd6a7"
+        "requestId": "e213d3945a7e619f549aaf9376b6e1e3"
        }
       ]
      }
@@ -2094,15 +2094,15 @@
    "tool": "google-calendar_delete_event",
    "answer": {
     "isError": true,
-    "text": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "c6567f4ab48c86a96cfcac035658a967"
+        "requestId": "43bb203a49241037400179ba13fdda27"
        }
       ]
      }
@@ -2115,15 +2115,15 @@
    "tool": "google-calendar_event",
    "answer": {
     "isError": true,
-    "text": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+    "text": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No event kqpd37jh1l6ls6jvd86oq8vk6b in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
+      "message": "No event 1fvdft9m2qrfj9fbbv7c1g80cm in your primary calendar: event ids come from google-calendar_events, with the same calendarId.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b0bd76b70d66c2a8e8d15f74f2f8225e"
+        "requestId": "5b7be73dd00e27521553597e024c27ab"
        }
       ]
      }
@@ -2156,7 +2156,7 @@
    "tool": "google-calendar_create_event",
    "answer": {
     "structuredContent": {
-     "id": "e3hb5gubap7vhb457v3m1jarke",
+     "id": "tpo4fafu6to1rt5n32r3ksoguv",
      "status": "confirmed",
      "summary": "golf bravo",
      "start": {
@@ -2175,7 +2175,7 @@
        "responseStatus": "needsAction"
       }
      ],
-     "htmlLink": "https://www.google.com/calendar/event?eid=e3hb5gubap7vhb457v3m1jarke",
+     "htmlLink": "https://www.google.com/calendar/event?eid=tpo4fafu6to1rt5n32r3ksoguv",
      "colorId": null,
      "eventType": "default",
      "hangoutLink": null,

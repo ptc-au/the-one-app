@@ -42,7 +42,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9859d2f0d904d68ce0faa022958c36bc"
+        "requestId": "5d54f8a3894364eb37cd2c1ccc5aedd9"
        }
       ]
      }
@@ -134,9 +134,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -146,9 +146,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -160,9 +160,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -173,9 +173,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -185,9 +185,9 @@
        "snippet": "Shall we meet at ten?"
       },
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -197,9 +197,9 @@
        "snippet": "News in plain text."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -211,7 +211,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -236,9 +236,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -262,9 +262,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -287,9 +287,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -301,9 +301,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -314,9 +314,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -351,9 +351,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -374,9 +374,9 @@
    "tool": "gmail_read",
    "answer": {
     "structuredContent": {
-     "id": "msg_jzTjpoq12SCtY6Dr",
-     "threadId": "thr_LKklKuDVrJPJgTyT",
-     "date": "2026-12-05T02:54Z",
+     "id": "msg_ZCxfQDmBjUT9JZ6C",
+     "threadId": "thr_rAX6F_VRCxcOH4Jf",
+     "date": "2026-12-05T02:59Z",
      "subject": "Invoice for November",
      "from": "Alice <alice@example.com>",
      "to": "Owner <owner@example.com>",
@@ -411,9 +411,9 @@
    "tool": "gmail_read",
    "answer": {
     "structuredContent": {
-     "id": "msg_gqboAz4dZxVFTKBV",
-     "threadId": "thr_jJtztZYU4MXlhuaq",
-     "date": "2026-12-05T02:54Z",
+     "id": "msg_VYv4gviCJ_FWdhGB",
+     "threadId": "thr_fOuqPTIVeynB1Ytv",
+     "date": "2026-12-05T02:59Z",
      "subject": "This week's news",
      "from": "News <news@example.org>",
      "to": "Owner <owner@example.com>",
@@ -442,7 +442,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d566993ea98bab76dfa64f634ed59823"
+        "requestId": "e36161db228957e05e3788ff53ce69f3"
        }
       ]
      }
@@ -455,9 +455,9 @@
    "tool": "gmail_read",
    "answer": {
     "structuredContent": {
-     "id": "msg_DfFLwfCURy6R3J6n",
-     "threadId": "thr_48IlVWGGy7tARd3y",
-     "date": "2026-12-05T02:54Z",
+     "id": "msg_zkndomIZDC2v5jtA",
+     "threadId": "thr_evT0RGdGaotMMUOF",
+     "date": "2026-12-05T02:59Z",
      "subject": "Ünïcödé subject ✓",
      "from": "Alice <alice@example.com>",
      "to": "Owner <owner@example.com>",
@@ -478,12 +478,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_GHrG72M2LR3agALz",
+     "id": "thr_0zCp070QOr5MHgxa",
      "messages": [
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "subject": "Plan for Saturday",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
@@ -496,9 +496,9 @@
        "text": "Shall we meet at ten?"
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "subject": "Re: Plan for Saturday",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
@@ -512,9 +512,9 @@
        "text": "Ten is fine."
       },
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "subject": "Re: Plan for Saturday",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
@@ -539,12 +539,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_LKklKuDVrJPJgTyT",
+     "id": "thr_rAX6F_VRCxcOH4Jf",
      "messages": [
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "subject": "Invoice for November",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
@@ -589,7 +589,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d71ff65f5f5bad2ad32cbd5e185329e4"
+        "requestId": "5908ca3414fdab0811a164cc93f0dbed"
        }
       ]
      }
@@ -626,15 +626,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "No attachment 3 on message msg_jzTjpoq12SCtY6Dr. It has: 1. invoice.txt, 2. logo.png.",
+    "text": "No attachment 3 on message msg_ZCxfQDmBjUT9JZ6C. It has: 1. invoice.txt, 2. logo.png.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No attachment 3 on message msg_jzTjpoq12SCtY6Dr. It has: 1. invoice.txt, 2. logo.png.",
+      "message": "No attachment 3 on message msg_ZCxfQDmBjUT9JZ6C. It has: 1. invoice.txt, 2. logo.png.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9342815590d4410ba757dd993aad3268"
+        "requestId": "aa9a9974cb2e0428a9d3b443e0c8e3ce"
        }
       ]
      }
@@ -647,15 +647,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "Message msg_gqboAz4dZxVFTKBV has no attachments.",
+    "text": "Message msg_VYv4gviCJ_FWdhGB has no attachments.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Message msg_gqboAz4dZxVFTKBV has no attachments.",
+      "message": "Message msg_VYv4gviCJ_FWdhGB has no attachments.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5689feb845b67d42c07df7a4d5cfb15b"
+        "requestId": "0d9e942ef1be98b19a323a807d919b33"
        }
       ]
      }
@@ -670,9 +670,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -696,9 +696,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -747,9 +747,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -761,9 +761,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -786,9 +786,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -800,9 +800,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -826,9 +826,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -838,9 +838,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -865,9 +865,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -877,9 +877,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -903,7 +903,7 @@
    "answer": {
     "structuredContent": {
      "ids": [
-      "msg_jzTjpoq12SCtY6Dr"
+      "msg_ZCxfQDmBjUT9JZ6C"
      ],
      "added": [
       "STARRED"
@@ -921,8 +921,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_KfsBWIfYzBTm3tod",
-     "threadId": "thr_fsJAVF9IeNQeiwfA"
+     "id": "msg_pT7mmNxn9RZJ6m9_",
+     "threadId": "thr_Wj-knq77hGHCcG5e"
     },
     "page": {}
    }
@@ -933,8 +933,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_w7Yma6-tbBJ_cdU_",
-     "threadId": "thr_ftZaiCruclWO1ZSu"
+     "id": "msg_VRuHOiWJZ42N5tOr",
+     "threadId": "thr_v1hdzhdi_l5SwZDM"
     },
     "page": {}
    }
@@ -953,7 +953,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d505e7bd54b4c86cc3b9bc60cca06f61"
+        "requestId": "a2d73eb965662ddca20a3559505c4706"
        }
       ]
      }
@@ -968,9 +968,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -982,9 +982,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -996,7 +996,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -1022,7 +1022,7 @@
      "messages": [
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -1047,9 +1047,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -1059,9 +1059,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -1084,9 +1084,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -1123,9 +1123,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -1135,9 +1135,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -1147,9 +1147,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -1159,9 +1159,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -1173,9 +1173,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -1186,9 +1186,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -1198,9 +1198,9 @@
        "snippet": "Shall we meet at ten?"
       },
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -1210,9 +1210,9 @@
        "snippet": "News in plain text."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -1224,7 +1224,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -1248,7 +1248,7 @@
    "answer": {
     "structuredContent": {
      "id": "msg_hello",
-     "threadId": "thr_EvFsOEfLmpiM5Ku2",
+     "threadId": "thr_22-rFQ9VkEDcF8oc",
      "date": "2026-11-27T01:00Z",
      "subject": "Lunch on Friday?",
      "from": "alice@example.com",
@@ -1279,7 +1279,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a26634fdd6741da09ba61c3a6af303fc"
+        "requestId": "0201192bd42f0a4f2ef496722297a7e4"
        }
       ]
      }
@@ -1292,12 +1292,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_48IlVWGGy7tARd3y",
+     "id": "thr_evT0RGdGaotMMUOF",
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "subject": "Ünïcödé subject ✓",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
@@ -1328,7 +1328,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e78ee78484d42359e83b3ec1a9c9c65f"
+        "requestId": "0185fb88dafc5c5f76011da2633a17cb"
        }
       ]
      }
@@ -1341,8 +1341,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_v5gQbYj0FeJPragk",
-     "threadId": "thr_l2oK3OLA_-gvL8bR"
+     "id": "msg_Gz9g1llchC2bIBTR",
+     "threadId": "thr_4kLApzUilz0jpcXn"
     },
     "page": {}
    }
@@ -1353,8 +1353,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_o4tlOdtNhmpUa7rf",
-     "threadId": "thr__KoIR-qFPJkeAQMW"
+     "id": "msg_1uk8c2bgrb4L_Yan",
+     "threadId": "thr_36SDUNvwq54GSqK8"
     },
     "page": {}
    }
@@ -1365,8 +1365,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_973dGY2sBWVPpaYg",
-     "threadId": "thr_YFQENEjyyRcBrBes"
+     "id": "msg_ohuCpCQXxCcCqvxH",
+     "threadId": "thr_VzsihAaOPkBuVvN7"
     },
     "page": {}
    }
@@ -1377,8 +1377,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_dDeh-MFbo0Dyj9PX",
-     "threadId": "thr_IcR1cgTE8FEDh30O"
+     "id": "msg_yqb01QJLGBPVmTOa",
+     "threadId": "thr_ouNDbCqOmv2dZTbm"
     },
     "page": {}
    }
@@ -1389,8 +1389,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_TsLT1NVXdM48roI-",
-     "threadId": "thr_97DWbOF1baM_pWgi"
+     "id": "msg_XFcxKxCrK-rfzKBj",
+     "threadId": "thr_5ZlsZb8dbhVi6sSP"
     },
     "page": {}
    }
@@ -1401,8 +1401,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_qcKQC_b9VERKp0WB",
-     "threadId": "thr_BgiW1cxxLMHgOQlA"
+     "id": "msg_ULM-R1uBzlrIBvHz",
+     "threadId": "thr_Q3OYsTdedO5Va9CT"
     },
     "page": {}
    }
@@ -1421,7 +1421,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "0936a869d672c498530dc7f20a5a9b64"
+        "requestId": "08159579a33953b065b35356dfb40803"
        }
       ]
      }
@@ -1442,7 +1442,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "21a3545d1ce7bd226759e71fb9bc4317"
+        "requestId": "63b8089516f48f8148ce9b28b739f51b"
        }
       ]
      }
@@ -1455,8 +1455,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_iP_XoNfy7eWgb4nm",
-     "threadId": "thr_Ebrq1nok761c0lV4"
+     "id": "msg_BhjWZ7dDvgsmEnie",
+     "threadId": "thr_T-pHghjd88F409cS"
     },
     "page": {}
    }
@@ -1467,8 +1467,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_9wlNbr6f2axQi5kX",
-     "threadId": "thr_MEmIZkrOHCM-JZtt"
+     "id": "msg_zBghy4M_yJIQRs8m",
+     "threadId": "thr_qSnCDFRYTl7KB5yF"
     },
     "page": {}
    }
@@ -1493,7 +1493,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "78b5770db5a474acd70b0d97d6d102cc"
+        "requestId": "a519702bc2a6156ae36f74f4da9d9c71"
        }
       ]
      }
@@ -1508,9 +1508,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -1520,9 +1520,9 @@
        "snippet": "A photo."
       },
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -1546,9 +1546,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -1569,15 +1569,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "Message msg_gfBZmQM2bsc7hSbG has no attachments.",
+    "text": "Message msg_UMlrr4wKRx3lB3Ks has no attachments.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Message msg_gfBZmQM2bsc7hSbG has no attachments.",
+      "message": "Message msg_UMlrr4wKRx3lB3Ks has no attachments.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8889804dd63af4fa0c29b325fa51507b"
+        "requestId": "6c1abf171b3d8bab239e6e695077b367"
        }
       ]
      }
@@ -1602,9 +1602,9 @@
    "tool": "gmail_read",
    "answer": {
     "structuredContent": {
-     "id": "msg_IE1OxVZP0_M1Ktv8",
-     "threadId": "thr_HcJUIuhCd32AO1jC",
-     "date": "2026-12-05T02:54Z",
+     "id": "msg_JT4b9AOZ_kHR9KVV",
+     "threadId": "thr_eMZlkF13c5FpTRzw",
+     "date": "2026-12-05T02:59Z",
      "subject": "Photo",
      "from": "Bob <bob@example.com>",
      "to": "Alice <alice@example.com>",
@@ -1632,15 +1632,15 @@
    "tool": "gmail_read",
    "answer": {
     "isError": true,
-    "text": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+    "text": "No message msg_1uk8c2bgrb4L_Yan: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+      "message": "No message msg_1uk8c2bgrb4L_Yan: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "692f0b8b0264676d6b107cdd3b2d6ea5"
+        "requestId": "08e96d52cf7b48bf54f31f39e554c383"
        }
       ]
      }
@@ -1653,12 +1653,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_HcJUIuhCd32AO1jC",
+     "id": "thr_eMZlkF13c5FpTRzw",
      "messages": [
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "subject": "Photo",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
@@ -1688,8 +1688,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_kzy84wkZIg84E23_",
-     "threadId": "thr_ZTTjEH3m_MsoAwsC"
+     "id": "msg_yZ3Hg3jDrcorgQnd",
+     "threadId": "thr_Wo43r-Xx0-4h2KZ0"
     },
     "page": {}
    }
@@ -1714,9 +1714,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -1726,9 +1726,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -1738,9 +1738,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -1761,9 +1761,9 @@
    "tool": "gmail_read",
    "answer": {
     "structuredContent": {
-     "id": "msg_o4tlOdtNhmpUa7rf",
-     "threadId": "thr__KoIR-qFPJkeAQMW",
-     "date": "2026-12-05T02:54Z",
+     "id": "msg_1uk8c2bgrb4L_Yan",
+     "threadId": "thr_36SDUNvwq54GSqK8",
+     "date": "2026-12-05T02:59Z",
      "subject": "",
      "from": "owner@example.com",
      "to": "",
@@ -1784,15 +1784,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "text": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "message": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "75bb65e5a2ea4d281a99f62146de6c61"
+        "requestId": "94ef60a5a2def284c431632eaa3a93da"
        }
       ]
      }
@@ -1805,15 +1805,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "text": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "message": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "eafd840c2c47dae62b3374069f3d045e"
+        "requestId": "c51bac672f33dbbb5d3853efde931500"
        }
       ]
      }
@@ -1826,15 +1826,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "text": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "message": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "86bfb172314ca475dfb7dac6967ac9fc"
+        "requestId": "8a172b78e312ee8a76b52446121efb2f"
        }
       ]
      }
@@ -1847,15 +1847,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+    "text": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Message msg_o4tlOdtNhmpUa7rf has no attachments.",
+      "message": "Message msg_1uk8c2bgrb4L_Yan has no attachments.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d35d6b0e93f9b652329bb8616392a6ef"
+        "requestId": "442f5ed62f455754ce4f369ffe16c75c"
        }
       ]
      }
@@ -1868,15 +1868,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "Message msg_v5gQbYj0FeJPragk has no attachments.",
+    "text": "Message msg_Gz9g1llchC2bIBTR has no attachments.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Message msg_v5gQbYj0FeJPragk has no attachments.",
+      "message": "Message msg_Gz9g1llchC2bIBTR has no attachments.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6ae1f84842b963507c04ab394faa383c"
+        "requestId": "475813d69f55a59ee6c107a164649ba9"
        }
       ]
      }
@@ -1889,8 +1889,8 @@
    "tool": "gmail_draft",
    "answer": {
     "structuredContent": {
-     "id": "r-17964392656422635122552",
-     "messageId": "msg_aRWBw689YLcV11kb"
+     "id": "r-1796439553142362504791",
+     "messageId": "msg_J4KNlgzfKr5IsO_n"
     },
     "page": {}
    }
@@ -1903,9 +1903,9 @@
     "structuredContent": {
      "drafts": [
       {
-       "id": "r-17964392656422635122552",
-       "messageId": "msg_aRWBw689YLcV11kb",
-       "date": "2026-12-05T02:54Z",
+       "id": "r-1796439553142362504791",
+       "messageId": "msg_J4KNlgzfKr5IsO_n",
+       "date": "2026-12-05T02:59Z",
        "to": "",
        "subject": ""
       }
@@ -1921,15 +1921,15 @@
    "tool": "gmail_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e1a41b56fad5068b2a281bd7ce1c8066"
+        "requestId": "eca937a67708384a9717f694b569708c"
        }
       ]
      }
@@ -1942,8 +1942,8 @@
    "tool": "gmail_draft",
    "answer": {
     "structuredContent": {
-     "id": "r-17964392656491135105027",
-     "messageId": "msg_9svWVeiiLqN9RZMi"
+     "id": "r-17964395531523855554802",
+     "messageId": "msg_yD44ED_qAw50YhZX"
     },
     "page": {}
    }
@@ -1956,9 +1956,9 @@
     "structuredContent": {
      "drafts": [
       {
-       "id": "r-17964392656491135105027",
-       "messageId": "msg_9svWVeiiLqN9RZMi",
-       "date": "2026-12-05T02:54Z",
+       "id": "r-17964395531523855554802",
+       "messageId": "msg_yD44ED_qAw50YhZX",
+       "date": "2026-12-05T02:59Z",
        "to": "",
        "subject": ""
       }
@@ -1974,8 +1974,8 @@
    "tool": "gmail_send_draft",
    "answer": {
     "structuredContent": {
-     "id": "msg_aRWBw689YLcV11kb",
-     "threadId": "thr_sG4jcZrQGmGETTOd"
+     "id": "msg_J4KNlgzfKr5IsO_n",
+     "threadId": "thr_MKLFxNzdgNhKS8Ws"
     },
     "page": {}
    }
@@ -1986,15 +1986,15 @@
    "tool": "gmail_send_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "c725b7c35e902aea1f6b0509a9ec401f"
+        "requestId": "693d0f550ea17564c76da718f807a5b0"
        }
       ]
      }
@@ -2007,7 +2007,7 @@
    "tool": "gmail_delete_draft",
    "answer": {
     "structuredContent": {
-     "id": "r-17964392656491135105027"
+     "id": "r-17964395531523855554802"
     },
     "page": {}
    }
@@ -2018,15 +2018,15 @@
    "tool": "gmail_delete_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "text": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "message": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3dabab00696274e216a77d3e4894fad9"
+        "requestId": "ace8e2e281ee3755565eeb9f350f7863"
        }
       ]
      }
@@ -2072,9 +2072,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -2086,9 +2086,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -2100,7 +2100,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -2148,7 +2148,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5d854163f94fbe95398936e8e38334c8"
+        "requestId": "98f41e11b61cc2f5e4d8354d4893df1b"
        }
       ]
      }
@@ -2179,8 +2179,8 @@
    "answer": {
     "structuredContent": {
      "ids": [
-      "msg_v5gQbYj0FeJPragk",
-      "msg_973dGY2sBWVPpaYg"
+      "msg_Gz9g1llchC2bIBTR",
+      "msg_ohuCpCQXxCcCqvxH"
      ],
      "added": [
       "IMPORTANT"
@@ -2197,7 +2197,7 @@
    "answer": {
     "structuredContent": {
      "trashed": [
-      "msg_973dGY2sBWVPpaYg"
+      "msg_ohuCpCQXxCcCqvxH"
      ]
     },
     "page": {}
@@ -2229,7 +2229,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8c537198a1cb6b624ea73908c1efe4a0"
+        "requestId": "c8273f61175d51b9a60caad39594969a"
        }
       ]
      }
@@ -2244,9 +2244,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2256,9 +2256,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2268,9 +2268,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2280,9 +2280,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2292,9 +2292,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_TsLT1NVXdM48roI-",
-       "threadId": "thr_97DWbOF1baM_pWgi",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_XFcxKxCrK-rfzKBj",
+       "threadId": "thr_5ZlsZb8dbhVi6sSP",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2304,9 +2304,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_dDeh-MFbo0Dyj9PX",
-       "threadId": "thr_IcR1cgTE8FEDh30O",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yqb01QJLGBPVmTOa",
+       "threadId": "thr_ouNDbCqOmv2dZTbm",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2316,9 +2316,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_o4tlOdtNhmpUa7rf",
-       "threadId": "thr__KoIR-qFPJkeAQMW",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1uk8c2bgrb4L_Yan",
+       "threadId": "thr_36SDUNvwq54GSqK8",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2328,9 +2328,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2341,9 +2341,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2353,9 +2353,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2365,9 +2365,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -2377,9 +2377,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_VA1xc4R4L52QAy-U",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_9ic1ZUbm8RBdfRB5",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -2391,9 +2391,9 @@
        "snippet": "See you then."
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -2404,9 +2404,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -2416,9 +2416,9 @@
        "snippet": "Shall we meet at ten?"
       },
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -2428,9 +2428,9 @@
        "snippet": "News in plain text."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -2442,7 +2442,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -2577,15 +2577,15 @@
    "tool": "gmail_send_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "92b177ff49a8f5cc805490c8c3bea8a7"
+        "requestId": "c73b909debb7d79be851c2deb2bc06e6"
        }
       ]
      }
@@ -2611,15 +2611,15 @@
    "tool": "gmail_delete_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "text": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "message": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3f7c0f0ad564b96fcc3e963e5d59ff32"
+        "requestId": "7356a4e408d766422f83dd6a3520ac2b"
        }
       ]
      }
@@ -2640,7 +2640,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7a1c80e78aa1f649a8a284e0e05d074a"
+        "requestId": "2a7eee35bc8ec81d440817f703f02f36"
        }
       ]
      }
@@ -2654,7 +2654,7 @@
    "answer": {
     "structuredContent": {
      "ids": [
-      "msg_973dGY2sBWVPpaYg"
+      "msg_ohuCpCQXxCcCqvxH"
      ],
      "added": [
       "SENT"
@@ -2674,9 +2674,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -2700,9 +2700,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2732,7 +2732,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d0d6d2dc59ecd64b45ed49ed187c14b9"
+        "requestId": "fdbbdbd0484572965a08fbdb0a1a558c"
        }
       ]
      }
@@ -2747,9 +2747,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2759,9 +2759,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2771,9 +2771,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2783,9 +2783,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2795,9 +2795,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_TsLT1NVXdM48roI-",
-       "threadId": "thr_97DWbOF1baM_pWgi",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_XFcxKxCrK-rfzKBj",
+       "threadId": "thr_5ZlsZb8dbhVi6sSP",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2807,9 +2807,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_dDeh-MFbo0Dyj9PX",
-       "threadId": "thr_IcR1cgTE8FEDh30O",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yqb01QJLGBPVmTOa",
+       "threadId": "thr_ouNDbCqOmv2dZTbm",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2819,9 +2819,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_o4tlOdtNhmpUa7rf",
-       "threadId": "thr__KoIR-qFPJkeAQMW",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1uk8c2bgrb4L_Yan",
+       "threadId": "thr_36SDUNvwq54GSqK8",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2831,9 +2831,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2844,9 +2844,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2856,9 +2856,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2881,9 +2881,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -2919,7 +2919,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f7c83eb3439b8cc23c45265f07f00c1e"
+        "requestId": "85322834207ebf34d38f3cbe564889d1"
        }
       ]
      }
@@ -2934,9 +2934,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_W7AYAnTvFc0pI-CH",
-       "threadId": "thr_2gPar60tZ7Yw-ehS",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_dt3tazaWA84k_M4v",
+       "threadId": "thr_e949Qm927q0loZBg",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "For Bob",
@@ -2996,9 +2996,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",
@@ -3027,7 +3027,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "0aa79cbf3fc6085b5a44e4cfb211c208"
+        "requestId": "010f405132588aa506680a47007c8d63"
        }
       ]
      }
@@ -3040,15 +3040,15 @@
    "tool": "gmail_send_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "77d06ffac16f71b11323086e821536bb"
+        "requestId": "78723d9ab3594d33c3b8faa0ecad9df3"
        }
       ]
      }
@@ -3063,9 +3063,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3101,7 +3101,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "36b00fb9aad23e79ee2ab84746f21f0e"
+        "requestId": "bee218c1174984b35f03381d6c03fce3"
        }
       ]
      }
@@ -3116,9 +3116,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3128,9 +3128,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3140,9 +3140,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3152,9 +3152,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3164,9 +3164,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_TsLT1NVXdM48roI-",
-       "threadId": "thr_97DWbOF1baM_pWgi",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_XFcxKxCrK-rfzKBj",
+       "threadId": "thr_5ZlsZb8dbhVi6sSP",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3176,9 +3176,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_dDeh-MFbo0Dyj9PX",
-       "threadId": "thr_IcR1cgTE8FEDh30O",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yqb01QJLGBPVmTOa",
+       "threadId": "thr_ouNDbCqOmv2dZTbm",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3188,9 +3188,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_o4tlOdtNhmpUa7rf",
-       "threadId": "thr__KoIR-qFPJkeAQMW",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1uk8c2bgrb4L_Yan",
+       "threadId": "thr_36SDUNvwq54GSqK8",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3200,9 +3200,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3213,9 +3213,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3225,9 +3225,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3250,9 +3250,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",
@@ -3275,9 +3275,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3310,15 +3310,15 @@
    "tool": "gmail_thread",
    "answer": {
     "isError": true,
-    "text": "No message thr_LKklKuDVrJPJgTyT: message ids come from gmail_search.",
+    "text": "No message thr_rAX6F_VRCxcOH4Jf: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message thr_LKklKuDVrJPJgTyT: message ids come from gmail_search.",
+      "message": "No message thr_rAX6F_VRCxcOH4Jf: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "566be2371cefdd06da31af55bbe5f34f"
+        "requestId": "e992ee1bc909429b002a47115840c47d"
        }
       ]
      }
@@ -3422,7 +3422,7 @@
    "answer": {
     "structuredContent": {
      "trashed": [
-      "msg_VA1xc4R4L52QAy-U"
+      "msg_9ic1ZUbm8RBdfRB5"
      ]
     },
     "page": {}
@@ -3446,12 +3446,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_48IlVWGGy7tARd3y",
+     "id": "thr_evT0RGdGaotMMUOF",
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "subject": "Ünïcödé subject ✓",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
@@ -3486,12 +3486,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_GHrG72M2LR3agALz",
+     "id": "thr_0zCp070QOr5MHgxa",
      "messages": [
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "subject": "Plan for Saturday",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
@@ -3504,9 +3504,9 @@
        "text": "Shall we meet at ten?"
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "subject": "Re: Plan for Saturday",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
@@ -3533,7 +3533,7 @@
      "messages": [
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -3563,7 +3563,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3433a69ec49b7757c3b26380c58698a4"
+        "requestId": "ccf24721c9a920fdbe52bd95096e9504"
        }
       ]
      }
@@ -3578,9 +3578,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",
@@ -3590,9 +3590,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -3602,9 +3602,9 @@
        "snippet": "A photo."
       },
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -3627,7 +3627,7 @@
    "answer": {
     "structuredContent": {
      "ids": [
-      "msg_DfFLwfCURy6R3J6n"
+      "msg_zkndomIZDC2v5jtA"
      ],
      "added": [],
      "removed": [
@@ -3645,9 +3645,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",
@@ -3657,9 +3657,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -3669,9 +3669,9 @@
        "snippet": "A photo."
       },
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -3731,7 +3731,7 @@
    "answer": {
     "structuredContent": {
      "ids": [
-      "msg_VA1xc4R4L52QAy-U"
+      "msg_9ic1ZUbm8RBdfRB5"
      ],
      "added": [],
      "removed": [
@@ -3759,15 +3759,15 @@
    "tool": "gmail_send",
    "answer": {
     "isError": true,
-    "text": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+    "text": "No message msg_VYv4gviCJ_FWdhGB: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+      "message": "No message msg_VYv4gviCJ_FWdhGB: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4d689bdf60df5c7fe48444fc07ee4f57"
+        "requestId": "c06778d6d44d21120164893ec77c37fe"
        }
       ]
      }
@@ -3782,9 +3782,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3794,9 +3794,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3831,9 +3831,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3843,9 +3843,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3855,9 +3855,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3867,9 +3867,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -3995,9 +3995,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -4021,9 +4021,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -4033,9 +4033,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -4046,9 +4046,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -4058,9 +4058,9 @@
        "snippet": "Shall we meet at ten?"
       },
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -4070,9 +4070,9 @@
        "snippet": "News in plain text."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -4084,7 +4084,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -4114,7 +4114,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "2f7fb810ed1fd996465385d28b1f26cb"
+        "requestId": "a40d18b9ad93e153ef7a073e6e9fc45e"
        }
       ]
      }
@@ -4141,9 +4141,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -4153,9 +4153,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -4166,9 +4166,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -4178,9 +4178,9 @@
        "snippet": "Shall we meet at ten?"
       },
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -4190,9 +4190,9 @@
        "snippet": "News in plain text."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -4204,7 +4204,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -4250,15 +4250,15 @@
    "tool": "gmail_delete_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "text": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "message": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "44f3822e685fdb4b0cb58b26c95c5634"
+        "requestId": "9bf7419d2a26e55e13de030f89c932e8"
        }
       ]
      }
@@ -4271,15 +4271,15 @@
    "tool": "gmail_draft",
    "answer": {
     "isError": true,
-    "text": "No message r-17964392656491135105027: message ids come from gmail_search.",
+    "text": "No message r-17964395531523855554802: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message r-17964392656491135105027: message ids come from gmail_search.",
+      "message": "No message r-17964395531523855554802: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "1a6ec59b2d142ed090280988753c1630"
+        "requestId": "b8b54418ff6cd0fcce3d3ee79f2af880"
        }
       ]
      }
@@ -4292,8 +4292,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_XUONGz7HSWjde9sB",
-     "threadId": "thr_iZscI9sgdVwEOSom"
+     "id": "msg_1ihIeQ4GMMoXGb7R",
+     "threadId": "thr_Gtf59M7saVPoXZJQ"
     },
     "page": {}
    }
@@ -4306,9 +4306,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4318,9 +4318,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4330,9 +4330,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4342,9 +4342,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4354,9 +4354,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_TsLT1NVXdM48roI-",
-       "threadId": "thr_97DWbOF1baM_pWgi",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_XFcxKxCrK-rfzKBj",
+       "threadId": "thr_5ZlsZb8dbhVi6sSP",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4366,9 +4366,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_dDeh-MFbo0Dyj9PX",
-       "threadId": "thr_IcR1cgTE8FEDh30O",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yqb01QJLGBPVmTOa",
+       "threadId": "thr_ouNDbCqOmv2dZTbm",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4378,9 +4378,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_o4tlOdtNhmpUa7rf",
-       "threadId": "thr__KoIR-qFPJkeAQMW",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1uk8c2bgrb4L_Yan",
+       "threadId": "thr_36SDUNvwq54GSqK8",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4390,9 +4390,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4403,9 +4403,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4415,9 +4415,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4427,9 +4427,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -4439,9 +4439,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -4452,9 +4452,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -4464,9 +4464,9 @@
        "snippet": "Shall we meet at ten?"
       },
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -4476,9 +4476,9 @@
        "snippet": "News in plain text."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -4490,7 +4490,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -4512,15 +4512,15 @@
    "tool": "gmail_trash",
    "answer": {
     "isError": true,
-    "text": "No message msg_rsSGCcNB0i3vClwQ: message ids come from gmail_search.",
+    "text": "No message msg_H2ldfK2SYRhbdzev: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_rsSGCcNB0i3vClwQ: message ids come from gmail_search.",
+      "message": "No message msg_H2ldfK2SYRhbdzev: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "c0c050374fc23c6ae0e4de9a51fa4762"
+        "requestId": "d32684552825fecfc54913ba8457d773"
        }
       ]
      }
@@ -4533,8 +4533,8 @@
    "tool": "gmail_draft",
    "answer": {
     "structuredContent": {
-     "id": "r-17964392664591684809479",
-     "messageId": "msg_rnLmTz1MxXZZAb6X"
+     "id": "r-1796439554003673664450",
+     "messageId": "msg_sL3UN6UbHlRvikFV"
     },
     "page": {}
    }
@@ -4577,7 +4577,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "2758376c9cfdbc769d2acad2621eca1a"
+        "requestId": "927c6f606d7d29b6f42029df553ef772"
        }
       ]
      }
@@ -4592,9 +4592,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -4631,9 +4631,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -4663,7 +4663,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d75e938bdfedae8393cbdda5a29bdb7d"
+        "requestId": "7fa32510526447cb9dc85d7e24f897bd"
        }
       ]
      }
@@ -4684,7 +4684,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e43d593844b7f9c7a6847fbaff640812"
+        "requestId": "6c06c4c53aa783e1a61972e229997989"
        }
       ]
      }
@@ -4697,15 +4697,15 @@
    "tool": "gmail_delete_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a500498f76d3eae2c80892a538a3950c"
+        "requestId": "c4ae844cb74b01a1b1de0888812d82d6"
        }
       ]
      }
@@ -4718,15 +4718,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "No message msg_973dGY2sBWVPpaYg: message ids come from gmail_search.",
+    "text": "No message msg_ohuCpCQXxCcCqvxH: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_973dGY2sBWVPpaYg: message ids come from gmail_search.",
+      "message": "No message msg_ohuCpCQXxCcCqvxH: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "0ccd16d898342b0a804162a7ab834ad8"
+        "requestId": "529e55f109b279aa02e190ee502a3705"
        }
       ]
      }
@@ -4739,15 +4739,15 @@
    "tool": "gmail_send_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7a83a7f6ac14c58ac879447ed464c383"
+        "requestId": "a7f7af9489557359b4ae2261441701db"
        }
       ]
      }
@@ -4760,15 +4760,15 @@
    "tool": "gmail_trash",
    "answer": {
     "isError": true,
-    "text": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+    "text": "No message msg_1uk8c2bgrb4L_Yan: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_o4tlOdtNhmpUa7rf: message ids come from gmail_search.",
+      "message": "No message msg_1uk8c2bgrb4L_Yan: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ed8fe2960f637ee8bf0a9b7426c67aaa"
+        "requestId": "e9c664835c5a440cdbce211d9b3b9581"
        }
       ]
      }
@@ -4783,9 +4783,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_XUONGz7HSWjde9sB",
-       "threadId": "thr_iZscI9sgdVwEOSom",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1ihIeQ4GMMoXGb7R",
+       "threadId": "thr_Gtf59M7saVPoXZJQ",
+       "date": "2026-12-05T02:59Z",
        "from": "bob@example.com",
        "to": "",
        "subject": "",
@@ -4806,15 +4806,15 @@
    "tool": "gmail_read",
    "answer": {
     "isError": true,
-    "text": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+    "text": "No message msg_ZCxfQDmBjUT9JZ6C: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+      "message": "No message msg_ZCxfQDmBjUT9JZ6C: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4689e233059b63dd89f5c682ccc753e5"
+        "requestId": "afd379b8ec25f559e880d802de059edb"
        }
       ]
      }
@@ -4829,9 +4829,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",
@@ -4841,9 +4841,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -4866,9 +4866,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_XUONGz7HSWjde9sB",
-       "threadId": "thr_iZscI9sgdVwEOSom",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1ihIeQ4GMMoXGb7R",
+       "threadId": "thr_Gtf59M7saVPoXZJQ",
+       "date": "2026-12-05T02:59Z",
        "from": "bob@example.com",
        "to": "",
        "subject": "",
@@ -4889,15 +4889,15 @@
    "tool": "gmail_delete_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d7e60eaafdeed8dc5e72ce8536a928c2"
+        "requestId": "6ed8131d28f2b69d024c073fdf9b4f1a"
        }
       ]
      }
@@ -4918,7 +4918,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "74257da7329f08c1705fce735b21e557"
+        "requestId": "98eb86f1a4c3a24f77c22d4ea594eb8f"
        }
       ]
      }
@@ -4957,15 +4957,15 @@
    "tool": "gmail_send_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "text": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "message": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "13c56aebf5218c714232dac79c492d4b"
+        "requestId": "602e001d97c6628d0b76ba3154b4a846"
        }
       ]
      }
@@ -4992,7 +4992,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d8fe4752e00d06d9c67910f1d250c6d2"
+        "requestId": "54368c0545fd0ce449e626a8dc91038f"
        }
       ]
      }
@@ -5005,12 +5005,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_LKklKuDVrJPJgTyT",
+     "id": "thr_rAX6F_VRCxcOH4Jf",
      "messages": [
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "subject": "Invoice for November",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
@@ -5047,15 +5047,15 @@
    "tool": "gmail_trash",
    "answer": {
     "isError": true,
-    "text": "No message msg_v5gQbYj0FeJPragk: message ids come from gmail_search.",
+    "text": "No message msg_Gz9g1llchC2bIBTR: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_v5gQbYj0FeJPragk: message ids come from gmail_search.",
+      "message": "No message msg_Gz9g1llchC2bIBTR: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b72ed0ea8d3dc876bbcebfd8eb0f287e"
+        "requestId": "e2d1507b6591bb1842eae5e72d2ba659"
        }
       ]
      }
@@ -5068,15 +5068,15 @@
    "tool": "gmail_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+    "text": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656422635122552: draft ids come from gmail_drafts.",
+      "message": "No draft r-1796439553142362504791: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ca30f6058b29144cb879fe67aeae2602"
+        "requestId": "668162488b190772a409537bd7e6d5de"
        }
       ]
      }
@@ -5097,7 +5097,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "35f3d805025ece692dc81af659b93ace"
+        "requestId": "80a5151ca9ae7ff16d3c011ee00d440c"
        }
       ]
      }
@@ -5112,9 +5112,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_rnLmTz1MxXZZAb6X",
-       "threadId": "thr_uBdg8nUlCd3gc0LV",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_sL3UN6UbHlRvikFV",
+       "threadId": "thr_XK5RY8xBueEkm1yb",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5124,9 +5124,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5136,9 +5136,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5148,9 +5148,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5160,9 +5160,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5172,9 +5172,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_TsLT1NVXdM48roI-",
-       "threadId": "thr_97DWbOF1baM_pWgi",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_XFcxKxCrK-rfzKBj",
+       "threadId": "thr_5ZlsZb8dbhVi6sSP",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5184,9 +5184,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_dDeh-MFbo0Dyj9PX",
-       "threadId": "thr_IcR1cgTE8FEDh30O",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yqb01QJLGBPVmTOa",
+       "threadId": "thr_ouNDbCqOmv2dZTbm",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5196,9 +5196,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_o4tlOdtNhmpUa7rf",
-       "threadId": "thr__KoIR-qFPJkeAQMW",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1uk8c2bgrb4L_Yan",
+       "threadId": "thr_36SDUNvwq54GSqK8",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5208,9 +5208,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5221,9 +5221,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5233,9 +5233,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5245,9 +5245,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -5257,9 +5257,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -5270,9 +5270,9 @@
        "snippet": "Ten is fine."
       },
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Plan for Saturday",
@@ -5282,9 +5282,9 @@
        "snippet": "Shall we meet at ten?"
       },
       {
-       "id": "msg_gqboAz4dZxVFTKBV",
-       "threadId": "thr_jJtztZYU4MXlhuaq",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VYv4gviCJ_FWdhGB",
+       "threadId": "thr_fOuqPTIVeynB1Ytv",
+       "date": "2026-12-05T02:59Z",
        "from": "News <news@example.org>",
        "to": "Owner <owner@example.com>",
        "subject": "This week's news",
@@ -5294,9 +5294,9 @@
        "snippet": "News in plain text."
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -5308,7 +5308,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -5332,9 +5332,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_DfFLwfCURy6R3J6n",
-       "threadId": "thr_48IlVWGGy7tARd3y",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zkndomIZDC2v5jtA",
+       "threadId": "thr_evT0RGdGaotMMUOF",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Ünïcödé subject ✓",
@@ -5344,9 +5344,9 @@
        "snippet": "A long one. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go on and on. Words go"
       },
       {
-       "id": "msg_jzTjpoq12SCtY6Dr",
-       "threadId": "thr_LKklKuDVrJPJgTyT",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ZCxfQDmBjUT9JZ6C",
+       "threadId": "thr_rAX6F_VRCxcOH4Jf",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Owner <owner@example.com>",
        "subject": "Invoice for November",
@@ -5358,7 +5358,7 @@
       },
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -5394,9 +5394,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "Re: Plan for Saturday",
@@ -5419,7 +5419,7 @@
    "answer": {
     "structuredContent": {
      "ids": [
-      "msg_VA1xc4R4L52QAy-U"
+      "msg_9ic1ZUbm8RBdfRB5"
      ],
      "added": [
       "UNREAD"
@@ -5447,15 +5447,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "No message msg_DfFLwfCURy6R3J6n: message ids come from gmail_search.",
+    "text": "No message msg_zkndomIZDC2v5jtA: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_DfFLwfCURy6R3J6n: message ids come from gmail_search.",
+      "message": "No message msg_zkndomIZDC2v5jtA: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "12dcf9d874e2d2253cd673b2ed557797"
+        "requestId": "da108d633b0d0798620ba29bcb35a495"
        }
       ]
      }
@@ -5470,9 +5470,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -5534,9 +5534,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",
@@ -5546,9 +5546,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -5558,9 +5558,9 @@
        "snippet": "A photo."
       },
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -5582,9 +5582,9 @@
    "tool": "gmail_read",
    "answer": {
     "structuredContent": {
-     "id": "msg_rsSGCcNB0i3vClwQ",
-     "threadId": "thr_GHrG72M2LR3agALz",
-     "date": "2026-12-05T02:54Z",
+     "id": "msg_H2ldfK2SYRhbdzev",
+     "threadId": "thr_0zCp070QOr5MHgxa",
+     "date": "2026-12-05T02:59Z",
      "subject": "Re: Plan for Saturday",
      "from": "Owner <owner@example.com>",
      "to": "Bob <bob@example.com>",
@@ -5608,9 +5608,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5620,9 +5620,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5632,9 +5632,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5644,9 +5644,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5656,9 +5656,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_TsLT1NVXdM48roI-",
-       "threadId": "thr_97DWbOF1baM_pWgi",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_XFcxKxCrK-rfzKBj",
+       "threadId": "thr_5ZlsZb8dbhVi6sSP",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5668,9 +5668,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_dDeh-MFbo0Dyj9PX",
-       "threadId": "thr_IcR1cgTE8FEDh30O",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yqb01QJLGBPVmTOa",
+       "threadId": "thr_ouNDbCqOmv2dZTbm",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5680,9 +5680,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_o4tlOdtNhmpUa7rf",
-       "threadId": "thr__KoIR-qFPJkeAQMW",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1uk8c2bgrb4L_Yan",
+       "threadId": "thr_36SDUNvwq54GSqK8",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5692,9 +5692,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_v5gQbYj0FeJPragk",
-       "threadId": "thr_l2oK3OLA_-gvL8bR",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Gz9g1llchC2bIBTR",
+       "threadId": "thr_4kLApzUilz0jpcXn",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5705,9 +5705,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_w7Yma6-tbBJ_cdU_",
-       "threadId": "thr_ftZaiCruclWO1ZSu",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_VRuHOiWJZ42N5tOr",
+       "threadId": "thr_v1hdzhdi_l5SwZDM",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5717,9 +5717,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_KfsBWIfYzBTm3tod",
-       "threadId": "thr_fsJAVF9IeNQeiwfA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_pT7mmNxn9RZJ6m9_",
+       "threadId": "thr_Wj-knq77hGHCcG5e",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5748,7 +5748,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "2dbc53d4fe06d932c7844004663f13db"
+        "requestId": "924c69e1f0583a6a63887ba768de8e36"
        }
       ]
      }
@@ -5763,9 +5763,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_XUONGz7HSWjde9sB",
-       "threadId": "thr_iZscI9sgdVwEOSom",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_1ihIeQ4GMMoXGb7R",
+       "threadId": "thr_Gtf59M7saVPoXZJQ",
+       "date": "2026-12-05T02:59Z",
        "from": "bob@example.com",
        "to": "",
        "subject": "",
@@ -5775,9 +5775,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_W7AYAnTvFc0pI-CH",
-       "threadId": "thr_2gPar60tZ7Yw-ehS",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_dt3tazaWA84k_M4v",
+       "threadId": "thr_e949Qm927q0loZBg",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "For Bob",
@@ -5801,9 +5801,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_W7AYAnTvFc0pI-CH",
-       "threadId": "thr_2gPar60tZ7Yw-ehS",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_dt3tazaWA84k_M4v",
+       "threadId": "thr_e949Qm927q0loZBg",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "For Bob",
@@ -5827,9 +5827,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_rnLmTz1MxXZZAb6X",
-       "threadId": "thr_uBdg8nUlCd3gc0LV",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_sL3UN6UbHlRvikFV",
+       "threadId": "thr_XK5RY8xBueEkm1yb",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5839,9 +5839,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_aRWBw689YLcV11kb",
-       "threadId": "thr_sG4jcZrQGmGETTOd",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_J4KNlgzfKr5IsO_n",
+       "threadId": "thr_MKLFxNzdgNhKS8Ws",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5851,9 +5851,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_9wlNbr6f2axQi5kX",
-       "threadId": "thr_MEmIZkrOHCM-JZtt",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_zBghy4M_yJIQRs8m",
+       "threadId": "thr_qSnCDFRYTl7KB5yF",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5863,9 +5863,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_iP_XoNfy7eWgb4nm",
-       "threadId": "thr_Ebrq1nok761c0lV4",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_BhjWZ7dDvgsmEnie",
+       "threadId": "thr_T-pHghjd88F409cS",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5875,9 +5875,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_qcKQC_b9VERKp0WB",
-       "threadId": "thr_BgiW1cxxLMHgOQlA",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_ULM-R1uBzlrIBvHz",
+       "threadId": "thr_Q3OYsTdedO5Va9CT",
+       "date": "2026-12-05T02:59Z",
        "from": "owner@example.com",
        "to": "",
        "subject": "",
@@ -5898,15 +5898,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+    "text": "No message msg_VYv4gviCJ_FWdhGB: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_gqboAz4dZxVFTKBV: message ids come from gmail_search.",
+      "message": "No message msg_VYv4gviCJ_FWdhGB: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "dad2f4995b04bf5369cccc9c8dd2f837"
+        "requestId": "610fd25003a64abce063d93fa2ba22a5"
        }
       ]
      }
@@ -5921,9 +5921,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",
@@ -5933,9 +5933,9 @@
        "snippet": ""
       },
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -5945,9 +5945,9 @@
        "snippet": "A photo."
       },
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -5969,15 +5969,15 @@
    "tool": "gmail_draft",
    "answer": {
     "isError": true,
-    "text": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+    "text": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No draft r-17964392656491135105027: draft ids come from gmail_drafts.",
+      "message": "No draft r-17964395531523855554802: draft ids come from gmail_drafts.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "03da0890e44729efd76e1732efe093b1"
+        "requestId": "ce328dc49aebe4c171a9378da767aaa8"
        }
       ]
      }
@@ -6069,9 +6069,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_W7AYAnTvFc0pI-CH",
-       "threadId": "thr_2gPar60tZ7Yw-ehS",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_dt3tazaWA84k_M4v",
+       "threadId": "thr_e949Qm927q0loZBg",
+       "date": "2026-12-05T02:59Z",
        "from": "Alice <alice@example.com>",
        "to": "Bob <bob@example.com>",
        "subject": "For Bob",
@@ -6093,15 +6093,15 @@
    "tool": "gmail_attachment",
    "answer": {
     "isError": true,
-    "text": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+    "text": "No message msg_ZCxfQDmBjUT9JZ6C: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_jzTjpoq12SCtY6Dr: message ids come from gmail_search.",
+      "message": "No message msg_ZCxfQDmBjUT9JZ6C: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f1608a5046f02c099756635f64057586"
+        "requestId": "1b662404e15bc0bcf43febd643017d40"
        }
       ]
      }
@@ -6116,9 +6116,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -6220,7 +6220,7 @@
      "messages": [
       {
        "id": "msg_hello",
-       "threadId": "thr_EvFsOEfLmpiM5Ku2",
+       "threadId": "thr_22-rFQ9VkEDcF8oc",
        "date": "2026-11-27T01:00Z",
        "from": "alice@example.com",
        "to": "owner@example.com",
@@ -6242,12 +6242,12 @@
    "tool": "gmail_thread",
    "answer": {
     "structuredContent": {
-     "id": "thr_GHrG72M2LR3agALz",
+     "id": "thr_0zCp070QOr5MHgxa",
      "messages": [
       {
-       "id": "msg_2nsY_txB2yJDbgkw",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_Rwk2BFfTZmG80yuB",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "subject": "Plan for Saturday",
        "from": "Bob <bob@example.com>",
        "to": "Owner <owner@example.com>",
@@ -6260,9 +6260,9 @@
        "text": "Shall we meet at ten?"
       },
       {
-       "id": "msg_rsSGCcNB0i3vClwQ",
-       "threadId": "thr_GHrG72M2LR3agALz",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_H2ldfK2SYRhbdzev",
+       "threadId": "thr_0zCp070QOr5MHgxa",
+       "date": "2026-12-05T02:59Z",
        "subject": "Re: Plan for Saturday",
        "from": "Owner <owner@example.com>",
        "to": "Bob <bob@example.com>",
@@ -6286,8 +6286,8 @@
    "tool": "gmail_send",
    "answer": {
     "structuredContent": {
-     "id": "msg_a4wT3uswm0MJaXFv",
-     "threadId": "thr_P14DCL6Cb4OmzeUh"
+     "id": "msg_YM6kp3GkfU9ASHXF",
+     "threadId": "thr_ATudlxTOXlHhd38W"
     },
     "page": {}
    }
@@ -6300,9 +6300,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_IE1OxVZP0_M1Ktv8",
-       "threadId": "thr_HcJUIuhCd32AO1jC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_JT4b9AOZ_kHR9KVV",
+       "threadId": "thr_eMZlkF13c5FpTRzw",
+       "date": "2026-12-05T02:59Z",
        "from": "Bob <bob@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "Photo",
@@ -6323,15 +6323,15 @@
    "tool": "gmail_trash",
    "answer": {
     "isError": true,
-    "text": "No message msg_VA1xc4R4L52QAy-U: message ids come from gmail_search.",
+    "text": "No message msg_9ic1ZUbm8RBdfRB5: message ids come from gmail_search.",
     "page": {
      "error": {
       "code": 2,
-      "message": "No message msg_VA1xc4R4L52QAy-U: message ids come from gmail_search.",
+      "message": "No message msg_9ic1ZUbm8RBdfRB5: message ids come from gmail_search.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3eca18192aa02c2f6a062e69ea2ede1f"
+        "requestId": "4d377b3397c4417456d62e3d7e6706f3"
        }
       ]
      }
@@ -6352,7 +6352,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "be894491649582d93d636349bbacbe73"
+        "requestId": "2d17607a26155273ea6879f5d8125bd6"
        }
       ]
      }
@@ -6385,7 +6385,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "29ef19e1bcb5c59807d08ea058f4268e"
+        "requestId": "1d21698d8469d5927bf2848423e736c9"
        }
       ]
      }
@@ -6400,9 +6400,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_gfBZmQM2bsc7hSbG",
-       "threadId": "thr_mD6rPqNVxZabK8c5",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_UMlrr4wKRx3lB3Ks",
+       "threadId": "thr_wWtPYn968_OwXkuB",
+       "date": "2026-12-05T02:59Z",
        "from": "Owner <owner@example.com>",
        "to": "Alice <alice@example.com>",
        "subject": "For Alice",
@@ -6426,9 +6426,9 @@
     "structuredContent": {
      "messages": [
       {
-       "id": "msg_kzy84wkZIg84E23_",
-       "threadId": "thr_ZTTjEH3m_MsoAwsC",
-       "date": "2026-12-05T02:54Z",
+       "id": "msg_yZ3Hg3jDrcorgQnd",
+       "threadId": "thr_Wo43r-Xx0-4h2KZ0",
+       "date": "2026-12-05T02:59Z",
        "from": "alice@example.com",
        "to": "",
        "subject": "",

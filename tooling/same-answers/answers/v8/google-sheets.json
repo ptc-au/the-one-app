@@ -8,9 +8,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_VmjFWQIJcLuIZX1m",
+     "id": "drv_PrP96MPUunIx5EGw",
      "title": "Budget 2026",
-     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_PrP96MPUunIx5EGw/edit"
     },
     "page": {}
    }
@@ -21,9 +21,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_w5EeMgtGGfNgt56G",
+     "id": "drv_cdtOmZkEdTqo6qHb",
      "title": "Bare",
-     "url": "https://docs.google.com/spreadsheets/d/drv_w5EeMgtGGfNgt56G/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_cdtOmZkEdTqo6qHb/edit"
     },
     "page": {}
    }
@@ -34,9 +34,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_qSnRHhwmIKYnb15e",
+     "id": "drv_Pdft8XF_nRxeB6Zu",
      "title": "One tab with rows",
-     "url": "https://docs.google.com/spreadsheets/d/drv_qSnRHhwmIKYnb15e/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_Pdft8XF_nRxeB6Zu/edit"
     },
     "page": {}
    }
@@ -47,9 +47,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_irfpUpxVjSpKsVK-",
+     "id": "drv_o-cBPvAusXCN-ATj",
      "title": "Empty rows",
-     "url": "https://docs.google.com/spreadsheets/d/drv_irfpUpxVjSpKsVK-/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_o-cBPvAusXCN-ATj/edit"
     },
     "page": {}
    }
@@ -60,9 +60,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_WphoSx-m-UADE0Qq",
+     "id": "drv_tSMNJg4a9qJdCXkk",
      "title": "",
-     "url": "https://docs.google.com/spreadsheets/d/drv_WphoSx-m-UADE0Qq/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_tSMNJg4a9qJdCXkk/edit"
     },
     "page": {}
    }
@@ -87,7 +87,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "81ff0768ce07a74c65d19ac7f14043c2"
+        "requestId": "9a609547fd0458cfa610b8e8ec2c4e79"
        }
       ]
      }
@@ -114,7 +114,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "80d168261b3c6c6d25a125442350e0e0"
+        "requestId": "4b0937049297f08068ec0554d9d41d75"
        }
       ]
      }
@@ -135,7 +135,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "719891c29e6a7be14b30018a24d56b58"
+        "requestId": "20ec06a96cf80caf2aa28408c31160b2"
        }
       ]
      }
@@ -148,9 +148,9 @@
    "tool": "google-sheets_spreadsheet",
    "answer": {
     "structuredContent": {
-     "id": "drv_VmjFWQIJcLuIZX1m",
+     "id": "drv_PrP96MPUunIx5EGw",
      "title": "Budget 2026",
-     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit",
+     "url": "https://docs.google.com/spreadsheets/d/drv_PrP96MPUunIx5EGw/edit",
      "timeZone": "Etc/GMT",
      "sheets": [
       {
@@ -161,7 +161,7 @@
       },
       {
        "title": "Expenses",
-       "id": 1242745014,
+       "id": 327199444,
        "rows": 1000,
        "columns": 26
       }
@@ -176,9 +176,9 @@
    "tool": "google-sheets_spreadsheet",
    "answer": {
     "structuredContent": {
-     "id": "drv_w5EeMgtGGfNgt56G",
+     "id": "drv_cdtOmZkEdTqo6qHb",
      "title": "Bare",
-     "url": "https://docs.google.com/spreadsheets/d/drv_w5EeMgtGGfNgt56G/edit",
+     "url": "https://docs.google.com/spreadsheets/d/drv_cdtOmZkEdTqo6qHb/edit",
      "timeZone": "Etc/GMT",
      "sheets": [
       {
@@ -198,9 +198,9 @@
    "tool": "google-sheets_spreadsheet",
    "answer": {
     "structuredContent": {
-     "id": "drv_VmjFWQIJcLuIZX1m",
+     "id": "drv_PrP96MPUunIx5EGw",
      "title": "Budget 2026",
-     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit",
+     "url": "https://docs.google.com/spreadsheets/d/drv_PrP96MPUunIx5EGw/edit",
      "timeZone": "Etc/GMT",
      "sheets": [
       {
@@ -211,7 +211,7 @@
       },
       {
        "title": "Expenses",
-       "id": 1242745014,
+       "id": 327199444,
        "rows": 1000,
        "columns": 26
       }
@@ -234,7 +234,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3795d331197b6c543ab16f6d04f49371"
+        "requestId": "18fd4a5a0d38374084ce73d9e96851af"
        }
       ]
      }
@@ -255,7 +255,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ce2be9a8bff9900bf45502a37b40ae73"
+        "requestId": "fcdc4ee67fe872603c2531aa36976b07"
        }
       ]
      }
@@ -282,7 +282,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "09d7bb7fddd8185e48cb5a151a2876b1"
+        "requestId": "8d86864e5d3b8cd4bb7ec741797ae4a7"
        }
       ]
      }
@@ -465,7 +465,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f2f290487492d714e30b4235de7b8ca7"
+        "requestId": "50b93dc7af94958ef63612920616244c"
        }
       ]
      }
@@ -486,7 +486,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d747d26bfd683cdac7573a8120c77d9d"
+        "requestId": "8435f492d38ea345e43833480d5a2852"
        }
       ]
      }
@@ -507,7 +507,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "1f26124db1fcebed3315e267e9236e25"
+        "requestId": "15f7ce43024a258cbe76e73d0037b9bd"
        }
       ]
      }
@@ -534,7 +534,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a04f9bc6378ef2c6d27992037b5e5281"
+        "requestId": "4fa21e2c55472b39909ef76b796996da"
        }
       ]
      }
@@ -615,7 +615,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e5cd9fff2a4dfdf99f264107a7b37d9e"
+        "requestId": "2ad4ea3ef1242e24084c60809e024159"
        }
       ]
      }
@@ -636,7 +636,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "97a460442c357c23340fea0c979409c9"
+        "requestId": "a201ce43b5058a293189dce3147931b3"
        }
       ]
      }
@@ -663,7 +663,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9d110a66098c5c465888f4d699eb62e7"
+        "requestId": "b5950fe02be1e4619a2f85bf02d01708"
        }
       ]
      }
@@ -690,7 +690,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "bfb71d2974576ec676f95307f2800990"
+        "requestId": "c341b822950baa08fcf33607934a9bca"
        }
       ]
      }
@@ -784,7 +784,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "afae977e9353a70679cfddf61056cf12"
+        "requestId": "ab4c3195966e457f7fce01be90f571d9"
        }
       ]
      }
@@ -805,7 +805,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ba9fb261e9020930518a5de61314c260"
+        "requestId": "dacaf3ca316dcdcf5c1c26635f5097b4"
        }
       ]
      }
@@ -826,7 +826,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6a442a4352251424e38bcb6314add9b3"
+        "requestId": "85e4ae5e0cfed55d615c00f7b00f6c2e"
        }
       ]
      }
@@ -853,7 +853,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ee918b90da1f1cc3663271e4aa660bd1"
+        "requestId": "bb1972a848dbd105d8ea19f4ca64b167"
        }
       ]
      }
@@ -880,7 +880,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "cfe46fd9ba8e338bb5c225adb99d74b3"
+        "requestId": "cc87ceb52872bea28b146c54fdc9e594"
        }
       ]
      }
@@ -959,9 +959,9 @@
    "tool": "google-sheets_spreadsheet",
    "answer": {
     "structuredContent": {
-     "id": "drv_VmjFWQIJcLuIZX1m",
+     "id": "drv_PrP96MPUunIx5EGw",
      "title": "Budget 2026",
-     "url": "https://docs.google.com/spreadsheets/d/drv_VmjFWQIJcLuIZX1m/edit",
+     "url": "https://docs.google.com/spreadsheets/d/drv_PrP96MPUunIx5EGw/edit",
      "timeZone": "Etc/GMT",
      "sheets": [
       {
@@ -972,7 +972,7 @@
       },
       {
        "title": "Expenses",
-       "id": 1242745014,
+       "id": 327199444,
        "rows": 1000,
        "columns": 26
       }
@@ -987,9 +987,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_WIBtj8Vo6tsur_jH",
+     "id": "drv_8G-BHcTU9NeTNRRf",
      "title": "Alice's tally",
-     "url": "https://docs.google.com/spreadsheets/d/drv_WIBtj8Vo6tsur_jH/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_8G-BHcTU9NeTNRRf/edit"
     },
     "page": {}
    }
@@ -1033,15 +1033,15 @@
    "tool": "google-sheets_read",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "878fb7e4d3a74bdd7d2febf3f143d990"
+        "requestId": "70583ec21b50924c3a81dd5a2173003c"
        }
       ]
      }
@@ -1054,15 +1054,15 @@
    "tool": "google-sheets_append",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f0f1f9067b0bcd20736022a17455ff13"
+        "requestId": "3a1952d7ccf4b9b063539d15fbf941d7"
        }
       ]
      }
@@ -1075,15 +1075,15 @@
    "tool": "google-sheets_update",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "55ab5ca29f5880d17010b910e6187708"
+        "requestId": "2f148be5a0e409ae6d5b922bc8097d11"
        }
       ]
      }
@@ -1096,15 +1096,15 @@
    "tool": "google-sheets_spreadsheet",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "00ce7a544e2ff8ceaaddc7d6cb6a6276"
+        "requestId": "45f9b2d5eb791dd0ad3a6783d3f520bf"
        }
       ]
      }
@@ -1117,15 +1117,15 @@
    "tool": "google-sheets_read",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "58caa00962dc7fe096114422dd641780"
+        "requestId": "ab37689f928156c123177a7fc51937ba"
        }
       ]
      }
@@ -1138,15 +1138,15 @@
    "tool": "google-sheets_read",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "owner@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "owner@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6096f5db9ad1d1036de90e091f28955b"
+        "requestId": "623b42dba3482dd916d51925579949ef"
        }
       ]
      }
@@ -1173,7 +1173,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5848813ef0cdd77a5f02039e82186409"
+        "requestId": "dddad48e3f7580b762cf4980623963e8"
        }
       ]
      }
@@ -1186,15 +1186,15 @@
    "tool": "google-sheets_read",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8fb00ecb28cc20ca6e920016446295e9"
+        "requestId": "f9bc2e3641df850dd436fd9c7d4abbe0"
        }
       ]
      }
@@ -1215,7 +1215,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "0594f05622c7ee4296e6e5ddf1fbca3f"
+        "requestId": "0ad3107f178fdac70cc8efcee1382ab8"
        }
       ]
      }
@@ -1228,15 +1228,15 @@
    "tool": "google-sheets_append",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5a5bdc9b1f16930fcc0a6ee4a235630c"
+        "requestId": "73c113019e5430033250a128ff546f99"
        }
       ]
      }
@@ -1263,7 +1263,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "0d910b8018c711afa8facfa1c8a2c7b9"
+        "requestId": "dd4f4e191b82d69395d0d3b7f1e68afe"
        }
       ]
      }
@@ -1276,15 +1276,15 @@
    "tool": "google-sheets_read",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f9ccb59d5f4c5061a063389da2723247"
+        "requestId": "b9f1363f7cfdefd6f13eb674cc335075"
        }
       ]
      }
@@ -1305,7 +1305,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "bb30a2fecc20717d1f96d0fbe649083a"
+        "requestId": "fbb5fd1f94ae1e742eba683ec39fc9e1"
        }
       ]
      }
@@ -1326,7 +1326,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "986ae2cf788d83eca067537d044743f0"
+        "requestId": "e41f787b73d44ee94b80f7cd045df77d"
        }
       ]
      }
@@ -1339,9 +1339,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_tmOQqxnNLj86jm47",
+     "id": "drv_Nwc0nybrNGROzFcS",
      "title": "bravo alpha",
-     "url": "https://docs.google.com/spreadsheets/d/drv_tmOQqxnNLj86jm47/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_Nwc0nybrNGROzFcS/edit"
     },
     "page": {}
    }
@@ -1366,7 +1366,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9de644ce3d6b08e028203b3cc26f4fc1"
+        "requestId": "c944923b299a6313427e5354a622580e"
        }
       ]
      }
@@ -1425,9 +1425,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_tjz_0p45uMlPP7hW",
+     "id": "drv_SxlsbIkoTctDMJda",
      "title": "mike bravo",
-     "url": "https://docs.google.com/spreadsheets/d/drv_tjz_0p45uMlPP7hW/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_SxlsbIkoTctDMJda/edit"
     },
     "page": {}
    }
@@ -1438,15 +1438,15 @@
    "tool": "google-sheets_append",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7a0fe55b00cc76e9d3119bb811ec5165"
+        "requestId": "16b81ce62e83967c6f3a07b538f02fb1"
        }
       ]
      }
@@ -1459,15 +1459,15 @@
    "tool": "google-sheets_read",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "alice@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "612196aa53ae70c9dbf17c4631afca45"
+        "requestId": "083b3d622572f415bdf9461045e2a3f5"
        }
       ]
      }
@@ -1488,7 +1488,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d87489e776f92a6ce516293067269f10"
+        "requestId": "4921348068d63277713342f2fcdad12e"
        }
       ]
      }
@@ -1501,9 +1501,9 @@
    "tool": "google-sheets_create",
    "answer": {
     "structuredContent": {
-     "id": "drv_O7t-Bo3m03PITQRm",
+     "id": "drv_Mi80vtjV5rdX0C_M",
      "title": "golf echo",
-     "url": "https://docs.google.com/spreadsheets/d/drv_O7t-Bo3m03PITQRm/edit"
+     "url": "https://docs.google.com/spreadsheets/d/drv_Mi80vtjV5rdX0C_M/edit"
     },
     "page": {}
    }
@@ -1522,7 +1522,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "bdddfc5aaf42df611b259ff2f0656f1f"
+        "requestId": "2813c94cbb610df43582ecd4ea7307c9"
        }
       ]
      }
@@ -1543,7 +1543,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8d3da287b54b7a22407d4093696bd0bb"
+        "requestId": "4478442f428ce70ef671565e61380a41"
        }
       ]
      }
@@ -1556,15 +1556,15 @@
    "tool": "google-sheets_update",
    "answer": {
     "isError": true,
-    "text": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+    "text": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
     "page": {
      "error": {
       "code": 2,
-      "message": "Can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
+      "message": "bob@example.com can't open it (The caller does not have permission): use the account it's shared with (google-account_accounts lists them), or ask its owner to share it.",
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d0a3edc639a2a9f3993d178af4430758"
+        "requestId": "31af129e9bc674f41ed96886e4fe8d76"
        }
       ]
      }
