@@ -2,6 +2,7 @@ import type { RouteSectionProps } from "one";
 import { ListStyle, navigate } from "ui";
 import Accounts from "../accounts.tsx";
 
+export const tool = "list";
 export const description = "The Vault: your accounts, passwords and keys, what apps keep here, the requests waiting for you, and Security";
 export const args = {
   type: "object",
