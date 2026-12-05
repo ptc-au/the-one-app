@@ -104,6 +104,6 @@ if (command === "weights") {
   }
   if (was.answers.length !== now.answers.length) found.push(`${was.answers.length} answers against ${now.answers.length}`);
   console.log(found.slice(0, Number(flags.show ?? 40)).join("\n") || "the same");
-  if (found.length) console.log(`${found.length} differences in ${was.answers.length} answers`);
+  if (found.length) console.log(`${found.length} differences in ${was.answers.length} answers (the first is the cause: ids are numbered as they first appear, so one more or fewer shifts the rest)`);
   process.exit(found.length ? 1 : 0);
 } else throw new Error("same-answers.ts weights | generate <app> | run <app> <label> | play <app> <label> | diff <app> <label> <label>");
