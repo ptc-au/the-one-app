@@ -1,230 +1,295 @@
 // @pure
-//! What a thread's processes do, as one step function: handed what happened (a message, a step that ended, one cut
-//! off, a kill, a new version of an app's code), it returns what the engine does next. It does no I/O, so a check
-//! (`checks/scheduler.rs`) gives it every interleaving the engine allows.
+//! What a thread does with its calls and actors, as one step function: handed what happened (a call, a message to an
+//! actor, a binding asked for or answered, a task settled, killed or cut off, a new version of an app's code), it
+//! returns what the engine does next. It does no I/O, so a check (`checks/scheduler.rs`) gives it every interleaving
+//! the engine allows.
 //!
-//! A process is a mailbox, the code its next message runs on, and the step it runs, if any; its state is the
-//! engine's. One message at a time per process. A process moves to its app's newest code between messages, the one it
-//! runs finishing on the code it started on, as Erlang's do. A step that throws or is cut off is dropped, with its
-//! message, and its process started again from `init` with the rest of its mailbox, as a supervisor would, until it
-//! fails too often; then it's dead and whoever monitors it is told. Code no process holds is dropped: a process not
-//! running a step moves to new code as it's loaded, and one running a step as it ends, so none holds old code for long.
+//! A task is a call of a query or mutation, or one message to an actor. It starts on its app's newest code and runs to
+//! its next `await`, so the thread's other tasks run while it waits on a binding. Killing a task, or cutting it off for
+//! running too long, aborts every binding it waits on, so no binding's answer reaches it and none goes on working for
+//! it, and fails it. A version of an app's code is held by each task running on it and by each actor instance made
+//! from it, and dropped once it's no app's newest and nothing holds it: running calls finish on the code they started
+//! on. An actor takes one message at a time; an instance on old code is forgotten as a new version loads (or, if it's
+//! mid-message, when that message ends), and made again on the new code at its next message, as a Durable Object
+//! rebuilds from its storage.
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-pub type Pid = u64;
-pub type Step = u32;
+/// A call, or one message to an actor.
+pub type Task = u64;
+/// One binding call a task waits on.
+pub type Binding = u64;
 pub type Code = u32;
 pub type App = u32;
+pub type ActorId = u64;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Process<M> {
+pub struct TaskState {
     pub app: App,
-    pub code: Code,
-    pub mailbox: VecDeque<M>,
-    pub running: Option<Step>,
-    /// When it was last started again, within the window.
-    pub restarts: Vec<u64>,
-    pub monitors: BTreeSet<Pid>,
-}
-
-/// How often a process may fail before it stays dead: `max` times in `window` ms, as a supervisor's intensity and
-/// period.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Restarts {
-    pub max: usize,
-    pub window: u64,
+    pub actor: Option<ActorId>,
+    /// The code it runs on, once started.
+    pub code: Option<Code>,
+    pub waits: BTreeSet<Binding>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Scheduler<M> {
-    pub procs: BTreeMap<Pid, Process<M>>,
-    /// Processes with mail, not running, in the order they'll run.
-    pub ready: VecDeque<Pid>,
+pub struct Actor {
+    pub app: App,
+    /// The code its instance was made from, while it has one.
+    pub code: Option<Code>,
+    pub mailbox: VecDeque<Task>,
+    pub busy: Option<Task>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Scheduler {
     /// Each app's newest code.
     pub current: BTreeMap<App, Code>,
-    /// The process each running step is for.
-    pub steps: BTreeMap<Step, Pid>,
-    pub next_step: Step,
-    pub restarts: Restarts,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Event<M> {
-    /// A new process of `app`, on its newest code, whose state its `init` makes.
-    Spawn { pid: Pid, app: App },
-    Deliver { to: Pid, msg: M },
-    /// The engine can run another step.
-    Next,
-    /// A step returned its process's new state.
-    Done { step: Step },
-    /// A step threw, or was cut off for running too long; `now` in ms.
-    Failed { step: Step, now: u64 },
-    Kill { pid: Pid },
-    Monitor { watcher: Pid, pid: Pid },
-    /// A new version of `app`'s code, loaded beside the old.
-    Load { app: App, code: Code },
-    /// Hand a process to another thread, if it isn't mid-step.
-    Leave { pid: Pid },
-    /// Take a process from another thread, its state already loaded.
-    Adopt { pid: Pid, app: App, mailbox: VecDeque<M>, monitors: BTreeSet<Pid> },
+    /// How many tasks and actor instances hold each version.
+    pub held: BTreeMap<Code, usize>,
+    /// Tasks ready to start, in the order they came.
+    pub queue: VecDeque<Task>,
+    pub tasks: BTreeMap<Task, TaskState>,
+    pub actors: BTreeMap<ActorId, Actor>,
+    pub next_binding: Binding,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Why {
-    Failed,
     Killed,
+    /// Its JavaScript ran past the cut-off without an `await`.
+    RanOver,
+    /// Its isolate reached its heap limit and was made again.
+    OutOfMemory,
+    /// Its next step was dropped with another task's that ran over.
+    Stopped,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum Action<M> {
-    /// Make a process's state with `init` of `code`.
-    Init { pid: Pid, code: Code },
-    /// Run `msg` on `code`.
-    Run { pid: Pid, step: Step, code: Code, msg: M },
-    /// Move a process from `from` to `code`, by `upgrade` of `code` if it has one.
-    Upgrade { pid: Pid, code: Code, from: Code },
-    /// Stop a step wherever it is: its JS if it runs, and every need it waits on.
-    Cancel { step: Step },
-    /// Forget a process's state.
-    Forget { pid: Pid },
-    /// Tell `to` that `pid` ended.
-    Down { to: Pid, pid: Pid, why: Why },
-    /// No process holds this code any more.
-    Drop { code: Code },
-    /// A process left for another thread, with its mail; its state is to be sent with it, then forgotten.
-    Left { pid: Pid, app: App, mailbox: VecDeque<M>, monitors: BTreeSet<Pid> },
+pub enum Event {
+    Call {
+        task: Task,
+        app: App,
+    },
+    Message {
+        task: Task,
+        actor: ActorId,
+        app: App,
+    },
+    /// The engine can start another task.
+    Next,
+    /// A task's JavaScript asked for a binding.
+    Asked {
+        task: Task,
+    },
+    Answered {
+        binding: Binding,
+    },
+    /// A task's promise settled, with what it returned or threw.
+    Settled {
+        task: Task,
+    },
+    Kill {
+        task: Task,
+        why: Why,
+    },
+    /// A new version of `app`'s code, loaded beside the old.
+    Load {
+        app: App,
+        code: Code,
+    },
+    /// The isolate was made again: nothing in it is left.
+    Restart,
 }
 
-impl<M: Clone> Scheduler<M> {
-    pub fn new(restarts: Restarts) -> Self {
-        Self { procs: BTreeMap::new(), ready: VecDeque::new(), current: BTreeMap::new(), steps: BTreeMap::new(), next_step: 1, restarts }
-    }
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    /// Make the actor's instance from `code`, in place of any it had.
+    Construct { actor: ActorId, code: Code },
+    /// Run the task's function on `code`.
+    Start { task: Task, code: Code },
+    /// The binding the task asked for has this id: do it.
+    Wait { task: Task, binding: Binding },
+    /// Refuse a binding to a task that's gone.
+    Refuse { task: Task },
+    /// Hand a binding's answer to its task.
+    Resume { task: Task, binding: Binding },
+    /// Stop a binding's work and drop it: its answer goes nowhere.
+    Abort { binding: Binding },
+    /// The task's answer goes to its caller: what it returned or threw, or why it was killed.
+    Answer { task: Task, killed: Option<Why> },
+    /// Forget the actor's instance.
+    Evict { actor: ActorId },
+    /// Nothing holds this code any more.
+    Drop { code: Code },
+}
 
-    pub fn step(&mut self, event: Event<M>) -> Vec<Action<M>> {
+impl Scheduler {
+    pub fn step(&mut self, event: Event) -> Vec<Action> {
         match event {
+            Event::Call { task, app } => {
+                self.tasks.insert(task, TaskState { app, actor: None, code: None, waits: BTreeSet::new() });
+                self.queue.push_back(task);
+                vec![]
+            }
+            Event::Message { task, actor, app } => {
+                self.tasks.insert(task, TaskState { app, actor: Some(actor), code: None, waits: BTreeSet::new() });
+                let a =
+                    self.actors.entry(actor).or_insert(Actor { app, code: None, mailbox: VecDeque::new(), busy: None });
+                if a.busy.is_none() && a.mailbox.is_empty() {
+                    a.busy = Some(task);
+                    self.queue.push_back(task);
+                } else {
+                    a.mailbox.push_back(task);
+                }
+                vec![]
+            }
+            Event::Next => self.next(),
+            Event::Asked { task } => match self.tasks.get_mut(&task) {
+                Some(t) if t.code.is_some() => {
+                    let binding = self.next_binding;
+                    self.next_binding += 1;
+                    t.waits.insert(binding);
+                    vec![Action::Wait { task, binding }]
+                }
+                _ => vec![Action::Refuse { task }],
+            },
+            Event::Answered { binding } => {
+                let Some((&task, t)) = self.tasks.iter_mut().find(|(_, t)| t.waits.contains(&binding)) else {
+                    return vec![];
+                };
+                t.waits.remove(&binding);
+                vec![Action::Resume { task, binding }]
+            }
+            Event::Settled { task } => {
+                if !self.tasks.get(&task).is_some_and(|t| t.code.is_some()) {
+                    return vec![];
+                }
+                // What it returned or threw goes to its caller; an actor's instance stays, as a Durable Object's does.
+                let mut out = vec![Action::Answer { task, killed: None }];
+                out.extend(self.end(task));
+                out
+            }
+            Event::Kill { task, why } => {
+                let Some(t) = self.tasks.get(&task) else { return vec![] };
+                let mut out: Vec<Action> = t.waits.iter().map(|&binding| Action::Abort { binding }).collect();
+                let started = t.code.is_some();
+                let actor = t.actor;
+                if !started {
+                    self.queue.retain(|&q| q != task);
+                    if let Some(a) = actor.and_then(|a| self.actors.get_mut(&a)) {
+                        a.mailbox.retain(|&q| q != task);
+                    }
+                } else if let Some(actor) = actor {
+                    // Cut off mid-message, its instance may be half-changed: it's made again at the next message.
+                    out.extend(self.evict(actor));
+                }
+                out.push(Action::Answer { task, killed: Some(why) });
+                if started || actor.is_some_and(|a| self.actors.get(&a).is_some_and(|a| a.busy == Some(task))) {
+                    out.extend(self.end(task));
+                } else {
+                    self.tasks.remove(&task);
+                }
+                out
+            }
             Event::Load { app, code } => {
                 let old = self.current.insert(app, code);
                 let mut out = vec![];
-                for (&pid, p) in self.procs.iter_mut().filter(|(_, p)| p.app == app && p.running.is_none() && p.code != code) {
-                    out.push(Action::Upgrade { pid, code, from: std::mem::replace(&mut p.code, code) });
+                let idle: Vec<ActorId> = self
+                    .actors
+                    .iter()
+                    .filter(|(_, a)| {
+                        a.app == app && a.busy.is_none_or(|t| self.tasks.get(&t).is_some_and(|t| t.code.is_none()))
+                    })
+                    .filter(|(_, a)| a.code.is_some_and(|c| c != code))
+                    .map(|(&id, _)| id)
+                    .collect();
+                for actor in idle {
+                    out.extend(self.evict(actor));
                 }
-                out.extend(old.filter(|&old| old != code).and_then(|old| self.unless_held(old)));
-                out
-            }
-            Event::Spawn { pid, app } => {
-                let Some(&code) = self.current.get(&app) else { return vec![] };
-                self.procs.insert(pid, Process { app, code, mailbox: VecDeque::new(), running: None, restarts: vec![], monitors: BTreeSet::new() });
-                vec![Action::Init { pid, code }]
-            }
-            Event::Deliver { to, msg } => {
-                let Some(p) = self.procs.get_mut(&to) else { return vec![] };
-                p.mailbox.push_back(msg);
-                if p.running.is_none() && p.mailbox.len() == 1 {
-                    self.ready.push_back(to);
-                }
-                vec![]
-            }
-            Event::Monitor { watcher, pid } => match self.procs.get_mut(&pid) {
-                Some(p) => {
-                    p.monitors.insert(watcher);
-                    vec![]
-                }
-                None => vec![Action::Down { to: watcher, pid, why: Why::Killed }],
-            },
-            Event::Next => self.next(),
-            Event::Done { step } => {
-                let Some(pid) = self.steps.remove(&step) else { return vec![] };
-                let p = self.procs.get_mut(&pid).expect("a running step's process is alive");
-                p.running = None;
-                if !p.mailbox.is_empty() {
-                    self.ready.push_back(pid);
-                }
-                let code = *self.current.get(&p.app).expect("a process's app has code");
-                if p.code == code {
-                    return vec![];
-                }
-                let from = std::mem::replace(&mut p.code, code);
-                let mut out = vec![Action::Upgrade { pid, code, from }];
-                out.extend(self.unless_held(from));
-                out
-            }
-            Event::Failed { step, now } => {
-                let Some(pid) = self.steps.remove(&step) else { return vec![] };
-                let window = self.restarts.window;
-                let p = self.procs.get_mut(&pid).expect("a running step's process is alive");
-                p.running = None;
-                p.restarts.retain(|&t| now.saturating_sub(t) < window);
-                if p.restarts.len() >= self.restarts.max {
-                    return self.end(pid, Why::Failed);
-                }
-                p.restarts.push(now);
-                let code = *self.current.get(&p.app).expect("a process's app has code");
-                let old = std::mem::replace(&mut p.code, code);
-                if !p.mailbox.is_empty() {
-                    self.ready.push_back(pid);
-                }
-                let mut out = vec![Action::Init { pid, code }];
-                if old != code {
-                    out.extend(self.unless_held(old));
+                // Unless evicting its last instance dropped it already.
+                if let Some(drop) = old.filter(|&old| old != code).and_then(|old| self.unless_held(old))
+                    && !out.contains(&drop)
+                {
+                    out.push(drop);
                 }
                 out
             }
-            Event::Leave { pid } => {
-                let Some(p) = self.procs.get(&pid) else { return vec![] };
-                if p.running.is_some() {
-                    return vec![];
-                }
-                let p = self.procs.remove(&pid).expect("it's here");
-                self.ready.retain(|&r| r != pid);
-                let mut out = vec![Action::Left { pid, app: p.app, mailbox: p.mailbox, monitors: p.monitors }];
-                out.extend(self.unless_held(p.code));
-                out
-            }
-            Event::Adopt { pid, app, mailbox, monitors } => {
-                let Some(&code) = self.current.get(&app) else { return vec![] };
-                if !mailbox.is_empty() {
-                    self.ready.push_back(pid);
-                }
-                self.procs.insert(pid, Process { app, code, mailbox, running: None, restarts: vec![], monitors });
-                vec![]
-            }
-            Event::Kill { pid } => {
-                let Some(p) = self.procs.get(&pid) else { return vec![] };
+            Event::Restart => {
                 let mut out = vec![];
-                if let Some(step) = p.running {
-                    self.steps.remove(&step);
-                    out.push(Action::Cancel { step });
+                let tasks: Vec<Task> = self.tasks.iter().filter(|(_, t)| t.code.is_some()).map(|(&id, _)| id).collect();
+                for task in tasks {
+                    out.extend(self.step(Event::Kill { task, why: Why::OutOfMemory }));
                 }
-                out.extend(self.end(pid, Why::Killed));
+                let actors: Vec<ActorId> = self.actors.keys().copied().collect();
+                for actor in actors {
+                    out.extend(self.evict(actor));
+                }
                 out
             }
         }
     }
 
-    /// The next ready process's next message.
-    fn next(&mut self) -> Vec<Action<M>> {
-        let Some(pid) = self.ready.pop_front() else { return vec![] };
-        let step = self.next_step;
-        self.next_step += 1;
-        let p = self.procs.get_mut(&pid).expect("a ready process is alive");
-        let msg = p.mailbox.pop_front().expect("a ready process has mail");
-        p.running = Some(step);
-        self.steps.insert(step, pid);
-        vec![Action::Run { pid, step, code: p.code, msg }]
-    }
-
-    fn end(&mut self, pid: Pid, why: Why) -> Vec<Action<M>> {
-        let p = self.procs.remove(&pid).expect("an ending process is alive");
-        self.ready.retain(|&r| r != pid);
-        let mut out = vec![Action::Forget { pid }];
-        out.extend(p.monitors.into_iter().map(|to| Action::Down { to, pid, why: why.clone() }));
-        out.extend(self.unless_held(p.code));
+    /// Starts the next ready task, making its actor's instance first if it has none on its app's newest code.
+    fn next(&mut self) -> Vec<Action> {
+        let Some(task) = self.queue.pop_front() else { return vec![] };
+        let t = self.tasks.get_mut(&task).expect("a queued task is known");
+        let code = *self.current.get(&t.app).expect("a task's app has code");
+        t.code = Some(code);
+        *self.held.entry(code).or_default() += 1;
+        let mut out = vec![];
+        if let Some(actor) = t.actor {
+            let a = self.actors.get_mut(&actor).expect("a message's actor is known");
+            if a.code != Some(code) {
+                let old = a.code.replace(code);
+                *self.held.entry(code).or_default() += 1;
+                out.push(Action::Construct { actor, code });
+                if let Some(old) = old {
+                    out.extend(self.release(old));
+                }
+            }
+        }
+        out.push(Action::Start { task, code });
         out
     }
 
-    /// Drops `code` when it's no app's newest and no process holds it.
-    fn unless_held(&self, code: Code) -> Option<Action<M>> {
-        let held = self.current.values().any(|&c| c == code) || self.procs.values().any(|p| p.code == code);
+    /// A started task is done: its code is released, and its actor takes its next message.
+    fn end(&mut self, task: Task) -> Vec<Action> {
+        let t = self.tasks.remove(&task).expect("an ending task is known");
+        let mut out = t.code.map(|c| self.release(c)).unwrap_or_default();
+        if let Some(actor) = t.actor
+            && let Some(a) = self.actors.get_mut(&actor)
+        {
+            a.busy = a.mailbox.pop_front();
+            if let Some(next) = a.busy {
+                self.queue.push_back(next);
+            }
+            // Its instance is on old code: made again on the new at its next message.
+            if a.code.is_some_and(|c| Some(&c) != self.current.get(&a.app)) {
+                out.extend(self.evict(actor));
+            }
+        }
+        out
+    }
+
+    fn evict(&mut self, actor: ActorId) -> Vec<Action> {
+        let Some(code) = self.actors.get_mut(&actor).and_then(|a| a.code.take()) else { return vec![] };
+        let mut out = vec![Action::Evict { actor }];
+        out.extend(self.release(code));
+        out
+    }
+
+    fn release(&mut self, code: Code) -> Vec<Action> {
+        let n = self.held.get_mut(&code).expect("released code is held");
+        *n -= 1;
+        if *n == 0 {
+            self.held.remove(&code);
+        }
+        self.unless_held(code).into_iter().collect()
+    }
+
+    /// Drops `code` when it's no app's newest and nothing holds it.
+    fn unless_held(&self, code: Code) -> Option<Action> {
+        let held = self.current.values().any(|&c| c == code) || self.held.contains_key(&code);
         (!held).then_some(Action::Drop { code })
     }
 }

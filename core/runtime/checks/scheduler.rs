@@ -1,166 +1,215 @@
-//! A thread's processes, checked with Stateright in every interleaving the engine allows: messages arriving, steps
-//! ending, throwing or cut off, a new version of the app's code loaded mid-message, a process killed while its step
-//! waits, a cancelled step's end still coming back, and a process moving to another thread and back, its mail
-//! forwarded there meanwhile (as `node.rs` does). What decides is the real `Scheduler::step`; the engine is the
-//! environment, bound only by what our engine (`src/engine.rs`) does:
+//! A thread's calls and actors, checked with Stateright in every interleaving the engine allows: calls and messages to
+//! an actor arriving, tasks starting, asking for a binding, its answer coming back (even after the task was killed),
+//! tasks settling, cut off for running too long or killed wherever they are, a new version of the app's code loaded
+//! mid-call, and the isolate made again after running out of heap. What decides is the real `Scheduler::step`; the
+//! engine is the environment, bound only by what our engine (`src/engine.rs`) does:
 //!
-//! - it runs a step only when the scheduler says `Run`, and tells it each running step's end at most once;
-//! - after `Cancel` a step's end may still come back (a promise that settled before the cancel was seen).
+//! - it starts a task only when the scheduler says `Start`, and hands a binding's answer to JS only on `Resume`;
+//! - a task's JavaScript asks for a binding, settles, or is cut off only while it runs (started or resumed, not
+//!   waiting);
+//! - an aborted binding's answer may still come back to the scheduler (one that finished as it was aborted).
 //!
 //! `cargo test -p runtime --test scheduler`.
-use runtime::scheduler::{Action, Event, Pid, Restarts, Scheduler, Step, Why};
+use runtime::scheduler::{Action, Binding, Code, Event, Scheduler, Task, Why};
 use stateright::{Checker, Model, Property};
 use std::collections::{BTreeMap, BTreeSet};
 
-const PROCS: [Pid; 2] = [1, 2];
-/// Messages each process is sent, numbered from 1.
-const MAIL: u8 = 2;
-const FAILS: u8 = 1;
-const LOADS: u32 = 1;
+const APP: u32 = 0;
+const ACTOR: u64 = 1;
+/// Tasks 1 and 2 are calls; 3 and 4 are messages to the actor, sent in that order.
+const TASKS: [Task; 4] = [1, 2, 3, 4];
+const KILLS: u8 = 1;
+const OVERRUNS: u8 = 1;
+
+fn is_message(task: Task) -> bool {
+    task >= 3
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
+enum Js {
+    /// Its JavaScript runs: started, or resumed with a binding's answer.
+    Running,
+    Waiting(Binding),
+}
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 struct World {
-    sched: Scheduler<u8>,
-    /// Steps the engine runs, and each one's process and message.
-    running: BTreeMap<Step, (Pid, u8)>,
-    /// Steps cancelled whose end may still come back.
-    cancelled: BTreeSet<Step>,
-    sent: BTreeMap<Pid, u8>,
-    /// Each message a process finished, in order.
-    finished: BTreeMap<Pid, Vec<u8>>,
-    /// Each message a process dropped when its step failed.
-    dropped: BTreeMap<Pid, Vec<u8>>,
-    /// The code each process holds as the engine sees it.
-    held: BTreeMap<Pid, u32>,
-    dropped_code: BTreeSet<u32>,
-    killed: BTreeSet<Pid>,
-    /// Processes on another thread: their mail and monitors.
-    away: BTreeMap<Pid, (std::collections::VecDeque<u8>, BTreeSet<Pid>)>,
-    moves: u8,
-    downs: Vec<(Pid, Pid)>,
-    fails: u8,
-    loads: u32,
-    /// What went wrong, if anything.
+    sched: Scheduler,
+    sent: BTreeSet<Task>,
+    /// Each started task's JavaScript, and the code it started on.
+    js: BTreeMap<Task, (Js, Code)>,
+    /// Tasks that asked their one binding.
+    asked: BTreeSet<Task>,
+    /// Bindings working, and whose; aborted ones whose answer may still come back.
+    working: BTreeMap<Binding, Task>,
+    aborted: BTreeSet<Binding>,
+    answered: BTreeMap<Task, u8>,
+    killed_waiting: bool,
+    /// The actor's instance, as the code it was made from.
+    instance: Option<Code>,
+    /// The code each actor message ran on, in the order they started.
+    messages: Vec<(Task, Code)>,
+    /// Calls that finished on code that was no longer the newest.
+    finished_old: bool,
+    dropped: BTreeSet<Code>,
+    kills: u8,
+    overruns: u8,
+    loads: u8,
+    restarts: u8,
     wrong: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum Act {
-    Send(Pid),
+    Send(Task),
     Next,
-    Done(Step),
-    Fail(Step),
-    Kill(Pid),
+    Ask(Task),
+    Answer(Binding),
+    Settle(Task),
+    Overrun(Task),
+    Kill(Task),
     Load,
-    LateEnd(Step),
-    Leave(Pid),
-    Return(Pid),
+    Restart,
 }
 
-struct Processes;
+struct Tasks;
 
 impl World {
-    fn apply(&mut self, actions: Vec<Action<u8>>) {
+    fn wrong(&mut self, why: String) {
+        self.wrong.get_or_insert(why);
+    }
+
+    fn apply(&mut self, actions: Vec<Action>) {
         for a in actions {
             match a {
-                Action::Init { pid, code } => {
-                    self.held.insert(pid, code);
+                Action::Construct { actor, code } => {
+                    if self.js.keys().any(|&t| is_message(t)) {
+                        self.wrong(format!("actor {actor} made again mid-message"));
+                    }
+                    self.instance = Some(code);
                 }
-                Action::Upgrade { pid, code, from } => {
-                    if self.running.values().any(|(p, _)| *p == pid) {
-                        self.wrong = Some(format!("{pid} moved to new code mid-step"));
+                Action::Start { task, code } => {
+                    if self.answered.contains_key(&task) {
+                        self.wrong(format!("{task} started after it was answered"));
                     }
-                    if self.held.get(&pid) != Some(&from) || self.sched.current[&0] != code {
-                        self.wrong = Some(format!("{pid} moved from {from} to {code} where it held {:?}", self.held.get(&pid)));
+                    if self.sched.current[&APP] != code || self.dropped.contains(&code) {
+                        self.wrong(format!("{task} started on {code}, not its app's newest"));
                     }
-                    self.held.insert(pid, code);
+                    if is_message(task) {
+                        if self.instance != Some(code) {
+                            self.wrong(format!("{task} started on {code} with an instance of {:?}", self.instance));
+                        }
+                        if self.js.keys().any(|&t| is_message(t)) {
+                            self.wrong(format!("{task} started while the actor ran another message"));
+                        }
+                        if self.messages.last().is_some_and(|(t, _)| *t > task) {
+                            self.wrong(format!("{task} started after a later message"));
+                        }
+                        self.messages.push((task, code));
+                    }
+                    self.js.insert(task, (Js::Running, code));
                 }
-                Action::Run { pid, step, code, msg } => {
-                    if self.killed.contains(&pid) {
-                        self.wrong = Some(format!("{pid} ran after it was killed"));
+                Action::Wait { task, binding } => {
+                    if !matches!(self.js.get(&task), Some((Js::Running, _))) {
+                        self.wrong(format!("{task} given a binding while not running"));
                     }
-                    if self.running.values().any(|(p, _)| *p == pid) {
-                        self.wrong = Some(format!("{pid} ran two steps at once"));
-                    }
-                    let current = self.sched.current[&0];
-                    if code != current {
-                        self.wrong = Some(format!("{pid} ran on {code}, not its app's newest {current}"));
-                    }
-                    if self.held[&pid] != code {
-                        self.wrong = Some(format!("{pid} ran on {code} where it held {}", self.held[&pid]));
-                    }
-                    if self.dropped_code.contains(&code) {
-                        self.wrong = Some(format!("{pid} ran on dropped code {code}"));
-                    }
-                    self.held.insert(pid, code);
-                    self.running.insert(step, (pid, msg));
+                    self.working.insert(binding, task);
+                    let code = self.js[&task].1;
+                    self.js.insert(task, (Js::Waiting(binding), code));
                 }
-                Action::Cancel { step } => {
-                    self.running.remove(&step);
-                    self.cancelled.insert(step);
-                }
-                Action::Forget { pid } => {
-                    self.held.remove(&pid);
-                }
-                Action::Down { to, pid, why } => {
-                    if why == Why::Killed && !self.killed.contains(&pid) {
-                        self.wrong = Some(format!("{pid} was said killed but wasn't"));
+                Action::Refuse { task } => {
+                    if !self.answered.contains_key(&task) {
+                        self.wrong(format!("{task} refused a binding while alive"));
                     }
-                    self.downs.push((to, pid));
                 }
-                Action::Left { pid, mailbox, monitors, .. } => {
-                    if self.running.values().any(|(p, _)| *p == pid) {
-                        self.wrong = Some(format!("{pid} left mid-step"));
+                Action::Resume { task, binding } => {
+                    if self.answered.contains_key(&task) || self.aborted.contains(&binding) {
+                        self.wrong(format!("{task} handed binding {binding}'s answer after it ended"));
                     }
-                    self.held.remove(&pid);
-                    self.away.insert(pid, (mailbox, monitors));
+                    let Some((Js::Waiting(b), code)) = self.js.get(&task).cloned() else {
+                        self.wrong(format!("{task} resumed while not waiting"));
+                        continue;
+                    };
+                    if b != binding {
+                        self.wrong(format!("{task} resumed with {binding}, waiting on {b}"));
+                    }
+                    self.js.insert(task, (Js::Running, code));
+                }
+                Action::Abort { binding } => {
+                    if self.working.remove(&binding).is_none() {
+                        self.wrong(format!("binding {binding} aborted while not working"));
+                    }
+                    self.aborted.insert(binding);
+                }
+                Action::Answer { task, killed } => {
+                    let n = self.answered.entry(task).or_default();
+                    *n += 1;
+                    if *n > 1 {
+                        self.wrong(format!("{task} answered twice"));
+                    }
+                    if let Some((_, code)) = self.js.remove(&task)
+                        && killed.is_none()
+                        && self.sched.current[&APP] != code
+                    {
+                        self.finished_old = true;
+                    }
+                    if self.working.values().any(|&t| t == task) {
+                        self.wrong(format!("{task} answered with a binding still working for it"));
+                    }
+                }
+                Action::Evict { .. } => {
+                    if self.instance.is_none() {
+                        self.wrong("an instance evicted that wasn't there".into());
+                    }
+                    self.instance = None;
                 }
                 Action::Drop { code } => {
-                    let in_use = self.held.values().any(|&c| c == code) || self.sched.current.values().any(|&c| c == code);
-                    if in_use {
-                        self.wrong = Some(format!("code {code} dropped while held"));
+                    let used = self.sched.current.values().any(|&c| c == code)
+                        || self.js.values().any(|(_, c)| *c == code)
+                        || self.instance == Some(code);
+                    if used || !self.dropped.insert(code) {
+                        self.wrong(format!("code {code} dropped while held, or twice"));
                     }
-                    self.dropped_code.insert(code);
                 }
             }
         }
     }
 
     fn quiet(&self) -> bool {
-        self.sched.ready.is_empty() && self.running.is_empty() && self.away.is_empty()
+        self.sent.len() == TASKS.len() && self.sched.queue.is_empty() && self.js.is_empty()
+    }
+
+    fn event(&mut self, e: Event) {
+        let a = self.sched.step(e);
+        self.apply(a);
     }
 }
 
-impl Model for Processes {
+impl Model for Tasks {
     type State = World;
     type Action = Act;
 
     fn init_states(&self) -> Vec<World> {
         let mut w = World {
-            sched: Scheduler::new(Restarts { max: 1, window: 1_000 }),
-            running: BTreeMap::new(),
-            cancelled: BTreeSet::new(),
-            sent: BTreeMap::new(),
-            finished: BTreeMap::new(),
-            dropped: BTreeMap::new(),
-            held: BTreeMap::new(),
-            dropped_code: BTreeSet::new(),
-            killed: BTreeSet::new(),
-            away: BTreeMap::new(),
-            moves: 0,
-            downs: vec![],
-            fails: 0,
+            sched: Scheduler::default(),
+            sent: BTreeSet::new(),
+            js: BTreeMap::new(),
+            asked: BTreeSet::new(),
+            working: BTreeMap::new(),
+            aborted: BTreeSet::new(),
+            answered: BTreeMap::new(),
+            killed_waiting: false,
+            instance: None,
+            messages: vec![],
+            finished_old: false,
+            dropped: BTreeSet::new(),
+            kills: 0,
+            overruns: 0,
             loads: 0,
+            restarts: 0,
             wrong: None,
         };
-        let a = w.sched.step(Event::Load { app: 0, code: 1 });
-        w.apply(a);
-        for pid in PROCS {
-            let a = w.sched.step(Event::Spawn { pid, app: 0 });
-            w.apply(a);
-        }
-        let a = w.sched.step(Event::Monitor { watcher: 1, pid: 2 });
-        w.apply(a);
+        w.event(Event::Load { app: APP, code: 1 });
         vec![w]
     }
 
@@ -168,98 +217,91 @@ impl Model for Processes {
         if w.wrong.is_some() {
             return;
         }
-        for pid in PROCS {
-            if w.sent.get(&pid).copied().unwrap_or(0) < MAIL {
-                out.push(Act::Send(pid));
+        for task in TASKS {
+            // The actor's messages are sent in order.
+            if !w.sent.contains(&task) && (task != 4 || w.sent.contains(&3)) {
+                out.push(Act::Send(task));
             }
-            if w.killed.is_empty() && w.sched.procs.contains_key(&pid) {
-                out.push(Act::Kill(pid));
-            }
-            if w.moves < 1 && w.sched.procs.contains_key(&pid) {
-                out.push(Act::Leave(pid));
-            }
-            if w.away.contains_key(&pid) {
-                out.push(Act::Return(pid));
+            if w.sent.contains(&task) && !w.answered.contains_key(&task) && w.kills < KILLS {
+                out.push(Act::Kill(task));
             }
         }
-        if !w.sched.ready.is_empty() {
+        if !w.sched.queue.is_empty() {
             out.push(Act::Next);
         }
-        for &step in w.running.keys() {
-            out.push(Act::Done(step));
-            if w.fails < FAILS {
-                out.push(Act::Fail(step));
+        for (&task, (js, _)) in &w.js {
+            if *js == Js::Running {
+                if !w.asked.contains(&task) {
+                    out.push(Act::Ask(task));
+                }
+                out.push(Act::Settle(task));
+                if w.overruns < OVERRUNS {
+                    out.push(Act::Overrun(task));
+                }
             }
         }
-        for &step in &w.cancelled {
-            out.push(Act::LateEnd(step));
+        for &binding in w.working.keys().chain(&w.aborted) {
+            out.push(Act::Answer(binding));
         }
-        if w.loads < LOADS {
+        if w.loads < 1 {
             out.push(Act::Load);
+        }
+        if w.restarts < 1 && !w.js.is_empty() {
+            out.push(Act::Restart);
         }
     }
 
     fn next_state(&self, w: &World, act: Act) -> Option<World> {
         let mut w = w.clone();
         match act {
-            Act::Send(pid) => {
-                let n = w.sent.entry(pid).or_default();
-                *n += 1;
-                let msg = *n;
-                if let Some((mail, _)) = w.away.get_mut(&pid) {
-                    mail.push_back(msg);
+            Act::Send(task) => {
+                w.sent.insert(task);
+                let e = if is_message(task) {
+                    Event::Message { task, actor: ACTOR, app: APP }
                 } else {
-                    let a = w.sched.step(Event::Deliver { to: pid, msg });
-                    w.apply(a);
+                    Event::Call { task, app: APP }
+                };
+                w.event(e);
+            }
+            Act::Next => w.event(Event::Next),
+            Act::Ask(task) => {
+                w.asked.insert(task);
+                w.event(Event::Asked { task });
+            }
+            Act::Answer(binding) => {
+                let late = w.aborted.remove(&binding);
+                w.working.remove(&binding);
+                let a = w.sched.step(Event::Answered { binding });
+                if late && !a.is_empty() {
+                    w.wrong(format!("an aborted binding's answer did {a:?}"));
                 }
-            }
-            Act::Next => {
-                let a = w.sched.step(Event::Next);
                 w.apply(a);
             }
-            Act::Done(step) => {
-                let (pid, msg) = w.running.remove(&step)?;
-                w.finished.entry(pid).or_default().push(msg);
-                let a = w.sched.step(Event::Done { step });
-                w.apply(a);
+            Act::Settle(task) => w.event(Event::Settled { task }),
+            Act::Overrun(task) => {
+                w.overruns += 1;
+                w.event(Event::Kill { task, why: Why::RanOver });
             }
-            Act::Fail(step) => {
-                let (pid, msg) = w.running.remove(&step)?;
-                w.dropped.entry(pid).or_default().push(msg);
-                w.fails += 1;
-                let a = w.sched.step(Event::Failed { step, now: 0 });
-                w.apply(a);
-            }
-            Act::LateEnd(step) => {
-                w.cancelled.remove(&step);
-                let a = w.sched.step(Event::Done { step });
-                if !a.is_empty() {
-                    w.wrong = Some(format!("a cancelled step's end did {a:?}"));
+            Act::Kill(task) => {
+                w.kills += 1;
+                if matches!(w.js.get(&task), Some((Js::Waiting(_), _))) {
+                    w.killed_waiting = true;
                 }
-            }
-            Act::Kill(pid) => {
-                w.killed.insert(pid);
-                let a = w.sched.step(Event::Kill { pid });
-                w.apply(a);
-                if w.running.values().any(|(p, _)| *p == pid) {
-                    w.wrong = Some(format!("{pid} was killed but its step goes on"));
+                w.event(Event::Kill { task, why: Why::Killed });
+                if w.js.contains_key(&task) || w.working.values().any(|&t| t == task) {
+                    w.wrong(format!("{task} was killed but goes on"));
                 }
-            }
-            Act::Leave(pid) => {
-                w.moves += 1;
-                let a = w.sched.step(Event::Leave { pid });
-                w.apply(a);
-            }
-            Act::Return(pid) => {
-                let (mailbox, monitors) = w.away.remove(&pid)?;
-                let a = w.sched.step(Event::Adopt { pid, app: 0, mailbox, monitors });
-                w.apply(a);
-                w.held.insert(pid, w.sched.current[&0]);
             }
             Act::Load => {
                 w.loads += 1;
-                let a = w.sched.step(Event::Load { app: 0, code: 1 + w.loads });
-                w.apply(a);
+                w.event(Event::Load { app: APP, code: 2 });
+            }
+            Act::Restart => {
+                w.restarts += 1;
+                w.event(Event::Restart);
+                if !w.js.is_empty() || !w.working.is_empty() || w.instance.is_some() {
+                    w.wrong("something outlived its isolate".into());
+                }
             }
         }
         Some(w)
@@ -268,37 +310,31 @@ impl Model for Processes {
     fn properties(&self) -> Vec<Property<Self>> {
         vec![
             Property::always("nothing goes wrong", |_, w: &World| w.wrong.is_none()),
-            // Each message a live process was sent is finished once, in order, or dropped with the step it failed in:
-            // a new version of its code loses none.
-            Property::always("no message lost or run twice", |_, w: &World| {
+            Property::always("every task is answered once", |_, w: &World| {
+                !w.quiet() || TASKS.iter().all(|t| w.answered.get(t) == Some(&1))
+            }),
+            Property::always("no binding works for a task that's done", |_, w: &World| {
+                w.working.values().all(|t| !w.answered.contains_key(t))
+            }),
+            Property::always("old code is dropped once nothing runs on it", |_, w: &World| {
                 !w.quiet()
-                    || PROCS.iter().filter(|p| !w.killed.contains(p)).all(|p| {
-                        let mut seen: Vec<u8> = w.finished.get(p).cloned().unwrap_or_default();
-                        seen.extend(w.dropped.get(p).cloned().unwrap_or_default());
-                        seen.sort();
-                        let sent: Vec<u8> = (1..=w.sent.get(p).copied().unwrap_or(0)).collect();
-                        let finished = w.finished.get(p).cloned().unwrap_or_default();
-                        seen == sent && finished.windows(2).all(|x| x[0] < x[1])
-                    })
+                    || w.loads == 0
+                    || (w.dropped.contains(&1) && w.sched.held.is_empty() || w.instance == Some(2))
             }),
-            Property::always("whoever monitors a killed process is told once", |_, w: &World| {
-                !w.killed.contains(&2) || w.killed.contains(&1) || w.downs.iter().filter(|d| **d == (1, 2)).count() == 1
+            Property::sometimes("a task killed while it waits on a binding", |_, w: &World| w.killed_waiting),
+            Property::sometimes("a call finishes on the code it started on after a new one loads", |_, w: &World| {
+                w.finished_old
             }),
-            Property::always("old code is dropped once no step runs on it", |_, w: &World| {
-                w.loads == 0 || !w.running.is_empty() || (!w.held.values().any(|&c| c == 1) && w.dropped_code.contains(&1))
+            Property::sometimes("the actor moves to new code between messages", |_, w: &World| {
+                w.messages.len() == 2 && w.messages[0].1 == 1 && w.messages[1].1 == 2
             }),
-            Property::sometimes("a process moves to new code mid-mailbox", |_, w: &World| {
-                w.loads > 0 && w.held.values().any(|&c| c == 2) && w.finished.values().any(|f| f.len() == 2)
-            }),
-            Property::sometimes("a process killed while its step waits", |_, w: &World| !w.cancelled.is_empty()),
-            Property::sometimes("a process moves away with mail and back", |_, w: &World| w.away.values().any(|(m, _)| !m.is_empty())),
         ]
     }
 }
 
 #[test]
 fn every_interleaving_the_engine_gives() {
-    let checked = Processes.checker().spawn_bfs().join();
+    let checked = Tasks.checker().spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
     checked.assert_properties();
 }

@@ -1,6 +1,6 @@
 [package]
 name = "runtime"
-description = "Apps' code run as processes, Erlang's way, in V8: each a step function by hash with plain-data state and a mailbox, its time, randomness and every effect through needs it's handed, each result recorded so any step can be replayed."
+description = "Apps' code run in V8: queries, mutations and actors by hash, each call run to its next await on a thread's isolate, its time, randomness and every effect through the bindings in its env, each result recorded so any call can be replayed."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -32,9 +32,12 @@ swc_ecma_parser = "48"
 swc_ecma_visit = "31"
 swc_ts_fast_strip = "61"
 ureq = "3"
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+dashmap = "6"
+bytes = "1"
+futures = "0.3"
 rusty-s3 = "0.11"
 url = "2"
-flate2 = "1"
 
 [dev-dependencies]
 stateright = "0.31"

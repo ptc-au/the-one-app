@@ -10,6 +10,9 @@ use std::collections::{BTreeMap, HashMap};
 
 pub type Hash = [u8; 32];
 
+/// What an app imports from "one": the runtime's, from `js/runtime.js`.
+const ONE: &str = "export const { query, mutation, defineApp, Actor } = globalThis[Symbol.for(\"one.app\")];";
+
 pub fn hex(h: &Hash) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -36,7 +39,8 @@ pub fn strip(path: &str, source: &str) -> anyhow::Result<String> {
         }
     }
     let handler = Handler::with_emitter_writer(Box::new(Sink(errors.clone())), Some(cm.clone()));
-    GLOBALS.set(&Default::default(), || swc_ts_fast_strip::operate(&cm, &handler, source.to_string(), options))
+    GLOBALS
+        .set(&Default::default(), || swc_ts_fast_strip::operate(&cm, &handler, source.to_string(), options))
         .map(|out| out.code)
         .map_err(|e| anyhow::anyhow!("{path}: {e:?} {}", String::from_utf8_lossy(&errors.lock().unwrap())))
 }
@@ -61,7 +65,10 @@ fn resolve<'s>(
     let specifier = specifier.to_rust_string_lossy(scope);
     let found = LINKS.with(|links| {
         let links = links.borrow();
-        let linked = links.get(&referrer.get_identity_hash().get())?.iter().find(|l| v8::Local::new(scope, &l.module) == referrer)?;
+        let linked = links
+            .get(&referrer.get_identity_hash().get())?
+            .iter()
+            .find(|l| v8::Local::new(scope, &l.module) == referrer)?;
         linked.imports.get(&specifier).map(|m| v8::Local::new(scope, m))
     });
     if found.is_none() {
@@ -105,8 +112,18 @@ pub struct Modules {
 }
 
 impl Modules {
+    /// Modules whose versions' ids start after `next`.
+    pub fn after(next: u32) -> Self {
+        Self { next, ..Default::default() }
+    }
+
     /// Loads an app's files from `entry`, and returns its version's code id: the one it already has if nothing changed.
-    pub fn load(&mut self, scope: &mut v8::PinScope, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<u32> {
+    pub fn load(
+        &mut self,
+        scope: &mut v8::PinScope,
+        files: &BTreeMap<String, Vec<u8>>,
+        entry: &str,
+    ) -> anyhow::Result<u32> {
         self.next += 1;
         let mut graph = vec![];
         let mut memo = HashMap::new();
@@ -133,7 +150,8 @@ impl Modules {
         for h in &graph {
             self.modules.get_mut(h).unwrap().held += 1;
         }
-        self.versions.insert(code, Version { entry: root, namespace: v8::Global::new(tc, namespace), graph, fresh: true });
+        self.versions
+            .insert(code, Version { entry: root, namespace: v8::Global::new(tc, namespace), graph, fresh: true });
         self.by_entry.insert(root, code);
         Ok(code)
     }
@@ -193,7 +211,11 @@ impl Modules {
         if let Some(h) = memo.get(path) {
             return Ok(*h);
         }
-        let bytes = files.get(path).ok_or_else(|| anyhow::anyhow!("no file {path}"))?;
+        let bytes = match files.get(path) {
+            Some(b) => b.as_slice(),
+            None if path == "one" => ONE.as_bytes(),
+            None => anyhow::bail!("no file {path}"),
+        };
         let source_hash = sha256(bytes);
         let text = std::str::from_utf8(bytes)?;
         let js = if path.ends_with(".ts") || path.ends_with(".mts") { strip(path, text)? } else { text.to_string() };
@@ -203,7 +225,7 @@ impl Modules {
         for i in 0..requests.length() {
             let request: v8::Local<v8::ModuleRequest> = requests.get(scope, i).unwrap().try_into()?;
             let specifier = request.get_specifier().to_rust_string_lossy(scope);
-            let child_path = join(path, &specifier);
+            let child_path = if specifier == "one" { specifier.clone() } else { join(path, &specifier) };
             let child = self.module(scope, files, &child_path, memo, graph)?;
             imports.push((specifier, child));
         }
@@ -220,14 +242,24 @@ impl Modules {
             let global = v8::Global::new(scope, module);
             let imports = imports.into_iter().map(|(s, c)| (s, self.modules[&c].global.clone())).collect();
             LINKS.with(|links| {
-                links.borrow_mut().entry(module.get_identity_hash().get()).or_default().push(Linked { module: global.clone(), imports })
+                links
+                    .borrow_mut()
+                    .entry(module.get_identity_hash().get())
+                    .or_default()
+                    .push(Linked { module: global.clone(), imports })
             });
             self.modules.insert(id, Module { global, held: 0 });
         }
         Ok(id)
     }
 
-    fn compile<'s>(&mut self, scope: &mut v8::PinScope<'s, '_>, path: &str, source_hash: &Hash, js: &str) -> anyhow::Result<v8::Local<'s, v8::Module>> {
+    fn compile<'s>(
+        &mut self,
+        scope: &mut v8::PinScope<'s, '_>,
+        path: &str,
+        source_hash: &Hash,
+        js: &str,
+    ) -> anyhow::Result<v8::Local<'s, v8::Module>> {
         let name = v8::String::new(scope, path).unwrap();
         let text = v8::String::new(scope, js).ok_or_else(|| anyhow::anyhow!("{path} is too long"))?;
         let origin = v8::ScriptOrigin::new(scope, name.into(), 0, 0, false, 0, None, false, false, true, None);
@@ -236,8 +268,14 @@ impl Modules {
         self.compiled += 1;
         let module = match &cached {
             Some(data) => {
-                let mut source = v8::script_compiler::Source::new_with_cached_data(text, Some(&origin), v8::CachedData::new(data));
-                let m = v8::script_compiler::compile_module2(tc, &mut source, v8::script_compiler::CompileOptions::ConsumeCodeCache, v8::script_compiler::NoCacheReason::NoReason);
+                let mut source =
+                    v8::script_compiler::Source::new_with_cached_data(text, Some(&origin), v8::CachedData::new(data));
+                let m = v8::script_compiler::compile_module2(
+                    tc,
+                    &mut source,
+                    v8::script_compiler::CompileOptions::ConsumeCodeCache,
+                    v8::script_compiler::NoCacheReason::NoReason,
+                );
                 if source.get_cached_data().is_some_and(|d| !d.rejected()) {
                     self.cached += 1;
                 }

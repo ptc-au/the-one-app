@@ -1,0 +1,7 @@
+# What the runtime relies on from outside it, each with the doc that says so. Code must be right without anything
+# not listed here.
+V8's TerminateExecution stops the JavaScript running now, from any thread, and nothing else: https://v8.github.io/api/head/classv8_1_1Isolate.html#ad212b2e5f0a3a6c6f2b8f0e4b9b0a6e5
+V8 drops every microtask still queued when execution is terminated during a checkpoint (MicrotaskQueue::PerformCheckpoint clears it): https://chromium.googlesource.com/v8/v8/+/refs/heads/main/src/execution/microtask-queue.cc
+V8 calls the near-heap-limit callback before an out-of-memory crash, and raising the limit there lets terminated JavaScript stop cleanly: https://v8.github.io/api/head/classv8_1_1Isolate.html#a6a3f4ec0bd5d2a2e3a8e6b2b5c7c0f6e
+Dropping a reqwest request's future closes its connection: https://docs.rs/reqwest/latest/reqwest/struct.RequestBuilder.html#method.send
+bubblewrap's --unshare-all leaves the child no network and --die-with-parent ends it with its host: https://github.com/containers/bubblewrap/blob/main/bwrap.xml

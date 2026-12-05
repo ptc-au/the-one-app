@@ -1,16 +1,22 @@
 // The runtime's side in the isolate: the web's globals (WinterTC's Minimum Common API, from Deno's extensions), the
-// needs a step is handed, and the functions the engine calls to run a process's step. Time, randomness, timers and
-// fetch are the usual globals, but go through needs, so each result is recorded and a step can be replayed.
+// bindings a call or an actor is handed in `env`, and the functions the engine calls to start a task. Time,
+// randomness, timers and fetch are the usual globals, but go through bindings, so each result is recorded and a call
+// can be replayed.
 import { core, primordials } from "ext:core/mod.js";
 import {
-  op_need,
-  op_need_sync,
+  op_actor,
+  op_binding,
+  op_blob_make,
+  op_blob_read,
+  op_blob_size,
   op_random,
   op_random_bytes,
-  op_send,
-  op_step_done,
+  op_settled,
+  op_table_get,
+  op_table_put,
   op_time,
   op_wasm,
+  op_work,
 } from "ext:core/ops";
 
 const { ObjectDefineProperty, SafeMap, Promise, PromisePrototypeThen, BigInt } = primordials;
@@ -32,92 +38,156 @@ const messagePort = core.loadExtScript("ext:deno_web/13_message_port.js");
 core.loadExtScript("ext:deno_webidl/00_webidl.js");
 const webCrypto = core.loadExtScript("ext:deno_crypto/00_crypto.js");
 
-/** The step whose code runs now, which V8 carries across each `await` (its continuation-preserved data). */
-function step() {
-  const s = core.getAsyncContext();
-  if (typeof s !== "number") throw new Error("time, randomness and needs are only for a step");
-  return s;
+/** The task whose code runs now, which V8 carries across each `await` (its continuation-preserved data). */
+function task() {
+  const t = core.getAsyncContext();
+  if (typeof t !== "number") throw new Error("time, randomness and bindings are only for a call or an actor");
+  return t;
 }
 
-const never = new Promise(() => {});
+/** Each binding a task waits on, by id: the engine hands its answer by `resume`, in a turn of its own. */
+const waits = new SafeMap();
 
-async function need(name, args) {
-  const s = step();
-  try {
-    return await op_need(s, name, args);
-  } catch (e) {
-    // Its process was killed while it waited: what follows the `await` never runs.
-    if (e?.message === "killed") return never;
-    throw e;
+function wait(t, id) {
+  return new Promise((resolve, reject) => waits.set(id, { t, resolve, reject }));
+}
+
+function binding(name, args) {
+  const t = task();
+  return wait(t, op_binding(t, name, args));
+}
+/** Bytes kept in the host: read in parts, streamed, or handed to a binding, never all in the heap unless asked. */
+class HostBlob {
+  #id;
+  #size;
+  constructor(id) {
+    this.#id = id;
+    this.#size = op_blob_size(id);
+  }
+  get id() { return this.#id; }
+  get size() { return this.#size; }
+  get type() { return ""; }
+  async bytes() { return op_blob_read(this.#id, 0, this.#size); }
+  async arrayBuffer() { return (await this.bytes()).buffer; }
+  async text() { return new encoding.TextDecoder().decode(await this.bytes()); }
+  /** Its bytes 64 KiB at a time. */
+  stream() {
+    const id = this.#id, size = this.#size;
+    let at = 0;
+    return new streams.ReadableStream({
+      pull(c) {
+        if (at >= size) return c.close();
+        const part = op_blob_read(id, at, 65536);
+        at += part.length;
+        c.enqueue(part);
+      },
+    });
   }
 }
 
-const sync = (name, args) => op_need_sync(step(), name, args);
-
-const database = Object.freeze({ query: (sql, values = []) => sync("db.query", [sql, values]) });
-
-/**
- * Runs `fun` with the database, in a transaction, first running each statement of `schema` the database hasn't. What
- * `fun` writes is kept all together, or none of it if it throws. `fun` doesn't await: no other step's queries come
- * between its own.
- */
-async function transaction(schema, fun) {
-  sync("db.begin", schema);
-  let result;
-  try {
-    result = fun(database);
-    if (typeof result?.then === "function") throw new Error("a transaction's function doesn't await: another step's queries would come between its own");
-  } catch (e) {
-    sync("db.rollback", null);
-    throw e;
+/** Bytes or text as a blob in the host, from parts or a stream of them, to send as a request's body; it goes when its
+ * task is answered. */
+async function blob(from) {
+  if (from instanceof HostBlob) return from;
+  const parts = [];
+  const add = (p) => parts.push(typeof p === "string" ? core.encode(p) : p instanceof ArrayBuffer ? new Uint8Array(p) : p);
+  if (typeof from?.getReader === "function") {
+    for await (const p of from) add(p);
+  } else {
+    for (const p of Array.isArray(from) ? from : [from]) add(p);
   }
-  // Answered once what it wrote is logged in the bucket, where there's one, as the database app answers.
-  if (sync("db.commit", null)) await need("db.log", null);
-  return result;
+  return new HostBlob(op_blob_make(task(), parts));
 }
 
-/** Every effect a step has, handed to it. */
-const needs = Object.freeze({
-  send: (to, msg) => op_send(step(), to, core.serialize(msg)),
-  self: () => sync("self", null),
-  spawn: (app) => sync("spawn", app),
-  /** Nanoseconds since the Unix epoch, as a BigInt: past 2^53 a number isn't exact. */
-  time: () => op_time(step()),
-  now: () => Number(op_time(step()) / 1_000_000n),
-  random: () => op_random(step()),
-  /** The app's database, as the database app gives it: SQLite, run in one transaction. */
-  db: Object.freeze({ transaction }),
-  /** A table every process on every thread reads, held by the host (as ETS or persistent_term are). */
-  table: Object.freeze({
-    get: (table, key) => sync("table.get", [table, key]),
-    put: (table, key, value) => sync("table.put", [table, key, value]),
-  }),
-  sleep: (ms) => need("sleep", ms),
-  fetch: (request) => need("fetch", request),
-  wasm: (path) => op_wasm(step(), path),
+/** The table every isolate reads, held by the host: any plain data by table and key. */
+const TABLE = Object.freeze({
+  get(table, key) {
+    const b = op_table_get(task(), table, key);
+    return b.length === 0 ? null : core.deserialize(b);
+  },
+  put(table, key, value) {
+    op_table_put(task(), table, key, core.serialize(value));
+  },
+  delete(table, key) {
+    op_table_put(task(), table, key, new Uint8Array());
+  },
 });
 
-// Time: Date and performance read the step's recorded clock.
+/** Heavy pure work: a function the app exports, run by a worker off this thread, with plain data in and out. */
+const WORKERS = Object.freeze({
+  run: async (fn, ...args) => {
+    const t = task();
+    return core.deserialize(await wait(t, op_work(t, fn, core.serialize(args))));
+  },
+});
+
+/** The app's database Actor for a subject: its RPC methods, each called by message on the thread it lives on. */
+function database(app, cls, subject) {
+  const to = { app, class: cls, name: subject ?? "network" };
+  return new Proxy({}, {
+    get: (_, method) =>
+      method === "then" || typeof method !== "string"
+        ? undefined
+        : async (...args) => {
+          const t = task();
+          return core.deserialize(await wait(t, op_actor(t, to, method, core.serialize(args))));
+        },
+  });
+}
+
+/** What an app's code imports from "one". */
+class Actor {
+  constructor(ctx, env) {
+    this.ctx = ctx;
+    this.env = env;
+  }
+}
+const query = (def) => Object.freeze({ ...def, kind: "query" });
+const mutation = (def) => Object.freeze({ ...def, kind: "mutation" });
+const defineApp = (def) => Object.freeze({ ...def });
+globalThis[Symbol.for("one.app")] = Object.freeze({ query, mutation, defineApp, Actor });
+
+/** The app's database Actor class: the one `defineApp({ database })` names, or the one Actor class it exports. */
+function databaseClass(ns) {
+  const named = Object.entries(ns).find(([, v]) => v === ns.app?.database);
+  const actors = Object.entries(ns).filter(([, v]) => typeof v === "function" && v.prototype instanceof Actor);
+  return (named ?? (actors.length === 1 ? actors[0] : undefined))?.[0];
+}
+
+/**
+ * The bindings in `env` for a version of an app and a call's subject. `TABLE` is for One Core's own trusted code, not
+ * in apps' types; the storage half of `DB` is the database's (`src/actor`).
+ */
+function bindingsFor(ns, app, subject) {
+  const cls = databaseClass(ns);
+  const env = { FETCH: fetch, TABLE, WORKERS };
+  if (cls !== undefined) env.DB = database(app, cls, subject);
+  return Object.freeze(env);
+}
+
+const now = () => Number(op_time(task()) / 1_000_000n);
+
+// Time: Date and performance read the task's recorded clock.
 const RealDate = globalThis.Date;
-class StepDate extends RealDate {
+class TaskDate extends RealDate {
   constructor(...args) {
-    if (args.length === 0) super(needs.now());
+    if (args.length === 0) super(now());
     else super(...args);
   }
   static now() {
-    return needs.now();
+    return now();
   }
 }
-globalThis.Date = StepDate;
-Math.random = () => needs.random();
+globalThis.Date = TaskDate;
+Math.random = () => op_random(task());
 
-// Timers: a step's own, through the sleep need. They end with the step.
+// Timers: a task's own, through the sleep binding. They end with the task.
 let nextTimer = 1;
 const timers = new SafeMap();
 function setTimeout(callback, ms = 0, ...args) {
   const id = nextTimer++;
   timers.set(id, true);
-  PromisePrototypeThen(need("sleep", ms), () => {
+  PromisePrototypeThen(binding("sleep", ms), () => {
     if (timers.delete(id)) callback(...args);
   });
   return id;
@@ -129,7 +199,7 @@ function setInterval(callback, ms = 0, ...args) {
   const id = nextTimer++;
   timers.set(id, true);
   const tick = () =>
-    PromisePrototypeThen(need("sleep", ms), () => {
+    PromisePrototypeThen(binding("sleep", ms), () => {
       if (!timers.has(id)) return;
       callback(...args);
       tick();
@@ -138,14 +208,14 @@ function setInterval(callback, ms = 0, ...args) {
   return id;
 }
 
-/** WebCrypto: `subtle` is Deno's; the random values a step reads are its recorded ones. */
+/** WebCrypto: `subtle` is Deno's; the random values a task reads are its recorded ones. */
 const crypto = {
   get subtle() {
     // Made on first use: deno_crypto's objects can't be made while a snapshot is.
     return webCrypto.crypto.subtle;
   },
   getRandomValues(array) {
-    op_random_bytes(step(), new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
+    op_random_bytes(task(), new Uint8Array(array.buffer, array.byteOffset, array.byteLength));
     return array;
   },
   randomUUID() {
@@ -157,17 +227,22 @@ const crypto = {
   },
 };
 
-/** fetch, through the fetch need, so the host makes the request (and the edge's Vault can add a secret to it). */
+/**
+ * fetch, through the fetch binding, so the host makes the request (and the edge's Vault can add a secret to it). A
+ * body goes from the host, and the response's body stays there until it's read.
+ */
 async function fetch(input, init = {}) {
   const href = typeof input === "string" ? input : input instanceof url.URL ? input.href : input.url;
   const headers = {};
-  for (const [k, v] of Object.entries(init.headers ?? {})) headers[k.toLowerCase()] = String(v);
-  const body = init.body === undefined ? null : typeof init.body === "string" ? init.body : new TextDecoder().decode(init.body);
-  const r = await need("fetch", { url: href, method: init.method ?? "GET", headers, body });
-  return new Response(r.body, { status: r.status, headers: r.headers });
+  for (const [k, v] of new Headers(init.headers ?? {})) headers[k] = v;
+  const args = { url: href, method: init.method ?? "GET", headers };
+  if (typeof init.body === "string") args.body = init.body;
+  else if (init.body != null) args.blob = (await blob(init.body)).id;
+  const r = await binding("fetch", args);
+  return new Response(new HostBlob(r.blob), { status: r.status, headers: r.headers });
 }
 
-/** A Response with the parts of the Fetch standard an app reads. */
+/** Headers, as the Fetch standard's. */
 class Headers {
   #map = new SafeMap();
   constructor(init = {}) {
@@ -181,6 +256,8 @@ class Headers {
   entries() { return this.#map.entries(); }
   [Symbol.iterator]() { return this.#map.entries(); }
 }
+
+/** A Response with the parts of the Fetch standard an app reads; its body text, or a blob in the host. */
 class Response {
   #body;
   constructor(body = null, init = {}) {
@@ -189,9 +266,11 @@ class Response {
     this.ok = this.status >= 200 && this.status < 300;
     this.headers = new Headers(init.headers ?? {});
   }
-  async text() { return this.#body ?? ""; }
-  async json() { return JSON.parse(this.#body ?? "null"); }
-  async arrayBuffer() { return new TextEncoder().encode(this.#body ?? "").buffer; }
+  get body() { return this.#body instanceof HostBlob ? this.#body.stream() : null; }
+  async blob() { return blob(this.#body ?? ""); }
+  async text() { return this.#body instanceof HostBlob ? this.#body.text() : (this.#body ?? ""); }
+  async json() { return JSON.parse(await this.text()); }
+  async arrayBuffer() { return this.#body instanceof HostBlob ? this.#body.arrayBuffer() : core.encode(this.#body ?? "").buffer; }
 }
 
 const globals = {
@@ -235,7 +314,7 @@ const globals = {
   Response,
   CryptoKey: webCrypto.CryptoKey,
   SubtleCrypto: webCrypto.SubtleCrypto,
-  performance: { now: () => Number(op_time(step()) % 1_000_000_000_000n) / 1e6, timeOrigin: 0 },
+  performance: { now: () => Number(op_time(task()) % 1_000_000_000_000n) / 1e6, timeOrigin: 0 },
   navigator: { userAgent: "One" },
 };
 for (const [name, value] of Object.entries(globals)) {
@@ -245,79 +324,96 @@ void timersWeb;
 void performanceWeb;
 void BigInt;
 
-// What the engine calls. Each process's state is here, by pid; each code's module namespace by id.
-const states = new SafeMap();
+// What the engine calls. Each version's module namespace and env by id, each actor's instance by id.
 const codes = new SafeMap();
+const instances = new SafeMap();
+/** Actors whose instance is to be made, from which code, at their next message. */
+const pending = new SafeMap();
 
 function failure(e) {
-  return String(e?.stack ?? e);
+  return core.encode(String(e?.stack ?? e));
 }
 
-/** A process's next message: true when its step returned, false while it waits, or why it failed. */
-function run(pid, s, code, msg) {
-  const ns = codes.get(code);
-  const previous = core.getAsyncContext();
-  core.setAsyncContext(s);
+function settle(t, ok, value) {
+  let bytes;
   try {
-    const result = ns.step(states.get(pid), core.deserialize(msg), needs);
-    if (result !== null && typeof result === "object" && typeof result.then === "function") {
-      PromisePrototypeThen(
-        result,
-        (next) => {
-          states.set(pid, next);
-          op_step_done(s, "");
-        },
-        (e) => op_step_done(s, failure(e)),
-      );
-      return false;
-    }
-    states.set(pid, result);
-    return true;
+    bytes = ok ? core.serialize(value) : failure(value);
   } catch (e) {
-    return failure(e);
+    ok = false;
+    bytes = failure(`its answer isn't plain data: ${e}`);
+  }
+  op_settled(t, ok, bytes);
+}
+
+/**
+ * Starts a task: a call of a query or mutation (`kind` 0), or a message to an actor's method (`kind` 1), its instance
+ * made first if it has none. It runs to its first `await`; its answer comes back by `op_settled`.
+ */
+function start(t, code, kind, actor, member, args, subject) {
+  const previous = core.getAsyncContext();
+  core.setAsyncContext(t);
+  try {
+    const { ns, app } = codes.get(code);
+    const a = core.deserialize(args);
+    let result;
+    if (kind === 0) {
+      const fn = ns[member];
+      if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
+      result = fn.handler(a, bindingsFor(ns, app, subject), Object.freeze({ subject }));
+    } else {
+      let instance = instances.get(actor);
+      if (instance === undefined) {
+        const p = pending.get(actor);
+        const made = codes.get(p.code);
+        instance = new made.ns[p.cls](Object.freeze({ id: p.name }), bindingsFor(made.ns, made.app, p.name));
+        instances.set(actor, instance);
+      }
+      if (member === "constructor" || typeof instance[member] !== "function") throw new Error(`no method ${member}`);
+      result = instance[member](...a);
+    }
+    PromisePrototypeThen(Promise.resolve(result), (v) => settle(t, true, v), (e) => settle(t, false, e));
+  } catch (e) {
+    settle(t, false, e);
   } finally {
     core.setAsyncContext(previous);
   }
 }
 
-/** Moves a process to new code, by its `upgrade` if it has one; if that throws, it starts again from `init`. */
-function upgrade(pid, code) {
-  const ns = codes.get(code);
-  if (typeof ns.upgrade !== "function") return true;
-  try {
-    states.set(pid, ns.upgrade(states.get(pid)));
-    return true;
-  } catch {
-    return init(pid, code);
-  }
-}
-
-function init(pid, code) {
-  const ns = codes.get(code);
-  try {
-    states.set(pid, typeof ns.init === "function" ? ns.init() : undefined);
-    return true;
-  } catch (e) {
-    return failure(e);
-  }
-}
-
 globalThis[Symbol.for("one.runtime")] = {
-  run,
-  upgrade,
-  init,
-  forget: (pid) => states.delete(pid),
-  code: (id, ns) => codes.set(id, ns),
+  start,
+  /** A binding's answer: a value (`kind` 0), bytes (1), or why it failed (2). */
+  resume: (id, kind, value) => {
+    const w = waits.get(id);
+    if (w === undefined) return;
+    waits.delete(id);
+    if (kind === 2) w.reject(new Error(value));
+    else w.resolve(value);
+  },
+  /** A task was killed: what it waited on goes, unanswered. */
+  forget: (t) => {
+    for (const [id, w] of waits) if (w.t === t) waits.delete(id);
+  },
+  construct: (actor, code, cls, name) => {
+    instances.delete(actor);
+    pending.set(actor, { code, cls, name });
+  },
+  evict: (actor) => {
+    instances.delete(actor);
+    pending.delete(actor);
+  },
+  code: (id, ns, app) => codes.set(id, { ns, app }),
   drop: (id) => codes.delete(id),
-  /** A process's state as structured-clone bytes, to record it or move it to another isolate. */
-  save: (pid) => core.serialize(states.get(pid)),
-  load: (pid, bytes) => states.set(pid, core.deserialize(bytes)),
-  size: () => states.size,
-  /** A JSON message, as structured-clone bytes. */
+  /** A pure function an app exports, run by a worker: plain data in and out, as structured-clone bytes. */
+  work: (code, fn, args) => {
+    const f = codes.get(code).ns[fn];
+    if (typeof f !== "function") throw new Error(`no function ${fn}`);
+    return core.serialize(f(...core.deserialize(args)));
+  },
+  /** A JSON value, as structured-clone bytes. */
   encode: (json) => core.serialize(JSON.parse(json)),
   /** Structured-clone bytes, as JSON (a BigInt as its digits). */
   decode: (bytes) => JSON.stringify(core.deserialize(bytes), (_, v) => (typeof v === "bigint" ? String(v) : v)),
 };
 
-// An app reaches the host only through its needs.
+// An app reaches the host only through its bindings.
 delete globalThis.Deno;

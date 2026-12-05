@@ -1,0 +1,178 @@
+//! An untrusted app: its own isolate in its own OS process (`src/bin/isolate.rs`), started and stopped by the host,
+//! behind bubblewrap where the machine has it, with no network and nothing of the machine's to write. It shares no
+//! heap with trusted apps, and reaches the world only by asking the host over its pipe for a binding its declared
+//! `permissions` name; the host refuses any other. Servers only: a phone runs no stranger's code.
+//!
+//! The pipe is JSON lines. Host to child: `{"load": {app, entry, files: {path: hex}}}`, `{"call": {id, function, args,
+//! subject}}`, `{"kill": id}`, `{"got": {id, got}}`. Child to host: `{"loaded": error?}`, `{"answer": {id, ok,
+//! value}}`, `{"binding": {id, name, args}}`.
+use crate::engine::Got;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStdin, Command};
+use tokio::sync::oneshot;
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn unhex(s: &str) -> Vec<u8> {
+    (0..s.len()).step_by(2).filter_map(|i| s.get(i..i + 2).and_then(|h| u8::from_str_radix(h, 16).ok())).collect()
+}
+
+type Waiting = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+
+pub struct Untrusted {
+    child: Child,
+    stdin: Arc<tokio::sync::Mutex<ChildStdin>>,
+    waiting: Waiting,
+    next: std::sync::atomic::AtomicU64,
+    reader: tokio::task::JoinHandle<()>,
+}
+
+/// A binding the child asked for, done by the host if the app's permissions name it.
+async fn binding(permissions: &[String], client: &reqwest::Client, name: &str, args: &Value) -> Got {
+    if !permissions.iter().any(|p| p == name) {
+        return Got::Failed(format!("{name} isn't among this app's permissions"));
+    }
+    match name {
+        "fetch" => {
+            let body = args["body"].as_str().map(|h| bytes::Bytes::from(unhex(h)));
+            let r = async {
+                let method = reqwest::Method::from_bytes(args["method"].as_str().unwrap_or("GET").as_bytes())
+                    .map_err(|e| e.to_string())?;
+                let mut req = client.request(method, args["url"].as_str().ok_or("fetch needs a url")?);
+                for (k, v) in args["headers"].as_object().into_iter().flatten() {
+                    req = req.header(k, v.as_str().unwrap_or_default());
+                }
+                if let Some(body) = body {
+                    req = req.body(body);
+                }
+                let res = req.send().await.map_err(|e| e.to_string())?;
+                let status = res.status().as_u16();
+                let headers: serde_json::Map<String, Value> = res
+                    .headers()
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), Value::String(v.to_str().unwrap_or_default().into())))
+                    .collect();
+                let body = res.bytes().await.map_err(|e| e.to_string())?;
+                Ok::<_, String>(json!({ "status": status, "headers": headers, "body": hex(&body) }))
+            };
+            r.await.map(Got::Value).unwrap_or_else(Got::Failed)
+        }
+        _ => Got::Failed(format!("no binding {name} for an untrusted app")),
+    }
+}
+
+impl Untrusted {
+    /// Starts `isolate` (the runtime's child binary) for one app, which may use only the bindings in `permissions`.
+    pub async fn start(isolate: &Path, permissions: Vec<String>) -> anyhow::Result<Self> {
+        anyhow::ensure!(!cfg!(any(target_os = "ios", target_os = "android")), "untrusted apps run on servers only");
+        let bwrap = ["/usr/bin/bwrap", "/bin/bwrap"].into_iter().find(|p| Path::new(p).exists());
+        let mut cmd = match bwrap {
+            // The whole machine read-only, no network, its own pids and IPC, gone with its host.
+            Some(b) => {
+                let mut c = Command::new(b);
+                c.args([
+                    "--ro-bind",
+                    "/",
+                    "/",
+                    "--dev",
+                    "/dev",
+                    "--proc",
+                    "/proc",
+                    "--tmpfs",
+                    "/tmp",
+                    "--unshare-all",
+                    "--die-with-parent",
+                    "--new-session",
+                    "--",
+                ]);
+                c.arg(isolate);
+                c
+            }
+            None => Command::new(isolate),
+        };
+        let mut child =
+            cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).kill_on_drop(true).spawn()?;
+        let stdin = Arc::new(tokio::sync::Mutex::new(child.stdin.take().expect("piped")));
+        let stdout = child.stdout.take().expect("piped");
+        let waiting: Waiting = Arc::default();
+        let (w, s) = (waiting.clone(), stdin.clone());
+        let reader = tokio::spawn(async move {
+            let client = reqwest::Client::new();
+            let permissions = Arc::new(permissions);
+            let mut lines = BufReader::new(stdout).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let Ok(msg) = serde_json::from_str::<Value>(&line) else { continue };
+                if let Some(b) = msg.get("binding").cloned() {
+                    let (s, client, permissions) = (s.clone(), client.clone(), permissions.clone());
+                    tokio::spawn(async move {
+                        let got =
+                            binding(&permissions, &client, b["name"].as_str().unwrap_or_default(), &b["args"]).await;
+                        let line = json!({ "got": { "id": b["id"], "got": got } }).to_string() + "\n";
+                        let _ = s.lock().await.write_all(line.as_bytes()).await;
+                    });
+                } else if let Some(id) =
+                    msg.get("answer").and_then(|a| a["id"].as_u64()).or_else(|| msg.get("loaded").map(|_| 0))
+                    && let Some(tx) = w.lock().unwrap().remove(&id)
+                {
+                    let _ = tx.send(msg);
+                }
+            }
+        });
+        Ok(Self { child, stdin, waiting, next: 1.into(), reader })
+    }
+
+    async fn send(&self, msg: Value, id: u64) -> anyhow::Result<Value> {
+        let (tx, rx) = oneshot::channel();
+        self.waiting.lock().unwrap().insert(id, tx);
+        self.stdin.lock().await.write_all((msg.to_string() + "\n").as_bytes()).await?;
+        Ok(rx.await?)
+    }
+
+    pub async fn load(&self, app: &str, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<()> {
+        let files: serde_json::Map<String, Value> =
+            files.iter().map(|(p, b)| (p.clone(), Value::String(hex(b)))).collect();
+        let r = self.send(json!({ "load": { "app": app, "entry": entry, "files": files } }), 0).await?;
+        match r["loaded"].as_str() {
+            Some(e) => anyhow::bail!("{e}"),
+            None => Ok(()),
+        }
+    }
+
+    /// Calls one of its queries or mutations: its id, to kill it by, and its answer.
+    pub fn call(
+        &self,
+        function: &str,
+        args: &Value,
+        subject: Option<&str>,
+    ) -> (u64, impl Future<Output = Result<Value, String>> + '_) {
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let msg = json!({ "call": { "id": id, "function": function, "args": args, "subject": subject } });
+        let answer = async move {
+            let r = self.send(msg, id).await.map_err(|e| e.to_string())?;
+            let a = &r["answer"];
+            if a["ok"].as_bool() == Some(true) {
+                Ok(a["value"].clone())
+            } else {
+                Err(a["value"].as_str().unwrap_or_default().to_string())
+            }
+        };
+        (id, answer)
+    }
+
+    pub async fn kill(&self, id: u64) -> anyhow::Result<()> {
+        self.stdin.lock().await.write_all((json!({ "kill": id }).to_string() + "\n").as_bytes()).await?;
+        Ok(())
+    }
+
+    /// Stops its process.
+    pub async fn stop(mut self) {
+        self.reader.abort();
+        let _ = self.child.kill().await;
+    }
+}

@@ -1,19 +1,23 @@
-//! One thread's isolate and the processes it runs: the scheduler's actions done in V8, each need a step asks for done
-//! by the host and recorded, a step that runs too long cut off by V8's `TerminateExecution`, and app code loaded as ES
-//! modules by content, beside older versions until no process holds them.
+//! One thread's isolate and the calls and actors it runs: the scheduler's actions done in V8, each binding a task asks
+//! for done by the host and recorded, JavaScript that runs too long cut off by V8's `TerminateExecution`, an isolate
+//! that reaches its heap limit made again, and app code loaded as ES modules by content, beside older versions until
+//! nothing holds them.
+use crate::bindings::{self, Blobs, Table};
 use crate::modules::Modules;
-use crate::scheduler::{Action, App, Code, Event, Pid, Restarts, Scheduler, Step, Why};
-use crate::{needs, watchdog::Watchdog};
+use crate::scheduler::{Action, ActorId, App, Binding, Code, Event, Scheduler, Task, Why};
+use crate::watchdog::Watchdog;
 use deno_core::{JsRuntime, PollEventLoopOptions, RuntimeOptions, v8};
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
+use tokio::sync::oneshot;
 
-/// A need's result as a step got it.
+/// A binding's result as a task got it.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub enum Got {
     Value(serde_json::Value),
@@ -23,7 +27,7 @@ pub enum Got {
     Failed(String),
 }
 
-/// A need a step asked for: the `call`-th it made, `order`-th to come back.
+/// A binding a task asked for: the `call`-th it made, `order`-th to come back.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Asked {
     pub call: u32,
@@ -33,67 +37,124 @@ pub struct Asked {
     pub got: Got,
 }
 
-/// All a step was handed and did, enough to run it again exactly, on any machine that has its code.
+/// All a call was handed and did, enough to run it again exactly, on any machine that has its code.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct StepLog {
-    pub pid: Pid,
-    pub step: Step,
+pub struct CallLog {
+    pub task: Task,
     /// The code it ran on, by content.
     pub code: String,
-    pub msg: Vec<u8>,
-    pub before: Vec<u8>,
-    pub after: Vec<u8>,
+    pub function: String,
+    pub args: Vec<u8>,
+    pub subject: Option<String>,
     pub asked: Vec<Asked>,
-    pub sent: Vec<(Pid, Vec<u8>)>,
-    pub failed: Option<String>,
+    pub answer: Result<Vec<u8>, String>,
 }
 
-/// A process on its way to another thread: all of it but its code, which that thread has by hash.
-pub struct Moved {
-    pub pid: Pid,
+/// An actor: an instance of an app's exported `Actor` class, one per name, as a Durable Object is one per id.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ActorKey {
     pub app: String,
-    pub state: Vec<u8>,
-    pub mailbox: std::collections::VecDeque<Vec<u8>>,
-    pub monitors: std::collections::BTreeSet<Pid>,
+    pub class: String,
+    pub name: String,
 }
 
-/// A step in flight.
+/// What a task's answer goes back as: structured-clone bytes, or JSON text for a caller outside the runtime.
+pub type Reply = oneshot::Sender<Result<Vec<u8>, String>>;
+
+/// A call of a query or mutation, or a message to an actor, before and while it runs.
+pub struct Invocation {
+    pub app: String,
+    pub what: What,
+    /// Structured-clone bytes, or JSON text where `json`.
+    pub args: Vec<u8>,
+    /// Who it's for: a person, a sharing link, or none for housekeeping.
+    pub subject: Option<String>,
+    /// Whether its arguments come and its answer goes as JSON text.
+    pub json: bool,
+    pub reply: Option<Reply>,
+}
+
+pub enum What {
+    Call { function: String },
+    Message { actor: ActorKey, method: String },
+}
+
+impl Invocation {
+    /// From a caller outside the runtime: JSON arguments, and its answer as JSON text.
+    pub fn json(app: &str, what: What, args: &serde_json::Value, subject: Option<&str>, reply: Reply) -> Self {
+        Self {
+            app: app.into(),
+            what,
+            args: args.to_string().into_bytes(),
+            subject: subject.map(Into::into),
+            json: true,
+            reply: Some(reply),
+        }
+    }
+
+    fn name(&self) -> String {
+        match &self.what {
+            What::Call { function } => function.clone(),
+            What::Message { actor, method } => format!("{}.{method}", actor.class),
+        }
+    }
+}
+
+/// A message a task sends to an actor, for the node to take to the actor's thread.
+pub struct Outgoing {
+    pub to: ActorKey,
+    pub method: String,
+    pub args: Vec<u8>,
+    pub answer: Reply,
+}
+
+/// Where an untrusted app's bindings go: to the host, over its pipe.
+pub trait Forward {
+    fn call(&self, name: String, args: serde_json::Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Got>>>;
+}
+
+/// A started task.
 pub struct Running {
-    pub pid: Pid,
     pub app: App,
     pub code: Code,
-    pub log: StepLog,
-    pub cancel: Rc<needs::Cancel>,
-    pub replay: Option<Rc<needs::Replay>>,
+    pub log: CallLog,
+    pub replay: Option<Rc<bindings::Replay>>,
     pub calls: u32,
     pub returned: u32,
 }
 
 /// What the ops share with the engine, in the isolate's `OpState`.
 pub struct Host {
-    pub steps: HashMap<Step, Running>,
-    /// Steps whose promise settled, and why one failed.
-    pub ended: Vec<(Step, Option<String>)>,
-    pub sent: Vec<(Pid, Vec<u8>)>,
-    pub spawned: Vec<(Pid, App)>,
+    pub sched: Scheduler,
+    pub tasks: HashMap<Task, Running>,
+    pub aborts: HashMap<Binding, Rc<bindings::Abort>>,
+    /// What each binding in flight was asked for, and by which task: the task, its call's number, name and arguments.
+    pub asked: HashMap<Binding, (Task, u32, String, serde_json::Value)>,
+    /// Bindings' work just asked for, for the engine to run.
+    pub inflight: Vec<futures::future::LocalBoxFuture<'static, (Binding, Got)>>,
+    /// Tasks whose promise settled, with what they returned or threw.
+    pub settled: Vec<(Task, Result<Vec<u8>, String>)>,
+    pub outgoing: Vec<Outgoing>,
     pub apps: HashMap<String, App>,
-    /// Each app's database, opened when it's first used, in `db_dir` (in memory without one).
-    pub dbs: HashMap<App, rusqlite::Connection>,
-    pub db_dir: Option<std::path::PathBuf>,
-    pub bucket: Option<Arc<needs::Bucket>>,
-    /// Each app's last log entry's number, and each step's write waiting to be logged.
-    pub logged: HashMap<App, u64>,
-    pub logging: HashMap<Step, (String, Vec<u8>)>,
-    pub table: Arc<needs::Table>,
+    pub table: Arc<Table>,
+    pub blobs: Blobs,
+    pub client: reqwest::Client,
+    /// The database Actors this server holds (`src/actor`).
     pub actors: Option<Arc<crate::actor::ActorHost>>,
-    pub pids: Arc<std::sync::atomic::AtomicU64>,
     /// WebAssembly modules' bytes by hash, and each version's by path.
     pub wasm: HashMap<String, Vec<u8>>,
     pub wasm_paths: HashMap<(Code, String), String>,
+    pub forward: Option<Rc<dyn Forward>>,
+    /// Each loaded version's app, files and entry, to load it again in a new isolate or a worker's.
+    pub files: HashMap<Code, Loaded>,
 }
 
+/// A version's app, files by path, and entry.
+pub type Loaded = (String, Arc<BTreeMap<String, Vec<u8>>>, String);
+
 /// WebAssembly modules V8 compiled, by hash, for every isolate in the process.
-pub static COMPILED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, v8::CompiledWasmModule>>> = std::sync::LazyLock::new(Default::default);
+pub static COMPILED: std::sync::LazyLock<std::sync::Mutex<HashMap<String, v8::CompiledWasmModule>>> =
+    std::sync::LazyLock::new(Default::default);
 
 pub type Shared = Rc<RefCell<Host>>;
 
@@ -101,46 +162,51 @@ deno_core::extension!(
     one_runtime,
     deps = [deno_web, deno_crypto],
     ops = [
-        needs::op_need,
-        needs::op_need_sync,
-        needs::op_send,
-        needs::op_time,
-        needs::op_random,
-        needs::op_random_bytes,
-        needs::op_step_done,
-        needs::op_wasm,
+        bindings::op_binding,
+                bindings::op_actor,
+        bindings::op_table_get,
+        bindings::op_table_put,
+        bindings::op_blob_read,
+        bindings::op_blob_size,
+        bindings::op_blob_make,
+        bindings::op_time,
+        bindings::op_random,
+        bindings::op_random_bytes,
+        bindings::op_settled,
+        bindings::op_wasm,
+        crate::pool::op_work,
     ],
     esm_entry_point = "ext:one_runtime/runtime.js",
     esm = [dir "js", "runtime.js"],
 );
 
 struct Fns {
-    run: v8::Global<v8::Function>,
-    upgrade: v8::Global<v8::Function>,
-    init: v8::Global<v8::Function>,
+    start: v8::Global<v8::Function>,
+    resume: v8::Global<v8::Function>,
     forget: v8::Global<v8::Function>,
+    construct: v8::Global<v8::Function>,
+    evict: v8::Global<v8::Function>,
     code: v8::Global<v8::Function>,
     drop: v8::Global<v8::Function>,
-    save: v8::Global<v8::Function>,
-    load: v8::Global<v8::Function>,
+    work: v8::Global<v8::Function>,
     encode: v8::Global<v8::Function>,
     decode: v8::Global<v8::Function>,
 }
 
+#[derive(Clone)]
 pub struct Options {
-    /// How long a step's JS may run before it's cut off.
+    /// How long a task's JavaScript may run without an `await` before it's cut off.
     pub cut_off: Duration,
-    pub restarts: Restarts,
-    /// Whether each step's state before and after is kept with what it was handed, to replay it.
+    /// The most an isolate's heap may hold; reaching it makes the isolate again.
+    pub heap: usize,
+    /// Whether each call is kept with what it was handed, to replay it.
     pub record: bool,
-    /// The folder each app's database is kept in, as `<app>.sqlite`; in memory without one.
-    pub db: Option<std::path::PathBuf>,
-    /// The bucket each write to a database is logged in before its transaction answers, as the database app's is;
-    /// none without one.
-    pub bucket: Option<needs::Bucket>,
-    pub table: Arc<needs::Table>,
+    pub table: Arc<Table>,
+    /// Where heavy pure work goes, off the scheduler threads.
+    pub pool: Option<Arc<crate::pool::Pool>>,
+    pub tasks: Arc<AtomicU64>,
+    /// The database Actors this server holds (`src/actor`).
     pub actors: Option<Arc<crate::actor::ActorHost>>,
-    pub pids: Arc<std::sync::atomic::AtomicU64>,
     pub snapshot: Option<&'static [u8]>,
 }
 
@@ -148,34 +214,49 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             cut_off: Duration::from_millis(50),
-            restarts: Restarts { max: 3, window: 5_000 },
+            heap: 512 << 20,
             record: false,
-            db: None,
-            bucket: None,
             table: Arc::default(),
+            pool: None,
+            tasks: Arc::new(1.into()),
             actors: None,
-            pids: Arc::new(1.into()),
             snapshot: None,
         }
     }
 }
 
+/// The isolate reached its heap limit: it's to be made again (`Engine::restart`).
+#[derive(Debug)]
+pub struct OutOfMemory;
+
+impl std::fmt::Display for OutOfMemory {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("the isolate reached its heap limit")
+    }
+}
+
+impl std::error::Error for OutOfMemory {}
+
 pub struct Engine {
+    // Dropped in this order: V8's handles before their isolate.
+    fns: Fns,
+    pub modules: Modules,
     pub js: JsRuntime,
     pub host: Shared,
-    pub sched: Scheduler<Vec<u8>>,
-    pub modules: Modules,
-    pub record: bool,
-    pub log: Vec<StepLog>,
-    /// What steps sent to pid 0: the world outside the runtime, as a caller of a tool.
-    pub outside: Vec<Vec<u8>>,
-    /// What steps sent to processes on other threads.
-    pub remote: Vec<(Pid, Vec<u8>)>,
-    /// Processes that left for another thread.
-    pub left: Vec<Moved>,
-    fns: Fns,
+    pub log: Vec<CallLog>,
+    /// Messages tasks sent to actors, for the node to deliver.
+    pub outgoing: Vec<Outgoing>,
+    /// Bindings' work, each future ending with its answer.
+    inflight: futures::stream::FuturesUnordered<futures::future::LocalBoxFuture<'static, (Binding, Got)>>,
+    invocations: HashMap<Task, Invocation>,
+    results: HashMap<Task, Result<Vec<u8>, String>>,
+    actors: HashMap<ActorKey, ActorId>,
+    actor_keys: HashMap<ActorId, ActorKey>,
+    /// What the next started task is handed back, replaying it.
+    replaying: Option<Rc<bindings::Replay>>,
+    options: Options,
+    oom: Arc<AtomicBool>,
     watchdog: Watchdog,
-    started: std::time::Instant,
 }
 
 mod sources {
@@ -210,7 +291,12 @@ fn embedded(mut ext: deno_core::Extension) -> deno_core::Extension {
 pub fn extensions() -> Vec<deno_core::Extension> {
     vec![
         embedded(deno_webidl::deno_webidl::init()),
-        embedded(deno_web::deno_web::init(Arc::new(deno_web::BlobStore::default()), None, Default::default(), Default::default())),
+        embedded(deno_web::deno_web::init(
+            Arc::new(deno_web::BlobStore::default()),
+            None,
+            Default::default(),
+            Default::default(),
+        )),
         embedded(deno_crypto::deno_crypto::init(None)),
         embedded(one_runtime::init()),
     ]
@@ -237,72 +323,175 @@ fn make_snapshot() -> anyhow::Result<Vec<u8>> {
     Ok(out.output.to_vec())
 }
 
+fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::Result<(JsRuntime, Fns, Watchdog)> {
+    let mut js = JsRuntime::new(RuntimeOptions {
+        extensions: extensions(),
+        startup_snapshot: options.snapshot,
+        create_params: Some(v8::CreateParams::default().heap_limits(0, options.heap)),
+        ..Default::default()
+    });
+    js.op_state().borrow_mut().put::<Shared>(host.clone());
+    if let Some(pool) = &options.pool {
+        js.op_state().borrow_mut().put::<Arc<crate::pool::Pool>>(pool.clone());
+    }
+    // Near its limit, the JavaScript running stops and the isolate is made again; the headroom lets it stop cleanly.
+    let (handle, flag) = (js.v8_isolate().thread_safe_handle(), oom.clone());
+    js.add_near_heap_limit_callback(move |current, _| {
+        flag.store(true, Ordering::Release);
+        handle.terminate_execution();
+        current + (64 << 20)
+    });
+    let fns = {
+        let global = js.execute_script("<runtime>", "globalThis[Symbol.for('one.runtime')]")?;
+        deno_core::scope!(scope, &mut js);
+        let obj: v8::Local<v8::Object> = v8::Local::new(scope, global).try_into()?;
+        let get = |name: &str| -> anyhow::Result<v8::Global<v8::Function>> {
+            let key = v8::String::new(scope, name).unwrap();
+            let f: v8::Local<v8::Function> = obj.get(scope, key.into()).unwrap().try_into()?;
+            Ok(v8::Global::new(scope, f))
+        };
+        Fns {
+            start: get("start")?,
+            resume: get("resume")?,
+            forget: get("forget")?,
+            construct: get("construct")?,
+            evict: get("evict")?,
+            code: get("code")?,
+            drop: get("drop")?,
+            work: get("work")?,
+            encode: get("encode")?,
+            decode: get("decode")?,
+        }
+    };
+    let watchdog = Watchdog::start(js.v8_isolate().thread_safe_handle(), options.cut_off);
+    Ok((js, fns, watchdog))
+}
+
+fn why(why: &Why) -> &'static str {
+    match why {
+        Why::Killed => "killed",
+        Why::RanOver => "ran past its time without an await, and was stopped",
+        Why::OutOfMemory => "its isolate reached its heap limit",
+        Why::Stopped => "stopped with another call's JavaScript that ran past its time",
+    }
+}
+
+/// A task's id or an actor's, well under 2^53.
+fn number<'s>(scope: &mut v8::PinScope<'s, '_>, n: u64) -> v8::Local<'s, v8::Value> {
+    v8::Number::new(scope, n as f64).into()
+}
+
 impl Engine {
     pub fn new(options: Options) -> anyhow::Result<Self> {
-        let mut js = JsRuntime::new(RuntimeOptions {
-            extensions: extensions(),
-            startup_snapshot: options.snapshot,
-            ..Default::default()
-        });
         let host = Rc::new(RefCell::new(Host {
-            steps: HashMap::new(),
-            ended: vec![],
-            sent: vec![],
-            spawned: vec![],
+            sched: Scheduler::default(),
+            tasks: HashMap::new(),
+            aborts: HashMap::new(),
+            asked: HashMap::new(),
+            inflight: vec![],
+            settled: vec![],
+            outgoing: vec![],
             apps: HashMap::new(),
-            dbs: HashMap::new(),
-            db_dir: options.db,
-            bucket: options.bucket.map(Arc::new),
-            logged: HashMap::new(),
-            logging: HashMap::new(),
-            table: options.table,
-            actors: options.actors,
-            pids: options.pids,
+            table: options.table.clone(),
+            blobs: Blobs::default(),
+            client: reqwest::Client::new(),
+            actors: options.actors.clone(),
             wasm: HashMap::new(),
             wasm_paths: HashMap::new(),
+            forward: None,
+            files: HashMap::new(),
         }));
-        js.op_state().borrow_mut().put::<Shared>(host.clone());
-        let fns = {
-            let global = js.execute_script("<runtime>", "globalThis[Symbol.for('one.runtime')]")?;
-            deno_core::scope!(scope, &mut js);
-            let obj: v8::Local<v8::Object> = v8::Local::new(scope, global).try_into()?;
-            let get = |name: &str| -> anyhow::Result<v8::Global<v8::Function>> {
-                let key = v8::String::new(scope, name).unwrap();
-                let f: v8::Local<v8::Function> = obj.get(scope, key.into()).unwrap().try_into()?;
-                Ok(v8::Global::new(scope, f))
-            };
-            Fns {
-                run: get("run")?,
-                upgrade: get("upgrade")?,
-                init: get("init")?,
-                forget: get("forget")?,
-                code: get("code")?,
-                drop: get("drop")?,
-                save: get("save")?,
-                load: get("load")?,
-                encode: get("encode")?,
-                decode: get("decode")?,
-            }
-        };
-        let watchdog = Watchdog::start(js.v8_isolate().thread_safe_handle(), options.cut_off);
+        let oom = Arc::new(AtomicBool::new(false));
+        let (js, fns, watchdog) = isolate(&options, &host, &oom)?;
         Ok(Self {
+            fns,
+            modules: Modules::default(),
             js,
             host,
-            sched: Scheduler::new(options.restarts),
-            modules: Modules::default(),
-            record: options.record,
             log: vec![],
-            outside: vec![],
-            remote: vec![],
-            left: vec![],
-            fns,
+            outgoing: vec![],
+            inflight: Default::default(),
+            invocations: HashMap::new(),
+            results: HashMap::new(),
+            actors: HashMap::new(),
+            actor_keys: HashMap::new(),
+            replaying: None,
+            options,
+            oom,
             watchdog,
-            started: std::time::Instant::now(),
         })
     }
 
-    fn now_ms(&self) -> u64 {
-        self.started.elapsed().as_millis() as u64
+    /// Makes the isolate again after it reached its heap limit: every task running in it fails, every actor's
+    /// instance is gone (made again at its next message), and each app's newest code is loaded in the new one. Tasks
+    /// that hadn't started run there.
+    pub fn restart(self) -> anyhow::Result<Self> {
+        let Engine {
+            fns,
+            modules,
+            js,
+            host,
+            log,
+            outgoing,
+            inflight,
+            invocations,
+            results,
+            actors,
+            actor_keys,
+            options,
+            oom,
+            watchdog,
+            ..
+        } = self;
+        drop((fns, modules, watchdog));
+        drop(js);
+        oom.store(false, Ordering::Release);
+        let (js, fns, watchdog) = isolate(&options, &host, &oom)?;
+        // Its code ids go on from the old isolate's, which the scheduler still names until each app's loads again.
+        let next = host.borrow().sched.current.values().copied().max().unwrap_or(0);
+        let mut e = Engine {
+            fns,
+            modules: Modules::after(next),
+            js,
+            host,
+            log,
+            outgoing,
+            inflight,
+            invocations,
+            results,
+            actors,
+            actor_keys,
+            replaying: None,
+            options,
+            oom,
+            watchdog,
+        };
+        let files = std::mem::take(&mut e.host.borrow_mut().files);
+        let actions = e.host.borrow_mut().sched.step(Event::Restart);
+        e.apply_dead(actions);
+        let current: Vec<(App, Code)> = e.host.borrow().sched.current.iter().map(|(&a, &c)| (a, c)).collect();
+        for (app, code) in current {
+            let Some((name, f, entry)) = files.get(&code).cloned() else { continue };
+            e.load_shared(&name, f, &entry)?;
+            let _ = app;
+        }
+        Ok(e)
+    }
+
+    /// The actions of a restart, done without the isolate they were for.
+    fn apply_dead(&mut self, actions: Vec<Action>) {
+        for a in actions {
+            match a {
+                Action::Abort { binding } => {
+                    if let Some(abort) = self.host.borrow_mut().aborts.remove(&binding) {
+                        abort.abort();
+                    }
+                }
+                Action::Answer { task, killed } => self.answer(task, killed),
+                _ => {}
+            }
+        }
+        self.host.borrow_mut().wasm_paths.clear();
     }
 
     /// An app's id here, made on first use.
@@ -313,19 +502,35 @@ impl Engine {
     }
 
     /// Loads a version of an app its publisher signed, its files from `store`.
-    pub fn load_signed(&mut self, store: &crate::code::Store, signed: &crate::code::Signed, trusted: &[ed25519_dalek::VerifyingKey]) -> anyhow::Result<Code> {
+    pub fn load_signed(
+        &mut self,
+        store: &crate::code::Store,
+        signed: &crate::code::Signed,
+        trusted: &[ed25519_dalek::VerifyingKey],
+    ) -> anyhow::Result<Code> {
         let manifest = signed.verify(trusted)?;
         let files = store.files(manifest)?;
         self.load(&manifest.app, &files, &manifest.entry)
     }
 
-    /// Loads a version of an app, its files by path, and moves its processes to it at their next message.
+    /// Loads a version of an app, its files by path: calls start on it from now, those running finish on the code
+    /// they started on, and actors move to it at their next message.
     pub fn load(&mut self, app: &str, files: &BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<Code> {
-        let app = self.app(app);
+        self.load_shared(app, Arc::new(files.clone()), entry)
+    }
+
+    pub fn load_shared(
+        &mut self,
+        name: &str,
+        files: Arc<BTreeMap<String, Vec<u8>>>,
+        entry: &str,
+    ) -> anyhow::Result<Code> {
+        let app = self.app(name);
         let code = {
             deno_core::scope!(scope, &mut self.js);
-            self.modules.load(scope, files, entry)?
+            self.modules.load(scope, &files, entry)?
         };
+        self.check_heap()?;
         for (path, bytes) in files.iter().filter(|(p, _)| p.ends_with(".wasm")) {
             let hash = crate::modules::hex(&crate::modules::sha256(bytes));
             let mut host = self.host.borrow_mut();
@@ -334,398 +539,464 @@ impl Engine {
         }
         if self.modules.fresh(code) {
             let ns = self.modules.namespace(code);
-            self.call(|scope, fns| {
+            self.js_call(|scope, fns| {
                 let id = v8::Integer::new_from_unsigned(scope, code).into();
                 let ns = v8::Local::new(scope, ns).into();
-                (fns.code.clone(), vec![id, ns])
+                let app = v8::String::new(scope, name).unwrap().into();
+                (fns.code.clone(), vec![id, ns, app])
             })?;
+            self.host.borrow_mut().files.insert(code, (name.to_string(), files, entry.to_string()));
         }
-        let actions = self.sched.step(Event::Load { app, code });
+        let actions = self.host.borrow_mut().sched.step(Event::Load { app, code });
         self.apply(actions)?;
         Ok(code)
     }
 
-    pub fn spawn(&mut self, app: &str) -> anyhow::Result<Pid> {
-        let app = self.app(app);
-        let pid = self.host.borrow().pids.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let actions = self.sched.step(Event::Spawn { pid, app });
-        self.apply(actions)?;
-        Ok(pid)
+    /// A new task's id, unique across the node.
+    pub fn task(&self) -> Task {
+        self.options.tasks.fetch_add(1, Ordering::Relaxed)
     }
 
-    pub fn deliver(&mut self, to: Pid, msg: Vec<u8>) {
-        let actions = self.sched.step(Event::Deliver { to, msg });
+    /// Queues a call or a message to an actor.
+    pub fn submit(&mut self, task: Task, inv: Invocation) {
+        let app = self.app(&inv.app);
+        let event = match &inv.what {
+            What::Call { .. } => Event::Call { task, app },
+            What::Message { actor, .. } => {
+                let next = self.actors.len() as ActorId + 1;
+                let id = *self.actors.entry(actor.clone()).or_insert(next);
+                self.actor_keys.insert(id, actor.clone());
+                Event::Message { task, actor: id, app }
+            }
+        };
+        self.invocations.insert(task, inv);
+        let actions = self.host.borrow_mut().sched.step(event);
         debug_assert!(actions.is_empty());
     }
 
-    /// Hands a process to another thread, unless it's mid-step.
-    pub fn leave(&mut self, pid: Pid) -> anyhow::Result<Option<Moved>> {
-        let actions = self.sched.step(Event::Leave { pid });
-        self.apply(actions)?;
-        Ok(self.left.pop())
+    /// Calls a query or mutation with JSON arguments, for a caller outside the runtime: its answer as JSON text.
+    pub fn call(
+        &mut self,
+        app: &str,
+        function: &str,
+        args: &serde_json::Value,
+        subject: Option<&str>,
+    ) -> (Task, oneshot::Receiver<Result<Vec<u8>, String>>) {
+        let task = self.task();
+        let (reply, wait) = oneshot::channel();
+        self.submit(task, Invocation::json(app, What::Call { function: function.into() }, args, subject, reply));
+        (task, wait)
     }
 
-    /// Takes a process from another thread.
-    pub fn adopt(&mut self, moved: Moved) -> anyhow::Result<()> {
-        let app = self.app(&moved.app);
-        let load = self.fns.load.clone();
-        let (pid, state) = (moved.pid, moved.state);
-        self.call(|scope, _| {
-            let len = state.len();
-            let store = v8::ArrayBuffer::new_backing_store_from_vec(state).make_shared();
-            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
-            (load, vec![v8::Number::new(scope, pid as f64).into(), v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into()])
-        })?;
-        let actions = self.sched.step(Event::Adopt { pid, app, mailbox: moved.mailbox, monitors: moved.monitors });
+    /// Sends a message to an actor's method with JSON arguments (an array): its answer as JSON text.
+    pub fn message(
+        &mut self,
+        actor: ActorKey,
+        method: &str,
+        args: &serde_json::Value,
+    ) -> (Task, oneshot::Receiver<Result<Vec<u8>, String>>) {
+        let task = self.task();
+        let (reply, wait) = oneshot::channel();
+        let app = actor.app.clone();
+        self.submit(task, Invocation::json(&app, What::Message { actor, method: method.into() }, args, None, reply));
+        (task, wait)
+    }
+
+    /// How many tasks it has, queued or running.
+    pub fn pending(&self) -> usize {
+        self.invocations.len()
+    }
+
+    pub fn kill(&mut self, task: Task) -> anyhow::Result<()> {
+        let actions = self.host.borrow_mut().sched.step(Event::Kill { task, why: Why::Killed });
         self.apply(actions)
     }
 
-    pub fn monitor(&mut self, watcher: Pid, pid: Pid) -> anyhow::Result<()> {
-        let actions = self.sched.step(Event::Monitor { watcher, pid });
-        self.apply(actions)
-    }
-
-    pub fn kill(&mut self, pid: Pid) -> anyhow::Result<()> {
-        let actions = self.sched.step(Event::Kill { pid });
-        self.apply(actions)
-    }
-
-    /// Structured-clone bytes of a JSON value, as a message.
-    pub fn message(&mut self, json: &serde_json::Value) -> anyhow::Result<Vec<u8>> {
+    /// Structured-clone bytes of a JSON value.
+    pub fn encode(&mut self, json: &serde_json::Value) -> anyhow::Result<Vec<u8>> {
         let encode = self.fns.encode.clone();
         let text = json.to_string();
-        let value = self.call(|scope, _| (encode, vec![v8::String::new(scope, &text).unwrap().into()]))?;
+        let value = self.js_call(|scope, _| (encode, vec![v8::String::new(scope, &text).unwrap().into()]))?;
         deno_core::scope!(scope, &mut self.js);
-        let v = v8::Local::new(scope, value);
-        bytes(v)
+        bytes(v8::Local::new(scope, value))
     }
 
-    /// A process's state, as structured-clone bytes.
-    pub fn state(&mut self, pid: Pid) -> anyhow::Result<Vec<u8>> {
-        let save = self.fns.save.clone();
-        let v = self.call(|scope, _| (save, vec![v8::Number::new(scope, pid as f64).into()]))?;
-        deno_core::scope!(scope, &mut self.js);
-        let v = v8::Local::new(scope, v);
-        bytes(v)
-    }
-
-    /// A process's state, as JSON.
-    pub fn state_json(&mut self, pid: Pid) -> anyhow::Result<serde_json::Value> {
-        let state = self.state(pid)?;
-        self.decode(&state)
-    }
-
-    pub fn decode(&mut self, bytes: &[u8]) -> anyhow::Result<serde_json::Value> {
+    /// Structured-clone bytes as JSON text (a BigInt as its digits).
+    pub fn decode(&mut self, bytes: &[u8]) -> anyhow::Result<String> {
         let decode = self.fns.decode.clone();
         let bytes = bytes.to_vec();
-        let v = self.call(|scope, _| {
-            let len = bytes.len();
-            let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
-            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
-            (decode, vec![v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into()])
-        })?;
+        let v = self.js_call(|scope, _| (decode, vec![uint8(scope, bytes)]))?;
         deno_core::scope!(scope, &mut self.js);
-        let s = v8::Local::new(scope, v).to_rust_string_lossy(scope);
-        Ok(serde_json::from_str(&s)?)
+        Ok(v8::Local::new(scope, v).to_rust_string_lossy(scope))
     }
 
-    /// Calls one of the runtime's functions, with the watchdog on: `None` if it was cut off.
-    fn call(
+    /// Runs a pure function an app exports, with structured-clone arguments, as a worker of the pool does.
+    pub fn work(&mut self, code: Code, function: &str, args: Vec<u8>) -> anyhow::Result<Vec<u8>> {
+        let work = self.fns.work.clone();
+        let function = function.to_string();
+        let v = self.js_call(|scope, _| {
+            let f = v8::String::new(scope, &function).unwrap().into();
+            (work, vec![v8::Integer::new_from_unsigned(scope, code).into(), f, uint8(scope, args)])
+        })?;
+        deno_core::scope!(scope, &mut self.js);
+        bytes(v8::Local::new(scope, v))
+    }
+
+    fn check_heap(&self) -> anyhow::Result<()> {
+        if self.oom.load(Ordering::Acquire) {
+            return Err(OutOfMemory.into());
+        }
+        Ok(())
+    }
+
+    /// Calls one of the runtime's functions, with the watchdog on.
+    fn js_call(
         &mut self,
-        args: impl for<'s, 'i> FnOnce(&mut v8::PinScope<'s, 'i>, &Fns) -> (v8::Global<v8::Function>, Vec<v8::Local<'s, v8::Value>>),
+        args: impl for<'s, 'i> FnOnce(
+            &mut v8::PinScope<'s, 'i>,
+            &Fns,
+        ) -> (v8::Global<v8::Function>, Vec<v8::Local<'s, v8::Value>>),
     ) -> anyhow::Result<v8::Global<v8::Value>> {
-        match self.call_cut(args)? {
+        match self.js_call_cut(args)? {
             Some(v) => Ok(v),
             None => anyhow::bail!("cut off"),
         }
     }
 
-    fn call_cut(
+    /// `None` if it was cut off.
+    fn js_call_cut(
         &mut self,
-        args: impl for<'s, 'i> FnOnce(&mut v8::PinScope<'s, 'i>, &Fns) -> (v8::Global<v8::Function>, Vec<v8::Local<'s, v8::Value>>),
+        args: impl for<'s, 'i> FnOnce(
+            &mut v8::PinScope<'s, 'i>,
+            &Fns,
+        ) -> (v8::Global<v8::Function>, Vec<v8::Local<'s, v8::Value>>),
     ) -> anyhow::Result<Option<v8::Global<v8::Value>>> {
-        let fns = &self.fns;
-        let watchdog = &self.watchdog;
-        deno_core::scope!(scope, &mut self.js);
-        let (f, argv) = args(scope, fns);
-        v8::tc_scope!(let tc, scope);
-        let f = v8::Local::new(tc, f);
-        let recv = v8::undefined(tc).into();
-        watchdog.enter();
-        let result = f.call(tc, recv, &argv);
-        watchdog.leave();
-        if watchdog.fired() {
-            tc.cancel_terminate_execution();
-            return Ok(None);
-        }
-        match result {
-            Some(v) => Ok(Some(v8::Global::new(tc, v))),
-            None => {
-                let e = tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_default();
-                anyhow::bail!("{e}")
+        let result = {
+            let fns = &self.fns;
+            let watchdog = &self.watchdog;
+            deno_core::scope!(scope, &mut self.js);
+            let (f, argv) = args(scope, fns);
+            v8::tc_scope!(let tc, scope);
+            let f = v8::Local::new(tc, f);
+            let recv = v8::undefined(tc).into();
+            watchdog.enter();
+            let result = f.call(tc, recv, &argv);
+            // What it queued runs now, under the same watchdog: so JavaScript cut off takes only its own task's
+            // continuations with it (`checks/assumptions`).
+            if result.is_some() {
+                tc.perform_microtask_checkpoint();
             }
+            watchdog.leave();
+            if watchdog.fired() || self.oom.load(Ordering::Acquire) {
+                tc.cancel_terminate_execution();
+                None
+            } else {
+                match result {
+                    Some(v) => Some(Ok(v8::Global::new(tc, v))),
+                    None => Some(Err(tc.exception().map(|e| e.to_rust_string_lossy(tc)).unwrap_or_default())),
+                }
+            }
+        };
+        self.check_heap()?;
+        match result {
+            None => Ok(None),
+            Some(Ok(v)) => Ok(Some(v)),
+            Some(Err(e)) => anyhow::bail!("{e}"),
         }
     }
 
-    pub fn apply(&mut self, actions: Vec<Action<Vec<u8>>>) -> anyhow::Result<()> {
+    fn apply(&mut self, actions: Vec<Action>) -> anyhow::Result<()> {
         for action in actions {
             match action {
-                Action::Init { pid, code } => {
-                    let init = self.fns.init.clone();
-                    let r = self.call_cut(|scope, _| {
-                        (init, vec![v8::Number::new(scope, pid as f64).into(), v8::Integer::new_from_unsigned(scope, code).into()])
-                    })?;
-                    if !r.is_some_and(|v| self.is_true(&v)) {
-                        let actions = self.sched.step(Event::Kill { pid });
-                        self.apply(actions)?;
-                    }
-                }
-                Action::Run { pid, step, code, msg } => self.run(pid, step, code, msg)?,
-                Action::Upgrade { pid, code, from } => {
-                    let upgrade = self.fns.upgrade.clone();
-                    self.call(|scope, _| {
+                Action::Construct { actor, code } => {
+                    let key = self.actor_keys[&actor].clone();
+                    let construct = self.fns.construct.clone();
+                    self.js_call(|scope, _| {
+                        let class = v8::String::new(scope, &key.class).unwrap().into();
+                        let name = v8::String::new(scope, &key.name).unwrap().into();
                         (
-                            upgrade,
-                            vec![
-                                v8::Number::new(scope, pid as f64).into(),
-                                v8::Integer::new_from_unsigned(scope, code).into(),
-                                v8::Integer::new_from_unsigned(scope, from).into(),
-                            ],
+                            construct,
+                            vec![number(scope, actor), v8::Integer::new_from_unsigned(scope, code).into(), class, name],
                         )
                     })?;
                 }
-                Action::Cancel { step } => {
-                    if let Some(running) = self.host.borrow_mut().steps.remove(&step) {
-                        running.cancel.cancel();
+                Action::Start { task, code } => self.start(task, code)?,
+                Action::Abort { binding } => {
+                    if let Some(abort) = self.host.borrow_mut().aborts.remove(&binding) {
+                        abort.abort();
                     }
                 }
-                Action::Forget { pid } => {
-                    let forget = self.fns.forget.clone();
-                    self.call(|scope, _| (forget, vec![v8::Number::new(scope, pid as f64).into()]))?;
-                }
-                Action::Down { to, pid, why } => {
-                    let why = match why {
-                        Why::Failed => "failed",
-                        Why::Killed => "killed",
-                    };
-                    let msg = self.message(&serde_json::json!({ "down": pid, "why": why }))?;
-                    self.host.borrow_mut().sent.push((to, msg));
-                }
-                Action::Left { pid, app, mailbox, monitors } => {
-                    let state = self.state(pid)?;
-                    let forget = self.fns.forget.clone();
-                    self.call(|scope, _| (forget, vec![v8::Number::new(scope, pid as f64).into()]))?;
-                    let app = self.host.borrow().apps.iter().find(|(_, a)| **a == app).map(|(n, _)| n.clone()).unwrap_or_default();
-                    self.left.push(Moved { pid, app, state, mailbox, monitors });
+                Action::Answer { task, killed } => self.answer(task, killed),
+                Action::Evict { actor } => {
+                    let evict = self.fns.evict.clone();
+                    self.js_call(|scope, _| (evict, vec![number(scope, actor)]))?;
                 }
                 Action::Drop { code } => {
                     let drop = self.fns.drop.clone();
-                    self.call(|scope, _| (drop, vec![v8::Integer::new_from_unsigned(scope, code).into()]))?;
+                    self.js_call(|scope, _| (drop, vec![v8::Integer::new_from_unsigned(scope, code).into()]))?;
                     self.modules.drop(code);
+                    let mut h = self.host.borrow_mut();
+                    h.files.remove(&code);
+                    h.wasm_paths.retain(|(c, _), _| *c != code);
                 }
+                // Done by the bindings' ops, where they're asked.
+                Action::Wait { .. } | Action::Refuse { .. } | Action::Resume { .. } => {}
             }
         }
         Ok(())
     }
 
-    fn is_true(&mut self, v: &v8::Global<v8::Value>) -> bool {
-        deno_core::scope!(scope, &mut self.js);
-        v8::Local::new(scope, v).is_true()
-    }
-
-    fn run(&mut self, pid: Pid, step: Step, code: Code, msg: Vec<u8>) -> anyhow::Result<()> {
-        self.run_with(pid, step, code, msg, None)
-    }
-
-    fn run_with(&mut self, pid: Pid, step: Step, code: Code, msg: Vec<u8>, replay: Option<Rc<needs::Replay>>) -> anyhow::Result<()> {
-        let before = if self.record && replay.is_none() { self.state(pid)? } else { vec![] };
-        let app = self.sched.procs.get(&pid).map(|p| p.app).unwrap_or_default();
-        let log = StepLog {
-            pid,
-            step,
-            code: self.modules.hash(code),
-            msg: msg.clone(),
-            before,
-            after: vec![],
-            asked: vec![],
-            sent: vec![],
-            failed: None,
+    fn start(&mut self, task: Task, code: Code) -> anyhow::Result<()> {
+        let inv = self.invocations.get(&task).expect("a started task was submitted");
+        let (name, args, subject, json) = (inv.name(), inv.args.clone(), inv.subject.clone(), inv.json);
+        let (kind, actor, member) = match &inv.what {
+            What::Call { function } => (0, 0, function.clone()),
+            What::Message { actor, method } => (1, self.actors[actor], method.clone()),
         };
-        self.host.borrow_mut().steps.insert(
-            step,
-            Running { pid, app, code, log, cancel: Rc::new(needs::Cancel::default()), replay, calls: 0, returned: 0 },
-        );
-        let run = self.fns.run.clone();
-        let r = self.call_cut(|scope, _| {
-            let len = msg.len();
-            let store = v8::ArrayBuffer::new_backing_store_from_vec(msg).make_shared();
-            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
-            let msg = v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into();
+        let app = self.host.borrow().sched.tasks[&task].app;
+        let args = if json { self.encode(&serde_json::from_slice(&args).unwrap_or_default())? } else { args };
+        let log = CallLog {
+            task,
+            code: self.modules.hash(code),
+            function: name,
+            args: args.clone(),
+            subject: subject.clone(),
+            asked: vec![],
+            answer: Ok(vec![]),
+        };
+        let replay = self.replaying.take();
+        self.host.borrow_mut().tasks.insert(task, Running { app, code, log, replay, calls: 0, returned: 0 });
+        let start = self.fns.start.clone();
+        let r = self.js_call_cut(|scope, _| {
+            let member = v8::String::new(scope, &member).unwrap().into();
+            let subject = match &subject {
+                Some(s) => v8::String::new(scope, s).unwrap().into(),
+                None => v8::null(scope).into(),
+            };
+            let args = uint8(scope, args);
             (
-                run,
+                start,
                 vec![
-                    v8::Number::new(scope, pid as f64).into(),
-                    v8::Integer::new_from_unsigned(scope, step).into(),
+                    number(scope, task),
                     v8::Integer::new_from_unsigned(scope, code).into(),
-                    msg,
+                    v8::Integer::new(scope, kind).into(),
+                    number(scope, actor),
+                    member,
+                    args,
+                    subject,
                 ],
             )
         });
-        let outcome = match r {
-            Ok(None) => Some(Some("cut off".to_string())),
-            Err(e) => Some(Some(e.to_string())),
-            Ok(Some(v)) => {
-                deno_core::scope!(scope, &mut self.js);
-                let v = v8::Local::new(scope, v);
-                if v.is_true() {
-                    Some(None)
-                } else if v.is_false() {
-                    None
-                } else {
-                    Some(Some(v.to_rust_string_lossy(scope)))
-                }
+        match r {
+            Ok(Some(_)) => Ok(()),
+            Ok(None) => self.ran_over(task),
+            Err(e) if e.is::<OutOfMemory>() => Err(e),
+            Err(e) => {
+                self.host.borrow_mut().settled.push((task, Err(e.to_string())));
+                Ok(())
             }
-        };
-        if let Some(failed) = outcome {
-            self.ended(step, failed)?;
         }
-        Ok(())
     }
 
-    /// A step ended: what it sent goes out, its log is kept, and its process takes its next message.
-    fn ended(&mut self, step: Step, failed: Option<String>) -> anyhow::Result<()> {
-        let Some(running) = self.host.borrow_mut().steps.remove(&step) else { return Ok(()) };
-        let mut log = running.log;
-        log.failed = failed.clone();
-        if failed.is_none() && running.replay.is_none() {
-            for (to, msg) in log.sent.clone() {
-                self.host.borrow_mut().sent.push((to, msg));
-            }
+    fn ran_over(&mut self, task: Task) -> anyhow::Result<()> {
+        if let Some(inv) = self.invocations.get(&task) {
+            eprintln!("runtime: {} {} {} after {:?}", inv.app, inv.name(), why(&Why::RanOver), self.options.cut_off);
         }
-        if self.record || running.replay.is_some() {
-            if failed.is_none() {
-                log.after = self.state(running.pid)?;
-            }
-            self.log.push(log);
-        }
-        if running.replay.is_some() {
-            return Ok(());
-        }
-        let event = match failed {
-            None => Event::Done { step },
-            Some(_) => Event::Failed { step, now: self.now_ms() },
-        };
-        let actions = self.sched.step(event);
+        let actions = self.host.borrow_mut().sched.step(Event::Kill { task, why: Why::RanOver });
         self.apply(actions)
     }
 
-    /// Runs ready processes and the event loop once: whether anything is left to do.
+    /// A task's answer goes to its caller, and what it held in the host goes.
+    fn answer(&mut self, task: Task, killed: Option<Why>) {
+        if killed.is_some() {
+            let forget = self.fns.forget.clone();
+            let _ = self.js_call(|scope, _| (forget, vec![number(scope, task)]));
+            self.host.borrow_mut().asked.retain(|_, (t, ..)| *t != task);
+        }
+        let result = match &killed {
+            Some(w) => Err(why(w).to_string()),
+            None => self.results.remove(&task).unwrap_or_else(|| Err("no answer".into())),
+        };
+        let running = {
+            let mut h = self.host.borrow_mut();
+            h.blobs.drop_task(task);
+            h.tasks.remove(&task)
+        };
+        if let Some(mut running) = running
+            && (self.options.record || running.replay.is_some())
+        {
+            running.log.answer = result.clone();
+            self.log.push(running.log);
+        }
+        let Some(inv) = self.invocations.remove(&task) else { return };
+        let Some(reply) = inv.reply else { return };
+        let result = match result {
+            Ok(b) if inv.json => self.decode(&b).map(String::into_bytes).map_err(|e| e.to_string()),
+            r => r,
+        };
+        let _ = reply.send(result);
+    }
+
+    /// Starts what's ready and runs the event loop once: whether any task is left.
     pub fn turn(&mut self, cx: &mut Context, budget: usize) -> anyhow::Result<bool> {
         for _ in 0..budget {
-            let actions = self.sched.step(Event::Next);
+            let actions = self.host.borrow_mut().sched.step(Event::Next);
             if actions.is_empty() {
                 break;
             }
             self.apply(actions)?;
-            self.route();
         }
+        self.resume_answered(cx, budget)?;
         self.watchdog.enter();
         let polled = self.js.poll_event_loop(cx, PollEventLoopOptions::default());
         self.watchdog.leave();
-        if self.watchdog.fired() {
-            let blamed = self.blame();
+        self.check_heap()?;
+        let fired = self.watchdog.fired();
+        let blamed = if fired { self.blame() } else { None };
+        if fired {
             self.js.v8_isolate().cancel_terminate_execution();
-            if let Some(step) = blamed {
-                self.ended(step, Some("cut off".into()))?;
-            }
         } else if let Poll::Ready(Err(e)) = polled {
             anyhow::bail!("{e}");
         }
-        let ended: Vec<_> = std::mem::take(&mut self.host.borrow_mut().ended);
-        for (step, failed) in ended {
-            self.ended(step, failed)?;
+        let settled: Vec<_> = std::mem::take(&mut self.host.borrow_mut().settled);
+        for (task, result) in settled {
+            self.results.insert(task, result);
+            let actions = self.host.borrow_mut().sched.step(Event::Settled { task });
+            if actions.is_empty() {
+                self.results.remove(&task);
+            }
+            self.apply(actions)?;
         }
-        self.route();
-        Ok(!self.sched.ready.is_empty() || !self.host.borrow().steps.is_empty())
+        if fired {
+            if let Some(task) = blamed {
+                self.ran_over(task)?;
+            }
+            // Terminating JavaScript mid-turn drops every continuation still queued in it, other tasks' too (see
+            // `checks/assumptions`). A task that neither settled nor waits on a binding has none left to run.
+            let lost: Vec<Task> = self
+                .host
+                .borrow()
+                .sched
+                .tasks
+                .iter()
+                .filter(|(_, t)| t.code.is_some() && t.waits.is_empty())
+                .map(|(&id, _)| id)
+                .collect();
+            for task in lost {
+                let actions = self.host.borrow_mut().sched.step(Event::Kill { task, why: Why::Stopped });
+                self.apply(actions)?;
+            }
+        }
+        self.outgoing.append(&mut self.host.borrow_mut().outgoing);
+        let h = self.host.borrow();
+        Ok(!h.sched.queue.is_empty() || !h.tasks.is_empty() || !h.inflight.is_empty())
     }
 
-    /// The step whose code was running when the watchdog cut it off.
-    fn blame(&mut self) -> Option<Step> {
+    /// Hands each binding that answered to its task's JavaScript, one at a time, each run to its next `await` under
+    /// the watchdog: a task cut off there takes only its own continuations with it.
+    fn resume_answered(&mut self, cx: &mut Context, budget: usize) -> anyhow::Result<()> {
+        use futures::StreamExt;
+        for _ in 0..budget {
+            self.inflight.extend(std::mem::take(&mut self.host.borrow_mut().inflight));
+            let Poll::Ready(Some((binding, got))) = self.inflight.poll_next_unpin(cx) else { return Ok(()) };
+            let (resumed, asked) = {
+                let mut h = self.host.borrow_mut();
+                h.aborts.remove(&binding);
+                (h.sched.step(Event::Answered { binding }), h.asked.remove(&binding))
+            };
+            let (Some(Action::Resume { task, .. }), Some((_, call, name, args))) = (resumed.first().cloned(), asked)
+            else {
+                continue;
+            };
+            if let Some(running) = self.host.borrow_mut().tasks.get_mut(&task) {
+                running.returned += 1;
+                running.log.asked.push(Asked { call, order: running.returned - 1, name, args, got: got.clone() });
+            }
+            let resume = self.fns.resume.clone();
+            let r = self.js_call_cut(|scope, _| {
+                let (kind, value): (i32, v8::Local<v8::Value>) = match got {
+                    Got::Value(v) => {
+                        (0, deno_core::serde_v8::to_v8(scope, v).unwrap_or_else(|_| v8::undefined(scope).into()))
+                    }
+                    Got::Bytes(b) => (1, uint8(scope, b)),
+                    Got::Time(t) => (0, v8::Number::new(scope, t as f64).into()),
+                    Got::Number(n) => (0, v8::Number::new(scope, n).into()),
+                    Got::Failed(e) => (2, v8::String::new(scope, &e).unwrap().into()),
+                };
+                (resume, vec![number(scope, binding), v8::Integer::new(scope, kind).into(), value])
+            });
+            match r {
+                Ok(Some(_)) => {}
+                Ok(None) => self.ran_over(task)?,
+                Err(e) if e.is::<OutOfMemory>() => return Err(e),
+                Err(e) => eprintln!("runtime: resuming {task}: {e}"),
+            }
+        }
+        cx.waker().wake_by_ref();
+        Ok(())
+    }
+
+    /// The task whose code was running when the watchdog cut it off.
+    fn blame(&mut self) -> Option<Task> {
         deno_core::scope!(scope, &mut self.js);
         let data = scope.get_continuation_preserved_embedder_data();
-        data.is_number().then(|| data.uint32_value(scope)).flatten()
+        data.is_number().then(|| data.number_value(scope).map(|n| n as Task)).flatten()
     }
 
-    /// Delivers what steps sent to processes here, and starts what they spawned.
-    fn route(&mut self) {
-        let sent: Vec<_> = std::mem::take(&mut self.host.borrow_mut().sent);
-        for (to, msg) in sent {
-            if to == 0 {
-                self.outside.push(msg);
-            } else if self.sched.procs.contains_key(&to) {
-                self.deliver(to, msg);
-            } else {
-                self.remote.push((to, msg));
-            }
-        }
-        let spawned: Vec<_> = std::mem::take(&mut self.host.borrow_mut().spawned);
-        for (pid, app) in spawned {
-            let actions = self.sched.step(Event::Spawn { pid, app });
-            let _ = self.apply(actions);
-        }
-    }
-
-    /// Runs until no process has mail and no step waits.
+    /// Runs until no task is queued or waits, delivering messages to actors here.
     pub async fn settle(&mut self) -> anyhow::Result<()> {
-        std::future::poll_fn(|cx| match self.turn(cx, 1024) {
-            Err(e) => Poll::Ready(Err(e)),
-            Ok(false) => Poll::Ready(Ok(())),
-            Ok(true) if !self.sched.ready.is_empty() => {
-                cx.waker().wake_by_ref();
-                Poll::Pending
+        std::future::poll_fn(|cx| {
+            let r = self.turn(cx, 1024);
+            for o in std::mem::take(&mut self.outgoing) {
+                let task = self.task();
+                let what = What::Message { actor: o.to.clone(), method: o.method };
+                self.submit(
+                    task,
+                    Invocation { app: o.to.app, what, args: o.args, subject: None, json: false, reply: Some(o.answer) },
+                );
             }
-            Ok(true) => Poll::Pending,
+            match r {
+                Err(e) => Poll::Ready(Err(e)),
+                Ok(false) if self.host.borrow().sched.queue.is_empty() => Poll::Ready(Ok(())),
+                Ok(_) if !self.host.borrow().sched.queue.is_empty() => {
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+                Ok(_) => Poll::Pending,
+            }
         })
         .await
     }
 
-    /// Runs a recorded step again, on the code it ran on, with what it was handed: the state it left and what it sent.
-    pub async fn replay(&mut self, log: &StepLog) -> anyhow::Result<StepLog> {
+    /// Runs a recorded call again, on the code it ran on, with what it was handed: its log, to compare.
+    pub async fn replay(&mut self, log: &CallLog) -> anyhow::Result<CallLog> {
         let code = self.modules.by_hash(&log.code).ok_or_else(|| anyhow::anyhow!("no code {}", log.code))?;
-        let pid = log.pid;
-        let load = self.fns.load.clone();
-        let before = log.before.clone();
-        self.call(|scope, _| {
-            let len = before.len();
-            let store = v8::ArrayBuffer::new_backing_store_from_vec(before).make_shared();
-            let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
-            (load, vec![v8::Number::new(scope, pid as f64).into(), v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into()])
-        })?;
-        let step = u32::MAX - self.log.len() as u32;
-        let replay = Rc::new(needs::Replay::new(log.asked.clone()));
-        self.run_with(pid, step, code, log.msg.clone(), Some(replay))?;
-        std::future::poll_fn(|cx| {
-            if self.log.last().is_some_and(|l| l.step == step) {
-                return Poll::Ready(Ok(()));
-            }
-            match self.turn(cx, 0) {
-                Err(e) => Poll::Ready(Err(e)),
-                Ok(_) => {
-                    if self.log.last().is_some_and(|l| l.step == step) {
-                        Poll::Ready(Ok(()))
-                    } else {
-                        Poll::Pending
-                    }
-                }
-            }
-        })
-        .await?;
-        Ok(self.log.pop().expect("the replayed step's log"))
+        let app = {
+            let h = self.host.borrow();
+            h.apps.iter().find(|(_, a)| h.sched.current.get(a) == Some(&code)).map(|(n, _)| n.clone())
+        };
+        let app = app.ok_or_else(|| anyhow::anyhow!("code {} isn't an app's newest", log.code))?;
+        let task = self.task();
+        self.replaying = Some(Rc::new(bindings::Replay::new(log.asked.clone())));
+        let what = What::Call { function: log.function.clone() };
+        self.submit(
+            task,
+            Invocation { app, what, args: log.args.clone(), subject: log.subject.clone(), json: false, reply: None },
+        );
+        self.settle().await?;
+        self.log.pop().filter(|l| l.task == task).ok_or_else(|| anyhow::anyhow!("the replayed call left no log"))
     }
 
     pub fn heap(&mut self) -> v8::HeapStatistics {
         self.js.v8_isolate().get_heap_statistics()
     }
+}
+
+fn uint8<'s>(scope: &mut v8::PinScope<'s, '_>, bytes: Vec<u8>) -> v8::Local<'s, v8::Value> {
+    let len = bytes.len();
+    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    let buffer = v8::ArrayBuffer::with_backing_store(scope, &store);
+    v8::Uint8Array::new(scope, buffer, 0, len).unwrap().into()
 }
 
 /// A Uint8Array's bytes.
