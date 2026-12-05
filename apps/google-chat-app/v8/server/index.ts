@@ -54,7 +54,6 @@ export const app = defineApp({
     "create table seen_events (id text primary key, seen_at integer not null)",
     "create index seen_events_by_seen_at on seen_events (seen_at)",
     "create table pending_events (id text not null, subject text not null, event text not null, payload text not null, primary key (id, subject)) without rowid",
-    "create table tokens (scope text primary key, token text not null, expires_at integer not null) without rowid",
   ],
 });
 
@@ -238,7 +237,7 @@ async function scheduleRetry(db: ActorStorage): Promise<void> {
 
 // --- Reconciliation ---
 
-async function catchUp(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRONMENT" | "DB">, config: Record<string, string>, space: string, since: string | null, pageToken?: string): Promise<void> {
+async function catchUp(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRONMENT">, config: Record<string, string>, space: string, since: string | null, pageToken?: string): Promise<void> {
   if (!since) return;
   const page = await apiMessagesSince(env, config, space, since, pageToken);
   if (queueCaughtUp(db, space, page.messages)) {
@@ -249,7 +248,7 @@ async function catchUp(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRONM
   if (page.next_page_token) await catchUp(db, env, config, space, since, page.next_page_token);
 }
 
-async function reconcile(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRONMENT" | "DB">, config: Record<string, string>, space: string) {
+async function reconcile(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRONMENT">, config: Record<string, string>, space: string) {
   const seen = lookRow(db, space);
   const step = nextStep(seen.watched, await apiSubscriptions(env, config, space), config.pubsub_topic ?? "", Date.now());
   for (const name of step.delete) await apiUnsubscribe(env, config, name);
@@ -266,7 +265,7 @@ async function reconcile(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRO
   return kept;
 }
 
-async function renewAll(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRONMENT" | "DB">) {
+async function renewAll(db: ActorStorage, env: Env<"EVENTS" | "FETCH" | "ENVIRONMENT">) {
   const config = readConfig(db);
   const renewed: { space: string; subscription: string; expire_time: string; last_event_at: string | null }[] = [];
   let firstError: unknown = null;

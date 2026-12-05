@@ -24,11 +24,13 @@ export const READ_SCOPE = "https://www.googleapis.com/auth/chat.app.messages.rea
 
 const FALLBACK = "REPLY_MESSAGE_FALLBACK_TO_NEW_THREAD";
 
-type ApiEnv = Env<"FETCH" | "ENVIRONMENT" | "DB">;
+type ApiEnv = Env<"FETCH" | "ENVIRONMENT">;
 
 // Google's own libraries keep an access token until shortly before its `expires_in`; so does this, per scope, in the
-// Actor's database, where every call on every thread finds it.
+// isolate's memory: a query may only read, so it can't write a token to the database, and an isolate that has none signs
+// one.
 const EXPIRY_SKEW_MS = 5 * 60 * 1000;
+const kept = new Map<string, { token: string; expiresAt: number }>();
 
 async function signAssertion(email: string, pem: string, scope: string): Promise<string> {
   return new SignJWT({ scope })
@@ -87,8 +89,8 @@ function refuseOrThrow(config: Record<string, string>, scope: string, method: st
 }
 
 async function fetchToken(env: ApiEnv, config: Record<string, string>, scope: string): Promise<string> {
-  const kept = env.DB.sql.exec<{ token: string }>("select token from tokens where scope = ? and expires_at > ?", scope, Date.now()).toArray()[0];
-  if (kept) return kept.token;
+  const held = kept.get(scope);
+  if (held && held.expiresAt > Date.now()) return held.token;
   const { client_email, private_key } = parseServiceAccount(env);
   const assertion = await signAssertion(client_email, private_key, scope);
   const form = new URLSearchParams({ grant_type: GRANT, assertion }).toString();
@@ -103,7 +105,7 @@ async function fetchToken(env: ApiEnv, config: Record<string, string>, scope: st
     const token = given.access_token;
     if (typeof token === "string" && token) {
       const lasts = typeof given.expires_in === "number" ? given.expires_in * 1000 - EXPIRY_SKEW_MS : 0;
-      if (lasts > 0) env.DB.sql.exec("insert or replace into tokens (scope, token, expires_at) values (?, ?, ?)", scope, token, Date.now() + lasts);
+      if (lasts > 0) kept.set(scope, { token, expiresAt: Date.now() + lasts });
       return token;
     }
     throw new Error("Google gave Google Chat App no access token.");
@@ -136,7 +138,7 @@ async function rawFetch(env: ApiEnv, config: Record<string, string>, scope: stri
   let res = await send();
   // A kept token Google no longer accepts (revoked, or the key rotated) is dropped once, and the call made again.
   if (res.status === 401) {
-    env.DB.sql.exec("delete from tokens where scope = ?", scope);
+    kept.delete(scope);
     res = await send();
   }
   return { status: res.status, body: await res.text() };
