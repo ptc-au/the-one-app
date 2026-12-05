@@ -96,14 +96,11 @@ fn cmd_network(args: &[String]) -> Result<()> {
         );
     }
     // The apps are built as `serve` builds them: from what the bucket lists as deployed, with the tools beside this binary.
-    let tools = {
-        let beside = apps::Tools::beside(&std::env::current_exe()?);
-        apps::Tools {
-            bun: beside.bun,
-            runtime: flags.get("runtime").map_or(beside.runtime, Into::into),
-            ui: flags.get("ui").map_or(beside.ui, Into::into),
-        }
-    };
+    let tools = apps::Tools::given(
+        &std::env::current_exe()?,
+        flags.get("runtime").map(Into::into),
+        flags.get("ui").map(Into::into),
+    );
     let names: Option<Vec<&str>> = flags.get("apps").map(|list| list.split(',').collect());
     let (kept, names) = kept(&s3, &tools, names.as_deref(), &work)?;
     let edge_auth: Option<(String, iroh::SecretKey)> = match (flags.get("address"), flags.get("key")) {
@@ -434,7 +431,8 @@ fn kept(bucket: &S3Bucket, tools: &apps::Tools, names: Option<&[&str]>, work: &P
     let (mut kept, mut served) = (vec![], vec![]);
     for (listing, root) in roots {
         let app = &listing.name;
-        let built = listing.build(tools, &root, images.as_deref(), &builds).with_context(|| format!("building {app}"))?;
+        let built =
+            listing.built(bucket, tools, &root, images.as_deref(), &builds).with_context(|| format!("building {app}"))?;
         let Some(built) = built else { continue };
         served.push(app.clone());
         let described: Value = serde_json::from_str(&rt.block_on(node.load(app, built.files, &built.entry))?)?;

@@ -4,7 +4,8 @@
 //! (`<owner>/apps/<name>/commits/<commit>/<generation>/source.zip`, `OneCore.Apps.Store.source_key`), so a server
 //! builds the app from the bucket, whatever repo it came from, and a deploy or an update, which writes a listing, is
 //! followed as it's listed. An app whose listing is gone is unloaded, as restoring it puts the listing back (Soft Delete).
-//! A deploy through this server (`deploy`) writes the same.
+//! A deploy through this server (`deploy`) writes the same, and the app's build beside its source (`build.zip`), so a
+//! server only loads it. An app deployed before builds were kept is built by the first server that loads it, which keeps it.
 use super::Server;
 use crate::database::bucket::BucketStore;
 use serde_json::Value;
@@ -119,17 +120,26 @@ impl Server {
         tokio::task::spawn_blocking(move || listing.unpack(&*bucket, &work)).await?
     }
 
-    /// Builds the app `listing` names from its unpacked source and loads it. Fails where it has no `v8/`.
+    /// Loads the app `listing` names from its kept build. Fails where it has no `v8/`.
     async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<()> {
         let (tools, images, builds) = (self.config.tools.clone(), self.images(), self.config.work.join("builds"));
         let built = {
-            let listing = listing.clone();
-            tokio::task::spawn_blocking(move || listing.build(&tools, &root, images.as_deref(), &builds)).await??
+            let (listing, bucket) = (listing.clone(), self.config.bucket.clone());
+            tokio::task::spawn_blocking(move || listing.built(&*bucket, &tools, &root, images.as_deref(), &builds))
+                .await??
         };
         let built = built.ok_or_else(|| anyhow::anyhow!("it has no v8/server/index.ts, which is what this server runs"))?;
         self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await?;
         Ok(())
     }
+}
+
+/// Where everything of the build of `owner`'s app `name` named `code` (`<commit>.<generation>`) is kept, ending in `/`:
+/// `source.zip`, what it was deployed from, and `build.zip`, the runtime's build of it (`Built::archive`), as
+/// `OneCore.Apps.Store` keeps its own beside them.
+pub fn kept(owner: &str, name: &str, code: &str) -> anyhow::Result<String> {
+    let (commit, generation) = code.rsplit_once('.').ok_or_else(|| anyhow::anyhow!("its code isn't <commit>.<generation>"))?;
+    Ok(format!("{owner}/apps/{name}/commits/{commit}/{generation}/"))
 }
 
 /// Where Images' code is among the apps unpacked under `work`.
@@ -164,23 +174,35 @@ pub fn wanted(read: Vec<(String, Option<Value>)>) -> BTreeMap<String, Listing> {
 impl Listing {
     /// Unpacks the source the bucket keeps of the app this names, under `work`.
     pub fn unpack(&self, bucket: &(impl BucketStore + ?Sized), work: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-        let (commit, generation) =
-            self.code.rsplit_once('.').ok_or_else(|| anyhow::anyhow!("its code isn't <commit>.<generation>"))?;
-        let key = format!("{}/apps/{}/commits/{commit}/{generation}/source.zip", self.owner, self.name);
+        let key = format!("{}source.zip", kept(&self.owner, &self.name, &self.code)?);
         let source =
             || bucket.read(&key)?.map(|(zip, _)| zip).ok_or_else(|| anyhow::anyhow!("{key} isn't in the bucket"));
         crate::apps::unpack(work, &self.name, &self.code, source)
     }
 
-    /// Builds the app from its source unpacked at `root`, into `builds`. None where it has no `v8/`.
-    pub fn build(
+    /// The app's build the bucket keeps, its source being unpacked at `root`; where none is kept, as of an app
+    /// deployed before builds were, it's built into `builds` and kept. None where it has no `v8/`.
+    pub fn built(
         &self,
+        bucket: &(impl BucketStore + ?Sized),
         tools: &crate::apps::Tools,
         root: &std::path::Path,
         images: Option<&std::path::Path>,
         builds: &std::path::Path,
     ) -> anyhow::Result<Option<crate::apps::Built>> {
-        crate::apps::build_unpacked(tools, root, &self.code, &self.name, images, builds)
+        if !root.join("v8/server/index.ts").is_file() {
+            return Ok(None);
+        }
+        let key = format!("{}build.zip", kept(&self.owner, &self.name, &self.code)?);
+        if let Some((archive, _)) = bucket.read(&key)? {
+            return crate::apps::Built::open(&self.name, &self.code, &archive, root.join("v8")).map(Some);
+        }
+        let built = crate::apps::build_unpacked(tools, root, &self.code, &self.name, images, builds)?;
+        if let Some(built) = &built {
+            // Every server builds it the same, so where another kept it first, theirs is as good.
+            bucket.write_if_absent(&key, &built.archive()?)?;
+        }
+        Ok(built)
     }
 
     /// What the listing at `key` says, or none where it says no version (an app deployed here, or one that didn't finish).

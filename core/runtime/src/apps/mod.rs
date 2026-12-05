@@ -2,8 +2,11 @@
 //! `v8/package.json` dependencies bundled into one ES module by esbuild (types stripped), kept by the hash of its
 //! bytes, and its screens (`client/routes/`) listed from their literal exports (`check/routes.ts`), so no app code
 //! runs to list them. The manifest, tools and triggers come from the loaded code itself (`Engine::describe`).
+//!
+//! A server builds an app once, when it's deployed (`build_unpacked`), and keeps the build in the bucket beside its
+//! source (`Built::archive`), so every other server, and every start, only loads it (`Built::open`).
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -27,6 +30,14 @@ impl Tools {
         Tools { bun: runtime.join("bun"), ui: runtime.join("../ui"), runtime }
     }
 
+    /// A server build's, or with `runtime` and `ui` given (`--runtime`, `--ui`), a checkout's folders, which run the
+    /// Bun on its PATH.
+    pub fn given(exe: &Path, runtime: Option<PathBuf>, ui: Option<PathBuf>) -> Tools {
+        let beside = Tools::beside(exe);
+        let bun = if runtime.is_none() && ui.is_none() { beside.bun } else { "bun".into() };
+        Tools { bun, runtime: runtime.unwrap_or(beside.runtime), ui: ui.unwrap_or(beside.ui) }
+    }
+
     /// Where a checkout has them, the UI library as `bun core/ui/build.js` builds it.
     pub fn checkout(repo: &Path) -> Tools {
         Tools { bun: "bun".into(), runtime: repo.join("core/runtime"), ui: repo.join("core/ui/dist") }
@@ -48,7 +59,7 @@ impl Tools {
 }
 
 /// A screen: a file route in `client/routes/`, and an MCP Apps tool.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Route {
     /// Its file, from `client/routes/`: `[app]/[section].tsx`.
     pub file: String,
@@ -135,7 +146,7 @@ impl Route {
     }
 }
 
-/// An app's version, built: its server code by path, its entry, and its screens.
+/// An app's version, built: its server code by path, its entry, its screens and their page.
 pub struct Built {
     pub app: String,
     pub commit: String,
@@ -144,8 +155,79 @@ pub struct Built {
     pub routes: Vec<Route>,
     /// The bindings each function names on its `env`, by its export (`check/bindings.ts`).
     pub bindings: BTreeMap<String, Vec<String>>,
+    /// Its screens' page (`page`), its files by path under `client/`; none where it has no screens.
+    pub client: BTreeMap<String, Vec<u8>>,
     /// Its `v8/` folder in the checkout the build was made from.
     pub folder: PathBuf,
+}
+
+/// What a kept build says of itself beside its files (`build.json`).
+#[derive(Deserialize, Serialize)]
+struct Described {
+    entry: String,
+    routes: Vec<Route>,
+    bindings: BTreeMap<String, Vec<String>>,
+}
+
+impl Built {
+    /// The build as one zip, as the bucket keeps it: `build.json`, its server code under `server/` and its page under
+    /// `client/`.
+    pub fn archive(&self) -> Result<Vec<u8>> {
+        use std::io::Write;
+        let mut out = std::io::Cursor::new(Vec::new());
+        let mut zip = zip::ZipWriter::new(&mut out);
+        let options = zip::write::SimpleFileOptions::default();
+        let described = Described { entry: self.entry.clone(), routes: self.routes.clone(), bindings: self.bindings.clone() };
+        zip.start_file("build.json", options)?;
+        zip.write_all(&serde_json::to_vec(&described)?)?;
+        let client = self.client.iter().map(|(path, bytes)| (format!("client/{path}"), bytes));
+        for (path, bytes) in self.files.iter().map(|(p, b)| (p.clone(), b)).chain(client) {
+            zip.start_file(path, options)?;
+            zip.write_all(bytes)?;
+        }
+        zip.finish()?;
+        Ok(out.into_inner())
+    }
+
+    /// A build kept as `archive` makes it, of `app` at `commit`, whose source is unpacked at `folder` (its `v8/`).
+    pub fn open(app: &str, commit: &str, archive: &[u8], folder: PathBuf) -> Result<Built> {
+        use std::io::Read;
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).context("the kept build")?;
+        let (mut described, mut files, mut client) = (None, BTreeMap::new(), BTreeMap::new());
+        for i in 0..zip.len() {
+            let mut file = zip.by_index(i)?;
+            let name = file.name()?.into_owned();
+            let mut bytes = vec![];
+            file.read_to_end(&mut bytes)?;
+            if name == "build.json" {
+                described = Some(serde_json::from_slice::<Described>(&bytes).context("the kept build's build.json")?);
+            } else if let Some(page) = name.strip_prefix("client/") {
+                client.insert(page.to_string(), bytes);
+            } else {
+                files.insert(name, bytes);
+            }
+        }
+        let Described { entry, routes, bindings } = described.context("the kept build has no build.json")?;
+        Ok(Built { app: app.into(), commit: commit.into(), files, entry, routes, bindings, client, folder })
+    }
+}
+
+/// Every file under `folder`, by its path from it.
+pub fn files(folder: &Path) -> Vec<String> {
+    fn walk(root: &Path, at: &Path, out: &mut Vec<String>) {
+        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, out);
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                out.push(rel.to_string_lossy().into_owned());
+            }
+        }
+    }
+    let mut out = vec![];
+    walk(folder, folder, &mut out);
+    out.sort();
+    out
 }
 
 fn run(command: &mut Command, what: &str) -> Result<Vec<u8>> {
@@ -204,6 +286,7 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
 /// and lists its screens and each function's bindings. Each file keeps its source's path, so `import.meta.url` and a
 /// Worker's URL lead where they did.
 pub fn build(tools: &Tools, repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
+    tools.install()?;
     let root = checkout(repo, commit, work)?;
     bundle(tools, &root.join("apps").join(app).join("v8"), Some(&root.join("apps/images/v8")), commit, app, work)
 }
@@ -228,8 +311,8 @@ pub fn unpack(work: &Path, app: &str, commit: &str, source: impl FnOnce() -> Res
     Ok(root)
 }
 
-/// Builds `app` from its source unpacked at `root` (`unpack`). `None` where it has no `v8/server/index.ts`, as an app
-/// that's only One Core's isn't the runtime's to serve.
+/// Builds `app` from its source unpacked at `root` (`unpack`): its server and its screens' page. `None` where it has
+/// no `v8/server/index.ts`, as an app that's only One Core's isn't the runtime's to serve.
 pub fn build_unpacked(
     tools: &Tools,
     root: &Path,
@@ -241,7 +324,10 @@ pub fn build_unpacked(
     if !root.join("v8/server/index.ts").is_file() {
         return Ok(None);
     }
-    bundle(tools, &root.join("v8"), images, commit, app, work).map(Some)
+    tools.install()?;
+    let mut built = bundle(tools, &root.join("v8"), images, commit, app, work)?;
+    built.client = page(tools, (app, commit, &built.folder, &built.routes), work)?;
+    Ok(Some(built))
 }
 
 /// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed, once, as npm's deploys do.
@@ -342,19 +428,20 @@ fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app
         entry: "server/index.ts".into(),
         routes,
         bindings,
+        client: BTreeMap::new(),
         folder,
     })
 }
 
 /// Its screens' page, built in `work`: `client/index.html`, made by `check/page.ts` (a route table from `client/routes/`,
 /// and a `server/index.ts` whose exports call the app's tools) and built by the UI library's builder (`core/ui/app.js`)
-/// as One Core builds an app's pages. None where it has no screens.
-pub fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) -> Result<Option<PathBuf>> {
+/// as One Core builds an app's pages. Its files by path, none where it has no screens.
+fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let (app, commit, folder, routes) = built;
-    let out = work.join(format!("{commit}-{app}-client"));
-    if routes.is_empty() || out.join("index.html").is_file() {
-        return Ok((!routes.is_empty()).then_some(out));
+    if routes.is_empty() {
+        return Ok(BTreeMap::new());
     }
+    let out = work.join(format!("{commit}-{app}-client"));
     let source = work.join(format!("{commit}-{app}-page"));
     run(
         Command::new(&tools.bun).arg(tools.runtime.join("check/page.ts")).arg(folder).arg(&source).arg(app),
@@ -368,5 +455,8 @@ pub fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) ->
             .arg(format!("apps/{app}/v8/client")),
         &format!("building {app}'s screens"),
     )?;
-    Ok(Some(out))
+    let page = files(&out).into_iter().map(|path| Ok((path.clone(), std::fs::read(out.join(&path))?))).collect();
+    let _ = std::fs::remove_dir_all(&source);
+    let _ = std::fs::remove_dir_all(&out);
+    page
 }

@@ -31,7 +31,6 @@ pub mod tools;
 pub mod tunnel;
 
 use crate::apps::{self, Built, Route};
-use crate::codemode;
 use crate::mcp;
 use crate::node::Node;
 use anyhow::{Context, Result};
@@ -196,9 +195,6 @@ pub struct Server {
 impl Server {
     /// Starts the runtime's threads and loads every app the network has deployed (`listings`).
     pub async fn start(config: Config, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
-        config.tools.install()?;
-        // Code mode's interpreter, bundled, so the first `execute` doesn't wait for it.
-        codemode::bundle(&config.tools)?;
         let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
         let held = bindings::Held::new(&config.key);
@@ -261,8 +257,7 @@ impl Server {
             described
         };
         placed(&built.app, &described, &built.bindings)?;
-        let page = (built.app.as_str(), built.commit.as_str(), built.folder.as_path(), built.routes.as_slice());
-        let client = apps::page(&self.config.tools, page, &self.config.work.join("builds"))?;
+        let client = self.page(&built.app, &built.commit, &built.client)?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
         let commit = built.commit;
         // Programs the app kept running end with the version that started them: one that doesn't use PROGRAM can't stop them.
@@ -284,6 +279,20 @@ impl Server {
         };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())
+    }
+
+    /// Its build's page, as files in `work/builds/` which it's served from, or none where it has no screens.
+    fn page(&self, app: &str, commit: &str, client: &BTreeMap<String, Vec<u8>>) -> Result<Option<PathBuf>> {
+        if client.is_empty() {
+            return Ok(None);
+        }
+        let folder = self.config.work.join("builds").join(format!("{commit}-{app}-client"));
+        for (path, bytes) in client {
+            let file = folder.join(path);
+            std::fs::create_dir_all(file.parent().expect("a file in the folder"))?;
+            std::fs::write(file, bytes)?;
+        }
+        Ok(Some(folder))
     }
 
     pub fn served(&self, app: &str) -> Option<Arc<Served>> {

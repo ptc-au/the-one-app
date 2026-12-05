@@ -1,9 +1,9 @@
 //! Deploying an app, as One Core's `deploy` and `apps_update` tools do (and an app's `env.APPS.deploy`, as Git Repos
 //! does on a push): its files are the zip of a commit of a git repo, fetched here (`fetch`), or what the call sends
 //! to a network being built. The app is built and loaded first, so one that doesn't build says why and the version
-//! already running stays. Then its source is kept in the bucket where every server builds it from
-//! (`<owner>/apps/<name>/commits/<commit>/<generation>/source.zip`), and its listing is written over the one this read,
-//! which is what makes it live for the network's other servers (`listed`).
+//! already running stays. Then its source and its build are kept in the bucket, where every server loads it from
+//! (`<owner>/apps/<name>/commits/<commit>/<generation>/`: `source.zip` and `build.zip`), and its listing is written
+//! over the one this read, which is what makes it live for the network's other servers (`listed`).
 use super::listed::Seen;
 use super::{Principal, Server};
 use crate::database::bucket::{BucketStore, WriteStatus};
@@ -265,6 +265,7 @@ impl Server {
                 "{name} wasn't deployed: it has no v8/server/index.ts, which is what this server runs."
             )));
         };
+        let archive = built.archive().map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
         self.load(built, source.from.clone(), trusted, subject)
             .await
             .map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
@@ -272,14 +273,13 @@ impl Server {
             "generation": generation, "code": code, "trusted": trusted, "from": source.from,
             "before": was.as_ref().and_then(|(_, _, l)| l["code"].as_str()),
         });
-        let (bucket, zipped) = (
-            self.config.bucket.clone(),
-            format!("{subject}/apps/{name}/commits/{}/{generation}/source.zip", source.commit),
-        );
+        let (bucket, kept) =
+            (self.config.bucket.clone(), super::listed::kept(subject, name, &code).map_err(|e| e.to_string())?);
         let key = format!("network/deployed/{subject}/{name}");
         let (tag, body, zip) = (was.as_ref().map(|(_, tag, _)| tag.clone()), listing.to_string(), source.zip);
         let written = tokio::task::spawn_blocking(move || -> Result<WriteStatus, String> {
-            bucket.write(&zipped, &zip).map_err(|e| e.to_string())?;
+            bucket.write(&format!("{kept}source.zip"), &zip).map_err(|e| e.to_string())?;
+            bucket.write(&format!("{kept}build.zip"), &archive).map_err(|e| e.to_string())?;
             match tag {
                 Some(tag) => bucket.write_if_match(&key, body.as_bytes(), Some(&tag)),
                 None => bucket.write_if_absent(&key, body.as_bytes()),

@@ -58,13 +58,7 @@ fn main() -> Result<()> {
     // here and its tools install, as One Core's release checks its own, and it says which build it is.
     if flags.contains_key("check") {
         let exe = std::env::current_exe()?;
-        let beside = runtime::apps::Tools::beside(&exe);
-        runtime::apps::Tools {
-            bun: beside.bun,
-            runtime: flag("runtime").map_or(beside.runtime, Into::into),
-            ui: flag("ui").map_or(beside.ui, Into::into),
-        }
-        .install()?;
+        runtime::apps::Tools::given(&exe, flag("runtime").map(Into::into), flag("ui").map(Into::into)).install()?;
         for program in ["isolate", "convert"] {
             anyhow::ensure!(exe.with_file_name(program).is_file(), "{program} isn't beside serve");
         }
@@ -97,14 +91,11 @@ fn main() -> Result<()> {
     let work: std::path::PathBuf = given("work", "ONE_SERVER_HOME").context("--work is needed")?.into();
     let bucket = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
     let config = Config {
-        tools: {
-            let beside = runtime::apps::Tools::beside(&std::env::current_exe()?);
-            runtime::apps::Tools {
-                bun: beside.bun,
-                runtime: flag("runtime").map_or(beside.runtime, Into::into),
-                ui: flag("ui").map_or(beside.ui, Into::into),
-            }
-        },
+        tools: runtime::apps::Tools::given(
+            &std::env::current_exe()?,
+            flag("runtime").map(Into::into),
+            flag("ui").map(Into::into),
+        ),
         work: work.clone(),
         origin_token: std::env::var("TUNNEL_TOKEN").ok(),
         // A network being built has its person's commands say who they act as (`ONE_AS`), as One Core's config says.

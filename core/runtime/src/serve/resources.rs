@@ -6,7 +6,7 @@
 use super::{Server, icon};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::OnceLock;
 
 /// The UI library's build: its id, as an app's code names its version, and each file by its path and SHA-256.
@@ -14,24 +14,6 @@ pub struct Library {
     pub folder: PathBuf,
     pub code: String,
     pub files: Vec<(String, String)>,
-}
-
-/// Every regular file under `folder`, by its path from there, sorted.
-fn files(folder: &Path) -> Vec<String> {
-    fn walk(root: &Path, at: &Path, out: &mut Vec<String>) {
-        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(root, &path, out);
-            } else if let Ok(rel) = path.strip_prefix(root) {
-                out.push(rel.to_string_lossy().into_owned());
-            }
-        }
-    }
-    let mut out = vec![];
-    walk(folder, folder, &mut out);
-    out.sort();
-    out
 }
 
 /// What a client is told a file is, as `OneCore.Apps.Version.kind/1` says it: a page is an MCP App's.
@@ -58,7 +40,7 @@ impl Server {
         static LIBRARY: OnceLock<Library> = OnceLock::new();
         LIBRARY.get_or_init(|| {
             let folder = self.config.tools.ui.clone();
-            let files: Vec<(String, String)> = files(&folder)
+            let files: Vec<(String, String)> = crate::apps::files(&folder)
                 .into_iter()
                 .filter_map(|path| {
                     Some((path.clone(), hex::encode(Sha256::digest(std::fs::read(folder.join(&path)).ok()?))))
@@ -87,7 +69,7 @@ impl Server {
             // The app's first screen is what it opens to, as an entrypoint is: under its category, where its route
             // says one, and otherwise its app's.
             let first = app.routes.iter().find(|r| r.path().trim_matches('/').is_empty());
-            for path in files(client).into_iter().map(|p| format!("client/{p}")).filter(|p| loaded(p)) {
+            for path in crate::apps::files(client).into_iter().map(|p| format!("client/{p}")).filter(|p| loaded(p)) {
                 let uri = format!("ui://{}/{}/{path}", app.name, app.code);
                 if path == "client/index.html" {
                     let mut meta = json!({ "trusted": app.untrusted.is_none() });
