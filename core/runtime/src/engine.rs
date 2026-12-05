@@ -318,7 +318,21 @@ pub fn snapshot() -> anyhow::Result<Vec<u8>> {
     std::thread::spawn(make_snapshot).join().map_err(|_| anyhow::anyhow!("making the snapshot panicked"))?
 }
 
+/// V8's flags, set once before its first isolate, snapshots too (which only load with the flags they were made with).
+/// It only implies `--wasm-jitless` where it knows there's no JIT (tvOS), and without it `WebAssembly` isn't there on a
+/// phone.
+fn v8_flags() {
+    #[cfg(target_os = "ios")]
+    {
+        static FLAGS: std::sync::Once = std::sync::Once::new();
+        FLAGS.call_once(|| {
+            deno_core::v8_set_flags(vec![String::new(), "--wasm-jitless".into()]);
+        });
+    }
+}
+
 fn make_snapshot() -> anyhow::Result<Vec<u8>> {
+    v8_flags();
     let out = deno_core::snapshot::create_snapshot(
         deno_core::snapshot::CreateSnapshotOptions {
             cargo_manifest_dir: env!("CARGO_MANIFEST_DIR"),
@@ -334,6 +348,7 @@ fn make_snapshot() -> anyhow::Result<Vec<u8>> {
 }
 
 fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::Result<(JsRuntime, Fns, Watchdog)> {
+    v8_flags();
     let mut js = JsRuntime::new(RuntimeOptions {
         extensions: extensions(),
         startup_snapshot: options.snapshot,

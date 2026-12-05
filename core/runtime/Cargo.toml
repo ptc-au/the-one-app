@@ -40,6 +40,11 @@ futures = "0.3"
 rusty-s3 = "0.11"
 url = "2"
 
+# DrumBrake, V8's interpreter for WebAssembly on a phone, needs pointer compression, which rusty_v8 has no prebuilt iOS
+# for: `.github/workflows/v8-ios.yml` builds it, `tooling/rusty-v8-ios` fetches it. Other targets keep the prebuilt.
+[target.'cfg(target_os = "ios")'.dependencies]
+v8 = { version = "150.4", features = ["v8_enable_pointer_compression"] }
+
 [dev-dependencies]
 stateright = "0.31"
 

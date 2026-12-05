@@ -9658,6 +9658,7 @@ dependencies = [
  "tokio",
  "ureq",
  "url",
+ "v8",
  "zstd",
 ]
 
