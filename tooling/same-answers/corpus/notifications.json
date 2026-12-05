@@ -1,0 +1,310 @@
+{
+ "app": "notifications",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_inbox",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_apps",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_devices",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_send",
+   "args": {
+    "title": "Backup finished",
+    "text": "Your network was backed up."
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_send",
+   "args": {
+    "title": "Second",
+    "text": "Another one"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_send",
+   "args": {
+    "title": ""
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_send",
+   "args": {
+    "title": "Hello from alice"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_inbox",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "args": {
+    "before": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "args": {
+    "after": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_read",
+   "args": {
+    "id": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_read",
+   "args": {
+    "id": 999
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_read",
+   "args": {
+    "id": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_read",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_apps",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_allow",
+   "args": {
+    "app": "backups",
+    "allow": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_allow",
+   "args": {
+    "app": "backups",
+    "allow": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_clear",
+   "args": {
+    "id": 2
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_clear",
+   "args": {
+    "id": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_clear",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_register",
+   "args": {
+    "token": "not-a-token",
+    "via": "apns",
+    "name": "A phone",
+    "key": "AAAA",
+    "device": "devices/a-phone"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_unregister",
+   "args": {
+    "token": "not-a-token"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_devices",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_send",
+   "args": {
+    "title": "foxtrot india lima echo",
+    "critical": true,
+    "text": "juliet hotel kilo charlie",
+    "to": "kilo golf kilo november",
+    "page": "delta kilo charlie echo",
+    "section": "foxtrot delta charlie kilo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_apps",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_clear",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_read",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "notifications_inbox",
+   "args": {
+    "after": 924
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "notifications_devices",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "notifications_allow",
+   "args": {
+    "allow": true,
+    "app": "alpha mike echo mike"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_register",
+   "args": {
+    "name": "charlie juliet november bravo",
+    "device": "november charlie foxtrot bravo",
+    "via": "fcm",
+    "key": "echo juliet hotel hotel",
+    "token": "bravo lima lima delta"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_unregister",
+   "args": {
+    "token": "mike echo charlie juliet"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_read",
+   "args": {
+    "id": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_devices",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "notifications_clear",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "notifications_inbox",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_register",
+   "args": {
+    "name": "kilo mike bravo delta",
+    "device": "mike lima lima delta",
+    "via": "apns",
+    "key": "charlie foxtrot hotel echo",
+    "token": "mike echo mike mike",
+    "x_wing": "india juliet delta foxtrot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "notifications_unregister",
+   "args": {
+    "token": "delta november november charlie"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_apps",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "notifications_send",
+   "args": {
+    "title": "foxtrot juliet echo delta",
+    "critical": false,
+    "text": "kilo lima alpha charlie",
+    "to": "india juliet alpha echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "notifications_allow",
+   "args": {
+    "allow": false,
+    "app": "foxtrot echo india alpha"
+   }
+  }
+ ]
+}

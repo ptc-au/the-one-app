@@ -1,0 +1,304 @@
+{
+ "app": "github-sync",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "github-sync_repos",
+   "answer": {
+    "structuredContent": {
+     "app": null,
+     "org": null,
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "github-sync_repos",
+   "answer": {
+    "structuredContent": {
+     "app": null,
+     "org": null,
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "github-sync_connect",
+   "answer": {
+    "isError": true,
+    "text": "GitHub can't find it, or the network's GitHub App isn't installed there.\n\nGitHub answered POST /app-manifests/not-a-code/conversions with 404: Not Found",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c14323edb6829ae2b5485ac13982b9d6"
+       }
+      ],
+      "message": "GitHub can't find it, or the network's GitHub App isn't installed there.\n\nGitHub answered POST /app-manifests/not-a-code/conversions with 404: Not Found"
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "alice",
+   "tool": "github-sync_connect",
+   "answer": {
+    "isError": true,
+    "text": "Only the network's owners connect it to GitHub.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6b76f0b22388964d91ccc3c29d92fe22"
+       }
+      ],
+      "message": "Only the network's owners connect it to GitHub."
+     }
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "github-sync_create",
+   "answer": {
+    "isError": true,
+    "text": "GitHub Sync isn't connected to GitHub yet.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "635f824644bd1f98a379ac46066d34c2"
+       }
+      ],
+      "message": "GitHub Sync isn't connected to GitHub yet."
+     }
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "github-sync_create",
+   "answer": {
+    "isError": true,
+    "text": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b3884d63f071d4479970ae1957515a7f"
+       }
+      ],
+      "message": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit."
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "alice",
+   "tool": "github-sync_create",
+   "answer": {
+    "isError": true,
+    "text": "Only the network's owners make a repo on GitHub.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f760e30de06458a49d7fcbc1ce6bbe66"
+       }
+      ],
+      "message": "Only the network's owners make a repo on GitHub."
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "github-sync_sync",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "alice",
+   "tool": "github-sync_sync",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "github-sync_repos",
+   "answer": {
+    "structuredContent": {
+     "app": null,
+     "org": null,
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "alice",
+   "tool": "github-sync_repos",
+   "answer": {
+    "structuredContent": {
+     "app": null,
+     "org": null,
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "github-sync_connect",
+   "answer": {
+    "isError": true,
+    "text": "That isn't a code GitHub gives.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0efabc2b037b8d0e83a094fcc0f3dc95"
+       }
+      ],
+      "message": "That isn't a code GitHub gives."
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "alice",
+   "tool": "github-sync_sync",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "bob",
+   "tool": "github-sync_sync",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "github-sync_create",
+   "answer": {
+    "isError": true,
+    "text": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e6c4bb3591ee863211ba55bbe9b657fd"
+       }
+      ],
+      "message": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit."
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "alice",
+   "tool": "github-sync_repos",
+   "answer": {
+    "structuredContent": {
+     "app": null,
+     "org": null,
+     "repos": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "bob",
+   "tool": "github-sync_connect",
+   "answer": {
+    "isError": true,
+    "text": "Only the network's owners connect it to GitHub.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0f078cd25d46e16c05118957c3edf36e"
+       }
+      ],
+      "message": "Only the network's owners connect it to GitHub."
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "bob",
+   "tool": "github-sync_create",
+   "answer": {
+    "isError": true,
+    "text": "Only the network's owners make a repo on GitHub.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9af9777fe02c24aa54a7926f0b8565e4"
+       }
+      ],
+      "message": "Only the network's owners make a repo on GitHub."
+     }
+    }
+   }
+  }
+ ]
+}

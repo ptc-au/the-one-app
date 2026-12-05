@@ -1,0 +1,606 @@
+{
+ "app": "greptimedb",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "answer": {
+    "structuredContent": {
+     "rules": [
+      {
+       "alerts": [],
+       "description": "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes.",
+       "for": 0,
+       "keep_firing_for": 1200,
+       "name": "telemetry not arriving",
+       "sql": null
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "greptimedb_alert_rules",
+   "answer": {
+    "structuredContent": {
+     "rules": [
+      {
+       "alerts": [],
+       "description": "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes.",
+       "for": 0,
+       "keep_firing_for": 1200,
+       "name": "telemetry not arriving",
+       "sql": null
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "greptimedb_alert_judge",
+   "answer": {
+    "structuredContent": {
+     "default_model": "typesafe/jev-latest",
+     "model": null
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "greptimedb_set_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "errors"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "greptimedb_set_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "bad name!"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "alice",
+   "tool": "greptimedb_set_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "mine"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "answer": {
+    "structuredContent": {
+     "rules": [
+      {
+       "alerts": [],
+       "description": "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes.",
+       "for": 0,
+       "keep_firing_for": 1200,
+       "name": "telemetry not arriving",
+       "sql": null
+      },
+      {
+       "alerts": [],
+       "description": "bad",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": null,
+       "name": "bad name!",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      },
+      {
+       "alerts": [],
+       "description": "Errors showing",
+       "for": 60,
+       "keep_firing_for": 120,
+       "last_error": null,
+       "name": "errors",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      },
+      {
+       "alerts": [],
+       "description": "mine",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": null,
+       "name": "mine",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "greptimedb_set_alert_judge",
+   "answer": {
+    "structuredContent": {
+     "default_model": "typesafe/jev-latest",
+     "model": "missing-model"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "greptimedb_alert_judge",
+   "answer": {
+    "structuredContent": {
+     "default_model": "typesafe/jev-latest",
+     "model": "missing-model"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "greptimedb_alert_candidates",
+   "answer": {
+    "structuredContent": {
+     "candidates": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "greptimedb_evaluate",
+   "answer": {
+    "structuredContent": {
+     "judged": 0,
+     "rules": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "alice",
+   "tool": "greptimedb_evaluate",
+   "answer": {
+    "structuredContent": {
+     "judged": 0,
+     "rules": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "greptimedb_sql",
+   "answer": {
+    "isError": true,
+    "text": "GreptimeDB is starting on the network's active server: ask again in a minute",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c1976eae9555d5fda2af011f9051b9e2"
+       }
+      ],
+      "message": "GreptimeDB is starting on the network's active server: ask again in a minute"
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "alice",
+   "tool": "greptimedb_sql",
+   "answer": {
+    "isError": true,
+    "text": "GreptimeDB is starting on the network's active server: ask again in a minute",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1e6c5e3b33e9fdf54df231600e515b80"
+       }
+      ],
+      "message": "GreptimeDB is starting on the network's active server: ask again in a minute"
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "greptimedb_remove_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "errors"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "greptimedb_remove_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "errors"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "answer": {
+    "structuredContent": {
+     "rules": [
+      {
+       "alerts": [],
+       "description": "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes.",
+       "for": 0,
+       "keep_firing_for": 1200,
+       "name": "telemetry not arriving",
+       "sql": null
+      },
+      {
+       "alerts": [],
+       "description": "bad",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": "GreptimeDB is starting on the network's active server: ask again in a minute",
+       "name": "bad name!",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      },
+      {
+       "alerts": [],
+       "description": "mine",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": "GreptimeDB is starting on the network's active server: ask again in a minute",
+       "name": "mine",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "greptimedb_sql",
+   "answer": {
+    "isError": true,
+    "text": "GreptimeDB is starting on the network's active server: ask again in a minute",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "67b5b133ef4e72940cddc912cc844618"
+       }
+      ],
+      "message": "GreptimeDB is starting on the network's active server: ask again in a minute"
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "alice",
+   "tool": "greptimedb_remove_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "foxtrot india lima echo"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "alice",
+   "tool": "greptimedb_set_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "charlie kilo golf kilo"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "answer": {
+    "structuredContent": {
+     "rules": [
+      {
+       "alerts": [],
+       "description": "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes.",
+       "for": 0,
+       "keep_firing_for": 1200,
+       "name": "telemetry not arriving",
+       "sql": null
+      },
+      {
+       "alerts": [],
+       "description": "bad",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": "GreptimeDB is starting on the network's active server: ask again in a minute",
+       "name": "bad name!",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      },
+      {
+       "alerts": [],
+       "description": "november delta kilo charlie",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": null,
+       "name": "charlie kilo golf kilo",
+       "sql": "echo foxtrot delta charlie",
+       "updated_at": 1796444017
+      },
+      {
+       "alerts": [],
+       "description": "mine",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": "GreptimeDB is starting on the network's active server: ask again in a minute",
+       "name": "mine",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "bob",
+   "tool": "greptimedb_record",
+   "answer": {
+    "structuredContent": {
+     "recorded": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 22,
+   "as": "bob",
+   "tool": "greptimedb_evaluate",
+   "answer": {
+    "structuredContent": {
+     "judged": 0,
+     "rules": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 23,
+   "as": "bob",
+   "tool": "greptimedb_alert_candidates",
+   "answer": {
+    "structuredContent": {
+     "candidates": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "bob",
+   "tool": "greptimedb_alert_judge",
+   "answer": {
+    "structuredContent": {
+     "default_model": "typesafe/jev-latest",
+     "model": "missing-model"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "greptimedb_set_alert_judge",
+   "answer": {
+    "structuredContent": {
+     "default_model": "typesafe/jev-latest",
+     "model": "mike lima november bravo"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "alice",
+   "tool": "greptimedb_alert_rules",
+   "answer": {
+    "structuredContent": {
+     "rules": [
+      {
+       "alerts": [],
+       "description": "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes.",
+       "for": 0,
+       "keep_firing_for": 1200,
+       "name": "telemetry not arriving",
+       "sql": null
+      },
+      {
+       "alerts": [],
+       "description": "bad",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": "GreptimeDB is starting on the network's active server: ask again in a minute",
+       "name": "bad name!",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      },
+      {
+       "alerts": [],
+       "description": "november delta kilo charlie",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": "GreptimeDB is starting on the network's active server: ask again in a minute",
+       "name": "charlie kilo golf kilo",
+       "sql": "echo foxtrot delta charlie",
+       "updated_at": 1796444017
+      },
+      {
+       "alerts": [],
+       "description": "mine",
+       "for": 0,
+       "keep_firing_for": 0,
+       "last_error": "GreptimeDB is starting on the network's active server: ask again in a minute",
+       "name": "mine",
+       "sql": "select 1 as value",
+       "updated_at": 1796444012
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "bob",
+   "tool": "greptimedb_evaluate",
+   "answer": {
+    "structuredContent": {
+     "judged": 0,
+     "rules": 3
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "greptimedb_set_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "november bravo november charlie"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 29,
+   "as": "bob",
+   "tool": "greptimedb_record",
+   "answer": {
+    "structuredContent": {
+     "recorded": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "greptimedb_alert_judge",
+   "answer": {
+    "structuredContent": {
+     "default_model": "typesafe/jev-latest",
+     "model": "mike lima november bravo"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "greptimedb_set_alert_judge",
+   "answer": {
+    "structuredContent": {
+     "default_model": "typesafe/jev-latest",
+     "model": "juliet hotel echo bravo"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "alice",
+   "tool": "greptimedb_remove_alert_rule",
+   "answer": {
+    "structuredContent": {
+     "name": "echo juliet juliet bravo"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "bob",
+   "tool": "greptimedb_sql",
+   "answer": {
+    "isError": true,
+    "text": "GreptimeDB is starting on the network's active server: ask again in a minute",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a92da0270d15ad2bd93b4670e70df928"
+       }
+      ],
+      "message": "GreptimeDB is starting on the network's active server: ask again in a minute"
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "bob",
+   "tool": "greptimedb_alert_candidates",
+   "answer": {
+    "structuredContent": {
+     "candidates": []
+    },
+    "page": {}
+   }
+  }
+ ]
+}

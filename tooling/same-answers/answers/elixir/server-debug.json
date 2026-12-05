@@ -1,0 +1,420 @@
+{
+ "app": "server-debug",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "answer": {
+    "structuredContent": {
+     "app": "settings",
+     "build": "dirty.ac3bebe1e377.1",
+     "count": 0,
+     "for": "users/owner",
+     "processes": [],
+     "server": "server",
+     "tables": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "server-debug_processes",
+   "answer": {
+    "isError": true,
+    "text": "You aren't an editor of settings (network/apps/settings): only whoever may deploy it looks into it",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "22cdc3594aef94036fc5e199e8941ea7"
+       }
+      ],
+      "message": "You aren't an editor of settings (network/apps/settings): only whoever may deploy it looks into it"
+     }
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "answer": {
+    "isError": true,
+    "text": "sort is one of memory, reductions, message_queue_len.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9aef262e16bc61b61f5c7bf9e02c8c82"
+       }
+      ],
+      "message": "sort is one of memory, reductions, message_queue_len."
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "answer": {
+    "isError": true,
+    "text": "users/owner has no app named missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8ab41ac4edb67063b77e1d5d16e506e5"
+       }
+      ],
+      "message": "users/owner has no app named missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "server-debug_logs",
+   "answer": {
+    "structuredContent": {
+     "app": "settings",
+     "build": "dirty.ac3bebe1e377.1",
+     "ended": null,
+     "for": "users/owner",
+     "lines": [],
+     "server": "server",
+     "until": "2026-12-05T04:11:15Z"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "server-debug_logs",
+   "answer": {
+    "isError": true,
+    "text": "users/owner has no app named missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5c27170abbaa1ee35a35d3d16b835119"
+       }
+      ],
+      "message": "users/owner has no app named missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "bob",
+   "tool": "server-debug_logs",
+   "answer": {
+    "isError": true,
+    "text": "You aren't an editor of settings (network/apps/settings): only whoever may deploy it looks into it",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9a732a2368435f8c08cfc542a02d7720"
+       }
+      ],
+      "message": "You aren't an editor of settings (network/apps/settings): only whoever may deploy it looks into it"
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "server-debug_trace",
+   "answer": {
+    "isError": true,
+    "text": "settings has no module server/index.ts: a trace names one as the app wrote it, such as `Backups.Run`, and One Core's own modules (`OneCore.…`) can't be traced",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e80b835d499a82f0d2702219aeca661c"
+       }
+      ],
+      "message": "settings has no module server/index.ts: a trace names one as the app wrote it, such as `Backups.Run`, and One Core's own modules (`OneCore.…`) can't be traced"
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "alice",
+   "tool": "server-debug_trace",
+   "answer": {
+    "isError": true,
+    "text": "You aren't an editor of settings (network/apps/settings): only whoever may deploy it looks into it",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "33c11be484698772a3bc25b40a21fc58"
+       }
+      ],
+      "message": "You aren't an editor of settings (network/apps/settings): only whoever may deploy it looks into it"
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "answer": {
+    "structuredContent": {
+     "app": "settings",
+     "build": "dirty.ac3bebe1e377.1",
+     "count": 0,
+     "for": "users/owner",
+     "processes": [],
+     "server": "server",
+     "tables": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "alice",
+   "tool": "server-debug_load",
+   "answer": {
+    "isError": true,
+    "text": "Only the network's owners load One Core's code on a server",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cea1de202a1eb496e7eb9845d57484c2"
+       }
+      ],
+      "message": "Only the network's owners load One Core's code on a server"
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "server-debug_reset",
+   "answer": {
+    "isError": true,
+    "text": "alpha foxtrot kilo echo isn't a server that runs server-debug. These are: server",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c9dd03e79e708c3456075b1da1355a02"
+       }
+      ],
+      "message": "alpha foxtrot kilo echo isn't a server that runs server-debug. These are: server"
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "alice",
+   "tool": "server-debug_logs",
+   "answer": {
+    "isError": true,
+    "text": "You look only at your own calls, or a group's or the network's you own, and november delta kilo charlie isn't one",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6264a89358eea8b42f50447e5d9fc531"
+       }
+      ],
+      "message": "You look only at your own calls, or a group's or the network's you own, and november delta kilo charlie isn't one"
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "bob",
+   "tool": "server-debug_logs",
+   "answer": {
+    "isError": true,
+    "text": "You look only at your own calls, or a group's or the network's you own, and foxtrot echo juliet november isn't one",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b78df6a02329e9ee468c679a00e50c45"
+       }
+      ],
+      "message": "You look only at your own calls, or a group's or the network's you own, and foxtrot echo juliet november isn't one"
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "bob",
+   "tool": "server-debug_processes",
+   "answer": {
+    "isError": true,
+    "text": "You look only at your own calls, or a group's or the network's you own, and november juliet charlie juliet isn't one",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3b6d37bd078de65e96cf7d1baeb7226f"
+       }
+      ],
+      "message": "You look only at your own calls, or a group's or the network's you own, and november juliet charlie juliet isn't one"
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "server-debug_trace",
+   "answer": {
+    "isError": true,
+    "text": "users/owner has no app named bravo alpha echo juliet",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "00be7d54e4f33b5d83bc7ce7f603ce80"
+       }
+      ],
+      "message": "users/owner has no app named bravo alpha echo juliet"
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "bob",
+   "tool": "server-debug_reset",
+   "answer": {
+    "isError": true,
+    "text": "Only the network's owners load One Core's code on a server",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9fd33ac79936d72be8bad5a3415df13e"
+       }
+      ],
+      "message": "Only the network's owners load One Core's code on a server"
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "alice",
+   "tool": "server-debug_trace",
+   "answer": {
+    "isError": true,
+    "text": "users/alice has no app named echo mike echo mike",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8f300daee36481f5196e24fe5e4b80fc"
+       }
+      ],
+      "message": "users/alice has no app named echo mike echo mike"
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "bob",
+   "tool": "server-debug_processes",
+   "answer": {
+    "isError": true,
+    "text": "You look only at your own calls, or a group's or the network's you own, and kilo foxtrot delta charlie isn't one",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "00c501081bccb0eabb4e25994a65bf94"
+       }
+      ],
+      "message": "You look only at your own calls, or a group's or the network's you own, and kilo foxtrot delta charlie isn't one"
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "bob",
+   "tool": "server-debug_load",
+   "answer": {
+    "isError": true,
+    "text": "Only the network's owners load One Core's code on a server",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f73be2cfac884be583ddbbbb7be1083d"
+       }
+      ],
+      "message": "Only the network's owners load One Core's code on a server"
+     }
+    }
+   }
+  }
+ ]
+}

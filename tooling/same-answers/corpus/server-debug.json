@@ -1,0 +1,188 @@
+{
+ "app": "server-debug",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "args": {
+    "app": "settings"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "server-debug_processes",
+   "args": {
+    "app": "settings"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "args": {
+    "app": "settings",
+    "sort": "cpu",
+    "top": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "args": {
+    "app": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_logs",
+   "args": {
+    "app": "settings",
+    "minutes": 1,
+    "lines": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_logs",
+   "args": {
+    "app": "missing",
+    "lines": 5
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "server-debug_logs",
+   "args": {
+    "app": "settings",
+    "minutes": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_trace",
+   "args": {
+    "app": "settings",
+    "module": "server/index.ts",
+    "function": "nothing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "server-debug_trace",
+   "args": {
+    "app": "settings",
+    "module": "server/index.ts"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_processes",
+   "args": {
+    "app": "settings",
+    "extra": "ignored"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "server-debug_load",
+   "args": {
+    "protocol": {
+     "newest": 995,
+     "oldest": 455
+    },
+    "server": "golf bravo foxtrot delta",
+    "files": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_reset",
+   "args": {
+    "server": "alpha foxtrot kilo echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "server-debug_logs",
+   "args": {
+    "stop": false,
+    "lines": 759,
+    "app": "charlie kilo golf kilo",
+    "subject": "november delta kilo charlie"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "server-debug_logs",
+   "args": {
+    "stop": true,
+    "wait": 16,
+    "app": "mike delta november kilo",
+    "subject": "foxtrot echo juliet november",
+    "minutes": 56
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "server-debug_processes",
+   "args": {
+    "app": "mike echo mike hotel",
+    "subject": "november juliet charlie juliet",
+    "top": 95
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "server-debug_trace",
+   "args": {
+    "arity": 130,
+    "calls": 54,
+    "function": "bravo lima lima delta",
+    "module": "charlie echo mike echo",
+    "seconds": 9,
+    "server": "juliet hotel echo bravo",
+    "app": "bravo alpha echo juliet"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "server-debug_reset",
+   "args": {
+    "server": "hotel hotel charlie lima"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "server-debug_trace",
+   "args": {
+    "function": "echo kilo mike bravo",
+    "module": "delta mike lima lima",
+    "seconds": 14,
+    "server": "bravo charlie foxtrot hotel",
+    "app": "echo mike echo mike"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "server-debug_processes",
+   "args": {
+    "server": "charlie delta november november",
+    "app": "charlie echo bravo alpha",
+    "subject": "kilo foxtrot delta charlie",
+    "top": 83
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "server-debug_load",
+   "args": {
+    "protocol": {
+     "newest": 526,
+     "oldest": 428
+    },
+    "server": "juliet echo delta hotel",
+    "files": {}
+   }
+  }
+ ]
+}

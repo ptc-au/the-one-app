@@ -1,0 +1,235 @@
+{
+ "app": "greptimedb",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_alert_rules",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_judge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_set_alert_rule",
+   "args": {
+    "name": "errors",
+    "sql": "select 1 as value",
+    "description": "Errors showing",
+    "for": 60,
+    "keep_firing_for": 120
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_set_alert_rule",
+   "args": {
+    "name": "bad name!",
+    "sql": "select 1 as value",
+    "description": "bad"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_set_alert_rule",
+   "args": {
+    "name": "mine",
+    "sql": "select 1 as value",
+    "description": "mine"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_set_alert_judge",
+   "args": {
+    "model": "missing-model"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_judge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_candidates",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_evaluate",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_evaluate",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_sql",
+   "args": {
+    "sql": "select 1"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_sql",
+   "args": {
+    "sql": "select 1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_remove_alert_rule",
+   "args": {
+    "name": "errors"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_remove_alert_rule",
+   "args": {
+    "name": "errors"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_sql",
+   "args": {
+    "sql": "alpha foxtrot kilo echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_remove_alert_rule",
+   "args": {
+    "name": "foxtrot india lima echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_set_alert_rule",
+   "args": {
+    "name": "charlie kilo golf kilo",
+    "description": "november delta kilo charlie",
+    "sql": "echo foxtrot delta charlie"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_rules",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_record",
+   "args": {
+    "records": []
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_evaluate",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_alert_candidates",
+   "args": {
+    "hours": 302
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_alert_judge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_set_alert_judge",
+   "args": {
+    "model": "mike lima november bravo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_alert_rules",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_evaluate",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_set_alert_rule",
+   "args": {
+    "name": "november bravo november charlie",
+    "description": "foxtrot bravo foxtrot echo",
+    "for": 658,
+    "sql": "hotel hotel bravo lima"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_record",
+   "args": {
+    "records": []
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_alert_judge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "greptimedb_set_alert_judge",
+   "args": {
+    "model": "juliet hotel echo bravo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "greptimedb_remove_alert_rule",
+   "args": {
+    "name": "echo juliet juliet bravo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_sql",
+   "args": {
+    "sql": "charlie lima delta november"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "greptimedb_alert_candidates",
+   "args": {
+    "limit": 28,
+    "hours": 985
+   }
+  }
+ ]
+}

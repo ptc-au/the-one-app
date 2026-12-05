@@ -1,0 +1,1049 @@
+{
+ "app": "git-repos",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "git-repos_list",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "git-repos_create",
+   "answer": {
+    "structuredContent": {
+     "clone": "one::users/alice/made/git-repos/notes",
+     "repo": "users/alice/made/git-repos/notes"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "alice",
+   "tool": "git-repos_create",
+   "answer": {
+    "isError": true,
+    "text": "users/alice/made/git-repos/notes is a repo already. Pick another name.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "53d85bd21c7a51f1cc4a01df12b453e1"
+       }
+      ],
+      "message": "users/alice/made/git-repos/notes is a repo already. Pick another name."
+     }
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "alice",
+   "tool": "git-repos_create",
+   "answer": {
+    "isError": true,
+    "text": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2d7366f175e59d12486115887c0c7a56"
+       }
+      ],
+      "message": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit"
+     }
+    }
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "git-repos_create",
+   "answer": {
+    "structuredContent": {
+     "clone": "one::users/owner/made/git-repos/plans",
+     "repo": "users/owner/made/git-repos/plans"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "alice",
+   "tool": "git-repos_list",
+   "answer": {
+    "structuredContent": {
+     "repos": [
+      {
+       "clone": "one::users/alice/made/git-repos/notes",
+       "description": null,
+       "group": null,
+       "name": "notes",
+       "owner": "alice",
+       "pushed": 1796443882760,
+       "pushes": true,
+       "repo": "users/alice/made/git-repos/notes",
+       "visibility": "private",
+       "whose": "users/alice"
+      }
+     ]
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "bob",
+   "tool": "git-repos_list",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "git-repos_list",
+   "answer": {
+    "structuredContent": {
+     "repos": [
+      {
+       "clone": "one::users/owner/made/git-repos/plans",
+       "description": null,
+       "group": null,
+       "name": "plans",
+       "owner": "owner",
+       "pushed": 1796443883386,
+       "pushes": true,
+       "repo": "users/owner/made/git-repos/plans",
+       "visibility": "private",
+       "whose": "users/owner"
+      },
+      {
+       "clone": "one::users/alice/made/git-repos/notes",
+       "description": null,
+       "group": null,
+       "name": "notes",
+       "owner": "alice",
+       "pushed": 1796443882760,
+       "pushes": true,
+       "repo": "users/alice/made/git-repos/notes",
+       "visibility": "private",
+       "whose": "users/alice"
+      }
+     ]
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "alice",
+   "tool": "git-repos_repo",
+   "answer": {
+    "structuredContent": {
+     "clone": "one::users/alice/made/git-repos/notes",
+     "empty": true,
+     "entries": [],
+     "repo": "users/alice/made/git-repos/notes"
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_repo",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "bob",
+   "tool": "git-repos_repo",
+   "answer": {
+    "isError": true,
+    "text": "alice/notes isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6fb5b7b4ed6933882f9707f47432377b"
+       }
+      ],
+      "message": "alice/notes isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes"
+     },
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_repo",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "alice",
+   "tool": "git-repos_branches",
+   "answer": {
+    "structuredContent": {
+     "branches": [],
+     "clone": "one::users/alice/made/git-repos/notes",
+     "head": "main",
+     "owner": "alice",
+     "owns": true,
+     "pushes": true,
+     "repo": "users/alice/made/git-repos/notes",
+     "whose": "users/alice"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "alice",
+   "tool": "git-repos_tree",
+   "answer": {
+    "structuredContent": {
+     "clone": "one::users/alice/made/git-repos/notes",
+     "empty": true,
+     "entries": [],
+     "repo": "users/alice/made/git-repos/notes"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "alice",
+   "tool": "git-repos_tree",
+   "answer": {
+    "structuredContent": {
+     "clone": "one::users/alice/made/git-repos/notes",
+     "empty": true,
+     "entries": [],
+     "repo": "users/alice/made/git-repos/notes"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "alice",
+   "tool": "git-repos_file",
+   "answer": {
+    "isError": true,
+    "text": "git cat-file failed: fatal: invalid object name 'main'.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "66f4e028d7659901d2d277bf651ae070"
+       }
+      ],
+      "message": "git cat-file failed: fatal: invalid object name 'main'."
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "alice",
+   "tool": "git-repos_log",
+   "answer": {
+    "structuredContent": {
+     "commits": [],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "alice",
+   "tool": "git-repos_commit",
+   "answer": {
+    "isError": true,
+    "text": "git show failed: fatal: ambiguous argument 'abc1234': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6863be44512eac4437a10a6b10104ee8"
+       }
+      ],
+      "message": "git show failed: fatal: ambiguous argument 'abc1234': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'"
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "alice",
+   "tool": "git-repos_pull_requests",
+   "answer": {
+    "structuredContent": {
+     "pull_requests": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "alice",
+   "tool": "git-repos_merge",
+   "answer": {
+    "isError": true,
+    "text": "There's no pull request none.\n\n`repos pull_requests` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fbfa5edb072a8b80a8db7c7c9bfccc44"
+       }
+      ],
+      "message": "There's no pull request none.\n\n`repos pull_requests` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "alice",
+   "tool": "git-repos_close",
+   "answer": {
+    "isError": true,
+    "text": "There's no pull request none.\n\n`repos pull_requests` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4b8c80a36be947dfa3905779e67657fc"
+       }
+      ],
+      "message": "There's no pull request none.\n\n`repos pull_requests` lists them."
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "bob",
+   "tool": "git-repos_remove",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't an owner of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ee83395d854c09c9d289bddf8c234efe"
+       }
+      ],
+      "message": "users/bob isn't an owner of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "alice",
+   "tool": "git-repos_remove",
+   "answer": {
+    "structuredContent": {
+     "repo": "users/alice/made/git-repos/notes"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "alice",
+   "tool": "git-repos_list",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "alice",
+   "tool": "git-repos_remove",
+   "answer": {
+    "isError": true,
+    "text": "There's nothing at users/alice/made/git-repos/notes.\n\n`soft-delete list` lists what's deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c967bc98120778ebf1bb03074a77e398"
+       }
+      ],
+      "message": "There's nothing at users/alice/made/git-repos/notes.\n\n`soft-delete list` lists what's deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "alice",
+   "tool": "git-repos_branches",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/missing.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6e7bd7929451907e1f911f8d7ed02c51"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/missing.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "bob",
+   "tool": "git-repos_commit",
+   "answer": {
+    "isError": true,
+    "text": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 7,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "NO_ACCESS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "aa3074ec0882c180720bdb14cb66d6bb"
+       }
+      ],
+      "message": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "git-repos_file",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6b6dfae324c9904bd09ea708a79e5e9b"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "alice",
+   "tool": "git-repos_repo",
+   "answer": {
+    "isError": true,
+    "text": "alpha india mike delta/kilo india bravo delta isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b1bcb60e2d556459f1499d78f0299cdd"
+       }
+      ],
+      "message": "alpha india mike delta/kilo india bravo delta isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes"
+     },
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_repo",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "bob",
+   "tool": "git-repos_tree",
+   "answer": {
+    "isError": true,
+    "text": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 7,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "NO_ACCESS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6a0fbd8c1deabc7d162f121caf5d20de"
+       }
+      ],
+      "message": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "git-repos_tree",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b51fbe221a82164b0c2a5df05bb489b7"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "alice",
+   "tool": "git-repos_file",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d4dd9db14132a911b6f07a5b4e66748b"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "git-repos_merge",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "44afc2e4c27b7fc00a5db8ce676c4974"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "git-repos_list",
+   "answer": {
+    "structuredContent": {
+     "repos": [
+      {
+       "clone": "one::users/owner/made/git-repos/plans",
+       "description": null,
+       "group": null,
+       "name": "plans",
+       "owner": "owner",
+       "pushed": 1796443883386,
+       "pushes": true,
+       "repo": "users/owner/made/git-repos/plans",
+       "visibility": "private",
+       "whose": "users/owner"
+      }
+     ]
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_list",
+     "show": true
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "bob",
+   "tool": "git-repos_git",
+   "answer": {
+    "isError": true,
+    "text": "upload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--upload-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3571af0a33f5f5dec82b9cd40ec8b2a6"
+       }
+      ],
+      "message": "upload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--upload-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "git-repos_branches",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "565dadd0d2c36a9444d94435c6c33d5e"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "bob",
+   "tool": "git-repos_merge",
+   "answer": {
+    "isError": true,
+    "text": "You don't have access to this.\n\nusers/bob isn't an editor of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 7,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "NO_ACCESS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "381980d1a1b217e6996207a9d84dbf98"
+       }
+      ],
+      "message": "You don't have access to this.\n\nusers/bob isn't an editor of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "bob",
+   "tool": "git-repos_list",
+   "answer": {
+    "structuredContent": {
+     "repos": []
+    },
+    "page": {
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_list",
+     "show": true
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "alice",
+   "tool": "git-repos_close",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b8594c3b12764c3501f1f507a898285e"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "alice",
+   "tool": "git-repos_create",
+   "answer": {
+    "isError": true,
+    "text": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dc7e37938c236d7f7dd46c43868f55cd"
+       }
+      ],
+      "message": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit"
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "git-repos_commit",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a6bbcbcfaa5a7cc4d7419bde065755d8"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "bob",
+   "tool": "git-repos_pull_requests",
+   "answer": {
+    "isError": true,
+    "text": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 7,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "NO_ACCESS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0617d42ad39103c2c28bd2a54e20dd2e"
+       }
+      ],
+      "message": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "alice",
+   "tool": "git-repos_git",
+   "answer": {
+    "isError": true,
+    "text": "body: Expected the content to be base64-encoded.\nupload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--upload-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ebdb4c7ec5894a7c10c0886839e6ea9e"
+       }
+      ],
+      "message": "body: Expected the content to be base64-encoded.\nupload is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--upload-from <path>` in a command."
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "git-repos_repo",
+   "answer": {
+    "isError": true,
+    "text": "alpha mike hotel hotel/juliet foxtrot echo india isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "89ebff43b5b36dcef16044cc69f75fe6"
+       }
+      ],
+      "message": "alpha mike hotel hotel/juliet foxtrot echo india isn't a repo's name.\n\nA repo's name is as `repos list` gives them: users/alice/made/git-repos/notes, or alice/notes"
+     },
+     "page": "git-repos/client/index.html",
+     "tool": "git-repos_repo",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "owner",
+   "tool": "git-repos_log",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f096932dc1805275fa5a1989b23f7875"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "owner",
+   "tool": "git-repos_remove",
+   "answer": {
+    "isError": true,
+    "text": "There's nothing at users/alice/made/git-repos/notes.\n\n`soft-delete list` lists what's deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4f9de2b454518746bb1aa00db7284561"
+       }
+      ],
+      "message": "There's nothing at users/alice/made/git-repos/notes.\n\n`soft-delete list` lists what's deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "owner",
+   "tool": "git-repos_branches",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f375c5ad75924f82aa2ada8087248fac"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 45,
+   "as": "bob",
+   "tool": "git-repos_close",
+   "answer": {
+    "isError": true,
+    "text": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 7,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "NO_ACCESS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a42c61023d952007c149fb6ae8bec059"
+       }
+      ],
+      "message": "You don't have access to this.\n\nusers/bob isn't a viewer of users/alice/made/git-repos/notes. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "owner",
+   "tool": "git-repos_remove",
+   "answer": {
+    "isError": true,
+    "text": "There's nothing at users/alice/made/git-repos/notes.\n\n`soft-delete list` lists what's deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "467532ef7a9e584783d60180c80aae6b"
+       }
+      ],
+      "message": "There's nothing at users/alice/made/git-repos/notes.\n\n`soft-delete list` lists what's deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "alice",
+   "tool": "git-repos_log",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3e2af984cb962fe9f0921eb8b4af56f0"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  },
+  {
+   "step": 48,
+   "as": "owner",
+   "tool": "git-repos_create",
+   "answer": {
+    "isError": true,
+    "text": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "98ab95f60d047d4901e2fc0ae835620c"
+       }
+      ],
+      "message": "A repo's name is lowercase letters, digits, - and _, starting with a letter or digit"
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "alice",
+   "tool": "git-repos_pull_requests",
+   "answer": {
+    "isError": true,
+    "text": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "652b0c6678effa2186949e0922b78c17"
+       }
+      ],
+      "message": "There's no repo users/alice/made/git-repos/notes.\n\n`repos list` lists the ones you may read, and its owner brings back one removed in the last 30 days from Recently Deleted."
+     }
+    }
+   }
+  }
+ ]
+}
