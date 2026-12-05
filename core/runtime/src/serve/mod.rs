@@ -2,9 +2,11 @@
 //! `Node`, and answers MCP's JSON-RPC as One Core's server does (`mcp`), at the address the network's edge forwards
 //! a client's request to (`POST /server/call`, as `core/edge/mcp/origin.ts` sends it) and at `POST /mcp` for an agent.
 //! Every call carries its caller and subject, which a request says in `_meta`.
+pub mod bindings;
 pub mod device;
 pub mod iroh;
 pub mod platform;
+pub mod reach;
 pub mod timer;
 
 use crate::apps::{self, Built, Route};
@@ -59,6 +61,10 @@ pub struct Served {
     pub folder: PathBuf,
     /// Its screens' page, built: what's under `client/` of its files.
     pub client: Option<PathBuf>,
+    /// The commit it was built at, and where it was deployed from (`DeploySource`), or null for one the server was
+    /// started with.
+    pub commit: String,
+    pub from: Value,
 }
 
 impl Served {
@@ -161,6 +167,8 @@ pub struct Server {
     /// The databases this server holds, and those whose alarm is ringing here (`timer`).
     pub actors: Arc<crate::actor::ActorHost>,
     pub ringing: std::sync::Mutex<std::collections::HashSet<crate::actor::ActorId>>,
+    /// What the ops apps' bindings hold (`bindings`).
+    pub held: bindings::Held,
 }
 
 impl Server {
@@ -170,11 +178,15 @@ impl Server {
         let commit = apps::commit(&config.repo, &config.commit)?;
         let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
+        let held = bindings::Held::new(&config.key);
         let actors = Arc::new(crate::actor::ActorHost::new(config.key.clone(), config.work.join("databases"), bucket));
         let options = crate::engine::Options {
             actors: Some(actors.clone()),
             platform: Some(Arc::new(platform::Given { server: me.clone() })),
             address: config.address.clone(),
+            key: Some(config.key.clone()),
+            folder: Some(config.work.join("apps").to_string_lossy().into_owned()),
+            observe: Some(held.observe.clone()),
             ..Default::default()
         };
         let node = Node::start(config.threads, 2, options);
@@ -188,20 +200,23 @@ impl Server {
             reached: Default::default(),
             actors,
             ringing: Default::default(),
+            held,
         });
         let _ = me.set(Arc::downgrade(&server));
         let builds = server.config.work.join("builds");
         std::fs::create_dir_all(&builds)?;
         for app in server.config.apps.clone() {
-            let built = apps::build(&server.config.repo, &commit, &app, &builds).with_context(|| format!("building {app}"))?;
-            server.load(built).await.with_context(|| format!("loading {app}"))?;
+            let built =
+                apps::build(&server.config.repo, &commit, &app, &builds).with_context(|| format!("building {app}"))?;
+            server.load(built, Value::Null).await.with_context(|| format!("loading {app}"))?;
         }
         server.start_timer();
+        server.deployed_before().await.context("the apps deployed here before")?;
         Ok(server)
     }
 
     /// Loads a build of an app: calls from now on run its code.
-    pub async fn load(&self, built: Built) -> Result<()> {
+    pub async fn load(&self, built: Built, from: Value) -> Result<()> {
         let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
         let described: Value = serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?;
         placed(&built.app, &described, &built.bindings)?;
@@ -210,12 +225,15 @@ impl Server {
             .into_iter()
             .flatten()
             .filter(|t| t["internal"] != true)
-            .filter_map(|t| Some((t["export"].as_str()?.to_string(), t["name"].as_str().or(t["export"].as_str())?.to_string())))
+            .filter_map(|t| {
+                Some((t["export"].as_str()?.to_string(), t["name"].as_str().or(t["export"].as_str())?.to_string()))
+            })
             .collect();
         let page = (built.app.as_str(), built.commit.as_str(), built.folder.as_path(), built.routes.as_slice());
         let client = apps::page(&self.config.repo, page, &tools, &self.config.work.join("builds"))?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
-        let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client };
+        let commit = built.commit;
+        let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client, commit, from };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())
     }
@@ -228,7 +246,9 @@ impl Server {
     pub fn of(&self, name: &str) -> Option<(Arc<Served>, String)> {
         let apps = self.apps.read().unwrap();
         apps.iter()
-            .filter(|(app, _)| name.len() > app.len() + 1 && name.starts_with(app.as_str()) && name.as_bytes()[app.len()] == b'_')
+            .filter(|(app, _)| {
+                name.len() > app.len() + 1 && name.starts_with(app.as_str()) && name.as_bytes()[app.len()] == b'_'
+            })
             .max_by_key(|(app, _)| app.len())
             .map(|(_, s)| (s.clone(), name[s.name.len() + 1..].to_string()))
     }
@@ -238,7 +258,7 @@ impl Server {
     /// whoever asked, the `actor` and `subject` it passes on.
     pub fn principal(&self, meta: &Value, trusted: bool) -> Result<Principal, String> {
         let actor = if let Some(link) = meta["link"].as_str() {
-            Some(format!("links/{link}"))
+            Some(link_holder(link))
         } else if let Some(name) = meta["as"].as_str() {
             if !self.config.development {
                 return Err("Acting as a user is for a network being built, and this one wasn't started as one".into());
@@ -253,18 +273,15 @@ impl Server {
         if let (Some(a), Some(s)) = (&actor, &subject)
             && a != s
         {
-            if a.starts_with("links/") {
+            if is_link(a) {
                 return Err("A sharing link's holder asks for nobody else".into());
             }
             if !(s == "network" || s.starts_with("groups/") || s.starts_with("users/")) {
                 return Err("A request is for a user, a group or the network: users/<name>, groups/<name> or network".into());
             }
-            if s == "network" && !self.config.owners.contains(a) && !trusted {
-                return Err(format!("{a} isn't one of the network's owners, so asks nothing for it"));
-            }
         }
         let caller = match &actor {
-            Some(link) if link.starts_with("links/") => json!({ "kind": "link", "link": link }),
+            Some(link) if is_link(link) => json!({ "kind": "link", "link": link }),
             Some(user) => {
                 let mut c = json!({ "kind": "person", "user": user });
                 if let Some(device) = meta["device"].as_str() {
@@ -279,18 +296,28 @@ impl Server {
 
     /// Calls an app's query or mutation by the name it's listed under, its inputs checked first, its answer checked
     /// against its `returns`: the answer, or why it failed as `failure` in `js/runtime.js` says it.
-    pub async fn call(&self, app: &Served, tool: &str, args: Value, who: &Principal, internal: bool) -> Result<Value, String> {
+    pub async fn call(
+        &self,
+        app: &Served,
+        tool: &str,
+        args: Value,
+        who: &Principal,
+        internal: bool,
+    ) -> Result<Value, String> {
         let name = format!("{}_{tool}", app.name);
         let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
         let Some(def) = app.tool(tool).filter(|t| internal || t["internal"] != true) else {
             return Err(refused(format!("There's no tool {name}.")));
         };
-        if who.actor.as_deref().is_some_and(|a| a.starts_with("links/")) && !mcp::by_link(def) {
+        if who.actor.as_deref().is_some_and(is_link) && !mcp::by_link(def) {
             return Err(refused(format!("{name} isn't a tool that a sharing link's holder calls")));
         }
         let args = if args.is_null() { json!({}) } else { args };
         if let Err(why) = mcp::check(&def["args"], &args) {
             return Err(json!({ "name": "InvalidInput", "message": why }).to_string());
+        }
+        if !internal {
+            self.may_run(app, def, who).await.map_err(refused)?;
         }
         let export = def["export"].as_str().unwrap_or(tool);
         let answer = if app.on_device(def) {
@@ -300,6 +327,7 @@ impl Server {
             let (_task, answer) = self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
             answer.await?
         };
+        self.changed(app, def);
         if def["returns"].is_object() && answer.get("$file").is_none() {
             let structured = match (&answer, answer.get("$result")) {
                 (_, Some(result)) => result["structuredContent"].clone(),
@@ -344,6 +372,9 @@ impl Server {
             Ok(who) => who,
             Err(why) => return Some(mcp::error(&id, -32001, &why)),
         };
+        if let Err(why) = self.acts(&who).await {
+            return Some(mcp::error(&id, -32001, &why));
+        }
         Some(match method {
             "initialize" => mcp::reply(
                 &id,
@@ -371,7 +402,7 @@ impl Server {
     /// Every tool of every app this server runs, as whoever asks may call them: a sharing link's holder, only those
     /// that say `byLink`.
     pub fn listed(&self, who: &Principal) -> Vec<Value> {
-        let link = who.actor.as_deref().is_some_and(|a| a.starts_with("links/"));
+        let link = who.actor.as_deref().is_some_and(is_link);
         let build = self.build();
         let mut out = vec![];
         for app in self.apps.read().unwrap().values() {
@@ -553,7 +584,8 @@ impl Server {
     fn respond(&self, mut request: tiny_http::Request) {
         let path = request.url().split('?').next().unwrap_or_default().to_string();
         let trusted = self.origin(&request);
-        let answer = match (request.method(), path.as_str()) {
+        let method = request.method().clone();
+        let answer = match (&method, path.as_str()) {
             (tiny_http::Method::Post, "/server/call" | "/mcp") => {
                 let mut body = vec![];
                 let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
@@ -561,6 +593,21 @@ impl Server {
                     Ok(message) => self.rt.block_on(self.handle(&message, trusted)).map(|a| (200, a.to_string())),
                     Err(e) => Some((400, mcp::error(&Value::Null, -32700, &e.to_string()).to_string())),
                 }
+            }
+            (_, at) if at.starts_with("/webhooks/") => {
+                let mut body = vec![];
+                let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
+                let headers: serde_json::Map<String, Value> =
+                    request.headers().iter().map(|h| (h.field.to_string().to_lowercase(), json!(h.value.as_str()))).collect();
+                let (status, headers, body) = self.rt.block_on(self.webhooked(at, &method.to_string(), Value::Object(headers), body));
+                let mut response = tiny_http::Response::from_data(body).with_status_code(status);
+                for (k, v) in headers.as_object().into_iter().flatten() {
+                    if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_str().unwrap_or_default().as_bytes()) {
+                        response.add_header(h);
+                    }
+                }
+                let _ = request.respond(response);
+                return;
             }
             _ => Some((404, json!({ "error": "not found" }).to_string())),
         };
@@ -593,4 +640,22 @@ fn mime(path: &str) -> &'static str {
         "md" => "text/markdown",
         _ => "application/octet-stream",
     }
+}
+
+/// The holder of a sharing link, as tuples name it (`OneCore.User.link/1`): named after whose the link leads to (what
+/// it starts with) and by the link's hash, so a tuple that names the holder doesn't hold the link.
+pub fn link_holder(link: &str) -> String {
+    let parts: Vec<&str> = link.split('/').collect();
+    let owner = match parts.as_slice() {
+        ["network", ..] => Some("network".to_string()),
+        [kind @ ("users" | "groups"), name, ..] => Some(format!("{kind}/{name}")),
+        _ => None,
+    };
+    let hash = hex::encode(Sha256::digest(link.as_bytes()));
+    owner.map_or_else(|| format!("links/{hash}"), |o| format!("{o}/links/{hash}"))
+}
+
+/// Whether `who` is a sharing link's holder.
+pub fn is_link(who: &str) -> bool {
+    who.starts_with("links/") || who.contains("/links/")
 }

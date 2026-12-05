@@ -1,0 +1,516 @@
+//! What a server gives the ops apps beyond `platform`'s: its runtime's view of the calls (`env.RUNTIME`), its
+//! environment's names, the app's container (`env.CONTAINER`), its telemetry (`env.TELEMETRY`), the push services
+//! (`env.PUSH`), whose a device is (`env.DEVICES.owner`), which server the edge names active (`env.NETWORK.active`), and
+//! deploying an app from a repo (`env.APPS.deploy`).
+use crate::database::bucket::BucketStore;
+use super::{Principal, Server};
+use crate::bindings::{PlatformAnswer, PlatformCall, container::Containers, edge, program, push, runtime::Observe, telemetry};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// What this server holds for these bindings.
+pub struct Held {
+    pub observe: Arc<Observe>,
+    pub containers: Containers,
+    /// Who reaches what, as kept (`reach`).
+    pub reach: super::reach::Kept,
+}
+
+impl Held {
+    pub fn new(key: &str) -> Self {
+        Self { observe: Arc::default(), containers: Containers::new(key), reach: Default::default() }
+    }
+}
+
+/// The bindings this module answers.
+pub fn answers(what: &str) -> bool {
+    ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
+        || ["notify.send", "events.emit"].contains(&what)
+        || ["network.active", "network.firstOwner", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
+        || ["artifacts.list", "artifacts.move"].contains(&what)
+}
+
+fn refused(why: impl Into<String>) -> String {
+    json!({ "name": "RefusedError", "message": why.into() }).to_string()
+}
+
+impl Server {
+    pub(super) async fn bindings(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+        let args = &call.args;
+        let text = |k: &str| args[k].as_str().unwrap_or_default();
+        let number = |k: &str, or: u64| args[k].as_u64().unwrap_or(or);
+        let observe = &self.held.observe;
+        let answer = match call.what.as_str() {
+            // This server says nothing to the network's edge yet, so the edge names it nothing: the One Core servers
+            // beside it are the ones it names.
+            "network.active" => Value::Null,
+            "devices.owner" => self.whose(text("device")).await?,
+            "apps.deploy" => {
+                self.deploy(text("name"), &args["from"], who).await?;
+                Value::Null
+            }
+            "runtime.app" => self.runtime_app(text("name")),
+            "network.firstOwner" => self.network_owner().await?,
+            "network.setOwner" => {
+                self.set_owner(text("change"), text("owner"), who).await?;
+                Value::Null
+            }
+            "artifacts.list" => {
+                let full = format!("{}blobs/{}", self.config.prefix, text("prefix"));
+                let (bucket, skip) = (self.config.bucket.clone(), self.config.prefix.len() + "blobs/".len());
+                let keys = tokio::task::spawn_blocking(move || bucket.list(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                json!(keys.iter().map(|k| &k[skip..]).collect::<Vec<_>>())
+            }
+            "artifacts.move" => {
+                let at = format!("{}blobs/", self.config.prefix);
+                let (from, to) = (format!("{at}{}/", text("from").trim_end_matches('/')), format!("{at}{}/", text("to").trim_end_matches('/')));
+                let bucket = self.config.bucket.clone();
+                tokio::task::spawn_blocking(move || moved(&*bucket, &from, &to)).await.map_err(|e| e.to_string())??;
+                Value::Null
+            }
+            "runtime.wall" if self.here(&args["server"]) => json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() }),
+            what if what.starts_with("runtime.") && !self.here(&args["server"]) => {
+                return Err(refused(format!("{} isn't this server, which is {}", args["server"], self.config.key)));
+            }
+            "runtime.isolates" => {
+                let heaps = self.node.heaps().await;
+                let (app, subject) = (text("app"), text("subject"));
+                let databases = self.databases(app, subject);
+                let found = observe.isolates(app, subject, text("sort"), number("top", 20) as usize, &heaps, databases);
+                self.on_server(found)
+            }
+            "runtime.follow" => {
+                let (minutes, lines, wait) =
+                    (number("minutes", 10), number("lines", 1000) as usize, number("wait", 10));
+                let stop = args["stop"] == true;
+                let found =
+                    observe.follow(text("app"), text("subject"), text("follower"), minutes, lines, wait, stop).await;
+                self.on_server(found)
+            }
+            "runtime.trace" => {
+                if !["server/index.ts", "server/index"].contains(&text("module")) {
+                    let why = format!(
+                        "{} isn't a module the runtime calls by name: an app runs as one bundle of its server/index.ts, so only that module's exported functions are traced",
+                        text("module")
+                    );
+                    return Err(refused(why));
+                }
+                let found = observe
+                    .trace(
+                        text("app"),
+                        text("subject"),
+                        args["function"].as_str(),
+                        number("calls", 10) as u32,
+                        number("seconds", 20),
+                    )
+                    .await;
+                self.on_server(found.map_err(refused)?)
+            }
+            "container.start" => {
+                let served = self.served(&call.app).ok_or_else(|| format!("{} isn't served here", call.app))?;
+                let env: BTreeMap<String, String> = args["env"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), String::from)))
+                    .collect();
+                let folder = served.folder.join("v8");
+                let (memory, idle) = (args["memory"].as_u64(), args["idle"].as_u64());
+                let url = self
+                    .held
+                    .containers
+                    .start(&call.app, &folder, text("path"), env, memory, idle)
+                    .await
+                    .map_err(|why| {
+                        json!({ "name": "StatusError", "code": "UNAVAILABLE", "reason": "CONTAINER", "message": why })
+                            .to_string()
+                    })?;
+                json!({ "url": url })
+            }
+            "container.stop" => {
+                self.held.containers.stop(&call.app, text("path")).await?;
+                Value::Null
+            }
+            "telemetry.record" => {
+                let records = args["records"].as_array().cloned().unwrap_or_default();
+                let over = args["attributes"].as_object().cloned().unwrap_or_default();
+                let now =
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
+                        as u64;
+                let random = |b: &mut [u8]| getrandom::fill(b).expect("the OS has randomness");
+                let housekeeping = Principal {
+                    actor: None,
+                    subject: Some("network".into()),
+                    caller: json!({ "kind": "housekeeping", "permissions": [] }),
+                };
+                for exported in telemetry::exported(&records, &over, &self.config.key, now, random) {
+                    self.hook("observe", "exported", exported, &housekeeping).await?;
+                }
+                Value::Null
+            }
+            "push.xWing" => push::x_wing(text("key"), text("signed")),
+            "push.send" => {
+                let address = self.config.address.as_deref().ok_or_else(|| refused("This network has no address"))?;
+                let secret = self.secret().map_err(refused)?;
+                let devices = args["devices"].as_array().cloned().unwrap_or_default();
+                push::send(&devices, &args["notification"], address, &secret, self.first_owner())
+                    .await
+                    .map_err(refused)?
+            }
+            "program.output" => {
+                let program: Vec<String> = args["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
+                let env: BTreeMap<String, String> =
+                    args["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+                std::fs::create_dir_all(self.config.work.join("apps").join(&call.app)).map_err(|e| e.to_string())?;
+                let (code, stdout, stderr) =
+                    program::output(text("command"), &program, args["cwd"].as_str(), &env, call.body.clone()).await.map_err(refused)?;
+                let stderr = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, stderr);
+                return Ok((json!({ "code": code, "stderr": stderr }), Some(stdout.into())));
+            }
+            // What an app tells a person, through Notifications' `send`, as the app that sends it.
+            "notify.send" => {
+                let asked = json!({ "title": args["title"], "text": args["body"], "to": args["subject"] });
+                let asked: serde_json::Map<String, Value> =
+                    asked.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+                let mut who = who.clone();
+                if who.caller["kind"] == "person" {
+                    who.caller["app"] = json!(call.app);
+                }
+                self.apps_call("notifications", "send", Value::Object(asked), &who).await?;
+                Value::Null
+            }
+            // An app's event, `<app>.<event>`, to the apps that subscribe to it here (`onEvent`).
+            "events.emit" => {
+                self.emitted(&call.app, text("event"), &args["payload"], who).await?;
+                Value::Null
+            }
+            "webhooks.create" => self.webhook(&call.app, text("name"), who).await?,
+            "webhooks.delete" => {
+                self.unhook(&call.app, text("name"), who).await?;
+                Value::Null
+            }
+            what => return Err(format!("this server has no {what}")),
+        };
+        Ok((answer, None))
+    }
+
+    /// Whether `server` (a name or key, or none) is this one.
+    fn here(&self, server: &Value) -> bool {
+        server.as_str().is_none_or(|s| s == self.config.key)
+    }
+
+    fn on_server(&self, mut found: Value) -> Value {
+        found["server"] = json!(self.config.key);
+        found
+    }
+
+    /// This server's key, kept in its work folder as its endpoint's (`iroh`), which it signs what it asks the edge with.
+    fn secret(&self) -> Result<::iroh::SecretKey, String> {
+        client::key(&self.config.work.join("key")).map_err(|e| format!("{e:#}"))
+    }
+
+    /// `env.RUNTIME.app`: the app as a subject has it, here every app is the network's.
+    fn runtime_app(&self, name: &str) -> Value {
+        let Some(app) = self.served(name) else { return Value::Null };
+        json!({
+            "artifact": format!("network/apps/{name}"),
+            "build": format!("{}.1", app.commit),
+            "trusted": true,
+            "sensitive": app.described["app"]["sensitive"] == true,
+        })
+    }
+
+    /// The databases of `app` this server holds for `subject`, by the file each is kept in.
+    fn databases(&self, app: &str, subject: &str) -> Vec<Value> {
+        self.actors
+            .held()
+            .into_iter()
+            .filter(|id| id.app == app && id.key.trim_end_matches('/') == subject)
+            .map(|id| {
+                let folder =
+                    self.actors.data_dir.join(format!("{}_{}", id.key.trim_end_matches('/').replace('/', "_"), id.app));
+                let size = std::fs::read_dir(&folder)
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .filter_map(|e| e.metadata().ok())
+                    .map(|m| m.len())
+                    .sum::<u64>();
+                json!({ "subject": subject, "holder": self.config.key, "size": size })
+            })
+            .collect()
+    }
+
+    fn first_owner(&self) -> &str {
+        self.config.owners.first().map_or("network", String::as_str)
+    }
+
+    /// `env.DEVICES.owner`: the person a device belongs to: whose it proved it is as it said it's watching, or, for
+    /// one that isn't (a phone asleep, to be woken), as the network's edge, where people sign in, says
+    /// (`OneCore.Hooks.whose/1`); `null` for a key that's nobody's device.
+    async fn whose(&self, device: &str) -> Result<Value, String> {
+        let watching = self.device_owner(device);
+        if !watching.is_null() {
+            return Ok(watching);
+        }
+        if device.len() != 64 || !device.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Ok(Value::Null);
+        }
+        let address = self
+            .config
+            .address
+            .as_deref()
+            .ok_or_else(|| refused("People sign in at a network's address, and this network has none."))?;
+        let body = json!({ "ask": "whose", "device": device }).to_string();
+        let (status, answer) =
+            edge::ask(address, "/sign-in/ask", body, &self.secret().map_err(refused)?, self.first_owner()).await?;
+        if status != 200 {
+            return Err(edge::refusal(status, &answer));
+        }
+        if let Some(why) = answer["error"].as_str() {
+            return Err(why.into());
+        }
+        Ok(answer["who"].as_str().filter(|w| w.starts_with("users/")).map_or(Value::Null, |w| json!(w)))
+    }
+}
+
+impl Server {
+    /// `env.APPS.deploy`: the app `name` built from `from` (a repo's address, commit, and the app's folder and ref in
+    /// it) and served from now on in place of the version it had, as `one deploy` does. The repo is what the app that
+    /// holds it gives as a git bundle (the hook `source`), kept in this server's work folder, where it's built again
+    /// as the server starts (`deployed.json`).
+    pub(super) async fn deploy(&self, name: &str, from: &Value, who: &Principal) -> Result<(), String> {
+        let (Some(source), Some(commit)) = (from["source"].as_str(), from["commit"].as_str()) else {
+            return Err(refused("A deploy says where from: its source and commit"));
+        };
+        if !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') || name.is_empty() {
+            return Err(refused(format!("{name} isn't an app's name: lowercase letters, digits and dashes")));
+        }
+        let subject = who.subject.as_deref().unwrap_or("network");
+        let asking = who.actor.as_deref().unwrap_or(subject);
+        self.reaches(asking, "deployer", subject).await.map_err(refused)?;
+        let given = self.hook("collect", "source", json!({ "source": source }), who).await?;
+        let bundle = given
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find_map(|(_, a)| a["bundle"].as_str())
+            .ok_or_else(|| refused(format!("No app of this network gives {source}")))?;
+        let bundle =
+            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bundle).map_err(|e| e.to_string())?;
+        let (repo, commit) = (self.source(source), commit.to_string());
+        let (work, kept, name) = (self.config.work.clone(), from.clone(), name.to_string());
+        let built = tokio::task::spawn_blocking(move || -> anyhow::Result<crate::apps::Built> {
+            std::fs::create_dir_all(&repo)?;
+            let git = |args: &[&str]| -> anyhow::Result<()> {
+                let out = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output()?;
+                anyhow::ensure!(
+                    out.status.success(),
+                    "git {} failed: {}",
+                    args[0],
+                    String::from_utf8_lossy(&out.stderr).trim()
+                );
+                Ok(())
+            };
+            if !repo.join("HEAD").is_file() {
+                git(&["init", "--quiet", "--bare"])?;
+            }
+            let file = repo.join("fetched.bundle");
+            std::fs::write(&file, bundle)?;
+            git(&["fetch", "--quiet", "--force", &file.to_string_lossy(), "+refs/*:refs/*"])?;
+            std::fs::remove_file(&file)?;
+            let built = crate::apps::build_from(
+                &repo,
+                &commit,
+                kept["path"].as_str().unwrap_or(""),
+                &name,
+                &work.join("builds"),
+            )?;
+            let list = work.join("deployed.json");
+            let mut deployed: serde_json::Map<String, Value> =
+                std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            deployed.insert(name, kept);
+            std::fs::write(&list, serde_json::to_vec(&deployed)?)?;
+            Ok(built)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| refused(format!("{e:#}")))?;
+        self.load(built, from.clone()).await.map_err(|e| refused(format!("{e:#}")))
+    }
+
+    /// Where the repo `source` is kept, as its bundles are fetched into it.
+    fn source(&self, source: &str) -> std::path::PathBuf {
+        use sha2::Digest;
+        self.config.work.join("sources").join(hex::encode(&sha2::Sha256::digest(source.as_bytes())[..8]))
+    }
+
+    /// The apps deployed here before, built again from their repos as this server starts.
+    pub(super) async fn deployed_before(&self) -> anyhow::Result<()> {
+        let list = self.config.work.join("deployed.json");
+        let deployed: serde_json::Map<String, Value> =
+            std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        for (name, from) in deployed {
+            let repo = self.source(from["source"].as_str().unwrap_or_default());
+            let built = crate::apps::build_from(
+                &repo,
+                from["commit"].as_str().unwrap_or_default(),
+                from["path"].as_str().unwrap_or(""),
+                &name,
+                &self.config.work.join("builds"),
+            )?;
+            self.load(built, from).await?;
+        }
+        Ok(())
+    }
+}
+
+/// What a webhook's address leads to: whose it is, the app and its `webhook` of that name.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Hooked {
+    owner: String,
+    app: String,
+    name: String,
+}
+
+impl Server {
+    /// `env.EVENTS.emit`: `<app>.<event>` with `payload`, to each app here that subscribes to it (`onEvent`), as
+    /// whoever the call that emitted it was for.
+    async fn emitted(&self, app: &str, event: &str, payload: &Value, who: &Principal) -> Result<(), String> {
+        let named = format!("{app}.{event}");
+        let apps: Vec<Arc<super::Served>> = self.apps.read().unwrap().values().cloned().collect();
+        for to in apps {
+            let triggers = to.described["triggers"].as_array().cloned().unwrap_or_default();
+            for t in triggers.iter().filter(|t| t["kind"] == "event" && t["event"] == named.as_str()) {
+                let export = t["export"].as_str().unwrap_or_default();
+                let (_task, answer) = self.node.call_as(&to.name, export, payload, who.subject.as_deref(), Some(&who.caller));
+                answer.await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The bucket's key of what a webhook's token leads to, and of its token by whose it is and its name.
+    fn hooked_key(token: &str) -> String {
+        format!("webhooks/tokens/{token}")
+    }
+
+    fn named_key(owner: &str, app: &str, name: &str) -> String {
+        format!("webhooks/named/{owner}/{app}/{name}")
+    }
+
+    /// `env.WEBHOOKS.create`: the address outside services post to, which the app's `webhook` named `name` answers
+    /// for whoever the call is for: `<address>/webhooks/<owner>/<app>/<token>`, the same each time it's asked.
+    async fn webhook(&self, app: &str, name: &str, who: &Principal) -> Result<Value, String> {
+        let address = self.config.address.as_deref().ok_or_else(|| refused("This network has no address for a webhook to be at"))?;
+        let owner = who.subject.clone().unwrap_or_else(|| "network".into());
+        let bucket = self.config.bucket.clone();
+        let (prefix, named) = (self.config.prefix.clone(), Self::named_key(&owner, app, name));
+        let found = bucket.read(&format!("{prefix}{named}")).map_err(|e| e.to_string())?;
+        let token = match found {
+            Some((bytes, _)) => String::from_utf8_lossy(&bytes).to_string(),
+            None => {
+                let mut random = [0u8; 16];
+                getrandom::fill(&mut random).expect("the OS has randomness");
+                let token = hex::encode(random);
+                let hooked = Hooked { owner: owner.clone(), app: app.into(), name: name.into() };
+                let at = format!("{prefix}{}", Self::hooked_key(&token));
+                bucket.write(&at, &serde_json::to_vec(&hooked).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                bucket.write(&format!("{prefix}{named}"), token.as_bytes()).map_err(|e| e.to_string())?;
+                token
+            }
+        };
+        Ok(json!({ "url": format!("{address}/webhooks/{owner}/{app}/{token}") }))
+    }
+
+    /// `env.WEBHOOKS.delete`: the webhook's address leads nowhere from now on.
+    async fn unhook(&self, app: &str, name: &str, who: &Principal) -> Result<(), String> {
+        let owner = who.subject.clone().unwrap_or_else(|| "network".into());
+        let (bucket, prefix) = (self.config.bucket.clone(), self.config.prefix.clone());
+        let named = format!("{prefix}{}", Self::named_key(&owner, app, name));
+        if let Some((token, _)) = bucket.read(&named).map_err(|e| e.to_string())? {
+            bucket.remove(&format!("{prefix}{}", Self::hooked_key(&String::from_utf8_lossy(&token)))).map_err(|e| e.to_string())?;
+            bucket.remove(&named).map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// A request at a webhook's address, `/webhooks/<owner>/<app>/<token>`: answered by the app's `webhook` of the
+    /// name its token was made for, for whoever it's for, with nobody signed in. Its status, headers and body.
+    pub async fn webhooked(&self, path: &str, method: &str, headers: Value, body: Vec<u8>) -> (u16, Value, Vec<u8>) {
+        let token = path.rsplit('/').next().unwrap_or_default();
+        let at = format!("{}{}", self.config.prefix, Self::hooked_key(token));
+        let hooked: Option<Hooked> = self.config.bucket.read(&at).ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok());
+        let Some(hooked) = hooked.filter(|h| path == format!("/webhooks/{}/{}/{token}", h.owner, h.app)) else {
+            return (404, json!({}), b"There's no webhook at this address".to_vec());
+        };
+        let export = self.served(&hooked.app).and_then(|s| {
+            let triggers = s.described["triggers"].as_array()?.clone();
+            triggers.iter().find(|t| t["kind"] == "webhook" && t["name"] == hooked.name.as_str())?["export"].as_str().map(String::from)
+        });
+        let Some(export) = export else { return (404, json!({}), format!("{} has no webhook {}", hooked.app, hooked.name).into_bytes()) };
+        let caller = if hooked.owner.starts_with("users/") {
+            json!({ "kind": "person", "user": hooked.owner })
+        } else {
+            json!({ "kind": "housekeeping", "permissions": [] })
+        };
+        let url = format!("{}{path}", self.config.address.as_deref().unwrap_or_default());
+        let request = json!({ "url": url, "method": method, "headers": headers, "body": String::from_utf8_lossy(&body) });
+        let (_task, answer) = self.node.call_as(&hooked.app, &export, &request, Some(&hooked.owner), Some(&caller));
+        match answer.await {
+            Ok(r) => {
+                let body = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, r["$response"]["base64"].as_str().unwrap_or_default());
+                (r["$response"]["status"].as_u64().unwrap_or(200) as u16, r["$response"]["headers"].clone(), body.unwrap_or_default())
+            }
+            Err(why) => (500, json!({}), why.into_bytes()),
+        }
+    }
+}
+
+/// Moves every blob under `from` to the same name under `to`, then removes it from `from`, as `OneCore.Bucket.move/2`:
+/// one already at `to` is left if it's the same (a move cut short, finished), and stops it, removing nothing, if it isn't.
+fn moved(bucket: &dyn BucketStore, from: &str, to: &str) -> Result<(), String> {
+    let blobs = bucket.list(from).map_err(|e| e.to_string())?;
+    for blob in &blobs {
+        let at = format!("{to}{}", &blob[from.len()..]);
+        let Some((data, _)) = bucket.read(blob).map_err(|e| e.to_string())? else { continue };
+        if let crate::database::bucket::WriteStatus::Exists = bucket.write_if_absent(&at, &data).map_err(|e| e.to_string())? {
+            if bucket.read(&at).map_err(|e| e.to_string())?.is_some_and(|(there, _)| there != data) {
+                return Err(format!("{at} is there already, and isn't the same"));
+            }
+        }
+    }
+    blobs.iter().try_for_each(|b| bucket.remove(b)).map_err(|e| e.to_string())
+}
+
+impl Server {
+    /// `env.NETWORK.firstOwner()`: as the bucket's `network/owner` says now, which One Core writes as the network's first
+    /// owner is set.
+    async fn network_owner(&self) -> Result<Value, String> {
+        let bucket = self.config.bucket.clone();
+        let read = tokio::task::spawn_blocking(move || bucket.read("network/owner")).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        Ok(read.map(|(who, _)| String::from_utf8_lossy(&who).to_string()).filter(|w| w.starts_with("users/")).map_or(Value::Null, Value::String))
+    }
+
+    /// `env.NETWORK.setOwner`: tells the network's edge `owner` is added or removed, as the call's caller asked, with
+    /// what their device signed where it signed the call; nothing without an address.
+    async fn set_owner(&self, change: &str, owner: &str, who: &Principal) -> Result<(), String> {
+        let Some(address) = self.config.address.as_deref() else { return Ok(()) };
+        if !["add", "remove"].contains(&change) {
+            return Err(refused(format!("{change} isn't add or remove")));
+        }
+        let asker = who.actor.clone().or(who.subject.clone());
+        let mut asked = json!({ "ask": format!("{change}_owner"), "who": asker, "owner": owner });
+        if who.caller["client"]["signed"].is_object() {
+            asked["signed"] = who.caller["client"]["signed"].clone();
+            asked["asker"] = json!(asker);
+        }
+        let (status, answer) = edge::ask(address, "/sign-in/ask", asked.to_string(), &self.secret().map_err(refused)?, self.first_owner()).await?;
+        match answer["error"].as_str() {
+            Some(why) => Err(refused(why)),
+            None if status == 200 => Ok(()),
+            None => Err(edge::refusal(status, &answer)),
+        }
+    }
+}

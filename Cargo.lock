@@ -9689,6 +9689,8 @@ dependencies = [
  "hex",
  "iroh",
  "libc",
+ "opentelemetry-proto",
+ "prost",
  "regex",
  "reqwest",
  "rusqlite",

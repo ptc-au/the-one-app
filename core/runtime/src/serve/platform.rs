@@ -6,8 +6,8 @@ use crate::bindings::{Platform, PlatformAnswer, PlatformCall};
 use crate::database::bucket::{BucketStore, S3Bucket, WriteStatus};
 use anyhow::Result;
 use futures::FutureExt;
-use rusty_s3::S3Action;
 use futures::future::BoxFuture;
+use rusty_s3::S3Action;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, OnceLock, Weak};
@@ -91,6 +91,11 @@ impl Server {
                 if args["reading"] == true && mutation {
                     return Err(refused(format!("A query only reads, so it calls no mutation: {app}_{tool} is one.")));
                 }
+                // The app called is told which app called it, for the person (`Caller`'s `app`).
+                let mut who = who.clone();
+                if who.caller["kind"] == "person" {
+                    who.caller["app"] = json!(call.app);
+                }
                 plain(self.apps_call(app, tool, args["args"].clone(), &who).await?)
             }
             "apps.list" => {
@@ -107,7 +112,6 @@ impl Server {
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
             "network.servers" => plain(json!([{ "key": self.config.key, "device": null }])),
             "devices.list" => plain(self.devices_list(&who, args["user"].as_str())?),
-            "devices.owner" => plain(self.device_owner(args["device"].as_str().unwrap_or_default())),
             "devices.call" => {
                 // One of the app's own functions that run on a device, by its export, or else one of the device's
                 // built-in tools, by its name.
@@ -118,6 +122,7 @@ impl Server {
                 plain(self.device_call(device, &tool, args["args"].clone(), &who, DEVICE_WAITS).await?)
             }
             what if what.starts_with("blobs.") => self.blobs(&call, &who).await,
+            what if super::bindings::answers(what) => self.bindings(&call, &who).await,
             what => Err(format!("this server has no {what}")),
         }
     }
@@ -130,7 +135,7 @@ impl Server {
 
     /// Another app's query or mutation, as the same subject: one this server runs, or else one of One Core's
     /// servers' (`elixir`), which a network being built has beside it.
-    async fn apps_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
+    pub(super) async fn apps_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
         if let Some(served) = self.served(app) {
             return self.call(&served, tool, args, who, true).await;
         }
@@ -170,10 +175,11 @@ impl Server {
 
     /// Answers each app that subscribes to `hook` with `onHook` gives, by app; for `validate`, the first that
     /// refuses; for `mutate`, `about` as each changes it in turn.
-    async fn hook(&self, kind: &str, hook: &str, about: Value, who: &Principal) -> Result<Value, String> {
+    pub(super) async fn hook(&self, kind: &str, hook: &str, about: Value, who: &Principal) -> Result<Value, String> {
         let apps: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
         let mut collected = serde_json::Map::new();
         let mut about = about;
+        let mut unheard: Vec<String> = vec![];
         for app in apps {
             let subscribed: Vec<String> = app.described["triggers"]
                 .as_array()
@@ -184,7 +190,15 @@ impl Server {
                 .collect();
             for export in subscribed {
                 let (_task, answer) = self.node.call_as(&app.name, &export, &about, who.subject.as_deref(), Some(&who.caller));
-                let answer = answer.await?;
+                let answer = match answer.await {
+                    Ok(answer) => answer,
+                    Err(why) if kind == "collect" => {
+                        let why: Value = serde_json::from_str(&why).unwrap_or_else(|_| json!({ "message": why }));
+                        unheard.push(format!("{} ({})", app.name, why["message"].as_str().unwrap_or("it failed")));
+                        continue;
+                    }
+                    Err(why) => return Err(why),
+                };
                 match kind {
                     "collect" => {
                         collected.insert(app.name.clone(), answer);
@@ -194,6 +208,9 @@ impl Server {
                     _ => {}
                 }
             }
+        }
+        if !unheard.is_empty() {
+            return Err(json!({ "name": "Error", "message": format!("{hook} wasn't heard by {}", unheard.join(", ")) }).to_string());
         }
         Ok(match kind {
             "collect" => Value::Object(collected),
@@ -263,6 +280,7 @@ impl Server {
                     "title": m["title"], "subtitle": m["subtitle"], "category": m["category"],
                     "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": true,
                     "settings": settings, "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
+                    "hooks": answered_hooks(app),
                 })
             })
             .collect()
@@ -282,7 +300,7 @@ impl Server {
                     "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "tools": app.exposed().filter_map(|t| t["name"].as_str().or(t["export"].as_str())).collect::<Vec<_>>(),
                     "trusted": true, "requires": m["requires"].as_object().cloned().unwrap_or_default(),
-                    "runsFor": ["network"],
+                    "runsFor": ["network"], "from": app.from,
                 })
             })
             .collect()
@@ -303,7 +321,9 @@ impl Server {
     }
 
     fn read_skill(&self, uri: &str) -> Value {
-        let Some((app, path)) = uri.strip_prefix("skill://").and_then(|r| r.split_once('/')) else { return Value::Null };
+        let Some((app, path)) = uri.strip_prefix("skill://").and_then(|r| r.split_once('/')) else {
+            return Value::Null;
+        };
         match self.served(app) {
             Some(served) if !path.contains("..") => {
                 std::fs::read_to_string(served.folder.join(path)).map(Value::String).unwrap_or(Value::Null)
@@ -340,7 +360,12 @@ impl Server {
                 match emails.iter().find(|e| e.to_lowercase() == wanted) {
                     Some(e) => *e,
                     None if containing.len() == 1 => containing[0],
-                    None => return Err(refused(format!("No one account matches \"{name}\". They are: {}.", emails.join(", ")))),
+                    None => {
+                        return Err(refused(format!(
+                            "No one account matches \"{name}\". They are: {}.",
+                            emails.join(", ")
+                        )));
+                    }
                 }
             }
         };
@@ -478,8 +503,14 @@ impl Server {
             }
             "blobs.link" => {
                 let mut get = bucket.bucket.get_object(Some(&bucket.credentials), &full);
-                let filename = args["filename"].as_str().map(String::from).unwrap_or_else(|| key.rsplit('/').next().unwrap_or_default().to_string());
-                get.query_mut().insert("response-content-disposition", format!("attachment; filename=\"{}\"", filename.replace('"', "")));
+                let filename = args["filename"]
+                    .as_str()
+                    .map(String::from)
+                    .unwrap_or_else(|| key.rsplit('/').next().unwrap_or_default().to_string());
+                get.query_mut().insert(
+                    "response-content-disposition",
+                    format!("attachment; filename=\"{}\"", filename.replace('"', "")),
+                );
                 let expires = args["expiresIn"].as_u64().unwrap_or(3600);
                 Ok((json!({ "url": get.sign(Duration::from_secs(expires)).to_string() }), None))
             }
@@ -491,4 +522,10 @@ impl Server {
 /// A short digest of a blob for its etag (R2's is its MD5; this one only needs to change as the bytes do).
 fn md5ish(bytes: &[u8]) -> [u8; 16] {
     Sha256::digest(bytes)[..16].try_into().expect("16 bytes")
+}
+
+/// The hooks an app answers (`onHook`): `<app>.<hook>` for another app's, bare for the platform's.
+fn answered_hooks(app: &Served) -> Vec<Value> {
+    let triggers = app.described["triggers"].as_array().cloned().unwrap_or_default();
+    triggers.iter().filter(|t| t["kind"] == "hook").filter_map(|t| t["hook"].as_str()).map(|h| json!(h)).collect()
 }

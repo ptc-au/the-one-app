@@ -169,6 +169,8 @@ pub struct Host {
     pub open: HashMap<Task, crate::actor::ActorId>,
     /// What the server gives that the runtime doesn't: `env.APPS`, `env.BLOBS`, a Vault item's `env.FETCH` and more.
     pub platform: Option<Arc<dyn bindings::Platform>>,
+    /// What `env.RUNTIME` sees of the calls.
+    pub observe: Option<Arc<bindings::runtime::Observe>>,
 }
 
 /// A version's app, files by path, and entry.
@@ -191,6 +193,8 @@ deno_core::extension!(
         bindings::op_settled,
         bindings::op_sql,
         bindings::op_alarm,
+        bindings::runtime::op_console,
+        bindings::op_environment,
         crate::pool::op_worker_post,
         crate::pool::op_worker_cancel,
     ],
@@ -238,6 +242,12 @@ pub struct Options {
     /// The device this runtime is on, if it's a device's: `{name, os, sealingKey, folder}`, which `env.DEVICE` and
     /// `env.FILES.folder` say, and which the device's own bindings need.
     pub device: Option<serde_json::Value>,
+    /// This server's key, as `env.NETWORK.self`.
+    pub key: Option<String>,
+    /// Where each app's folder on this server is (`env.PROGRAM.folder`), by its name.
+    pub folder: Option<String>,
+    /// What `env.RUNTIME` sees of the calls.
+    pub observe: Option<Arc<bindings::runtime::Observe>>,
 }
 
 impl Default for Options {
@@ -255,6 +265,9 @@ impl Default for Options {
             platform: None,
             address: None,
             device: None,
+            key: None,
+            folder: None,
+            observe: None,
         }
     }
 }
@@ -419,7 +432,7 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
         }
     };
     {
-        let said = serde_json::json!({ "address": options.address, "device": options.device }).to_string();
+        let said = serde_json::json!({ "address": options.address, "device": options.device, "key": options.key, "folder": options.folder }).to_string();
         deno_core::scope!(scope, &mut js);
         let f = v8::Local::new(scope, &fns.network);
         let recv = v8::undefined(scope).into();
@@ -466,6 +479,7 @@ impl Engine {
             databases: HashMap::new(),
             open: HashMap::new(),
             platform: options.platform.clone(),
+            observe: options.observe.clone(),
         }));
         let oom = Arc::new(AtomicBool::new(false));
         let (js, fns, watchdog) = isolate(&options, &host, &oom)?;
@@ -647,6 +661,13 @@ impl Engine {
                 Event::Message { task, actor: id, app }
             }
         };
+        if let Some(observe) = &self.options.observe {
+            let subject = match &inv.what {
+                What::Call { .. } => inv.subject.as_deref(),
+                What::Message { actor, .. } => Some(actor.name.as_str()),
+            };
+            observe.queued(task, &inv.app, subject, &inv.name());
+        }
         self.invocations.insert(task, inv);
         let actions = self.host.borrow_mut().sched.step(event);
         debug_assert!(actions.is_empty());
@@ -866,6 +887,9 @@ impl Engine {
         };
         let app = self.host.borrow().sched.tasks[&task].app;
         let args = if json { self.encode(&serde_json::from_slice(&args).unwrap_or_default())? } else { args };
+        if let Some(observe) = self.options.observe.clone() {
+            observe.started(task, || self.decode(&args).unwrap_or_default());
+        }
         let log = CallLog {
             task,
             code: self.modules.hash(code),
@@ -878,7 +902,17 @@ impl Engine {
         let replay = self.replaying.take();
         self.host.borrow_mut().tasks.insert(
             task,
-            Running { app, app_name, caller: caller.clone(), code, actor: actor_key, log, replay, calls: 0, returned: 0 },
+            Running {
+                app,
+                app_name,
+                caller: caller.clone(),
+                code,
+                actor: actor_key,
+                log,
+                replay,
+                calls: 0,
+                returned: 0,
+            },
         );
         let start = self.fns.start.clone();
         let r = self.js_call_cut(|scope, _| {
@@ -972,6 +1006,9 @@ impl Engine {
         {
             running.log.answer = result.clone();
             self.log.push(running.log);
+        }
+        if let Some(observe) = self.options.observe.clone() {
+            observe.ended(task, || result.clone().and_then(|b| self.decode(&b).map_err(|e| e.to_string())));
         }
         let Some(inv) = self.invocations.remove(&task) else { return };
         if let Some(guard) = inv.guard {

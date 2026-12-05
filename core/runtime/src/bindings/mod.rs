@@ -2,7 +2,13 @@
 //! back what it got the first time, in the order it came back; either way it's recorded with the task. A binding that
 //! waits is aborted when its task is killed or cut off: its work is dropped (a request in flight is closed), and what
 //! follows its `await` never runs.
+pub mod container;
+pub mod edge;
 pub mod fetch;
+pub mod program;
+pub mod push;
+pub mod runtime;
+pub mod telemetry;
 
 use crate::engine::{ActorKey, Asked, Got, Shared};
 use crate::scheduler::{Action, Event, Task};
@@ -710,6 +716,22 @@ pub fn op_random_bytes(state: &mut OpState, #[number] task: u64, #[buffer] out: 
             Ok(())
         }
         _ => Err(JsErrorBox::generic("replay: the task asked for random bytes where it didn't")),
+    }
+}
+
+/// `env.ENVIRONMENT.get(name)`: what this server's environment gives for `name`, which the app's manifest lists (as
+/// its JavaScript checks first).
+#[op2]
+#[string]
+pub fn op_environment(state: &mut OpState, #[number] task: u64, #[string] name: String) -> Result<String, JsErrorBox> {
+    let got = answered(state, task, "environment", json!(name), |_| match std::env::var(&name) {
+        Ok(v) => Got::Value(json!(v)),
+        Err(_) => Got::Failed(format!("This server's environment has no {name}")),
+    })?;
+    match got {
+        Got::Value(Value::String(v)) => Ok(v),
+        Got::Failed(why) => Err(JsErrorBox::generic(why)),
+        _ => Err(JsErrorBox::generic("replay: the task asked for the environment where it didn't")),
     }
 }
 

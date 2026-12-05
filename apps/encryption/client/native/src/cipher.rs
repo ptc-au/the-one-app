@@ -157,7 +157,7 @@ pub fn x_wing(key: &SecretKey) -> String {
 }
 
 /// The X-Wing key that `published` (`x_wing`) says is the machine `machine`'s, which it signed.
-fn x_wing_of(machine: &PublicKey, published: &str) -> Result<XWingKey> {
+pub fn x_wing_of(machine: &PublicKey, published: &str) -> Result<XWingKey> {
     let not = || anyhow!("that isn't an X-Wing key {machine} published");
     let bytes = BASE64.decode(published.as_bytes()).map_err(|_| not())?;
     let (public, signature) = bytes.split_at_checked(XWingKey::size()).ok_or_else(not)?;

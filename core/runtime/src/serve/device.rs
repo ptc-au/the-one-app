@@ -49,7 +49,7 @@ impl OnDevice {
             let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
             let described: Value = serde_json::from_str(&runtime.node.load(&built.app, built.files, &built.entry).await?)?;
             super::placed(app, &described, &built.bindings)?;
-            let served = Served { name: app.clone(), code, described, routes: vec![], bindings: built.bindings, folder: built.folder, client: None };
+            let served = Served { name: app.clone(), code, described, routes: vec![], bindings: built.bindings, folder: built.folder, client: None, commit: built.commit, from: Value::Null };
             runtime.apps.write().unwrap().insert(app.clone(), Arc::new(served));
             tools.push(Arc::new(AppTools { app: Box::leak(app.clone().into_boxed_str()), runtime: Arc::downgrade(&runtime) }));
         }

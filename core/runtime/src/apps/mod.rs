@@ -109,7 +109,10 @@ fn run(command: &mut Command, what: &str) -> Result<Vec<u8>> {
 
 /// The commit `rev` names in `repo`.
 pub fn commit(repo: &Path, rev: &str) -> Result<String> {
-    let out = run(Command::new("git").arg("-C").arg(repo).args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")]), "the commit")?;
+    let out = run(
+        Command::new("git").arg("-C").arg(repo).args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")]),
+        "the commit",
+    )?;
     Ok(String::from_utf8(out)?.trim().to_string())
 }
 
@@ -126,7 +129,12 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
     let archive = run(
         Command::new("git").arg("-C").arg(repo).args(["archive", commit, "--"])
             .args([":(glob)apps/*/v8/**", ":(glob)apps/*/SKILL.md"])
-            .args([":(glob)apps/*/*.svg", ":(glob)apps/*/*.png", ":(glob)apps/*/client/*.svg", ":(glob)apps/*/client/*.png"]),
+            .args([
+                ":(glob)apps/*/*.svg",
+                ":(glob)apps/*/*.png",
+                ":(glob)apps/*/client/*.svg",
+                ":(glob)apps/*/client/*.png",
+            ]),
         "the apps' code at the commit",
     )?;
     let mut tar = Command::new("tar").arg("-x").arg("-C").arg(&writing).stdin(std::process::Stdio::piped()).spawn()?;
@@ -145,7 +153,34 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
 /// Worker's URL lead where they did.
 pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let root = checkout(repo, commit, work)?;
-    let folder = root.join("apps").join(app).join("v8");
+    bundle(&root.join("apps").join(app).join("v8"), commit, app, work)
+}
+
+/// Builds `app` deployed from another repo (`env.APPS.deploy`): its folder `path` there (the repo itself where none),
+/// at `commit`, whose `v8/` is the app as the runtime serves it.
+pub fn build_from(repo: &Path, commit: &str, path: &str, app: &str, work: &Path) -> Result<Built> {
+    let root = work.join(format!("{commit}-{app}-source"));
+    if !root.is_dir() {
+        let writing = work.join(format!("{commit}-{app}-source.writing"));
+        let _ = std::fs::remove_dir_all(&writing);
+        std::fs::create_dir_all(&writing)?;
+        let tree = if path.is_empty() { commit.to_string() } else { format!("{commit}:{path}") };
+        let archive = run(
+            Command::new("git").arg("-C").arg(repo).args(["archive", "--end-of-options", &tree]),
+            "the app's code at the commit",
+        )?;
+        let mut tar =
+            Command::new("tar").arg("-x").arg("-C").arg(&writing).stdin(std::process::Stdio::piped()).spawn()?;
+        std::io::Write::write_all(tar.stdin.as_mut().expect("piped"), &archive)?;
+        anyhow::ensure!(tar.wait()?.success(), "unpacking the app's code failed");
+        std::fs::rename(&writing, &root)?;
+    }
+    bundle(&root.join("v8"), commit, app, work)
+}
+
+/// An app's `v8/` folder built: its packages installed, its server bundled, its screens listed.
+fn bundle(folder: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
+    let folder = folder.to_path_buf();
     let server = folder.join("server");
     anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
     let manifest: Value =
@@ -193,10 +228,8 @@ pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built>
             .arg(format!("--outdir={}", out.display())),
         &format!("bundling {app}"),
     )?;
-    let routes = run(
-        Command::new("bun").arg(runtime.join("check/routes.ts")).arg(&folder),
-        &format!("{app}'s screens"),
-    )?;
+    let routes =
+        run(Command::new("bun").arg(runtime.join("check/routes.ts")).arg(&folder), &format!("{app}'s screens"))?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
     let bindings = run(Command::new("bun").arg(runtime.join("check/bindings.ts")).arg(&folder), &format!("{app}'s bindings"))?;
     let bindings = serde_json::from_slice(&bindings).context("the bindings' list")?;
@@ -216,7 +249,12 @@ pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built>
 /// `receipts/`, draws its child), built by the UI library's builder (`core/ui/app.js`) as One Core builds an app's
 /// pages. What a screen imports of its server, its queries and mutations (`tools`: each export and the name it's
 /// listed under), is a call of that tool in the page. None where it has no screens.
-pub fn page(repo: &Path, built: (&str, &str, &Path, &[Route]), tools: &[(String, String)], work: &Path) -> Result<Option<PathBuf>> {
+pub fn page(
+    repo: &Path,
+    built: (&str, &str, &Path, &[Route]),
+    tools: &[(String, String)],
+    work: &Path,
+) -> Result<Option<PathBuf>> {
     let (app, commit, folder, routes) = built;
     let out = work.join(format!("{commit}-{app}-client"));
     if routes.is_empty() || out.join("index.html").is_file() {
@@ -232,7 +270,13 @@ pub fn page(repo: &Path, built: (&str, &str, &Path, &[Route]), tools: &[(String,
             format!("export const {export} = async (args = {{}}) => {{ const text = await call({:?}, args); try {{ return JSON.parse(text) }} catch {{ return text }} }}", format!("{app}_{name}"))
         })
         .collect();
-    std::fs::write(source.join("server/index.ts"), format!("// Made by the runtime: a screen's call of its server is a call of its tool.\nimport {{ call }} from \"ui\"\n{}\n", stubs.join("\n")))?;
+    std::fs::write(
+        source.join("server/index.ts"),
+        format!(
+            "// Made by the runtime: a screen's call of its server is a call of its tool.\nimport {{ call }} from \"ui\"\n{}\n",
+            stubs.join("\n")
+        ),
+    )?;
     let client = source.join("client");
     let mut imports = vec![];
     // Each route's path from `client/routes/`, without `.tsx` and `index`; a layout's children are the routes beneath it.

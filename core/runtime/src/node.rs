@@ -186,6 +186,9 @@ async fn run(
     load: Arc<AtomicUsize>,
     options: Options,
 ) {
+    if let Some(observe) = &options.observe {
+        observe.thread_started();
+    }
     let mut e = Engine::new(options.clone()).expect("an isolate starts");
     loop {
         let r = tokio::select! {

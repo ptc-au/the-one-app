@@ -142,7 +142,8 @@ export type Caller =
        */
       readonly client?: { readonly name: string; readonly web: boolean; readonly signed?: JsonObject };
     }
-  | { readonly kind: "link"; readonly link: `links/${string}` }
+  /** A sharing link's holder, as permissions name it: `<owner>/links/<sha256 hex of the link>`. */
+  | { readonly kind: "link"; readonly link: `${string}/links/${string}` }
   | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] };
 
 /** What an untrusted app or a housekeeping function may reach, which a network's owners see before it runs. */

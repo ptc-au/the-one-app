@@ -9,6 +9,8 @@ import {
   op_blob_make,
   op_blob_read,
   op_blob_size,
+  op_console,
+  op_environment,
   op_random,
   op_random_bytes,
   op_settled,
@@ -420,16 +422,102 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
     }),
     NETWORK: Object.freeze({
       address: NETWORK.address,
+      self: NETWORK.self,
       servers: () => platform("network.servers"),
+      active: () => platform("network.active"),
+      firstOwner: () => platform("network.firstOwner"),
+      setOwner: (change, owner) => platform("network.setOwner", { change, owner }),
     }),
     ...deviceBindings(app, placement),
   };
-  return Object.freeze(env);
+  return Object.freeze({ ...env, ...serverBindings(ns.app) });
 }
 
-/** What the runtime says of where it runs, set as it starts (`network`): the network's address, and the device it's
- * on, if it's a device's: its name, system, sealing key and the folder its apps' folders are in. */
-const NETWORK = { address: null };
+/**
+ * What only a server gives: its runtime's view of the calls (`env.RUNTIME`), its environment (`env.ENVIRONMENT`), the
+ * app's container (`env.CONTAINER`), its telemetry (`env.TELEMETRY`) and the push services (`env.PUSH`).
+ */
+function serverBindings(app) {
+  const declared = app?.environment ?? {};
+  return {
+    RUNTIME: Object.freeze({
+      app: (name, subject) => platform("runtime.app", { name, subject }),
+      isolates: (options) => platform("runtime.isolates", options),
+      follow: (options) => platform("runtime.follow", options),
+      trace: (options) => platform("runtime.trace", options),
+      wall: (server) => platform("runtime.wall", { server }),
+    }),
+    ARTIFACTS: Object.freeze({
+      list: (prefix) => platform("artifacts.list", { prefix }),
+      move: (from, to) => platform("artifacts.move", { from, to }),
+    }),
+    ENVIRONMENT: Object.freeze({
+      get(name) {
+        if (!Object.hasOwn(declared, name)) throw new RefusedError(`${name} isn't in the app's environment: its manifest lists what it reads`);
+        return op_environment(task(), name);
+      },
+    }),
+    CONTAINER: Object.freeze({
+      async start(path, options = {}) {
+        await platform("container.start", { path, ...options });
+        return Object.freeze({
+          async fetch(at, init = {}) {
+            const { url } = await platform("container.start", { path, ...options, used: true });
+            return fetch(new URL(at, url), init);
+          },
+        });
+      },
+      stop: async (path) => void (await platform("container.stop", { path })),
+    }),
+    TELEMETRY: Object.freeze({
+      record: async (records, attributes = {}) => void (await platform("telemetry.record", { records, attributes })),
+    }),
+    PUSH: Object.freeze({
+      send: (devices, notification) => platform("push.send", { devices, notification }),
+      xWing: (key, signed) => platform("push.xWing", { key, signed }),
+    }),
+    PROGRAM: Object.freeze({
+      folder: NETWORK.folder === null ? null : `${NETWORK.folder}/${app?.name}`,
+      async output(command, options = {}) {
+        const stdin = options.stdin === undefined ? undefined : (await blob(options.stdin)).id;
+        const { args = [], cwd = null, env = {} } = options;
+        const r = await platform("program.output", { command, args, cwd, env, blob: stdin });
+        const err = Uint8Array.from(base64.atob(r.stderr), (c) => c.charCodeAt(0));
+        const stderr = new streams.ReadableStream({ start(c) { c.enqueue(err); c.close(); } });
+        return { code: r.code, stdout: new HostBlob(r.blob).stream(), stderr };
+      },
+    }),
+    NOTIFY: Object.freeze({
+      send: async (n) => void (await platform("notify.send", n)),
+    }),
+    EVENTS: Object.freeze({
+      emit: async (event, payload, options = {}) => void (await platform("events.emit", { event, payload, ...options })),
+    }),
+    WEBHOOKS: Object.freeze({
+      create: (name) => platform("webhooks.create", { name }),
+      delete: async (name) => void (await platform("webhooks.delete", { name })),
+    }),
+  };
+}
+
+/** What a webhook is sent, as the Fetch standard's `Request`: its method, address, headers and body. */
+class Request {
+  constructor(input, init = {}) {
+    this.url = String(input);
+    this.method = init.method ?? "GET";
+    this.headers = new Headers(init.headers ?? {});
+    this.#body = new Response(init.body ?? null);
+  }
+  #body;
+  text() { return this.#body.text(); }
+  json() { return this.#body.json(); }
+  bytes() { return this.#body.bytes(); }
+  arrayBuffer() { return this.#body.arrayBuffer(); }
+}
+
+/** What the runtime says of where it runs, set as it starts (`network`): the network's address, this server's key
+ * (`env.NETWORK.self`), and the device it's on, if it's a device's: its name, system, sealing key and the folder its apps' folders are in. */
+const NETWORK = { address: null, self: null, folder: null };
 const HERE = { device: null };
 
 /** A call's context: who it's for and who asked. */
@@ -597,7 +685,11 @@ const globals = {
   structuredClone: messagePort.structuredClone,
   atob: base64.atob,
   btoa: base64.btoa,
-  console: new console.Console((msg, level) => core.print(msg, level > 1)),
+  // What a call says goes to whoever follows its app (`env.RUNTIME.follow`), and is printed.
+  console: new console.Console((msg, level) => {
+    const t = core.getAsyncContext();
+    op_console(typeof t === "number" ? t : 0, level, msg);
+  }),
   setTimeout,
   clearTimeout,
   setInterval,
@@ -607,6 +699,7 @@ const globals = {
   fetch,
   Headers,
   Response,
+  Request,
   CryptoKey: webCrypto.CryptoKey,
   SubtleCrypto: webCrypto.SubtleCrypto,
   performance: { now: () => Number(op_time(task()) % 1_000_000_000_000n) / 1e6, timeOrigin: 0 },
@@ -727,7 +820,13 @@ function start(t, code, kind, actor, member, args, subject, caller) {
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
       const env = bindingsFor(ns, app, subject, fn.placement, fn.kind === "query");
       const ctx = contextFor(subject, caller === null ? null : JSON.parse(caller));
-      result = fn.kind === "schedule" ? fn.handler(env, ctx) : fn.handler(a, env, ctx);
+      if (fn.kind === "webhook") {
+        // What it was sent, and its Response as plain data: its status, headers and body in base64.
+        const request = new Request(a.url, { method: a.method, headers: a.headers, body: a.body ?? null });
+        result = PromisePrototypeThen(Promise.resolve(fn.handler(request, env, ctx)), async (r) => ({
+          $response: { status: r.status, headers: Object.fromEntries(r.headers), base64: bytesBase64(await r.bytes()) },
+        }));
+      } else result = fn.kind === "schedule" ? fn.handler(env, ctx) : fn.handler(a, env, ctx);
     } else {
       let instance = instances.get(actor);
       if (instance === undefined) {
@@ -772,10 +871,12 @@ globalThis[Symbol.for("one.runtime")] = {
   code: (id, ns, app) => codes.set(id, { ns, app }),
   /** An app version's manifest, tools and triggers, as JSON. */
   describe: (id) => describe(codes.get(id).ns),
-  /** What the runtime says of where it runs: the network's address, and the device it's on (JSON). */
+  /** What the runtime says of where it runs: the network's address, this server's key, and the device it's on (JSON). */
   network: (said) => {
-    const { address = null, device = null } = JSON.parse(said);
+    const { address = null, key = null, folder = null, device = null } = JSON.parse(said);
     NETWORK.address = address;
+    NETWORK.self = key;
+    NETWORK.folder = folder;
     HERE.device = device;
   },
   drop: (id) => {
