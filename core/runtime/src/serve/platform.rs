@@ -386,8 +386,8 @@ impl Server {
     async fn blobs_open(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let name = call.args["name"].as_str().unwrap_or_default();
         let relation = call.args["relation"].as_str().unwrap_or("viewer");
-        if !matches!(relation, "viewer" | "editor") {
-            return Err(refused(format!("An artifact's blobs are opened as its viewer or editor, not {relation}")));
+        if !matches!(relation, "viewer" | "editor" | "owner") {
+            return Err(refused(format!("An artifact's blobs are opened as its viewer, editor or owner, not {relation}")));
         }
         let parts = name.split('/').collect::<Vec<_>>();
         let made = parts.iter().position(|p| *p == "made").is_some_and(|at| at > 0 && parts.len() > at + 2);
@@ -395,16 +395,25 @@ impl Server {
         if name.contains("..") || !(made || own) {
             return Err(refused(format!("{name} isn't an artifact's name")));
         }
+        // As `OneCore.Call.refused/3`: what's someone's sits under their prefix by what it is, what an app made for
+        // them or an app's own; whoever asked is asked about, and the app too for what another app made.
         let subject = call.subject.as_deref().unwrap_or("network");
-        if !name.starts_with(&format!("{subject}/made/")) {
-            let asking = who.actor.as_deref().unwrap_or(subject);
-            let about = json!({ "who": asking, "relation": relation, "artifact": name });
-            let answer = self.hook("validate", "reach", about, who).await?;
-            if answer["ok"] != true {
-                // What a person reads first, which why follows for an agent, as One Core's `Call.refuse/1`.
-                let why = format!("You don't have access to this.\n\n{}", answer["reason"].as_str().unwrap_or_default());
-                return Err(status("permission_denied", "NO_ACCESS", &why));
-            }
+        let asking = who.actor.as_deref().unwrap_or(subject);
+        let kind: Vec<&str> = if parts[0] == "network" { parts[1..].iter().take(2).copied().collect() } else { parts[2..].iter().take(2).copied().collect() };
+        let app = format!("network/apps/{}", call.app);
+        let about: Vec<&str> = if name == format!("{subject}/own/{}", call.app) {
+            vec![asking]
+        } else if kind.first() == Some(&"own") {
+            return Err(no_access(format!("{name} is an app's own artifact, which only that app reaches")));
+        } else if kind == ["made", call.app.as_str()] && name.starts_with(&format!("{subject}/")) {
+            vec![]
+        } else if kind == ["made", call.app.as_str()] {
+            vec![asking]
+        } else {
+            vec![asking, app.as_str()]
+        };
+        for about in about {
+            self.reaches(about, relation, name).await.map_err(no_access)?;
         }
         Ok((json!({ "name": name }), None))
     }
@@ -522,4 +531,9 @@ impl Server {
 fn answered_hooks(app: &Served) -> Vec<Value> {
     let triggers = app.described["triggers"].as_array().cloned().unwrap_or_default();
     triggers.iter().filter(|t| t["kind"] == "hook").filter_map(|t| t["hook"].as_str()).map(|h| json!(h)).collect()
+}
+
+/// What someone may not reach, as One Core says it (`OneCore.Call.refuse/1`): a screen draws it as no access.
+fn no_access(why: String) -> String {
+    status("permission_denied", "NO_ACCESS", &format!("You don't have access to this.\n\n{why}"))
 }

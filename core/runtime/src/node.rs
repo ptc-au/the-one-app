@@ -214,7 +214,11 @@ async fn run(
             },
             r = std::future::poll_fn(|cx| match e.turn(cx, 256) {
                 Err(err) => std::task::Poll::Ready(Err(err)),
-                Ok(_) if !e.host.borrow().sched.queue.is_empty() || !e.outgoing.is_empty() => std::task::Poll::Ready(Ok(())),
+                // Bindings asked as the event loop ran aren't polled yet, so nothing would wake this thread as they
+                // answer: another turn polls them.
+                Ok(_) if !e.host.borrow().sched.queue.is_empty() || !e.outgoing.is_empty() || !e.host.borrow().inflight.is_empty() => {
+                    std::task::Poll::Ready(Ok(()))
+                }
                 Ok(_) => std::task::Poll::Pending,
             }) => r,
         };

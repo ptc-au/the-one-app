@@ -400,7 +400,8 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
   const db = storage(reading);
   const env = {
     FETCH: fetch,
-    DB: cls === undefined ? db : new Proxy(database(app, cls, subject), { get: (rpc, k) => (k in db ? db[k] : rpc[k]) }),
+    // An app whose data is the network's (`own: "network"`) has one database, its methods' too.
+    DB: cls === undefined ? db : new Proxy(database(app, cls, ns.app?.own === "network" ? "network" : subject), { get: (rpc, k) => (k in db ? db[k] : rpc[k]) }),
     BLOBS: Object.freeze({
       ...artifact(""),
       // Its subject's own artifact of this app, or the network's for an app whose data is the network's (`own`), by the
