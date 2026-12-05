@@ -2,8 +2,8 @@
 # Builds something only a Mac builds, at the commit checked out, and puts the file it makes in a folder, on one builder
 # picked at the start: the Mac `ssh mac` reaches (the owner's, in its checkout ~/scratch/one-release) if it answers,
 # else GitHub's macOS runner, by its workflow. Never both, so nothing races or is cancelled. It says which built it.
-# A Mac that builds it signs the commit off, as basecamp/gh-signoff does: a commit status `signoff/<file's name>`, success,
-# saying it was the owner's Mac (a hostname names a person), which the workflow looks for first and skips its build if it's there (`.github/workflows/mac-client.yml`).
+# It's the caller that signs what it made off (`tooling/signoff`), once it's finished, and asks it first whether it's built
+# already, so a workflow is only dispatched for what no machine has built.
 #
 #     tooling/on-mac <workflow> <file> <folder> '<command>' [-f <input>=<value>]...
 #
@@ -51,9 +51,6 @@ mkdir -p "$folder"
 if ssh -o ConnectTimeout=15 -o BatchMode=yes mac true 2>/dev/null; then
   if mac; then
     echo "$file was built on the Mac, in ${SECONDS}s" >&2
-    gh api "repos/{owner}/{repo}/statuses/$commit" -f state=success -f context="signoff/${file%%.*}" \
-      -f description="built on the owner's Mac in ${SECONDS}s" >/dev/null ||
-      echo "The commit wasn't signed off for $file" >&2
   else
     echo "The Mac didn't build $file after ${SECONDS}s: GitHub's macOS runner builds it, once" >&2
     rm -f "$folder/$file.part"

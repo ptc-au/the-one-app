@@ -709,22 +709,45 @@ android() {
     gzip -9 -c clients/app/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk >"$out/$file.gz" &&
     client_inputs "${1#*/}" >"$out/$file.inputs"
 }
+# A Mac's `one`, built on a Mac (`tooling/on-mac`) and finished here.
+mac_client() {
+  local name=$1 file
+  file=$(tr / - <<<"$name")
+  echo "Building $name on a Mac" &&
+    tooling/on-mac mac-client.yml "$file.gz" "$out" \
+      'export RUSTUP_TOOLCHAIN=$RUST && cargo build --release -p one && gzip -9 -c target/release/one >'"$file.gz" \
+      -f rust="$(rustc -V | cut -d' ' -f2)" &&
+    mac_bundle_signed "$out/$file.gz" && client_inputs "${name#*/}" >"$out/$file.inputs" && serve_inputs "${name#*/}" >"$out/$file.serves"
+}
+
+# Runs what builds the files of the parts `$1` (their names without an extension, as `tooling/signoff` says) unless a
+# machine built them for this commit and signed it off, whose files are taken from the release's draft: so a release
+# one machine began another can finish, and none builds what's been built. Once built, they're signed off, with
+# their files uploaded to the draft, which publishing then leaves as they are.
+signed() {
+  local parts=$1
+  shift
+  if tooling/signoff get "$part-v$build" "$commit" "$out" $parts 2>/dev/null; then
+    echo "$parts  signed off already, built on another machine: its files are taken from the draft"
+    return 0
+  fi
+  "$@" || return 1
+  tooling/signoff post "$part-v$build" "$commit" "$out" $parts || echo "The commit wasn't signed off for $parts" >&2
+}
+
 clients=()
 for name in "${mine[@]}"; do
   file=$(tr / - <<<"$name")
   if [[ $name == one/macos-* && $here != macos-* ]]; then
-    (echo "Building $name on a Mac" &&
-      tooling/on-mac mac-client.yml "$file.gz" "$out" \
-        'export RUSTUP_TOOLCHAIN=$RUST && cargo build --release -p one && gzip -9 -c target/release/one >'"$file.gz" \
-        -f rust="$(rustc -V | cut -d' ' -f2)" &&
-      mac_bundle_signed "$out/$file.gz" && client_inputs "${name#*/}" >"$out/$file.inputs" && serve_inputs "${name#*/}" >"$out/$file.serves" ||
-      { echo "$name wasn't built." >&2 && exit 1; }) &
+    (signed "$file" mac_client "$name" || { echo "$name wasn't built." >&2 && exit 1; }) &
     clients+=($!)
   elif [[ $name == one/android-* ]]; then
-    android "$name" &
+    signed "$file" android "$name" &
     clients+=($!)
   elif [[ $name == one/* || $name == one-cli/* ]]; then
-    client "$name" &
+    stems=$file
+    [[ $name != one/windows-* ]] || stems="$file one-setup-${name#*/}"
+    signed "$stems" client "$name" &
     clients+=($!)
   fi
 done
@@ -787,9 +810,12 @@ assemble() {
 # The network's edge as this build has it (`bun edge.js build`), which each network's edge deploys of itself
 # (`core/edge/updater/rules.ts`): packed as its own part, `edge`, by the edge release.
 if [[ " ${mine[*]} " == *" edge "* ]]; then
-  echo "Building the edge"
-  (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) &&
-    tar -czf "$out/edge.tar.gz" -C "$out" ./edge && edge_inputs >"$out/edge.inputs" || { echo "The edge wasn't built." >&2 && exit 1; }
+  built_edge() {
+    echo "Building the edge" &&
+      (cd core/edge && bun install --frozen-lockfile >/dev/null && bun edge.js build "$out/edge" >/dev/null) &&
+      tar -czf "$out/edge.tar.gz" -C "$out" ./edge && edge_inputs >"$out/edge.inputs"
+  }
+  signed edge built_edge || { echo "The edge wasn't built." >&2 && exit 1; }
 fi
 
 if ((${#servers[@]})); then
@@ -820,7 +846,10 @@ if ((${#servers[@]})); then
       echo "server-runtime/$kind  built from the same as ${runtime_of[$kind]}, which stays the latest"
       [[ $kind == "$code_kind" ]] || continue
     fi
-    assemble "$kind" > >(sed -u "s|^|$kind: |") 2>&1 &
+    parts=
+    [[ -n ${runtime_of[$kind]} ]] || parts="server-runtime-$kind"
+    [[ $kind != "$code_kind" ]] || parts="$parts server-code"
+    signed "${parts# }" assemble "$kind" > >(sed -u "s|^|$kind: |") 2>&1 &
     assembling+=($!)
   done
   for assembled in "${assembling[@]}"; do wait "$assembled" || { echo "A server wasn't built." >&2 && exit 1; }; done

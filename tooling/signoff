@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Signs a commit off for a build, as basecamp/gh-signoff does for a check: the machine that built a part uploads its files
+# to the draft of the release the build is in, and posts the commit status `signoff/<part>`, so any machine, or GitHub's
+# runner, finishing the release finds it built and takes its files instead of building it again.
+#
+#     tooling/signoff draft <tag> <commit>                          the draft's id, made if there's none
+#     tooling/signoff post <tag> <commit> <folder> <part>...        upload <folder>/<part>.* to the draft, then sign off
+#     tooling/signoff get <tag> <commit> <folder> <part>...         download them if signed off (exit 1 if not)
+#
+# A part is a file's name without its extension (`one-linux-x86_64`, `server-runtime-linux-x86_64`, `edge`); its files
+# are every one `<part>.*` (the build and what it's said by: `.inputs`, `.serves`, `.bundle`). The status is named by
+# the first part, and says no person or machine. A tag that's published already is never edited, so there's nothing to
+# download for it, and nothing built for it again.
+set -euo pipefail
+
+repo=ptc-au/the-one-app
+action=$1 tag=$2 commit=$3 && shift 3
+
+found() {
+  gh api "repos/$repo/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$tag\" and .draft)][0].id // empty"
+}
+
+draft() {
+  local id
+  id=$(found)
+  [[ -n $id ]] || id=$(gh api -X POST "repos/$repo/releases" -f tag_name="$tag" -f target_commitish="$commit" -f name="$tag" -F draft=true \
+    -f body="Builds every network takes, and a new network's first server is installed from: \`one serve on --address <address> --owner <name>\` (core/edge/README.md). Each list, \`<target>.json\`, names the newest of each build, linked where it was published." --jq .id)
+  echo "$id"
+}
+
+signed() {
+  [[ $(gh api "repos/$repo/commits/$commit/statuses" --jq "[.[] | select(.context == \"signoff/$1\" and .state == \"success\")] | length") -gt 0 ]]
+}
+
+case $action in
+  draft) draft ;;
+  post)
+    folder=$1 && shift
+    files=()
+    for part; do files+=("$folder/$part".*); done
+    draft >/dev/null
+    gh release upload "$tag" "${files[@]}" --clobber -R "$repo" >/dev/null
+    gh api "repos/$repo/statuses/$commit" -f state=success -f context="signoff/$1" -f description="built locally" >/dev/null
+    ;;
+  get)
+    folder=$1 && shift
+    signed "$1" || exit 1
+    id=$(found)
+    [[ -n $id ]] || exit 1
+    mkdir -p "$folder"
+    for part; do
+      assets=$(gh api "repos/$repo/releases/$id" --jq ".assets[] | select(.name | startswith(\"$part.\")) | \"\\(.id) \\(.name)\"")
+      [[ -n $assets ]] || exit 1
+      while read -r asset name; do
+        gh api -H "Accept: application/octet-stream" "repos/$repo/releases/assets/$asset" >"$folder/$name.part" && mv "$folder/$name.part" "$folder/$name"
+      done <<<"$assets"
+    done
+    ;;
+  *) echo "tooling/signoff draft|post|get <tag> <commit> ..." >&2 && exit 1 ;;
+esac
