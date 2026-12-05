@@ -14,10 +14,11 @@ import { Bucket, sql } from "../../../soft-delete/v8/checks/fakes.ts";
 import { Store } from "./fakes.ts";
 
 const { MIGRATIONS, Run } = await import("../server/run.ts");
+const { split } = await import("../server/lists.ts");
 
 type World = { db: ReturnType<typeof sql>; bucket: Bucket; store: Store };
 const holder = ({ db, bucket, store }: World, server = "s1") =>
-  new Run({ sql: db, artifacts: bucket, storage: () => store, changing: async () => [], own: "network/own/backups/", server, progress: () => {} });
+  new Run({ sql: db, artifacts: bucket, storage: () => store, changing: async () => [], own: "network/own/backups/", server, progress: () => {}, split: async (data, page) => split(data, page) });
 
 /** Backups made over a day: a and b; b changed and c added; b back as it was and c gone. Then, three days on, a changes and d is new. */
 async function days(fresh = false): Promise<World> {

@@ -11,6 +11,7 @@ import { Bucket, sql } from "../../../soft-delete/v8/checks/fakes.ts";
 import { Store } from "./fakes.ts";
 
 const { check, MIGRATIONS, restore, Run } = await import("../server/run.ts");
+const { split } = await import("../server/lists.ts");
 
 const note = "users/alice/made/notes/7/";
 const aside = "users/alice/made/soft-delete/i1/0/";
@@ -19,7 +20,7 @@ const blobs = ["text", "title", "photo"];
 type World = { db: ReturnType<typeof sql>; bucket: Bucket; store: Store; items: Items; back?: Bucket };
 
 const holder = (world: World) =>
-  new Run({ sql: world.db, artifacts: world.bucket, storage: () => world.store, changing: async () => world.items.changing(), own: "network/own/backups/", server: "s1", progress: () => {} });
+  new Run({ sql: world.db, artifacts: world.bucket, storage: () => world.store, changing: async () => world.items.changing(), own: "network/own/backups/", server: "s1", progress: () => {}, split: async (data, page) => split(data, page) });
 
 /** Alice's note, deleted and aside, waiting to be purged, beside her other note. */
 async function deleted(): Promise<World> {

@@ -43,10 +43,12 @@ export const MIGRATIONS = [
      first integer not null, listed integer not null default 0, sent integer not null default 0, sent_bytes integer not null default 0)`,
   "create table blobs (key text primary key, tag text not null, object text not null, size integer not null, sha256 text not null, pass text not null)",
   "create table checked (backup text not null, object text primary key, bytes integer not null, digest text, began integer not null)",
+  "create index blobs_by_object on blobs (object)",
 ];
 
 // How many blobs a page of the bucket's listing holds, and how many of those are read from the bucket at once: it's
-// the round trips that cost.
+// the round trips that cost. Whatever goes over every blob goes a page at a time too, each in a turn of its own: the
+// runtime stops a step that runs 50 ms without an `await`, which SQLite takes for some 10,000 rows.
 const PAGE = 1000;
 const READS = 32;
 // How many objects are sent to the storage at once, and how big a blob is that's read again to send, rather than held
@@ -74,6 +76,8 @@ export interface Reach {
   /** This server, where a backup runs. */
   readonly server: string;
   progress(message: string): void;
+  /** A backup's list of blobs (its bytes) as pages of `page` blobs in JSON, how many and their size (`lists.ts`'s `split`). */
+  split(data: Uint8Array, page: number): Promise<{ pages: string[]; blobs: number; bytes: number }>;
 }
 
 export interface Made {
@@ -90,7 +94,13 @@ type Blob = { key: string; tag: string; object: string; size: number; sha256: st
 
 /** Whether a key is a database's log entry or snapshot, which are listed last. */
 const logged = (key: string) => /\/(log|snapshot)\/\d+$/.test(key);
-const marks = (values: readonly string[]) => JSON.stringify(values);
+const marks = (values: readonly unknown[]) => JSON.stringify(values);
+// The highest a key or an object's name sorts.
+const END = "\u{10FFFF}";
+/** Waits for a turn of its own, so what comes next is a step of its own. */
+const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
+/** Whether a blob's key is under none of the prefixes in `?` (a JSON array), as SQL. */
+const unchanged = "not exists (select 1 from json_each(?) as prefix where substr(blobs.key, 1, length(prefix.value)) = prefix.value)";
 
 /** Runs `work` over `items`, `at` at once, keeping their order. */
 async function pool<T, R>(items: readonly T[], at: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -190,21 +200,36 @@ export class Run {
     await this.walk(opened, "log", changing);
     // What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
     changing.push(...(await this.reach.changing()));
-    const held = this.sql
-      .exec<Blob>("select key, tag, object, size, sha256 from blobs order by key")
-      .toArray()
-      .filter((blob) => !changing.some((prefix) => blob.key.startsWith(prefix)));
-    const list = new TextEncoder().encode(`{"at":${began},"blobs":[${held.map((blob) => JSON.stringify(blob)).join(",")}]}`);
+    const parts: string[] = [];
+    let blobs = 0;
+    let bytes = 0;
+    for (let after = ""; after !== END; await turn()) {
+      const end = this.nth("select key as at from blobs where key > ? order by key", after);
+      const page = this.sql
+        .exec<{ part: string; n: number; bytes: number }>(
+          `select json_group_array(json_object('key', key, 'tag', tag, 'object', object, 'size', size, 'sha256', sha256)) as part,
+             count(*) as n, coalesce(sum(size), 0) as bytes
+           from (select * from blobs where key > ? and key <= ? and ${unchanged} order by key)`,
+          after, end, marks(changing),
+        )
+        .one();
+      if (page.n) parts.push(page.part.slice(1, -1));
+      blobs += page.n;
+      bytes += page.bytes;
+      after = end;
+    }
+    const list = new TextEncoder().encode(`{"at":${began},"blobs":[${parts.join(",")}]}`);
     const name = String(began).padStart(16, "0");
     await opened.put(`backups/${name}`, list, list.length);
     const sum = await digest(list);
+    await this.hold(began, changing);
     const run = this.sql.exec<{ first: number; sent: number; sent_bytes: number }>("select first, sent, sent_bytes from run").one();
-    const made = { name, at: began, took: Date.now() - run.first, blobs: held.length, bytes: held.reduce((all, blob) => all + blob.size, 0), sent: run.sent, sent_bytes: run.sent_bytes };
+    const made = { name, at: began, took: Date.now() - run.first, blobs, bytes, sent: run.sent, sent_bytes: run.sent_bytes };
     this.sql.exec(
       "insert into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       name, began, made.took, made.blobs, made.bytes, made.sent, made.sent_bytes, list.length, sum,
     );
-    this.hold(began, new Set(held.map((blob) => blob.object)));
+    this.set("held", began);
     this.sql.exec("delete from problem");
     this.sql.exec("delete from settings where name like 'walked:%'");
     this.sql.exec("update run set made = 1");
@@ -246,9 +271,11 @@ export class Run {
         pass, after, end, marks(listed),
       ).one().n;
       if (read.length || gone || Date.now() - kept >= FLUSH || !page.truncated) {
-        for (const object of sent) this.sql.exec("insert or ignore into objects (object, sha256, stored) values (?, ?, ?)", object.object, object.sha256, object.size);
-        for (const blob of read)
-          this.sql.exec("insert or replace into blobs (key, tag, object, size, sha256, pass) values (?, ?, ?, ?, ?, ?)", blob.key, blob.tag, blob.object, blob.size, blob.sha256, pass);
+        this.sql.exec("insert or ignore into objects (object, sha256, stored) select value->>'object', value->>'sha256', value->>'size' from json_each(?)", marks(sent));
+        this.sql.exec(
+          "insert or replace into blobs (key, tag, object, size, sha256, pass) select value->>'key', value->>'tag', value->>'object', value->>'size', value->>'sha256', ? from json_each(?)",
+          pass, marks(read),
+        );
         this.sql.exec("delete from blobs where pass = ? and key > ? and key <= ? and key not in (select value from json_each(?))", pass, after, end, marks(listed));
         this.sql.exec(
           "update run set listed = listed + ?, sent = sent + ?, sent_bytes = sent_bytes + ?",
@@ -309,11 +336,28 @@ export class Run {
       const answer = await opened.get(`backups/${name}`);
       if (!answer) throw new Error(`${STORAGE} doesn't have backup ${name}'s list of blobs`);
       const data = new Uint8Array(await answer.arrayBuffer());
-      if (sum && (await digest(data)) !== sum) throw new Error(`${STORAGE} doesn't have backup ${name}'s list of blobs as it was sent`);
-      return { data, blobs: (JSON.parse(new TextDecoder().decode(data)) as { blobs: Blob[] }).blobs };
+      const got = await digest(data);
+      if (sum && got !== sum) throw new Error(`${STORAGE} doesn't have backup ${name}'s list of blobs as it was sent`);
+      return { data, sum: got, ...(await this.reach.split(data, PAGE)) };
     };
-    let newest: Blob[] = [];
-    if (backups.length) newest = (await lists(backups.at(-1)!.name, backups.at(-1)!.digest)).blobs;
+    // `blobs` as a list has them, a page a turn. A database's log entry or snapshot (`logged`) is its key's last part,
+    // all digits, after `log/` or `snapshot/`. A tag is the bucket's `etag`, without the quotes One Core's lists kept
+    // S3's ETag in, or every blob would look changed.
+    const fill = async (list: string[]) => {
+      this.sql.exec("delete from blobs");
+      for (const page of list) {
+        await turn();
+        this.sql.exec(
+          `insert or replace into blobs (key, tag, object, size, sha256, pass)
+           select value->>'key', trim(value->>'tag', '"'), value->>'object', value->>'size', value->>'sha256',
+             case when rtrim(value->>'key', '0123456789') != value->>'key'
+               and (rtrim(value->>'key', '0123456789') glob '*/log/' or rtrim(value->>'key', '0123456789') glob '*/snapshot/') then 'log' else 'other' end
+           from json_each(?)`,
+          page,
+        );
+      }
+    };
+    if (backups.length) return fill((await lists(backups.at(-1)!.name, backups.at(-1)!.digest)).pages);
     else {
       const every = await opened.get("settings/every");
       if (every) this.set("every", await every.text());
@@ -323,30 +367,52 @@ export class Run {
       if (names.length) this.set("cut", Date.now());
       for (const [n, name] of names.entries()) {
         this.reach.progress(`Reading backup ${n + 1} of ${names.length} back from the network's storage`);
-        const { data, blobs } = await lists(name);
-        for (const blob of blobs) this.sql.exec("insert or ignore into objects (object, sha256, stored) values (?, ?, ?)", blob.object, blob.sha256, blob.size);
+        const list = await lists(name);
+        for (const page of list.pages) {
+          await turn();
+          this.sql.exec("insert or ignore into objects (object, sha256, stored) select value->>'object', value->>'sha256', value->>'size' from json_each(?)", page);
+        }
+        // What each holds is kept from `blobs`, as the list has them, then the backup, the last for each.
+        await fill(list.pages);
+        await this.hold(Number(name), []);
+        this.set("held", Number(name));
         this.sql.exec(
           "insert or ignore into backups (name, at, took, blobs, bytes, sent, sent_bytes, stored, digest) values (?, ?, 0, ?, ?, 0, 0, ?, ?)",
-          name, Number(name), blobs.length, blobs.reduce((all, blob) => all + blob.size, 0), data.length, await digest(data),
+          name, Number(name), list.blobs, list.bytes, list.data.length, list.sum,
         );
-        this.hold(Number(name), new Set(blobs.map((blob) => blob.object)));
-        newest = blobs;
       }
     }
-    for (const blob of newest)
-      this.sql.exec("insert or replace into blobs (key, tag, object, size, sha256, pass) values (?, ?, ?, ?, ?, ?)", blob.key, blob.tag, blob.object, blob.size, blob.sha256, logged(blob.key) ? "log" : "other");
+  }
+
+  /** The `PAGE`th of what `query` (its rows' `at`, in order, after `?`) gives, or `END` where it gives fewer. */
+  nth(query: string, after: string): string {
+    return this.sql.exec<{ at: string }>(`${query} limit 1 offset ?`, after, PAGE - 1).toArray()[0]?.at ?? END;
   }
 
   /**
-   * Keeps that the backup that began `at` holds `objects`, as the next after the last kept: a run of backups that hold
-   * it begins for each object the one before didn't hold, and ends with that one for each it held that this doesn't.
+   * Keeps that the backup that began `at` holds the objects of `blobs` (but those under `changing`), as the next after
+   * the one `held` names, which the caller sets to `at` in the turn this ends in: a run of backups that hold it begins
+   * for each object the one before didn't hold, and ends with that one for each it held that this doesn't. It goes a
+   * range of objects a turn; one cut short is done again whole by the next, which finds what it did done.
    */
-  hold(at: number, objects: ReadonlySet<string>) {
-    const open = new Set(this.sql.exec<{ object: string }>("select object from held where last is null").toArray().map((row) => row.object));
-    for (const object of objects) if (!open.has(object)) this.sql.exec("insert into held (object, first) values (?, ?)", object, at);
+  async hold(at: number, changing: readonly string[]) {
     const before = this.setting("held");
-    if (before) for (const object of open) if (!objects.has(object)) this.sql.exec("update held set last = ? where object = ? and last is null", Number(before), object);
-    this.set("held", at);
+    const skip = marks(changing);
+    for (let after = ""; after !== END; ) {
+      const end = [
+        this.nth("select object as at from held where last is null and object > ? order by object", after),
+        this.nth("select object as at from blobs where object > ? order by object", after),
+      ].sort()[0]!;
+      const holds = `select object from blobs where object > ?2 and object <= ?3 and ${unchanged.replace("?", "?4")}`;
+      if (before) this.sql.exec(`update held set last = ?1 where last is null and object > ?2 and object <= ?3 and object not in (${holds})`, Number(before), after, end, skip);
+      this.sql.exec(
+        `insert into held (object, first) select distinct object, ?1 from (${holds})
+         where object not in (select object from held where last is null and object > ?2 and object <= ?3)`,
+        at, after, end, skip,
+      );
+      after = end;
+      if (after !== END) await turn();
+    }
   }
 
   /**
@@ -369,7 +435,7 @@ export class Run {
     for (let at = 0; at < unheld.length; at += FORGOTTEN) {
       const some = unheld.slice(at, at + FORGOTTEN);
       await opened.remove(some.map((object) => `objects/${object}`));
-      for (const object of some) this.sql.exec("delete from objects where object = ?", object);
+      this.sql.exec("delete from objects where object in (select value from json_each(?))", marks(some));
     }
     this.sql.exec(`delete from held where not exists (${holds})`);
     const cut = this.setting("cut");
@@ -470,7 +536,10 @@ export async function check(reach: Pick<Reach, "sql" | "progress">, opened: Stor
       const got = answer?.body ? await hashed(answer.body) : null;
       return { object, bytes: got?.bytes ?? 0, digest: got?.sha256 ?? null, began: first };
     });
-    for (const one of some) sql.exec("insert or replace into checked (backup, object, bytes, digest, began) values (?, ?, ?, ?, ?)", backup.name, one.object, one.bytes, one.digest, first);
+    sql.exec(
+      "insert or replace into checked (backup, object, bytes, digest, began) select ?, value->>'object', value->>'bytes', value->>'digest', ? from json_each(?)",
+      backup.name, first, marks(some),
+    );
     read.push(...some);
     reach.progress(`Checking: ${Math.min(at + 500 + already.size, held.length)} of ${held.length} objects read back`);
   }
