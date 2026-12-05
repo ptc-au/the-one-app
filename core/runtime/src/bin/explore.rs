@@ -226,6 +226,14 @@ async fn serve() -> anyhow::Result<()> {
     // disk took most of a run's time.
     let shm = Path::new("/dev/shm");
     let folder = if shm.is_dir() { shm.to_path_buf() } else { std::env::temp_dir() }.join(format!("explore-{}", std::process::id()));
+    // Gone however this ends, a panic among them: one writing to the model checker after it has gone.
+    struct Gone(std::path::PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone = Gone(folder.clone());
     let local = tokio::task::LocalSet::new();
     let ran = local
         .run_until(async {
@@ -419,6 +427,5 @@ async fn serve() -> anyhow::Result<()> {
             }
         })
         .await;
-    let _ = std::fs::remove_dir_all(&folder);
     ran
 }
