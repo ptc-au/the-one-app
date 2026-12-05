@@ -310,6 +310,34 @@ impl Server {
             .map(|(_, s)| (s.clone(), name[s.name.len() + 1..].to_string()))
     }
 
+    /// Says in a request's `_meta.one/user` whose the device it's by (`_meta.device`) is, as the network's edge says
+    /// (`whose`): only this says it, never the request. A request over iroh is by the device that ran it (`over_iroh`),
+    /// and one through the edge by the device the edge checked, as `OneCore.Mcp.Principal` asks for both. One that says
+    /// it's a link's, a user's in a network being built, or a server's passing on its caller's, says who it's by.
+    pub(super) async fn whose_request(&self, message: &mut Value) -> Result<(), String> {
+        let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) else {
+            return Ok(());
+        };
+        meta.remove("one/user");
+        if ["link", "as", "actor"].iter().any(|said| meta.contains_key(*said)) {
+            return Ok(());
+        }
+        let Some(device) = meta.get("device").and_then(Value::as_str).map(String::from) else { return Ok(()) };
+        match self.whose(&device).await {
+            Ok(Value::String(user)) => {
+                meta.insert("one/user".into(), json!(user));
+                Ok(())
+            }
+            Ok(_) => Ok(()),
+            // Not nobody's: only the edge says that.
+            Err(why) => {
+                let why = format!("Couldn't check whose this device is, so nothing was done: {why}. Try again.");
+                eprintln!("{why} (device {device})");
+                Err(why)
+            }
+        }
+    }
+
     /// Who a request is by and for, from what it says of itself (`_meta`), as `OneCore.Mcp.Principal` decides it:
     /// a sharing link's holder; in a network being built, a user it names; or, from the edge or a server acting for
     /// whoever asked, the `actor` and `subject` it passes on.
@@ -324,7 +352,7 @@ impl Server {
         } else if trusted && meta.get("actor").is_some() {
             meta["actor"].as_str().map(String::from)
         } else if let Some(user) = meta["one/user"].as_str() {
-            // Whose device a request over iroh is by, as the network's edge says (`over_iroh`).
+            // Whose device a request is by, as the network's edge says (`whose_request`).
             Some(user.to_string())
         } else {
             return Err("This device isn't signed in here. Sign in on it, or approve it from a device of yours.".into());
@@ -786,12 +814,19 @@ impl Server {
                 let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
                 match serde_json::from_slice::<Value>(&body) {
                     Ok(mut message) => {
-                        // Only a request over iroh says it came that way (`over_iroh`).
+                        // Only a request over iroh says it came that way (`over_iroh`), and only the edge which device
+                        // one through it is by (`whose_request`).
                         if let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(|m| m.as_object_mut()) {
                             meta.remove("one/iroh");
                             meta.remove("one/user");
                         }
-                        self.rt.block_on(self.handle(&message, trusted)).map(|a| (200, a.to_string()))
+                        self.rt.block_on(async {
+                            match if trusted { self.whose_request(&mut message).await } else { Ok(()) } {
+                                Ok(()) => self.handle(&message, trusted).await,
+                                Err(why) => message.get("id").map(|id| mcp::error(id, -32001, &why)),
+                            }
+                        })
+                        .map(|a| (200, a.to_string()))
                     }
                     Err(e) => Some((400, mcp::error(&Value::Null, -32700, &e.to_string()).to_string())),
                 }

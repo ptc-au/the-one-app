@@ -97,10 +97,8 @@ impl Server {
         let device = device(from, &meta);
         message["params"]["_meta"]["device"] = json!(device);
         message["params"]["_meta"]["one/iroh"] = json!(true);
-        // Whose device it is, as `OneCore.Mcp.Principal` has the edge say (`whose`): only this says it, never the device.
-        message["params"]["_meta"].as_object_mut().map(|meta| meta.remove("one/user"));
-        if let Ok(Value::String(user)) = self.whose(&device).await {
-            message["params"]["_meta"]["one/user"] = json!(user);
+        if let Err(why) = self.whose_request(&mut message).await {
+            return message.get("id").map(|id| super::mcp::error(id, -32001, &why));
         }
         // A device that asks anything is in use: the one its person used last is where a function runs for them
         // when nothing says which (`device_for`).
