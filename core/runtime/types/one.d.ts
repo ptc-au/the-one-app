@@ -770,6 +770,9 @@ export interface Runtime {
     readonly calls: number;
     readonly seconds: number;
   }): Promise<{ readonly server: string; readonly lines: readonly string[]; readonly calls: number; readonly ended: string | null }>;
+
+  /** Whether this server (or `server`, a name or key) can make the wall untrusted apps run behind, and what it lacks if not. */
+  wall(server?: string): Promise<{ readonly server: string; readonly lacks: string | null }>;
 }
 
 export interface Bindings<D extends Actor<any> = Actor> {
