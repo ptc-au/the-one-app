@@ -57,6 +57,8 @@ jobs:
           APPLE_DEVELOPMENT_TEAM: X96JC3HCV7
         run: |
           export ONE_BUILD=$(../../tooling/version)
+          # The runtime's V8, built for iOS (`v8-ios.yml`), which links in place of building V8.
+          eval "$(../../tooling/rusty-v8-ios aarch64-apple-ios)"
           gen/apple/generate
           cargo tauri ios build --archive-only --no-sign
           mkdir "$RUNNER_TEMP/Payload" && cp -R gen/apple/build/app_iOS.xcarchive/Products/Applications/*.app "$RUNNER_TEMP/Payload/"

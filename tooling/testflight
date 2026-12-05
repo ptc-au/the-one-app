@@ -181,7 +181,7 @@ find "$plain" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} +
   if [[ ! -f $plain/$commit/iphone.zip ]]; then
     echo "Building $build for iPhone, plain"
     tooling/on-mac iphone.yml iphone.zip "$plain/$commit" \
-      'cd clients/app && export ONE_BUILD=$(../../tooling/version) APPLE_DEVELOPMENT_TEAM='"$team"' && gen/apple/generate &&
+      'cd clients/app && export ONE_BUILD=$(../../tooling/version) APPLE_DEVELOPMENT_TEAM='"$team"' && eval "$(../../tooling/rusty-v8-ios aarch64-apple-ios)" && gen/apple/generate &&
         cargo tauri ios build --archive-only --no-sign && at=$(mktemp -d) && mkdir "$at/Payload" &&
         cp -R gen/apple/build/app_iOS.xcarchive/Products/Applications/*.app "$at/Payload/" &&
         (cd "$at" && zip -qry - Payload) >../../iphone.zip && rm -rf "$at"' \
