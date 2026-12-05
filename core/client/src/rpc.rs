@@ -199,6 +199,11 @@ impl Client {
     }
 }
 
+/// How often a request in the background is let through while the network is asleep (`Client::sleeping`), to find out
+/// whether it still is. The edge answers it without a server (PTC, 5 Dec: ~320 requests a minute when every client
+/// retried, against 4 here).
+const PROBE: Duration = Duration::from_secs(15);
+
 /// The largest call a device signs, in bytes (`Client::say`).
 const SIGNED_AT_MOST: usize = 1 << 20;
 
@@ -335,9 +340,14 @@ impl Client {
         // The network is asleep (`sleeping`): what's asked in the background isn't asked, and what its person asks wakes it.
         if let Some(request) = said.as_ref().filter(|_| self.asleep.load(Ordering::Relaxed)) {
             if background(request) {
-                return Err(asleep().into());
-            }
-            if request.get("id").is_some() {
+                // One in every `PROBE` goes to the edge, which answers it without waking a server, so a network that
+                // comes back (a switch, a restart) is found by the device itself, as a sleeping one stays so.
+                let mut probed = self.probed.lock().expect("no ask panics");
+                if probed.is_some_and(|at| at.elapsed() < PROBE) {
+                    return Err(asleep().into());
+                }
+                *probed = Some(std::time::Instant::now());
+            } else if request.get("id").is_some() {
                 self.awake().await;
             }
         }
@@ -411,6 +421,9 @@ impl Client {
         // ran one (`SERVER_STOPPED`) leaves a client that was online so, as the next call reaches another.
         if response.as_ref().is_err_and(is_asleep) {
             self.sleeping().await;
+        } else if response.is_ok() {
+            // Answered by a server: the network is awake, whoever asked.
+            self.awake().await;
         }
         self.moved(|now| match &response {
             // The edge answered that the network is asleep: the device reached it, so it's online.
