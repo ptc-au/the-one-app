@@ -113,10 +113,9 @@ impl Daemon {
                 self.standby.store(false, Ordering::SeqCst);
                 self.taken_over.notify_one();
             }
-            Told::RelayDevices { relay_devices } => {
-                *self.relay_devices.lock().unwrap() = relay_devices;
-                self.changed.notify_one();
-            }
+            // Kept for the next report, as One Core keeps them (`OneCore.Release`): a run connects to the relay and leaves
+            // for each terminal `one`, which reported each time 0.5 times a second on the personal network (5 Dec).
+            Told::RelayDevices { relay_devices } => *self.relay_devices.lock().unwrap() = relay_devices,
             Told::RelayRegistered { .. } => self.relay_registered.notify_one(),
             Told::Latest { latest } => {
                 let me = self.clone();
