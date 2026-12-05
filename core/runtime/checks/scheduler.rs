@@ -51,6 +51,8 @@ struct World {
     messages: Vec<(Task, Code)>,
     /// Calls that finished on code that was no longer the newest.
     finished_old: bool,
+    /// A queued (unstarted) task survived an isolate restart.
+    survived_restart: bool,
     dropped: BTreeSet<Code>,
     kills: u8,
     overruns: u8,
@@ -173,6 +175,9 @@ impl World {
                 }
             }
         }
+        if self.js.keys().any(|&t| is_message(t)) && self.instance.is_none() {
+            self.wrong("actor evicted mid-message".into());
+        }
     }
 
     fn quiet(&self) -> bool {
@@ -202,6 +207,7 @@ impl Model for Tasks {
             instance: None,
             messages: vec![],
             finished_old: false,
+            survived_restart: false,
             dropped: BTreeSet::new(),
             kills: 0,
             overruns: 0,
@@ -284,12 +290,20 @@ impl Model for Tasks {
             }
             Act::Kill(task) => {
                 w.kills += 1;
+                let was_running = matches!(w.js.get(&task), Some((Js::Running, _)));
                 if matches!(w.js.get(&task), Some((Js::Waiting(_), _))) {
                     w.killed_waiting = true;
                 }
                 w.event(Event::Kill { task, why: Why::Killed });
                 if w.js.contains_key(&task) || w.working.values().any(|&t| t == task) {
                     w.wrong(format!("{task} was killed but goes on"));
+                }
+                // A buffered `Settled` arriving after `Kill` must be ignored.
+                if was_running {
+                    let late = w.sched.step(Event::Settled { task });
+                    if !late.is_empty() {
+                        w.wrong(format!("{task} settled after kill: {late:?}"));
+                    }
                 }
             }
             Act::Load => {
@@ -298,9 +312,23 @@ impl Model for Tasks {
             }
             Act::Restart => {
                 w.restarts += 1;
+                let queued: Vec<Task> = w
+                    .sent
+                    .iter()
+                    .copied()
+                    .filter(|t| !w.js.contains_key(t) && !w.answered.contains_key(t))
+                    .collect();
                 w.event(Event::Restart);
                 if !w.js.is_empty() || !w.working.is_empty() || w.instance.is_some() {
                     w.wrong("something outlived its isolate".into());
+                }
+                for &t in &queued {
+                    if w.answered.contains_key(&t) {
+                        w.wrong(format!("queued task {t} killed by isolate restart"));
+                    }
+                }
+                if !queued.is_empty() && w.wrong.is_none() {
+                    w.survived_restart = true;
                 }
             }
         }
@@ -317,9 +345,8 @@ impl Model for Tasks {
                 w.working.values().all(|t| !w.answered.contains_key(t))
             }),
             Property::always("old code is dropped once nothing runs on it", |_, w: &World| {
-                !w.quiet()
-                    || w.loads == 0
-                    || (w.dropped.contains(&1) && w.sched.held.is_empty() || w.instance == Some(2))
+                let expected: BTreeMap<Code, usize> = w.instance.into_iter().map(|c| (c, 1)).collect();
+                !w.quiet() || w.loads == 0 || (w.dropped.contains(&1) && w.sched.held == expected)
             }),
             Property::sometimes("a task killed while it waits on a binding", |_, w: &World| w.killed_waiting),
             Property::sometimes("a call finishes on the code it started on after a new one loads", |_, w: &World| {
@@ -327,6 +354,9 @@ impl Model for Tasks {
             }),
             Property::sometimes("the actor moves to new code between messages", |_, w: &World| {
                 w.messages.len() == 2 && w.messages[0].1 == 1 && w.messages[1].1 == 2
+            }),
+            Property::sometimes("a queued task survives an isolate restart and finishes", |_, w: &World| {
+                w.survived_restart
             }),
         ]
     }
