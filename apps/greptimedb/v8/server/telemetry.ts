@@ -59,6 +59,8 @@ export class Telemetry extends Actor<Bindings> {
   #container: { fetch: (path: string, init?: RequestInit) => Promise<Response> } | null = null;
   #until = 0;
   #first = true;
+  // Why the last try to start GreptimeDB here failed, said by every call while it isn't up, as its setup may be what's wrong: a key its container needs.
+  #failed: string | null = null;
   #held: Record<Signal, Uint8Array[]> = { traces: [], metrics: [], logs: [] };
 
   constructor(ctx: ActorState, env: Bindings) {
@@ -128,6 +130,7 @@ export class Telemetry extends Actor<Bindings> {
       if (!took.took) {
         if (this.#container) await this.#stopped();
         else this.#until = 0;
+        this.#failed = null;
         return;
       }
       const started = !this.#container;
@@ -135,8 +138,10 @@ export class Telemetry extends Actor<Bindings> {
       // Renewed again once it's up, where it's just started, which may take minutes: its container runs on for its idle
       // time from then, which the hold's `until` covers.
       this.#until = started ? (await this.#take(epoch)).until : took.until;
-    } catch {
+      this.#failed = null;
+    } catch (error) {
       if (!holds({ by: me, until: this.#until }, me, Date.now())) await this.#stopped();
+      this.#failed = message(error);
     }
   }
 
@@ -152,6 +157,7 @@ export class Telemetry extends Actor<Bindings> {
     }
     this.#container = null;
     this.#until = 0;
+    this.#failed = null;
   }
 
   // What's held written to GreptimeDB, a request per signal; what it didn't take kept, for the next.
@@ -280,7 +286,7 @@ export class Telemetry extends Actor<Bindings> {
   // Runs SQL as the read-only user, and gives each statement's columns and rows, and how long it took, as GreptimeDB's HTTP API says.
   async #sql(statement: string): Promise<QueryResult & { took_ms: number }> {
     if (!this.#container || !holds({ by: this.env.NETWORK.self, until: this.#until }, this.env.NETWORK.self, Date.now())) {
-      throw new StartingError();
+      throw new StartingError(this.#failed);
     }
     const response = await this.#container.fetch("/v1/sql", {
       method: "POST",
@@ -348,8 +354,8 @@ export class Telemetry extends Actor<Bindings> {
 }
 
 class StartingError extends RefusedError {
-  constructor() {
-    super("GreptimeDB is starting on the network's active server: ask again in a minute");
+  constructor(failed: string | null) {
+    super(failed ? `GreptimeDB can't start on the network's active server: ${failed}` : "GreptimeDB is starting on the network's active server: ask again in a minute");
   }
 }
 

@@ -31,9 +31,15 @@ mkdir -p "$data" "$snapshots"
 # (`x-amz-content-sha256`), so it's sent here; and it signs that hash for a file it streams (`-T`) too, so a file goes
 # as a body read whole (`put`), with its own.
 empty=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+# curl 7.81 signs the host without its port but sends it with, which a bucket at an address with a port (the
+# network's own on a developer's machine) refuses as a wrong signature, so the host is sent as it's signed; and it
+# signs a query as it's written, which the bucket refuses unless its names are in order and its values encoded.
+host=${GREPTIMEDB_BUCKET#*//}
+host=${host%%/*}
+host=${host%%:*}
 s3() {
   curl -s -o "${OUT:-/dev/null}" -w '%{http_code}' --aws-sigv4 "aws:amz:${GREPTIMEDB_REGION:-auto}:s3" \
-    --user "$GREPTIMEDB_ACCESS_KEY_ID:$GREPTIMEDB_SECRET_ACCESS_KEY" -H "x-amz-content-sha256: ${HASH:-$empty}" "$@"
+    --user "$GREPTIMEDB_ACCESS_KEY_ID:$GREPTIMEDB_SECRET_ACCESS_KEY" -H "Host: $host" -H "x-amz-content-sha256: ${HASH:-$empty}" "$@"
 }
 
 # The file `$1` put in the bucket as `$2`, whole.
@@ -66,7 +72,7 @@ snapshot() {
 case $(OUT=$snapshots/metadata.metadata.fb s3 "$GREPTIMEDB_BUCKET/snapshot/metadata.fb") in
   200) snapshot restore "$data/metadata" ;;
   404)
-    listed=$(OUT=/dev/stdout s3 "$GREPTIMEDB_BUCKET?list-type=2&prefix=data/&max-keys=1")
+    listed=$(OUT=/dev/stdout s3 "$GREPTIMEDB_BUCKET?list-type=2&max-keys=1&prefix=data%2F")
     case "$listed" in
       *"<KeyCount>0</KeyCount>"*200) echo "A new bucket: GreptimeDB starts with no metadata" ;;
       *) echo "The bucket has data but no snapshot of GreptimeDB's metadata, so it doesn't start: $listed" >&2; exit 1 ;;

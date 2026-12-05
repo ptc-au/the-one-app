@@ -48,7 +48,7 @@ defmodule GreptimeDB.Server do
   # What it holds, each field with the default of a process that has just started: a process an update carries on
   # in this code (`OneCore.Apps.Process.kept/2`) has the fields its code before lacked at these, as `:address` was lacking when the
   # container came to run beside the active server, and crashed every call for it.
-  defstruct env: nil, held: %{}, address: nil, until: 0, minute: nil, ingest: nil, first: true
+  defstruct env: nil, held: %{}, address: nil, until: 0, minute: nil, ingest: nil, first: true, failed: nil
 
   @impl GenServer
   def init(_) do
@@ -73,7 +73,7 @@ defmodule GreptimeDB.Server do
     if state.address &&
          Hold.holds?(%{"by" => OneCore.Service.server(), "until" => state.until}, OneCore.Service.server(), now()),
        do: {:reply, {:ok, state.address}, state},
-       else: {:reply, :none, state}
+       else: {:reply, if(state.failed, do: {:failed, state.failed}, else: :none), state}
   end
 
   @impl GenServer
@@ -88,7 +88,7 @@ defmodule GreptimeDB.Server do
     service = self()
     who = List.first(OneCore.Service.acts_for())
     {held, state} = {state.held, %{state | held: %{}}}
-    task = Task.async(fn -> minute(service, who, Map.take(state, [:address, :until, :first]), held) end)
+    task = Task.async(fn -> minute(service, who, Map.take(state, [:address, :until, :first, :failed]), held) end)
     {:noreply, %{state | minute: task.ref}}
   end
 
@@ -132,7 +132,7 @@ defmodule GreptimeDB.Server do
       case OneCore.Servers.active?() do
         true -> taken(service, who, me, active["epoch"], state)
         false -> stopped(service, who, state)
-        nil -> %{address: nil, until: state.until, first: state.first}
+        nil -> %{address: nil, until: state.until, first: state.first, failed: state.failed}
       end
 
     if up.address, do: written(service, who, up.address, held), else: keep(service, who, held)
@@ -156,19 +156,22 @@ defmodule GreptimeDB.Server do
         # Renewed again once it's up, where it's just started, which may take minutes: its container runs on for its idle
         # time from then, which the hold's `until` covers.
         until = if state.address, do: until, else: OneCore.Service.app(service, who, :take, [epoch])["until"]
-        %{address: address, until: until}
+        %{address: address, until: until, failed: nil}
 
       state.address ->
         stopped(service, who, state)
 
       true ->
-        %{address: nil, until: 0}
+        %{address: nil, until: 0, failed: nil}
     end
   rescue
-    _ ->
+    error ->
+      # Said by every call while it isn't up (`ready!/1`), as its setup may be what's wrong: a key its container needs.
+      failed = Exception.message(error)
+
       if Hold.holds?(%{"by" => me, "until" => state.until}, me, now()),
-        do: %{address: state.address, until: state.until},
-        else: stopped(service, who, state)
+        do: %{address: state.address, until: state.until, failed: failed},
+        else: Map.put(stopped(service, who, state), :failed, failed)
   end
 
   # GreptimeDB stopped here, where it ran, or where it may as this server starts, and then the hold let go.
@@ -178,9 +181,9 @@ defmodule GreptimeDB.Server do
       OneCore.Service.app(service, who, :release)
     end
 
-    %{address: nil, until: 0}
+    %{address: nil, until: 0, failed: nil}
   rescue
-    _ -> %{address: nil, until: 0}
+    _ -> %{address: nil, until: 0, failed: nil}
   end
 
   # What's held written to GreptimeDB at `address`, a request per signal; what it didn't take kept, for the next.
@@ -275,6 +278,11 @@ defmodule GreptimeDB.Server do
       :none ->
         raise OneCore.Call.Refused,
           message: "GreptimeDB is starting on the network's active server: ask again in a minute",
+          code: :failed_precondition
+
+      {:failed, why} ->
+        raise OneCore.Call.Refused,
+          message: "GreptimeDB can't start on the network's active server: #{why}",
           code: :failed_precondition
     end
   end
