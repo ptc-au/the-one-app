@@ -24,9 +24,10 @@ type Answer = (args: any, asker: Asker) => unknown;
 /**
  * What answers each binding, by what it is: what the server would give, or an error it would throw. One may say what
  * its step is called (`label`, a key, so a trace reads) and what it reads and writes (`touches`), so the model checker
- * runs only one order of two steps that touch nothing of each other's.
+ * runs only one order of two steps that touch nothing of each other's, and that the network never loses it (`kept`),
+ * where an assumption of the app's says so (`checks/assumptions`): it's a step, not an ask.
  */
-export type Answers = Record<string, Answer | { answer: Answer; label?: (args: any) => string; touches?: (args: any) => Touches }>;
+export type Answers = Record<string, Answer | { answer: Answer; label?: (args: any) => string; touches?: (args: any) => Touches; kept?: boolean }>;
 
 /** An answer that reads and writes nothing of the world, such as a constant one. */
 export const alone = (answer: Answer) => ({ answer, touches: () => ({}) });
@@ -210,18 +211,17 @@ export class Runtime {
   #binding({ id, task, request, name, args, subject, caller }: { id: number; task: number; request: number | null; name: string; args: any } & Asker) {
     const what = name === "platform" ? args.what : name;
     const given = this.#answers[what];
-    const { answer, label, touches } = typeof given === "function" ? { answer: given, label: undefined, touches: undefined } : (given ?? {});
+    const { answer, label, touches, kept } = typeof given === "function" ? { answer: given, label: undefined, touches: undefined, kept: false } : (given ?? {});
     const called = label ? label(args) : what;
     // A timer touches nothing outside.
     const outside = touches ? touches(args) : name === "sleep" ? {} : undefined;
     const touched = outside && this.watched ? { reads: outside.reads, writes: [...(outside.writes ?? []), database(this.app)] } : outside;
+    const answered = () => {
+      if (!answer) throw new Error(`the scenario gives no answer for ${what}`);
+      return answer(args, { subject, caller });
+    };
     const asked = () =>
-      name === "sleep"
-        ? step(called, touched).then(() => null)
-        : ask(called, () => {
-            if (!answer) throw new Error(`the scenario gives no answer for ${what}`);
-            return answer(args, { subject, caller });
-          }, READS.test(what), touched);
+      name === "sleep" ? step(called, touched).then(() => null) : kept ? step(called, touched).then(answered) : ask(called, answered, READS.test(what), touched);
     const who = request === null ? undefined : this.#who.get(request);
     (who === undefined ? asked() : actor.run(who, asked)).then(
       (value) => this.#send({ got: { id, task, got: { Value: value ?? null } } }),

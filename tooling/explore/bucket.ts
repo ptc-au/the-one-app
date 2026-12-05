@@ -26,10 +26,13 @@ export class Bucket {
     return blob ? { key, size: blob.data.length, etag: blob.etag } : null;
   }
 
-  /** `env.ARTIFACTS`' answers, and `env.BLOBS`', whose keys are within an artifact (`args.artifact`). */
+  /**
+   * `env.ARTIFACTS`' answers, and `env.BLOBS`', whose keys are within an artifact (`args.artifact`), or for the app's
+   * own artifact (named "" as the runtime asks), at the bucket's root.
+   */
   answers(): Answers {
     const of = (kind: "artifacts" | "blobs") => {
-      const within = (args: any) => (kind === "blobs" ? `${args.artifact}/` : "");
+      const within = (args: any) => (kind === "blobs" && args.artifact ? `${args.artifact}/` : "");
       // Named apart from any other store's, a list by what its names start with.
       const keyed = (op: string, touches: "reads" | "writes", answer: (args: any, within: string) => unknown) => ({
         answer: (args: any) => answer(args, within(args)),
