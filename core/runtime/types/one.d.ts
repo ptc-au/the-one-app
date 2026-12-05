@@ -582,6 +582,44 @@ export interface Chrome {
   download(session: string, name: string, options?: { readonly remove?: boolean }): Promise<string>;
 }
 
+/** A Cua Driver tool's answer, as MCP gives it. */
+export interface DesktopResult {
+  readonly structuredContent?: JsonObject;
+  readonly content: readonly ({ readonly type: "text"; readonly text: string } | { readonly type: "image"; readonly data: string; readonly mimeType: string })[];
+  readonly isError?: boolean;
+}
+
+/**
+ * `env.DESKTOP` (device only): this computer's own screen, which Cua Driver (trycua/cua, MIT) reads and acts on through
+ * the OS's accessibility APIs (macOS AX, Windows UI Automation, Linux AT-SPI), run by the One App in its person's
+ * session. `call` is one of its tools by its name (`list_windows`, `get_window_state`, `click`, `press_key`,
+ * `get_desktop_state`, `get_screen_size`, `check_permissions`), its arguments as they are. Cua Driver counts a
+ * session's later x and y by its last screenshot, so the display's pictures (`shots`), actions on the display in its own
+ * pixels (`display`) and on one window (`window`) are sessions of their own; `restart` starts the session again, as
+ * after the person allows a permission. A tool's own error is `isError`, not a throw.
+ */
+export interface Desktop {
+  call(tool: string, args?: JsonObject, options?: { readonly session?: "display" | "window" | "shots"; readonly restart?: boolean }): Promise<DesktopResult>;
+  /** Opens the macOS System Settings pane at `link` (`x-apple.systempreferences:...`); whether it opened. */
+  openSettings(link: string): Promise<boolean>;
+  /** Whether a password field has the focus, where macOS keeps a program from typing into it (secure event input). */
+  secureInput(): Promise<boolean>;
+  /** Streams the screen as live video to the viewer whose SDP `offer` is in `request`, by the `sender` program (WebRTC's `sender`) and the ICE servers; gives the screen's SDP answer. */
+  stream(request: JsonObject): Promise<{ readonly answer: string }>;
+}
+
+/**
+ * `env.ACCESSIBILITY` (device only): this phone's screen, as Android's AccessibilityService sees and touches it, once
+ * its person turns it on in Settings → Accessibility (Android 11 and later). Throws a `RefusedError` saying what's
+ * missing, or what it can't do (a phone has no pointer: `move` refuses; `type` refuses a password field).
+ */
+export interface Accessibility {
+  /** Its size in pixels, whether the service is on, and whether it's a TV, which its remote's D-pad drives. */
+  screen(): Promise<{ readonly width: number; readonly height: number; readonly on: boolean; readonly tv: boolean }>;
+  /** `screenshot` gives a PNG (base64); any other action of Computer Use's gives what it did, in a few words. */
+  perform(action: string, inputs?: JsonObject): Promise<{ readonly png?: string; readonly done?: string }>;
+}
+
 /** `env.DEVICE` (device only): the device this runs on. */
 export interface ThisDevice {
   readonly name: string;
@@ -684,6 +722,8 @@ export interface Bindings<D extends Actor<any> = Actor> {
   // Devices only.
   readonly INSPECTOR: Inspector;
   readonly CHROME: Chrome;
+  readonly DESKTOP: Desktop;
+  readonly ACCESSIBILITY: Accessibility;
   readonly SHELL: Shell;
   readonly FILES: Files;
   readonly DEVICE: ThisDevice;
@@ -691,7 +731,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 
 export type BindingName = keyof Bindings;
 export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY";
-export type DeviceBinding = "INSPECTOR" | "CHROME" | "SHELL" | "FILES" | "DEVICE";
+export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
   : P extends "server" ? Exclude<BindingName, DeviceBinding>
