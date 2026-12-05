@@ -5,7 +5,7 @@
 # once it answers, each minute, and as it's stopped (SIGTERM, as Podman and Cloudflare stop a container), from a copy
 # of it, as GreptimeDB holds the lock on its own, and put in the bucket whole, in place of the one before, by one
 # request (S3's PutObject). What's lost with a container killed outright is what was written since the last save and
-# flush, a minute or two. Its users are `one`, which writes, and `reader`, read-only, whose passwords it's given
+# flush, up to its flush interval (`config.toml`). Its users are `one`, which writes, and `reader`, read-only, whose passwords it's given
 # (`ONE_PASSWORD`, `READER_PASSWORD`), with its bucket and keys (`GREPTIMEDB_BUCKET`,
 # `https://<account>.r2.cloudflarestorage.com/<name>`, `GREPTIMEDB_ACCESS_KEY_ID`, `GREPTIMEDB_SECRET_ACCESS_KEY`).
 #

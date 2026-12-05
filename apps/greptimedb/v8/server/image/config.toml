@@ -48,8 +48,8 @@ region = "auto"
 [[region_engine]]
 [region_engine.mito]
 num_workers = 2
-global_write_buffer_size = "64MB"
-global_write_buffer_reject_size = "128MB"
+global_write_buffer_size = "128MB"
+global_write_buffer_reject_size = "256MB"
 sst_meta_cache_size = "32MB"
 vector_cache_size = "32MB"
 page_cache_size = "64MB"
@@ -60,7 +60,11 @@ manifest_cache_size = "16MB"
 write_cache_size = "1GiB"
 scan_memory_limit = "256MB"
 experimental_compaction_memory_limit = "256MB"
-auto_flush_interval = "5m"
+# Each flush writes every table's new rows to the bucket as a file, its index and its manifest, each a write R2 bills
+# (Class A): every 5 minutes it was ~900 an hour, most of the personal network's bucket writes (5 Dec). What's not yet
+# flushed is in the write-ahead log on its disk, and flushed as it's stopped (`entrypoint.sh`), so only a container
+# killed outright loses it.
+auto_flush_interval = "30m"
 
 [region_engine.mito.index]
 metadata_cache_size = "16MiB"
