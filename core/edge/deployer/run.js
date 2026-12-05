@@ -3,15 +3,23 @@
 // the core's release of that build (`server-code`, whose `edge/` `tooling/release` packs), taken only as the platform
 // signed it (`RELEASE_KEY`), as `one` takes a build: a server of the network has no part in it.
 //
-// It answers on port 8080 with how it's going, `{ended, why}`, which the deployer asks, and ends once `deploy.js` has,
-// and any image it pushes for the fallback server's apps is pushed (`registry.js`), which outlives the deploy.
+// It answers on port 8080 with how it's going, `{ended, why}`, which the deployer asks, and ends once `deploy.js` has
+// and the deployer has heard it ended, and any image it pushes for the fallback server's apps is pushed (`registry.js`),
+// which outlives the deploy.
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 
 const { BUILD, UNTIL, ADDRESS, RELEASES, RELEASE_KEY } = process.env;
 /** @type {{ended: boolean, why?: string}} */
 let said = { ended: false };
-const server = Bun.serve({ port: 8080, fetch: () => Response.json(said) });
+let heard = false;
+const server = Bun.serve({
+  port: 8080,
+  fetch: () => {
+    heard ||= said.ended;
+    return Response.json(said);
+  },
+});
 
 /** Runs `command` in `cwd`, in a process group of its own (as `deploy.js` stops its own group at its end of time), saying what it says, and gives its exit status and what it said. */
 function run(/** @type {string[]} */ command, /** @type {string} */ cwd) {
@@ -69,7 +77,7 @@ const pushing = () =>
       }
     });
 while (pushing()) await Bun.sleep(5_000);
-// Asked once more after it ended, so the deployer hears how it went before the Container stops.
-await Bun.sleep(30_000);
-server.stop();
+// Until the deployer has asked after it ended, so it hears how it went before the Container stops (or its time is up).
+while (!heard && Date.now() < Number(UNTIL)) await Bun.sleep(500);
+await server.stop();
 process.exit(0);

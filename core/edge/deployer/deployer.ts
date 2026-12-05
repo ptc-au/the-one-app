@@ -30,7 +30,7 @@ interface Asked {
 }
 
 /** How often it asks the Container how the deploy's going. */
-const LOOK = 15_000;
+const LOOK = 5_000;
 /**
  * How long before its `until` a deploy is stopped here, whatever its Container's clock says: `deploy.js` stops itself a
  * minute before by that clock (`MARGIN`), and the network's update starts the next deploy only at `until`.
