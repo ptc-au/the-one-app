@@ -3,6 +3,3 @@
 # - Fetch API `redirect: "manual"` returns 3xx responses without following Location headers: https://fetch.spec.whatwg.org/#http-redirect-fetch
 # - OAuth 2.0 refresh token flow (RFC 6749 §6) accepts `grant_type=refresh_token` and optional `scope` and returns `access_token` or `invalid_grant`: https://datatracker.ietf.org/doc/html/rfc6749#section-6
 # - `WHO.vaultOpened` checks the `device` table and `grant` table in D1 and returns `unproven` when neither a valid device signature nor a `vault_use` grant covers the item (`apps/sign-in/edge/signed.ts`).
-# - `WHO.vaultOpened` says who signed a call (`signer`: their person and device, or the browser or assistant the edge signed it for) and, for a call that names its uses, those and its device and nonce (`apps/sign-in/edge/signed.ts`'s `asking`).
-# - `WHO.spent` keeps each key once in D1 (`insert ... on conflict do nothing`, run in one batch, which D1 runs as one transaction): https://developers.cloudflare.com/d1/worker-api/d1-database/#batch
-# - A server answers `permissions_members` forwarded by the edge (`NETWORK.forward`) as the device `_meta.device` names, which it believes of the edge alone (`OneCore.User.device/2`), listing a group's members to someone in it and refusing someone not in it (`apps/permissions/server/permissions.ex`). Which server answers, and whether one does, is the environment's choice.

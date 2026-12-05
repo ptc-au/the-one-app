@@ -4,11 +4,6 @@
 // (`header`, `query`, or `oauth_bearer`), refreshes OAuth tokens at the edge with the union of scopes apps declare,
 // blots secrets from headers and streamed responses, and streams the answer back.
 //
-// A person's signed call proves a use only of what it names, where it names it (`uses`: the item, host, method and
-// body's SHA-256), each once, and the request that carries it has a nonce that's spent once too. One from before it
-// named them still proves any use for its 15 minutes (expand, by `OneCore.Protocol`), said in telemetry
-// (`one.vault.unbound`) until none are seen, and then refused.
-//
 // All I/O (time, fetch, WHO, NETWORK) goes through `deps` so `tooling/explore` model-checks the exact production code.
 
 export type RuntimeKind = "server" | "device";
@@ -58,30 +53,14 @@ export interface VaultFetchRequest {
   subject: Subject | null;
   background?: boolean;
   signed?: unknown;
-  /** Spent once (`WHO.spent`), so whoever sees this request can't send it again. None from a runtime from before it had one. */
-  nonce?: string;
   fields: Record<string, Given>;
   auth: AuthSpec;
   request: FetchRequestSpec;
   outside?: Record<string, string>;
 }
 
-/** Who signed a call: the person (`users/<name>`) and their device, or the browser or assistant the edge signed it for. */
-export interface Signer {
-  who: string;
-  device: string;
-}
-
-/** What a request uses an item for, as a bound call names it (`uses`): the body is its bytes' SHA-256, in hex. */
-export interface Use {
-  artifact: string;
-  host: string;
-  method: string;
-  body: string;
-}
-
 export type OpenedResult =
-  | { value: string; hosts: string[]; unproven?: string; signer?: Signer; uses?: unknown[]; call?: string }
+  | { value: string; hosts: string[]; unproven?: string }
   | { error: string; unproven?: string };
 
 export interface VaultFetchDeps {
@@ -90,13 +69,11 @@ export interface VaultFetchDeps {
     servers(): Promise<string[]>;
     verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;
     unsigned(url: string, headers: Record<string, string>): Promise<Response>;
-    forward(message: string): Promise<{ answer: string } | null>;
   };
   WHO: {
     vaultOpened(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<OpenedResult>;
     vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
     device(origin: string, device: string): Promise<{ device: string; who: string } | null>;
-    spent(key: string): Promise<boolean>;
   };
   fetch?: typeof globalThis.fetch;
   now?: () => number;
@@ -238,76 +215,27 @@ export function decideAccess(input: AccessDecisionInput): AccessDecision {
 /**
  * Post-open proof check on `WHO.vaultOpened`'s `unproven` result.
  * - For `users/*` items: strictly requires no `unproven` (must be signed by the person's own device/browser, or granted via `vault_use`).
- * - For `network` items: no `unproven` (owner's device or grant), OR a foreground call signed by a network member who
- *   is its subject (`signer`), by an app's key or the edge's for their browser or assistant alike. Background calls
- *   strictly require a grant (no `unproven`).
- * - For `groups/*` items: strictly requires no `unproven`; whether the signer is in the group is asked after (`member`).
+ * - For `network` items: no `unproven` (owner's device or grant), OR foreground call signed by any registered network member's device
+ *   (`unproven === "it was signed by someone else's device"`). Background calls strictly require a grant (no `unproven`).
+ * - For `groups/*` items: strictly requires no `unproven`.
  */
 export function decideProof(
   owner: string,
   subject: Subject | null,
   background: boolean,
   unproven: string | undefined,
-  signer?: Signer,
 ): AccessDecision {
   if (!unproven) return { allow: true };
-  if (owner === "network" && !background && subject !== null && subject.startsWith("users/") && signer?.who === subject) {
+  if (
+    owner === "network" &&
+    !background &&
+    subject !== null &&
+    subject.startsWith("users/") &&
+    unproven === "it was signed by someone else's device"
+  ) {
     return { allow: true };
   }
   return { allow: false, reason: unproven };
-}
-
-/** Whether a bound call's `uses` names `use`: the same item, host, method and body. */
-export function covers(uses: unknown[], use: Use): number {
-  return uses.findIndex((named) => {
-    const { artifact, host, method, body } = (named ?? {}) as Partial<Use>;
-    return artifact === use.artifact && host === use.host && method === use.method && body === use.body;
-  });
-}
-
-/** SHA-256 of `bytes`, in hex, as a bound call names a request's body (`Use`). */
-export async function sha256(bytes: Uint8Array): Promise<string> {
-  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-  return [...hash].map((byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-/** Says in the network's telemetry what was done with a secret: which item and field, by whom, never its value. */
-export function said(what: string, attributes: Record<string, string>) {
-  console.log(JSON.stringify({ telemetry: { name: what, attributes } }));
-}
-
-/**
- * Whether `signer` is in `group` now, as a server says it acting for them (`permissions_members`, which answers only
- * someone in it, or who sees it, and lists who is): someone who left a group and kept what's sealed for it uses
- * none of it. Where no server answers, nothing says they are, and it's refused.
- */
-export async function member(deps: Pick<VaultFetchDeps, "NETWORK">, group: string, signer: Signer): Promise<boolean> {
-  const message = JSON.stringify({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name: "permissions_members", arguments: { of: group }, _meta: { device: signer.device } },
-  });
-  const reached = await deps.NETWORK.forward(message);
-  if (!reached) throw new Refused(`None of the network's servers answered to say who is in ${group}.`, 503);
-  try {
-    const { result } = JSON.parse(reached.answer) as { result?: { isError?: boolean; structuredContent?: { members?: unknown } } };
-    const members = result?.structuredContent?.members;
-    return !result?.isError && Array.isArray(members) && members.includes(signer.who);
-  } catch {
-    return false;
-  }
-}
-
-/**
- * What one request proves with: the use it's for, who called (`caller`), and the bound calls it spent already, as
- * every field it opens shows the same call.
- */
-export interface Proving {
-  use: Use;
-  caller: string;
-  spent: Set<string>;
-  unbound: boolean;
 }
 
 /** A site as it's named: its host, with its port if that isn't https's own. A secret goes only over https. */
@@ -449,7 +377,6 @@ async function openField(
   field: string,
   given: Given,
   signed: unknown,
-  proving: Proving,
 ): Promise<{ value: string; hosts?: string[] }> {
   if (typeof given.value === "string") {
     return { value: given.value, hosts: given.secret ? (given.hosts ?? []) : undefined };
@@ -461,25 +388,8 @@ async function openField(
     const proof = background ? undefined : signed;
     const found = await deps.WHO.vaultOpened(from, given.field ?? field, given.sealed, proof, false);
     if ("error" in found) throw new Refused(found.error, 403);
-    const refuse = (why: string): never => {
-      said("one.vault.refused", { "one.artifact": from, "one.field": given.field ?? field, "one.caller": proving.caller, "one.problem": why });
-      throw new Refused(why, 403, { unproven: why });
-    };
-    const check = decideProof(owner, subject, background, found.unproven, found.signer);
-    if (!check.allow) refuse(check.reason);
-    // Group items: only someone in the group now. A grant doesn't open one (`granted`), so a signer is who asked.
-    if (owner.startsWith("groups/") && proof !== undefined && found.signer && !(await member(deps, owner, found.signer))) {
-      refuse(`${found.signer.who} isn't in ${owner}`);
-    }
-    if (proof !== undefined && Array.isArray(found.uses) && found.call) {
-      const at = covers(found.uses, { ...proving.use, artifact: from });
-      if (at < 0) refuse("what was signed doesn't name this use");
-      const use = `${found.call}/${at}`;
-      if (!proving.spent.has(use)) {
-        if (!(await deps.WHO.spent(`use/${use}`))) refuse("what was signed was used once already");
-        proving.spent.add(use);
-      }
-    } else if (proof !== undefined) proving.unbound = true;
+    const check = decideProof(owner, subject, background, found.unproven);
+    if (!check.allow) throw new Refused(check.reason, 403, { unproven: check.reason });
     return { value: found.value, hosts: found.hosts };
   }
   throw new Refused(`${field} must be given as {value} or {sealed}.`);
@@ -495,7 +405,6 @@ async function refreshOAuth(
   signed: unknown,
   outside: unknown,
   target: URL,
-  proving: Proving,
 ): Promise<{ accessToken: string; hosts: string[]; refreshed: RefreshedTokens }> {
   if (!oauth.refreshToken) {
     throw new Refused("OAuth item has no refresh token. Sign in again.", 401, { needsSignIn: true });
@@ -507,12 +416,12 @@ async function refreshOAuth(
     client_id: oauth.clientId,
   });
 
-  const openedRefresh = await openField(deps, artifact, owner, subject, background, "refresh_token", oauth.refreshToken, signed, proving);
+  const openedRefresh = await openField(deps, artifact, owner, subject, background, "refresh_token", oauth.refreshToken, signed);
   form.set("refresh_token", openedRefresh.value);
   if (openedRefresh.hosts) secretHosts.refresh_token = openedRefresh.hosts;
 
   if (oauth.clientSecret) {
-    const openedClient = await openField(deps, artifact, owner, subject, background, "client_secret", oauth.clientSecret, signed, proving);
+    const openedClient = await openField(deps, artifact, owner, subject, background, "client_secret", oauth.clientSecret, signed);
     form.set("client_secret", openedClient.value);
     if (openedClient.hosts) secretHosts.client_secret = openedClient.hosts;
   }
@@ -632,20 +541,6 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
           ? unbase64(req.body_base64)
           : req.body;
 
-    // What a bound call must name for this request (`uses`), from the request as it's sent.
-    const bodyBytes = typeof reqBody === "string" ? new TextEncoder().encode(reqBody) : (reqBody ?? new Uint8Array(0));
-    const proving: Proving = {
-      use: { artifact: asked.artifact, host: site(new URL(req.url)), method, body: await sha256(bodyBytes) },
-      caller: callerKey,
-      spent: new Set(),
-      unbound: false,
-    };
-    // The request's own nonce, spent once, so whoever sees it can't send it again.
-    if (asked.nonce !== undefined) {
-      if (typeof asked.nonce !== "string" || asked.nonce.length < 16) throw new Refused("A request's nonce is 16 characters or more.", 400);
-      if (!(await deps.WHO.spent(`ask/${callerKey}/${asked.nonce}`))) throw new Refused("This request was sent once already.", 403);
-    }
-
     const secretValues: string[] = [];
     const auth = asked.auth;
     if (!auth || typeof auth !== "object") throw new Refused("Missing auth.", 400);
@@ -653,7 +548,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     if (auth.type === "header") {
       const given = asked.fields?.[auth.field];
       if (!given) throw new Refused(`Missing field ${auth.field}.`, 400);
-      const opened = await openField(deps, asked.artifact, owner, subject, background, auth.field, given, asked.signed, proving);
+      const opened = await openField(deps, asked.artifact, owner, subject, background, auth.field, given, asked.signed);
       if (opened.hosts) {
         allowed(targetUrl, { [auth.field]: opened.hosts }, [auth.field]);
         secretValues.push(opened.value);
@@ -662,7 +557,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     } else if (auth.type === "query") {
       const given = asked.fields?.[auth.field];
       if (!given) throw new Refused(`Missing field ${auth.field}.`, 400);
-      const opened = await openField(deps, asked.artifact, owner, subject, background, auth.field, given, asked.signed, proving);
+      const opened = await openField(deps, asked.artifact, owner, subject, background, auth.field, given, asked.signed);
       if (opened.hosts) {
         allowed(targetUrl, { [auth.field]: opened.hosts }, [auth.field]);
         secretValues.push(opened.value);
@@ -676,12 +571,12 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       let tokenHosts: string[] | undefined;
 
       if (oauth && needsTokenRefresh(oauth, Boolean(given), now) && oauth.refreshToken) {
-        const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, oauth, asked.signed, asked.outside, targetUrl, proving);
+        const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, oauth, asked.signed, asked.outside, targetUrl);
         accessToken = fresh.accessToken;
         tokenHosts = fresh.hosts;
         refreshed = fresh.refreshed;
       } else if (given) {
-        const opened = await openField(deps, asked.artifact, owner, subject, background, field, given, asked.signed, proving);
+        const opened = await openField(deps, asked.artifact, owner, subject, background, field, given, asked.signed);
         accessToken = opened.value;
         tokenHosts = opened.hosts;
       } else {
@@ -695,11 +590,6 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       headers.set("authorization", `Bearer ${accessToken}`);
     } else {
       throw new Refused("Unsupported auth type.", 400);
-    }
-
-    // What's proven with a call from before calls named their uses, or a request with no nonce: kept until none are seen.
-    if (proving.unbound || asked.nonce === undefined) {
-      said("one.vault.unbound", { "one.artifact": asked.artifact, "one.caller": callerKey, "one.runtime": runtime, "one.form": proving.unbound ? "call" : "nonce" });
     }
 
     const send = () =>
@@ -721,7 +611,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     // Reactive OAuth refresh on 401 if we haven't refreshed yet and have a refresh token.
     if (upstream.status === 401 && auth.type === "oauth_bearer" && auth.oauth?.refreshToken && !refreshed) {
       await upstream.body?.cancel().catch(() => {});
-      const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, auth.oauth, asked.signed, asked.outside, targetUrl, proving);
+      const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, auth.oauth, asked.signed, asked.outside, targetUrl);
       refreshed = fresh.refreshed;
       secretValues.push(fresh.accessToken);
       headers.set("authorization", `Bearer ${fresh.accessToken}`);
@@ -750,8 +640,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     return new Response(outBody, { status: upstream.status, headers: outHeaders });
   } catch (error) {
     if (error instanceof Refused) {
-      // Said to be this edge's, so a runtime tells its refusal from what a site answered.
-      const answer = Response.json({ error: error.message, ...(error.extra ?? {}) }, { status: error.status, headers: { "x-one-vault-refused": "1" } });
+      const answer = Response.json({ error: error.message, ...(error.extra ?? {}) }, { status: error.status });
       if (refreshed) answer.headers.set("x-one-vault-refreshed", carried(refreshed));
       return answer;
     }
