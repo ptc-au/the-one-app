@@ -49,7 +49,7 @@ let greeted
 /// What the tool was given and answered, which its page is told.
 /** @type {object | undefined} */
 let input
-/** @type {{ _meta?: { page?: unknown, tool?: unknown, subject?: unknown } } | undefined} */
+/** @type {{ _meta?: { page?: unknown, path?: unknown, tool?: unknown, subject?: unknown } } | undefined} */
 let result
 /// Whom the page shown is for, where it isn't whoever let the assistant in: the group whose app's tool was called for
 /// it (its result's `_meta.subject`). Its page is that app's, and what it asks is asked for them.
@@ -190,7 +190,10 @@ function fromPage(data) {
   // assistant may not say, and that it's in an assistant's chat (`assistant`), where what only its person's own device
   // may do is refused.
   if (data.method === "ui/initialize") {
-    const tool = typeof result?._meta?.tool === "string" ? { toolInfo: { tool: { name: result._meta.tool } } } : {}
+    // A screen of an app on the runtime is a path in its page (`_meta.path`, `/restore?backup=b2`), which its `Router`
+    // draws as it does a link a native host takes it to; the tool's input, which a page is told after, isn't its screen.
+    const path = result?._meta?.path
+    const tool = typeof path === "string" ? { link: path } : typeof result?._meta?.tool === "string" ? { toolInfo: { tool: { name: result._meta.tool } } } : {}
     return answer({ id: data.id, result: greeted && { ...greeted, hostContext: { ...tool, ...greeted.hostContext, assistant: true } } })
   }
   if (data.method === "ui/notifications/size-changed") {
