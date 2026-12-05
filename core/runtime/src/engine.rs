@@ -1154,6 +1154,11 @@ impl Engine {
         }
         self.outgoing.append(&mut self.host.borrow_mut().outgoing);
         let h = self.host.borrow();
+        // Bindings asked after `resume_answered` polled them (as an op settled, or as a task started when another
+        // settled) aren't polled yet, and their work starts only once it is: nothing would wake the caller for them.
+        if !h.inflight.is_empty() {
+            cx.waker().wake_by_ref();
+        }
         Ok(!h.sched.queue.is_empty() || !h.tasks.is_empty() || !h.inflight.is_empty())
     }
 
