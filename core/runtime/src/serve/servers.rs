@@ -1,5 +1,5 @@
 //! The network's list of servers (`network/servers`): a server alone only takes one off it, so a hacked one can't put its
-//! own there (`OneCore.Servers`). A server that joined once and never came back, as one does that started in a new work
+//! own there. A server that joined once and never came back, as one does that started in a new work
 //! folder, stays on it and a client that asks each in turn waits on it, so each server takes off those that have not
 //! answered for long enough.
 use super::Server;
@@ -28,7 +28,7 @@ pub struct Known {
 /// down for a restart, the night or a week away comes back to it, as a server taken off is put back only by an owner.
 pub const DEAD_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
-/// How long a server has to answer a ping (`ping`, as `OneCore.Server.ping/2` asks).
+/// How long a server has to answer a ping (`ping`).
 const WITHIN: Duration = Duration::from_secs(5);
 
 impl Server {
@@ -106,7 +106,7 @@ impl Server {
         self.asked(key, &address, &ping).await.is_some()
     }
 
-    /// Tells each of the network's other servers `method`, as `OneCore.Server.notify_servers/3` does, waiting for each to
+    /// Tells each of the network's other servers `method`, waiting for each to
     /// say it's done, and gives those that didn't.
     pub(super) async fn tell_servers(&self, method: &str, params: Value) -> Vec<String> {
         let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
@@ -121,7 +121,7 @@ impl Server {
     }
 
     /// `one/renamed` from another of the network's servers, `from`: lets go of what this server holds of `who`, who is
-    /// moving to another name, and reads again what names them, as One Core's servers do when told (`OneCore.Renames`).
+    /// moving to another name, and reads again what names them, as One Core's servers do when told.
     pub(super) async fn renamed_elsewhere(self: &Arc<Self>, from: &str, params: &Value) -> Result<Value, String> {
         if !self.server_keys().await?.iter().any(|k| k == from) {
             return Err("Only the network's servers say who was renamed".into());
@@ -148,7 +148,7 @@ impl Server {
     }
 
     /// Takes off the network's list each server, but this one, that hasn't answered for `dead_after`, keeping the last
-    /// server as `OneCore.Servers.List.remove/2` does.
+    /// server.
     pub async fn prune(&self, dead_after: Duration) -> Result<(), String> {
         let listed = self.server_keys().await?;
         let others: Vec<&String> = listed.iter().filter(|k| **k != self.config.key).collect();

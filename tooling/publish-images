@@ -24,7 +24,7 @@ release=images-${commit:0:12}
 # The files an image is built from, relative to its folder: the folder's, but what says which image it is.
 inputs() { git ls-files -- "$1" | sed "s|^$1/||" | grep -vxE 'image\.json|published\.json' | LC_ALL=C sort; }
 
-# What they are, by their paths and contents, as `OneCore.Container.Image` hashes them: the SHA-256 of each path, a
+# What they are, by their paths and contents: the SHA-256 of each path, a
 # zero byte and the SHA-256 of its content, in order.
 hash() {
   local folder=$1 path

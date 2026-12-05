@@ -464,7 +464,7 @@ if [[ -z $owner && $(jq -r .who "$folder/client/network") == null ]]; then
   wait $signing || { cat "$folder/client.log" >&2 && exit 1; }
 fi
 # A standby of another checkout joins last, as one of another build does a network whose people already have their keys:
-# one of a protocol the others don't speak can't be handed any (`OneCore.Protocol`).
+# one of a protocol the others don't speak can't be handed any (`core/protocol.json`).
 [[ -z $standby || -n $standby_from ]] || start standby
 
 # In a network being built, its people's encryption is set up as each one's first device sets it up: their key is

@@ -2,7 +2,8 @@
 // too (`edge`), and keeps that beside the artifact's blobs, which only the edge opens. A server that holds none asks
 // here for them, for a call of the artifact's owner's (`open`): the edge encrypts them again to that server, which holds
 // them for that call alone. A secret a person typed, which their device encrypted to the edge, it encrypts again to the
-// server that keeps it, for their call (`secret`). Each ask is signed with the server's key (`OneCore.Edge.ask!/2`).
+// server that keeps it, for their call (`secret`). Each ask is signed with the server's key
+// (`core/runtime/src/bindings/edge.rs`).
 // A group's are handed for a call signed by someone in the group now (`member`), whatever they kept of it once they left.
 import { env } from "cloudflare:workers";
 import { member, Refused, type Signer } from "../../../apps/vault/edge/fetch.ts";

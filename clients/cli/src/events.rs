@@ -1,4 +1,4 @@
-//! MCP's Events (`OneCore.Events`) as commands, each its method's: `one events list`, `one events poll --name <event>
+//! MCP's Events as commands, each its method's: `one events list`, `one events poll --name <event>
 //! [--cursor <cursor>]`, `one events read --id <id>` (the tool `events_read`), `one events subscribe --name <event>... --url-from <file> --secret-from <file> [--ttl-ms
 //! <ms>]`, a subscription for each event named, which lasts until it's unsubscribed unless `--ttl-ms` says, and `one
 //! events unsubscribe --name <event>... --url-from <file>`. A webhook's address may carry its receiver's token, so it

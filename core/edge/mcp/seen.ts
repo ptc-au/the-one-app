@@ -1,5 +1,5 @@
 // What an assistant let in over HTTP has seen of each app's data (`_meta.session`), which a server answers no older
-// than (`OneCore.Call.session/2`), as Cosmos DB's session token is kept: `one` keeps it in a file and the web page in
+// than, as Cosmos DB's session token is kept: `one` keeps it in a file and the web page in
 // memory, and an assistant, which says nothing of it, has it kept here, so it never sees its own write missing or
 // anything go back, whichever server answers it.
 import { DurableObject } from "cloudflare:workers";

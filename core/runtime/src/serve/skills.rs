@@ -34,7 +34,7 @@ fn digest(bytes: &[u8]) -> String {
     format!("sha256:{}", hex::encode(Sha256::digest(bytes)))
 }
 
-/// A skill's frontmatter, or why its `SKILL.md` isn't one: as `OneCore.Skills.read/2` says.
+/// A skill's frontmatter, or why its `SKILL.md` isn't one.
 pub fn read(name: &str, text: &str) -> Result<Value, String> {
     let example = format!("---\nname: {name}\ndescription: Read before ...\n---");
     let yaml = text.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---")).map(|(yaml, _)| yaml);

@@ -1,6 +1,7 @@
 //! The network's relay, n0's own (`iroh-relay`), which one network server runs at a time, the one the edge names
-//! (`OneCore.Tunnel`), on its loopback, behind the network's relay tunnel. The program keeping the server running runs
-//! it (`one serve run`), so it goes on as one build of the server takes over from another, every device staying
+//! (`core/runtime/src/serve/tunnel.rs`), on its loopback, behind the network's relay tunnel. The program keeping
+//! the server running runs it (`one serve run`), so it goes on as one build of the server takes over from another,
+//! every device staying
 //! connected to it; a server kept running by a program from before runs it in its own runtime (its NIF). Every device and server reaches it at the
 //! network's address, which the edge passes `/relay` of on to that tunnel (`core/edge/relay/relay.ts`): it helps two
 //! of them connect directly, and carries their traffic where no direct path exists. It's plain HTTP here, Cloudflare
@@ -8,9 +9,9 @@
 //!
 //! It admits only the network's own, as the edge says of each key and the token it shows (`/relay/admits`), and keeps
 //! which devices are connected, by which runs of their clients, which the server says at the edge as it says what it is
-//! (`OneCore.Servers.say/0`): a device is here while it's connected to the network's relay, and any of the network's
-//! servers reaches it there, by a run's key (`ask_run`). Each run says in what it shows whether it answers the
-//! device's own tools (`Network::shown`): the app does, and a `one` command run from a terminal doesn't.
+//! (`core/runtime/src/serve/presence.rs`): a device is here while it's connected to the network's relay, and any of
+//! the network's servers reaches it there, by a run's key (`ask_run`). Each run says in what it shows whether it
+//! answers the device's own tools (`Network::shown`): the app does, and a `one` command run from a terminal doesn't.
 //!
 //! iroh-relay asks who someone is only as they connect, so a run's connection is closed as the token it showed ends:
 //! a client makes a new run with each token it renews, and closes the one before by then (`relink` in `auth.rs`), and

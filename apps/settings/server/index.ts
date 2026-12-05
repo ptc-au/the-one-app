@@ -82,7 +82,7 @@ async function declared(env: Env<"APPS">, ctx: CallContext): Promise<DeclaredSec
   return out.sort((a, b) => (a.app < b.app ? -1 : a.app > b.app ? 1 : a.order - b.order || (a.component < b.component ? -1 : a.component > b.component ? 1 : 0)));
 }
 
-// How long each app's badge has to answer, in ms, as One Core gave it (`OneCore.Asks`): one that's slow or stuck counts
+// How long each app's badge has to answer, in ms: one that's slow or stuck counts
 // nothing, and the rest still show.
 const DEADLINE = 8_000;
 

@@ -272,8 +272,9 @@ async function pages(request: Request, env: Env, ctx: ExecutionContext) {
 }
 
 /**
- * The page an assistant shows for every app's tool that has one (`ui://one/<version>/app.html`, as `OneCore.Mcp` lists
- * it), read by an assistant that shows MCP Apps: the router (`clients/web/router.js`), which draws the page of the app
+ * The page an assistant shows for every app's tool that has one (`ui://one/<version>/app.html`, as
+ * `core/runtime/src/mcp/mod.rs` lists it), read by an assistant that shows MCP Apps: the router
+ * (`clients/web/router.js`), which draws the page of the app
  * whose tool was called with the renderer, loaded from here by its full address, in the assistant's own frame. It's
  * written here, as only here is where whoever let the assistant in has their apps' files (`apps`), and it's told the
  * apps listed for them, which a link opens among. A device's `one mcp` asks for it here too (`mcp`).
@@ -324,7 +325,8 @@ function routes(body: string) {
   }
 }
 
-/** How an agent calls tools at `/mcp`: in code mode with `?code` (`OneCore.Mcp`), and otherwise as MCP's tools. */
+/** How an agent calls tools at `/mcp`: in code mode with `?code` (`core/runtime/src/mcp/mod.rs`), and otherwise as
+ * MCP's tools. */
 const mode = (url: URL) => (url.searchParams.has("code") ? "code" : undefined);
 
 /**
@@ -374,7 +376,7 @@ function base64(bytes: Uint8Array) {
 /**
  * A webhook: an address anyone a service is given it may ask, `/webhooks/<owner>/<app>/<token>[/<path>]`, with whatever
  * method, as Slack and GitHub send one, and with nobody signed in. The token is the secret in it, and what the app
- * answers is the HTTP answer (`OneCore.App.webhook/2`): a server passes on to the app what came in, and tells which
+ * answers is the HTTP answer: a server passes on to the app what came in, and tells which
  * webhook it is in `_meta`, which only the edge does.
  */
 async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
@@ -440,7 +442,7 @@ function oldestBuild(env: Env): Promise<number> {
   if (!oldest || Date.now() - oldest.at > OLDEST_KEPT) {
     oldest = {
       at: Date.now(),
-      // A bucket that doesn't answer refuses nobody: the servers check too (`OneCore.Builds.too_old?/1`).
+      // A bucket that doesn't answer refuses nobody: the servers check too.
       count: networkApp(env, "software-update", "oldest-build").then((build) => (build ? count(build) : 0), () => 0),
     };
   }
@@ -449,9 +451,9 @@ function oldestBuild(env: Env): Promise<number> {
 
 /**
  * The refusal of a client built before the network's oldest, which it's answered at the edge, as a server answers it
- * (`OneCore.Mcp`), so no call of it holds for a sleeping server or wakes one: it's refused as one whose protocol the network
- * no longer speaks, saying the newest it speaks, which a client that shows that for a protocol behind shows as Update
- * Required, and one at the newest shows the message.
+ * (`core/runtime/src/mcp/mod.rs`), so no call of it holds for a sleeping server or wakes one: it's refused as one
+ * whose protocol the network no longer speaks, saying the newest it speaks, which a client that shows that for a
+ * protocol behind shows as Update Required, and one at the newest shows the message.
  */
 async function tooOld(env: Env, host: string | null | undefined, id: unknown, build: unknown, modern: boolean | undefined) {
   if (typeof build !== "string" || !(count(build) > 0 && count(build) < (await oldestBuild(env)))) return undefined;
@@ -502,14 +504,15 @@ async function forward(
   if (mismatch) return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32020, message: `Header mismatch: ${mismatch}`, data: status(Code.INVALID_ARGUMENT, "HEADER_MISMATCH", `Header mismatch: ${mismatch}`) } }, { status: 400 });
   const subject = "device" in from ? meta.subject : undefined;
   // Which app's page asked, as the window's page says of each (`clients/app/page/bridge.js`), which a server holds
-  // that page to (`OneCore.Mcp`).
+  // that page to (`core/runtime/src/mcp/mod.rs`).
   const app = "device" in from ? meta.app : undefined;
   const traceparent = traced(meta.traceparent ?? headers?.get("traceparent") ?? undefined);
   const mcp = Object.fromEntries(Object.entries(meta).filter(([key]) => key.startsWith(MCP) || key === "progressToken"));
-  // What the client has seen of each app's data, which a server answers no older than (`OneCore.Call.session/2`).
+  // What the client has seen of each app's data, which a server answers no older than.
   const session = typeof meta.session === "object" && meta.session !== null ? meta.session : undefined;
   // How long the client says it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that
-  // stops waits for it for no longer than (`OneCore.Mcp`). One that says none is waited for as a server's default has it.
+  // stops waits for it for no longer than (`core/runtime/src/mcp/mod.rs`). One that says none is waited for as a
+  // server's default has it.
   const timeout = typeof meta.timeout === "number" && Number.isInteger(meta.timeout) && meta.timeout >= 0 ? meta.timeout : undefined
   // A tool call's signature by the device or the edge that made it, which a server passes on to whatever it asks for
   // it (`client::signed`).

@@ -31,7 +31,7 @@ fn aad(last: bool) -> &'static [u8] {
     if last { b"last" } else { b"" }
 }
 
-/// The request `link` says to make (`OneCore.Artifact.link/3`): its method, URL and headers.
+/// The request `link` says to make: its method, URL and headers.
 fn request(link: &Value, length: Option<u64>) -> Result<reqwest::RequestBuilder> {
     let method = reqwest::Method::from_bytes(link["method"].as_str().context("the link has no method")?.as_bytes())?;
     let mut request = client::web()?.request(method, link["url"].as_str().context("the link has no url")?);

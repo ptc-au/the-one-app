@@ -1,5 +1,5 @@
-//! What crosses MCP for an app the runtime serves, in the shapes One Core's server gives today
-//! (`core/server/lib/one_core/mcp.ex`), so today's clients take it unchanged: a tool as `tools/list` lists it, its
+//! What crosses MCP for an app the runtime serves, in the shapes One Core's server gives today,
+//! so today's clients take it unchanged: a tool as `tools/list` lists it, its
 //! inputs checked against its `args` and its answer against its `returns` (each said as a sentence a person reads),
 //! and an answer or a failure as a `tools/call` result.
 use serde_json::{Map, Value, json};
@@ -89,7 +89,7 @@ pub fn answered(answer: Value) -> Value {
     result
 }
 
-/// A status, as AIP-193 has it (`OneCore.Status`): its code and, where known, why.
+/// A status, as AIP-193 has it: its code and, where known, why.
 pub fn status(code: u32, message: &str, reason: Option<&str>) -> Value {
     let mut details = vec![];
     if let Some(reason) = reason {
@@ -130,7 +130,7 @@ pub fn failure(why: &str) -> Value {
         }
         Some("RefusedError") => failed(message, 2, None),
         // What the app threw as an `Error` says itself, as a `raise` of a message does in One Core; anything else (a
-        // `TypeError`, a `ReferenceError`) is a fault, said only to an agent (`OneCore.Apps.fault/1`).
+        // `TypeError`, a `ReferenceError`) is a fault, said only to an agent.
         Some("Error") => failed(message, 2, None),
         _ => {
             eprintln!("runtime: {}", why["stack"].as_str().unwrap_or(message));
@@ -144,8 +144,8 @@ pub fn invalid(why: &str) -> Value {
     failed(why, 3, Some("INVALID_PARAMS"))
 }
 
-/// Whether `value` is what `schema` says: `Err` with a sentence for each thing that isn't, as a person reads it
-/// (`OneCore.Apps.Calls`), in the order ExJsonSchema finds them (keywords and properties alphabetically).
+/// Whether `value` is what `schema` says: `Err` with a sentence for each thing that isn't, as a person reads it,
+/// in the order ExJsonSchema finds them (keywords and properties alphabetically).
 pub fn check(schema: &Value, value: &Value) -> Result<(), String> {
     let mut wrong = vec![];
     walk(schema, value, "", &mut wrong);
@@ -372,7 +372,7 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
     }
 }
 
-/// What's wrong with the input at `at`, by a rule Elixir's checker words itself (`OneCore.Apps.Calls`).
+/// What's wrong with the input at `at`, by a rule the checker words itself.
 fn rare(at: &str, words: &str) -> String {
     if at.is_empty() { words.to_string() } else { format!("{at}: {words}") }
 }
@@ -397,7 +397,7 @@ pub fn error(id: &Value, code: i64, why: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why, "data": status(status_code, why, reason) } })
 }
 
-/// A JSON-RPC error saying the device that asked is nobody's (`DEVICE_NOT_SIGNED_IN`, as `OneCore.Status` has it),
+/// A JSON-RPC error saying the device that asked is nobody's (`DEVICE_NOT_SIGNED_IN`),
 /// which a client asked so signs in after (`client::status::nobody`).
 pub fn nobody(id: &Value, why: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": why, "data": status(16, why, Some("DEVICE_NOT_SIGNED_IN")) } })

@@ -1,4 +1,4 @@
-//! The server's connectors to its network's two Cloudflare Tunnels, as One Core's (`OneCore.Tunnel`). The network's
+//! The server's connectors to its network's two Cloudflare Tunnels, as One Core's. The network's
 //! tunnel passes what the edge sends its servers to this server's origin (`/server/call`): every server that takes
 //! calls runs a replica of it, and Cloudflare sends each request to the closest one connected ("Deploy replicas"), so
 //! a server is a replica only while it takes calls, and leaves first as it stops. The relay's tunnel passes the

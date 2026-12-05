@@ -1,6 +1,7 @@
 //! Who may do what, as the apps that validate the hook `reach` say (Permissions), asked as One Core asks it: whether
-//! whoever asked may ask for whoever else a request is for (`OneCore.Mcp.Principal.acts/3`), a member running an app's
-//! tool for a group or the network (`OneCore.Apps.Calls`), and deploying for someone. An answer that lets it is kept, until an app that validates `reach` changes what it knows
+//! whoever asked may ask for whoever else a request is for, a member running an app's
+//! tool for a group or the network, and deploying for someone. An answer that lets it is kept, until an app that
+//! validates `reach` changes what it knows
 //! (any mutation of it); one that refuses is asked again each time. Where no app validates `reach`, only the network's
 //! first owner may do anything, but in a network being built.
 use super::{Principal, Served, Server};

@@ -3,7 +3,8 @@
 // build by themselves, as the network's update says (`core/edge/updater/updater.ts`), which Software Update heads
 // them with, in Apple's words: up to date, updating, or failed (Try Again).
 // A server's services are switched on and off, and a device is taken out, or this one signs out. Each server says
-// whether it's ready, active and running, or why not, and an update it's taking as it moves on (`OneCore.Release`). A
+// whether it's ready, active and running, or why not, and an update it's taking as it moves on
+// (`core/runtime/src/serve/presence.rs`). A
 // machine becoming a server, or stopping being one, says each stage.
 import { createMemo, createSignal, For, refresh, Show } from "solid-js"
 import { Badge, Button, call, changed, client, CodeTabs, confirm, date, Empty, Errored, Icon, List, Loading, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, type CodeProblem, type Element, View } from "ui"

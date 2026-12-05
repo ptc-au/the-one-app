@@ -1,5 +1,6 @@
-//! A tool called as a command, as MCP's Tasks have one (`OneCore.Tasks`): it says it takes tasks, so one its app
-//! makes a task is answered as one, which it follows, saying each stage, asking what it asks and printing its answer.
+//! A tool called as a command, as MCP's Tasks have one (`core/runtime/src/serve/tasks.rs`): it says it takes tasks,
+//! so one its app makes a task is answered as one, which it follows, saying each stage, asking what it asks and
+//! printing its answer.
 //! Ctrl+C cancels it. `--task` prints the task's id instead, for `one task <id>` to follow.
 
 use std::io::{self, BufRead, Write};

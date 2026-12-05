@@ -27,7 +27,7 @@ pub struct Network {
 
 impl Network {
     /// The headers of an ask of `path` at the address, with `body`: `key`'s signature of it, and the token. The pieces
-    /// there check both (`core/edge/ask.ts`), and a server's Elixir signs the same bytes (`OneCore.Edge`).
+    /// there check both (`core/edge/ask.ts`), and a server signs the same bytes (`core/runtime/src/bindings/edge.rs`).
     pub fn signed(&self, key: &SecretKey, path: &str, body: &str) -> Result<[(&'static str, String); 4]> {
         let at = (millis(SystemTime::now())? + SKEW.load(Ordering::Relaxed)).to_string();
         let signature = key.sign(format!("one/ask/1\n{path}\n{at}\n{body}").as_bytes());
@@ -42,7 +42,7 @@ impl Network {
     /// What a run of the client on the device with the key `device` shows the relay here, which `attestation` is the
     /// device's word for: the device's token, the device's key, the attestation, and whether the run answers the
     /// device's own tools (`DeviceTools`), `tools` or `none`, joined by dots. A server asking the device asks only its
-    /// runs that do, never a `one` command run from a terminal, which answers none (`relay.rs` in `one_core_iroh`).
+    /// runs that do, never a `one` command run from a terminal, which answers none.
     pub(crate) fn shown(&self, device: &SecretKey, attestation: &str, tools: bool) -> Self {
         let tools = if tools { "tools" } else { "none" };
         Self { address: self.address.clone(), token: format!("{}.{}.{attestation}.{tools}", self.token, device.public()) }
@@ -509,7 +509,8 @@ impl NetworkConfig {
 }
 
 /// How long before a device's token ends it asks for the next one: half of what a server gives one
-/// (`OneCore.Edge`), so a device that's taken out of its network uses its relay for an hour at most.
+/// (`core/runtime/src/bindings/edge.rs`), so a device that's taken out of its network uses its relay for an hour at
+/// most.
 const RENEW: Duration = Duration::from_secs(30 * 60);
 
 /// How soon a token that couldn't be asked for is asked for again: the device may be offline.

@@ -70,8 +70,9 @@ function recoveryKey(typed, subject) {
 const HAPTICS = ["light", "medium", "heavy", "rigid", "soft", "selection", "success", "warning", "error"]
 /// What this page answers an app itself. The rest is the client's to answer, as from the app whose page it is,
 /// which this page says, whatever the page does: a server has an untrusted app's page call only what its server code
-/// may (`OneCore.Mcp`). An untrusted app's page asks for whoever it was opened for, and changes nothing of this
-/// device but its own status bar; a trusted one's may do anything its server code may, which is all its person may.
+/// may (`core/runtime/src/mcp/mod.rs`). An untrusted app's page asks for whoever it was opened for, and changes
+/// nothing of this device but its own status bar; a trusted one's may do anything its server code may, which is all
+/// its person may.
 /** @param {View} view @param {string} method @param {Record<string, any>} params */
 async function respond(view, method, params) {
   const app = view.entrypoint.split("/")[0]

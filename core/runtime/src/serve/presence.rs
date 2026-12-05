@@ -1,4 +1,4 @@
-//! What this server says it is at its network's edge, and what the edge answers (`OneCore.Servers.say/0`): said as
+//! What this server says it is at its network's edge, and what the edge answers: said as
 //! it starts, each time what it is changes, and every 15 s, which is how the edge knows it's here (`SILENT` in
 //! `core/edge/relay/presence.ts`). The edge answers which server is the network's active one, which runs the
 //! network's relay, and where the network's update is, which says what this server is to do of it (`decide`), as the
@@ -18,7 +18,7 @@ use std::time::Duration;
 const EVERY: Duration = Duration::from_secs(15);
 
 /// How long it waits to look at the network's update again where the core's list hasn't the pair it's told to
-/// prepare yet: each kind's list is published apart (`OneCore.Release.look_again/0`).
+/// prepare yet: each kind's list is published apart.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
 
 /// A server build and the `one` that runs it, as a server says it's on, checked, or taken to: either may be unsaid.
@@ -51,7 +51,7 @@ pub struct Lifecycle {
     /// The network's update as the updater last said it.
     update: Mutex<Option<Value>>,
     /// Whether it's the network's fallback with another of the network's servers ready, so it takes no calls
-    /// (`OneCore.Servers.Aside`): said at the edge, which then takes it as not ready.
+    /// said at the edge, which then takes it as not ready.
     aside: AtomicBool,
     /// The status it last wrote in `servers/<key>/build`.
     written: Mutex<Option<Status>>,
@@ -85,7 +85,7 @@ impl Lifecycle {
         let mut updates = self.server.network_update.subscribe();
         // Said again as it changes, and every `EVERY`; not for the network's update alone, which tells what this
         // server last said, so saying it again each time made a new one each time, a few a second while it rolled out.
-        // What the update has it do changes what it is, which `changed` says (`OneCore.Release.instructed/1`).
+        // What the update has it do changes what it is, which `changed` says.
         let mut say = true;
         loop {
             let stopped = *stopping.borrow();
@@ -144,7 +144,7 @@ impl Lifecycle {
         let told = self.daemon.relay_devices.lock().unwrap().clone();
         let runs = [told, self.tunnel.devices().await].concat();
         // A device is connected while any run of it is, listed with the runs a server asks: all but a terminal's `one`,
-        // which says it answers none of the device's own tools (`OneCore.Server.Runs.listed/1`).
+        // which says it answers none of the device's own tools.
         for (device, run, tools) in runs {
             let asked = devices.entry(device).or_default();
             if tools != Some(false) {
@@ -168,7 +168,7 @@ impl Lifecycle {
         Ok(())
     }
 
-    /// Writes what this server says of itself in `servers/<key>/build` (`OneCore.Builds.say/1`), where it changed:
+    /// Writes what this server says of itself in `servers/<key>/build`, where it changed:
     /// which build it is, and its status.
     async fn write_build(&self) -> anyhow::Result<()> {
         let status = self.daemon.status();
@@ -225,8 +225,7 @@ impl Lifecycle {
         }
     }
 
-    /// What the network's updater says, `update`: kept, and what this server is to do of it said to the program
-    /// (`OneCore.Release.instructed/1`).
+    /// What the network's updater says, `update`: kept, and what this server is to do of it said to the program.
     async fn instructed(self: Arc<Self>, update: Value) {
         if !update.is_object() {
             return;
@@ -263,13 +262,13 @@ impl Lifecycle {
     }
 }
 
-/// The token a server shows its network's edge: the list of servers it's on (`OneCore.Edge.token/0`).
+/// The token a server shows its network's edge: the list of servers it's on.
 pub fn token(owner: &str) -> String {
     use base64::Engine;
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "list": format!("{owner}/") }).to_string())
 }
 
-/// The pair the network's update takes a server to, as the server says what runs it (`OneCore.Release.target/2`):
+/// The pair the network's update takes a server to, as the server says what runs it:
 /// the latest server build, and the latest of its `one`, where the updater says.
 pub fn target(update: &Value, status: &Status) -> Pair {
     let serving = &update["serving"];
@@ -278,8 +277,8 @@ pub fn target(update: &Value, status: &Status) -> Pair {
     Pair { build, program }
 }
 
-/// What a server does as the network's update tells it `told`, with no I/O (`OneCore.Release.decide/5`, which
-/// `core/edge/checks/update.ts` relies on): given the pair it's taken to, what it is, the build it runs, and the pair
+/// What a server does as the network's update tells it `told`, with no I/O, which
+/// `core/edge/checks/update.ts` relies on: given the pair it's taken to, what it is, the build it runs, and the pair
 /// it said `prepare` for already.
 pub fn decide(told: Option<&str>, target: &Pair, status: &Status, running: &str, asked: Option<&Pair>) -> Decided {
     let at = status.server_update_status;
@@ -321,8 +320,7 @@ pub fn count(build: &str) -> u64 {
     metadata.split('.').next().and_then(|n| n.parse().ok()).unwrap_or(0)
 }
 
-/// Whether the core's list of builds for this server's kind of machine has a pair other than `from`
-/// (`OneCore.Release.listed?/2`).
+/// Whether the core's list of builds for this server's kind of machine has a pair other than `from`.
 async fn listed(status: &Status, from: &Pair) -> bool {
     let Some((program, target)) = status.program_name.as_deref().and_then(|n| n.split_once('/')) else { return false };
     match daemon::released(target).await {

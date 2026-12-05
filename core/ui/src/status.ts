@@ -1,5 +1,5 @@
 // What kind of error a call ended with, as Google's AIP-193 has one: `google.rpc.Status` in its JSON form, which a
-// server says in a JSON-RPC error's `data` and in a tool error's `_meta.error` (`OneCore.Status` in core/server, and
+// server says in a JSON-RPC error's `data` and in a tool error's `_meta.error` (`core/runtime/src/mcp/mod.rs`, and
 // `core/client/src/status.rs`).
 
 /** The 17 canonical codes, `google/rpc/code.proto`. */

@@ -1,4 +1,4 @@
-//! One Core's own tools, as `core/server/lib/one_core/tools/definitions.ex` lists them: what they say of themselves is
+//! One Core's own tools: what they say of themselves is
 //! `tools.json` (as MCP lists them), and what runs each is here. They're no app's: a server runs them for whoever asks,
 //! and a client that runs scripts (`_meta.mode: "code"`) is listed only the four that find and call the others.
 use super::{Principal, Server, search};
@@ -27,7 +27,7 @@ pub fn listed(mode: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
-/// The owner a subject's things are: `users/<name>`, `groups/<name>` or `network`, or none (`OneCore.User.owner/1`).
+/// The owner a subject's things are: `users/<name>`, `groups/<name>` or `network`, or none.
 pub(super) fn owner(who: &str) -> Option<String> {
     let mut parts = who.split('/');
     match (parts.next(), parts.next()) {

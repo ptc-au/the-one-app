@@ -1,6 +1,6 @@
-//! What `one serve run` (`clients/cli/src/serving.rs`) and the server it keeps running (`OneCore.Release`) say to
-//! each other: a line of JSON each, one of the messages here, which both read and write by this one definition, the
-//! server's Elixir through its NIF (`core/server/nif/one_core_iroh`).
+//! What `one serve run` (`clients/cli/src/serving.rs`) and the server it keeps running
+//! (`core/runtime/src/serve/daemon.rs`) say to each other: a line of JSON each, one of the messages here, which
+//! both read and write by this one definition.
 //!
 //! The program tells the server what it is (`Told`), as it starts it, in `ONE_SERVER_STATUS`, and on its input as that
 //! changes, and asks it for the latest builds. The server says on its output that it's running, that it's asked to
@@ -120,7 +120,7 @@ pub enum Said {
     Go,
     /// The network's edge took what it said it is, as this build.
     Reported { build: String },
-    /// Whether it's the network's active server now, said as the edge says that moved (`OneCore.Servers.active?/0`): a
+    /// Whether it's the network's active server now, said as the edge says that moved: a
     /// server that isn't has nothing to lose by the program keeping it running starting again on a newer `one`.
     /// Said by a build that knows it, so one that says nothing is taken to be.
     Active(bool),
@@ -129,7 +129,7 @@ pub enum Said {
     Latest { builds: serde_json::Map<String, serde_json::Value> },
     /// It couldn't read the latest builds.
     NoLatest { why: String },
-    /// The build being checked started, loaded its NIFs, and is this one (`OneCore.Release.check/0`).
+    /// The build being checked started, loaded its NIFs, and is this one.
     Checked { build: String },
     /// Run the network's relay for it, as the edge names this server to, or stop it, `None`: said only by a build
     /// started with `ONE_RELAYS`, which the program running the relay starts it with. The relay goes on as one build

@@ -333,7 +333,7 @@ export async function environmentOpened(name: string, sealed: string) {
 /**
  * Keeps the Vault item `artifact` as one used while nobody asks before its owner said whether it may be
  * (`vaultWaiting`), which is opened for that until they answer once this edge refuses every other (contract, by
- * `OneCore.Protocol`): what a job that runs once a day uses, too, is kept before then.
+ * `core/protocol.json`): what a job that runs once a day uses, too, is kept before then.
  */
 async function waiting(artifact: string) {
   await DB.prepare(`insert into "vaultWaiting" (artifact, "since") values (?, ?) on conflict do nothing`).bind(artifact, new Date().toISOString()).run();
@@ -405,7 +405,7 @@ const keysAbout = (keyed: string, machine: string) => `one/encryption/1/keys\n${
  * alone. Whose it is is the name its keys were made under, `keyed`, which `slot` is bound to. It says who signed the
  * call (`signer`), for the encryption app's edge to ask whether they're in a group now. Asked for nobody's call,
  * it says why in `unproven`, which the encryption app's edge reports, until no server asks so (expand, by
- * `OneCore.Protocol`).
+ * `core/protocol.json`).
  */
 export async function keysOpened(keyed: string, slot: string, server: string, published: string, signed: unknown) {
   const owner = keyed.match(/^((?:users|groups)\/[^/]+|network)\//)?.[1];
@@ -443,7 +443,7 @@ const secretAbout = (machine: string) => `one/encryption/1/secret\n${machine}`;
  * `device.rs`'s `secret` seals one to each machine that opens what it's kept in), encrypted again to the server
  * `server`, for a call of `owner`'s (`asking`) alone, as servers no longer open what it's kept in and this edge does.
  * Asked for nobody's call, it says why in `unproven`, which the encryption app's edge reports (expand, by
- * `OneCore.Protocol`).
+ * `core/protocol.json`).
  */
 export async function secretOpened(sealed: string, server: string, published: string, signed: unknown, owner: string) {
   const secret = await opened(sealed, secretAbout((await edgeKey()).public));

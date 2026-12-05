@@ -1,4 +1,4 @@
-//! Each app's menu bar extra (`menu_bar_extra/0`, `OneCore.App`): its icon in a Mac's menu bar, in Windows'
+//! Each app's menu bar extra (`menu_bar_extra/0`): its icon in a Mac's menu bar, in Windows'
 //! notification area and in a Linux panel, beside the ring (`ring`), and its page in a panel under it, as Slack's, Roam's
 //! and Raycast's are. A click shows the panel, and a click anywhere else, or on the icon again, puts it away; on Windows
 //! and Linux a right click has a menu of Open <App> and Quit, as the ring's does. Its page opens, put away, as soon as its

@@ -1,4 +1,4 @@
-//! What the server tells the clients watching it, as One Core's `OneCore.Server.tell/3` does: `notifications/one/<what>`
+//! What the server tells the clients watching it: `notifications/one/<what>`
 //! to each device that said it's watching and reads what changed (`client::watched::tells`), and to the browsers
 //! listening through the network's edge as server-sent events (`GET /server/listen`, `core/edge/origin.ts`).
 use super::{Principal, Server, is_link, led};
@@ -61,7 +61,7 @@ impl Server {
         self.tell("changed", params, whose);
     }
 
-    /// Tells the clients watching that the apps moved, as One Core's `OneCore.Apps.changed/5` does: the version each
+    /// Tells the clients watching that the apps moved: the version each
     /// app runs at, by who it's for, so a client asks again for its files and loads the open pages that are stale.
     pub fn told_apps(self: &Arc<Self>) {
         let mut apps = serde_json::Map::new();
@@ -71,7 +71,7 @@ impl Server {
         self.tell("changed", json!({ "library": self.library().code, "apps": apps }), None);
     }
 
-    /// The network's update, told to the clients watching as it changes (`OneCore.Release.instructed/1`), from the
+    /// The network's update, told to the clients watching as it changes, from the
     /// edge or as it says this server's status.
     pub fn tell_updates(self: &Arc<Self>) {
         let (mut updates, server) = (self.network_update.subscribe(), Arc::downgrade(self));

@@ -17,7 +17,7 @@ export function frontMatter(text: string): { name?: string; description?: string
   return { name: field("name"), description: field("description"), subtitle: field("subtitle", "[ \\t]+"), about: field("about", "[ \\t]+"), category: field("category", "[ \\t]+") };
 }
 
-/** What a network's server says of an app where it's listed (`OneCore.Apps.Version.listing/1`), as its
+/** What a network's server says of an app where it's listed, as its
  * marketplace and this directory show it, beside what its SKILL.md says. */
 export interface Listing {
   title: string;

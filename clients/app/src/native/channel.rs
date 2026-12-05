@@ -392,7 +392,7 @@ pub(super) fn respond(
             let mut params = params.clone();
             let mut meta = if state.trusted { params["_meta"].as_object().cloned().unwrap_or_default() } else { Default::default() };
             // A write's idempotency key, whoever's page says it, so each time the page asks it again it's done once
-            // (`OneCore.Writes`): a key is the page's own, kept for whoever the call is for.
+            // a key is the page's own, kept for whoever the call is for.
             if let Some(key) = params["_meta"]["idempotencyKey"].as_str() {
                 meta.insert("idempotencyKey".into(), json!(key));
             }

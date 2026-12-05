@@ -117,8 +117,9 @@ async fn take_own(client: &Client) -> Result<Option<String>> {
 }
 
 /// Puts the network's latest `one` in place on a device that's also a server, where it runs a server as the `one` the
-/// server's record pairs with its build does (its `serving` is that one or older, `OneCore.Builds`): the server goes on
-/// as it is and runs it from its next start, and only the app starts again on it, as it hears its program replaced.
+/// server's record pairs with its build does (its `serving` is that one or older,
+/// `core/runtime/src/serve/builds.rs`): the server goes on as it is and runs it from its next start, and only the
+/// app starts again on it, as it hears its program replaced.
 /// So the app takes each build of itself at once, while the network's update restarts servers only for a `one` that
 /// changed what they run (`prepare`, `go`). Gives the build it put in place, if it did.
 pub async fn take_program(client: &Client) -> Result<Option<String>> {

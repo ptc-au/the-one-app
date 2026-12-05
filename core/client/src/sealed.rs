@@ -4,7 +4,7 @@
 //! (`x_wing`), starting with that suite's IDs; or, as before X-Wing, with X25519, HKDF-SHA256 and ChaCha20-Poly1305, to
 //! that key's X25519 form, as libsodium and age do, for a machine on a build from before X-Wing, which says none. A
 //! server encrypts to a device what it answered a write, which any server may hand back and only the device opens
-//! (`OneCore.Writes`), and a Vault handle's secret: the device says its X-Wing key in the request (`_meta.x_wing`).
+//! and a Vault handle's secret: the device says its X-Wing key in the request (`_meta.x_wing`).
 
 use anyhow::{Context, Result, anyhow};
 use data_encoding::BASE64;

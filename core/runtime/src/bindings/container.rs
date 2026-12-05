@@ -1,5 +1,5 @@
-//! `env.CONTAINER`: an app's container, run on this server with Podman as the user the server runs as (rootless), as
-//! One Core's `OneCore.Container.Podman` does: built from a folder of the app with a `Dockerfile`, started on the first
+//! `env.CONTAINER`: an app's container, run on this server with Podman as the user the server runs as (rootless):
+//! built from a folder of the app with a `Dockerfile`, started on the first
 //! `start`, its `EXPOSE` port published on this machine's loopback only, and stopped once nobody has started it for its
 //! idle time. Each is named and labelled for the server that runs it (`one.server`), since another server on the same
 //! machine shares its Podman, and one a server before this one left is removed as this one starts.

@@ -26,7 +26,7 @@ export interface Deploy {
   /** When the next deploy may start, in ms since 1970. */
   until: number;
   allowDowngrade?: boolean;
-  /** The network's bucket (`OneCore.Bucket.S3`'s URL), where its apps' container images are. */
+  /** The network's bucket, where its apps' container images are. */
   bucket?: string;
   /** The build's files under `prefix` (`workers/network-edge/`, `web/`), by their paths in the build. */
   files: (prefix: string) => Promise<Map<string, Uint8Array>>;
@@ -246,7 +246,8 @@ async function planned(deploy: Deploy, api: Cloudflare, at: URL): Promise<Plan> 
 
 /**
  * One of the network's Cloudflare Tunnels, `kind` (`servers`, which every network server runs a replica of, or `relay`,
- * which the one running the network's relay does: `OneCore.Tunnel`), made where there's none, with its hostname beside
+ * which the one running the network's relay does: `core/runtime/src/serve/tunnel.rs`), made where there's none,
+ * with its hostname beside
  * the address (`<kind>.<zone>` for a network at its zone's apex, else `<its first label>-<kind>.<zone>`), under one label
  * so the zone's certificate covers it. Gives the hostname and the token a connector runs with.
  */
@@ -641,9 +642,9 @@ async function fallbackImages(deploy: Deploy, api: Cloudflare, plan: Plan, name:
 }
 
 /**
- * The apps' container images, each by its name in the fallback's Worker (`app-<id>`, as `OneCore.Container.image/1`
- * names it) and its reference in `registry`, where it's copied the first time from the network's bucket, which keeps
- * each as an OCI archive, `containers/<id>.tar` (`OneCore.Container.Image`). An image no app uses any more goes from
+ * The apps' container images, each by its name in the fallback's Worker (`app-<id>`) and its reference in `registry`,
+ * where it's copied the first time from the network's bucket, which keeps
+ * each as an OCI archive, `containers/<id>.tar`. An image no app uses any more goes from
  * the registry.
  */
 async function appImages(deploy: Deploy, api: Cloudflare, account: string, registry: Registry) {

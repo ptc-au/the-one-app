@@ -51,8 +51,8 @@
 //! rather than being put back, and `home`,
 //! the server's own folder, its key among it. A build is put together from its runtime, as hard links, and its code
 //! (`Here::assemble`), so it's a whole Erlang release that any start starts. The server is told on its input what
-//! changes of it (`OneCore.Release`), and says it to the network, where it's ready once it's active and running. What
-//! the two say to each other is `client::serve`'s.
+//! changes of it (`core/runtime/src/serve/daemon.rs`), and says it to the network, where it's ready once it's active
+//! and running. What the two say to each other is `client::serve`'s.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -85,7 +85,7 @@ const RELEASES: &str = "https://github.com/ptc-au/the-one-app/releases/latest/do
 /// from within a minute, where a build that stayed starting left its server unready for 3 min (2 Dec, 0.42.38). A
 /// start waiting for the network's edge has it from when it last said so (`Said::Waiting`).
 const START: Duration = Duration::from_secs(60);
-/// How long a server is given to stop: longer than it takes to answer what it took (`OneCore.Application`).
+/// How long a server is given to stop: longer than it takes to answer what it took.
 const STOP: Duration = Duration::from_secs(20);
 /// How many of the last lines a build said are kept to say why it didn't start.
 const LAST: usize = 5;

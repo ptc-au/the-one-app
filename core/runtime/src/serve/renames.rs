@@ -1,4 +1,4 @@
-//! Renaming a user, `users/<old>` to `users/<new>`, as `OneCore.Renames` does: everything that's theirs in the bucket goes to
+//! Renaming a user, `users/<old>` to `users/<new>`: everything that's theirs in the bucket goes to
 //! their new prefix, what the network keeps that names them says their new name (its first owner, its servers' members,
 //! who installed what, what's deployed for them), and the apps that hook `renamed` rename them in what they keep.
 use super::{Principal, Server};
@@ -11,7 +11,7 @@ fn refused(why: impl Into<String>) -> String {
 }
 
 /// `text` with `old` renamed to `new` where it names them: all of it, the start of a path, or a git remote's
-/// `::users/old/…` (`OneCore.User.renamed_in/3`).
+/// `::users/old/…`.
 fn text(text: &str, old: &str, new: &str) -> String {
     if text == old {
         new.to_string()
@@ -41,7 +41,7 @@ fn folders(bucket: &dyn BucketStore, prefix: &str) -> Result<BTreeSet<String>, S
 }
 
 /// A username, as GitHub's: lowercase letters, digits, dots and hyphens, starting and ending with a letter or a digit, at
-/// most 39 of them (`OneCore.User.named/1`).
+/// most 39 of them.
 fn user(who: &str) -> Result<(), String> {
     let named = who.strip_prefix("users/").is_some_and(|name| {
         !name.is_empty()

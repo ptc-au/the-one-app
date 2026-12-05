@@ -1,5 +1,5 @@
 // How a piece of the edge knows which key is asking: a server or client signs what it asks with its key (Ed25519,
-// the key it's reached by). The server signs the same bytes in `core/server/lib/one_core/edge.ex`.
+// the key it's reached by). The server signs the same bytes in `core/runtime/src/bindings/edge.rs`.
 
 import { bytesToHex, hexToBytes } from "@noble/hashes/utils.js";
 import { problem } from "./status.ts";
@@ -40,7 +40,7 @@ export async function signedBy(key: unknown, signature: unknown, message: string
 
 /**
  * How far an ask's clock may be from ours: 15 minutes, as AWS's Signature Version 4 allows. A server signs an ask
- * before it waits its turn to send it (`OneCore.Bucket.S3`'s `@at_once`), and one starting under heavy load waited
+ * before it waits its turn to send it, and one starting under heavy load waited
  * more than a minute for its turn. An ask seen on the wire is no use to anyone after this.
  */
 export const FRESH = 15 * 60_000;
@@ -49,7 +49,7 @@ export const FRESH = 15 * 60_000;
  * The answer to `request`, which isn't `verifiedKey`'s, as S3 answers one it refuses: by S3's code, which says
  * whether its clock was too far from ours (`RequestTimeTooSkewed`) or what it signed isn't its key's
  * (`SignatureDoesNotMatch`), and with our time in `Date`. A signer refused for its clock corrects it by that and
- * asks again (`OneCore.Edge.ask!/2`).
+ * asks again (`core/runtime/src/bindings/edge.rs`).
  */
 export function unsigned(request: Request): Response {
   const skewed = !(Math.abs(Date.now() - Number(request.headers.get("one-at"))) <= FRESH);

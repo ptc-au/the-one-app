@@ -95,8 +95,7 @@ impl Untrusted {
             anyhow::bail!("This server can't run an untrusted app: {why}");
         }
         // Nothing of this machine's but its system's programs, libraries and certificates, read-only, and the isolate binary: none of
-        // its files or environment, no network, no capabilities, its own pids and IPC, gone with its host, as One Core's
-        // wall (`OneCore.Container.Bubblewrap`).
+        // its files or environment, no network, no capabilities, its own pids and IPC, gone with its host.
         let mut cmd = Command::new(bubblewrap().expect("checked above"));
         cmd.args(["--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL"]);
         // Its HTTP client loads the system's certificates as it starts, though what it fetches goes through this host.

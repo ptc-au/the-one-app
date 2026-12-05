@@ -60,7 +60,7 @@ type ServerUpdateStatus = "up_to_date" | "downloading" | "checked" | "verifying"
 /** What a server is told to do: prepare the build, or take it now. */
 export type Instruction = "prepare" | "go";
 
-/** What a server last said of itself, as it says it at the relay (`OneCore.Servers.say/0`). */
+/** What a server last said of itself, as it says it at the relay (`core/runtime/src/serve/presence.rs`). */
 export interface Reported {
   version?: string;
   name?: string;
@@ -80,7 +80,8 @@ export interface Presence {
   connected: boolean;
   server_membership?: string;
   server_ready?: boolean;
-  /** Why it isn't ready: `aside` for one running that stepped aside (`OneCore.Servers.Aside`), which takes updates still. */
+  /** Why it isn't ready: `aside` for one running that stepped aside (`core/runtime/src/serve/presence.rs`), which
+   * takes updates still. */
   server_ready_reason?: string;
   version?: string;
   /** Whether its program is starting, running or stopping, as it last said: one that's gone saying `stopping` stopped on purpose. */
@@ -123,7 +124,7 @@ export interface State {
   network_update_status: NetworkUpdateStatus;
   /** The build the network takes: the newest published, of a server or a `one` that runs one. */
   build?: string;
-  /** The newest build of each name, `server-code` and each `one`, as `OneCore.Builds` names them. */
+  /** The newest build of each name, `server-code` and each `one`, as `core/runtime/src/serve/builds.rs` names them. */
   latest?: Record<string, string>;
   /** What a server takes of each: the server build, and of each `one` the build that first ran a server as it runs it. */
   serving?: Record<string, string>;
@@ -417,7 +418,7 @@ function step(state: State, heard: Heard) {
   let slot = state.restarting;
   // One told to go that hasn't gone, saying it's preparing a build, as a newer one took its place, never goes on what it
   // was told: its program takes only a pair it has checked (`go` in `record.rs`), and once it's checked the newer one
-  // it goes only as it's told again (`OneCore.Release`'s `waiting/0`). So another may go, rather than wait out its time.
+  // it goes only as it's told again. So another may go, rather than wait out its time.
   if (slot && !slot.went && reported[slot.key]?.server_update_status === "downloading") slot = state.restarting = null;
   if (slot) {
     const here = presence[slot.key];
@@ -638,7 +639,7 @@ export function alarmAt(state: State): number | null {
 /**
  * What the update is now, as it changes, in the line GreptimeDB's edge function keeps as a span: `network update`, from
  * when its build was published to now, with its status, build and how far it is, and as an error, which servers are
- * behind and why. Telemetry's `update` alert reads the status itself (`OneCore.Servers.network/0`).
+ * behind and why. Telemetry's `update` alert reads the status itself.
  */
 export function said(state: State, status: ReturnType<typeof statusOf>, now: number): Said {
   const wentBack = status.went_back.length ? status.went_back.map(({ name, why }) => `${name}: ${why}`).join("; ") : null;
@@ -682,9 +683,10 @@ function fnv(text: string) {
 }
 
 /**
- * Whether a server that says `said` is on the pair the network takes it to (`OneCore.Release.target/2`): the latest
- * server build and the `one` that runs it, any `one` where it, or what's published, doesn't say. That `one` is the
- * build that first ran a server as it's run now (`OneCore.Builds`), so one as new or newer is on it: a `one` that
+ * Whether a server that says `said` is on the pair the network takes it to (`core/runtime/src/serve/presence.rs`):
+ * the latest server build and the `one` that runs it, any `one` where it, or what's published, doesn't say.
+ * That `one` is the build that first ran a server as it's run now (`core/runtime/src/serve/builds.rs`), so one as
+ * new or newer is on it: a `one` that
  * changed only the app around `one serve run` restarts no server.
  */
 export function on(state: State, said: Reported) {

@@ -2,15 +2,15 @@
 // in a Cloudflare Container, for when none of the others is on, as when the one machine they run on is off. Its
 // Durable Object (`Fallback`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
 // or the network's timed jobs are due, and not while another server is ready. It's a replica of the network's tunnel
-// as any network server is (`OneCore.Tunnel`), so the edge's calls reach it once it's on, and the edge holds calls
-// meanwhile (`origin.ts`).
+// as any network server is (`core/runtime/src/serve/tunnel.rs`), so the edge's calls reach it once it's on, and the
+// edge holds calls meanwhile (`origin.ts`).
 //
 // It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one given the network's
 // keys, its Worker's secrets, and puts itself on the network's list. Its disk is its image's
 // again at every start, so what makes it the same server each time, its keys and its record, `ONE_HOME`'s `key`,
 // `network`, `server/state.json` and `server/home/key`, is kept here once it's joined, in the Durable Object's storage,
 // and handed to it as it starts (`ONE_IDENTITY`), which it then takes the network's latest build from, and its apps as
-// the network's servers compiled them (`OneCore.Apps.Version.Compile`).
+// the network's servers compiled them.
 //
 // Its container runs where its Durable Object is, so the object is made where the network's bucket is (`object`): every
 // call a server answers asks the bucket, which a container on another continent waited a round trip for each time
@@ -39,7 +39,7 @@ declare global {
     ADDRESS: string;
     /**
      * What a server machine's env file has, as its secrets: the tunnels' tokens, which `../deployer/deploy.ts` gives it. The apps'
-     * keys it's given as the network's servers say them (`OneCore.Servers.environment/0`), and the bucket's, which the
+     * keys it's given as the network's servers say them, and the bucket's, which the
      * network's secrets manager puts here where it's to use it directly (PTC's Infisical syncs them).
      */
     TUNNEL_TOKEN: string;
@@ -135,8 +135,8 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const { storage } = this.ctx;
     const mine = await storage.get<string>("key");
     // Asked in one call, tunnel first, as where the tunnel has no replica `Presence` takes the servers it lost as gone.
-    // Asked while it runs too: aside, it's no replica (`OneCore.Tunnel`), so the tunnel losing the server it stepped
-    // aside for is seen. Disposed of once it's copied, so the call ends as it answers.
+    // Asked while it runs too: aside, it's no replica (`core/runtime/src/serve/tunnel.rs`), so the tunnel losing
+    // the server it stepped aside for is seen. Disposed of once it's copied, so the call ends as it answers.
     using looked = await asked(this.env.PRESENCE, (presence) => presence.looked());
     const { tunnel, unserved, servers: listed } = looked;
     const servers = listed.filter((key) => key !== mine);
@@ -199,14 +199,15 @@ export class Fallback extends DurableObject<FallbackEnv> {
 
   async start(why: string) {
     const identity = await this.ctx.storage.get<string>("identity");
-    // What the network's servers say of their environment (`OneCore.Servers.environment/0`), as they last started, over
+    // What the network's servers say of their environment, as they last started, over
     // what its Worker's secrets give (`/relay/environment`).
     const environment = await asked(this.env.PRESENCE, async (presence) => ({ ...(await presence.environment()) }));
     this.container.start({
       image: this.container.images.server,
       instance: INSTANCE,
       enableInternet: true,
-      // It steps aside while another server is ready, so it takes no calls then and stops (`OneCore.Servers.Aside`).
+      // It steps aside while another server is ready, so it takes no calls then and stops
+      // (`core/runtime/src/serve/presence.rs`).
       // Its environment is a server machine's env file's: every secret of the Worker's, each a string, as its bindings
       // aren't, and what the servers say of theirs.
       env: {

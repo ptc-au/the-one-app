@@ -5,7 +5,7 @@
 // which has no card (the `List` it's in draws it), and a `Button` of `variant="destructive"`, which only an alert draws; and it fails a
 // tool's answer read in a `createMemo` (or in a helper it calls that returns one), which a projection keeps the same objects of as it's asked again. A server runs it
 // too, as the UI library it serves holds it (build.js), on the app it deploys, where an entrypoint says its `runtime_version`
-// (`OneCore.Entrypoint.lint/3`). Its errors are TypeScript's, a line each: file, line, column and message, as the folder names it.
+// Its errors are TypeScript's, a line each: file, line, column and message, as the folder names it.
 // A raw colour, length, shadow or font in a static style fails it, and a colour written out anywhere in its code, but in
 // an `illustration(…)`, a picture's own: a page names a role (tokens.ts).
 import { readdirSync, readFileSync } from "node:fs"

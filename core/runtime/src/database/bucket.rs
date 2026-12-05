@@ -80,7 +80,7 @@ pub trait BucketStore: Send + Sync {
     }
 }
 
-/// What a call's blobs pass through on their way in and out of the bucket (`OneCore.Artifact`'s codec): nothing, or
+/// What a call's blobs pass through on their way in and out of the bucket: nothing, or
 /// the encryption of the artifact whose keys the call brings (`Encryption.Codec`), with the network's own cipher.
 #[derive(Clone)]
 pub enum Codec {

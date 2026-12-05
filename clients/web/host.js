@@ -126,7 +126,7 @@ const SLOW = 2000
 /** Random bytes in hex, as a trace's ids are. @param {number} bytes */
 const hex = (bytes) => Array.from(crypto.getRandomValues(new Uint8Array(bytes)), (byte) => byte.toString(16).padStart(2, "0")).join("")
 
-/** Which client this is, to a server (`OneCore.Call.client/1`). */
+/** Which client this is, to a server. */
 const CLIENT = { name: "one-web" }
 /// `google.rpc.Status`'s UNAUTHENTICATED: what the edge answers a browser whose servers don't know it as anyone's (`core/edge/mcp/mcp.ts`).
 const UNAUTHENTICATED = 16
@@ -163,7 +163,7 @@ async function mcp(method, params = {}) {
   try {
     const headers = { "content-type": "application/json", traceparent: `00-${span.traceId}-${span.spanId}-01` }
     // It says which client it is, as MCP's 2026-07-28 has each request say, as the app's does (`say` in `core/client`).
-    // And what this page has seen of each app's data, which a server answers no older than (`OneCore.Call.session/2`).
+    // And what this page has seen of each app's data, which a server answers no older than.
     // And how long it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that stops waits
     // for it for no longer than, and which it gives up after: a request that says no more is waited for `WAITS`.
     const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, session: seen, timeout: WAITS, ...params._meta } }

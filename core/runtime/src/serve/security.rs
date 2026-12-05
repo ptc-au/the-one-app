@@ -24,9 +24,9 @@ fn refused(why: impl Into<String>) -> String {
 }
 
 /// Who called, as `ctx.caller` says it of a person: the program they called from by its MCP `clientInfo`, whether it
-/// came over the web (not over iroh, as an app's device asks), and the call their device signed (`one/signed`), as
-/// One Core's `Mcp.client/2` has it; and the X-Wing key their device published, where its signature is the device's
-/// (`OneCore.User.x_wing/2`). A server passing a call on says its client as it was (`_meta.client`).
+/// came over the web (not over iroh, as an app's device asks), and the call their device signed (`one/signed`);
+/// and the X-Wing key their device published, where its signature is the device's.
+/// A server passing a call on says its client as it was (`_meta.client`).
 pub fn client(meta: &Value, iroh: bool, trusted: bool, device: Option<&str>) -> (Value, Option<String>) {
     let client = if trusted && meta.get("actor").is_some() && meta["client"].is_object() {
         meta["client"].clone()

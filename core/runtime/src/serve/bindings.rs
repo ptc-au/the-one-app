@@ -258,7 +258,7 @@ impl Server {
     }
 
     /// Tells the apps that observe `measured` what a client said it measured of itself (`notifications/one/measured`),
-    /// with who `by` and the `device` its request proved it is, as `OneCore.Mcp` does.
+    /// with who `by` and the `device` its request proved it is.
     pub(super) async fn measured(&self, by: &str, device: Option<&str>, params: &Value) {
         let wrap = |v: &Value| if v.is_array() { v.clone() } else { json!([v]) };
         let mut about = match params.get("otlp").filter(|o| !o.is_null()) {
@@ -289,7 +289,7 @@ impl Server {
 
     /// `env.DEVICES.owner`: the person a device belongs to: whose it proved it is as it said it's watching, or, for
     /// one that isn't (a phone asleep, to be woken), as the network's edge, where people sign in, says
-    /// (`OneCore.Hooks.whose/1`); `null` for a key that's nobody's device.
+    /// `null` for a key that's nobody's device.
     pub(super) async fn whose(&self, device: &str) -> Result<Value, String> {
         let watching = self.device_owner(device);
         if !watching.is_null() {
@@ -298,7 +298,7 @@ impl Server {
         if device.len() != 64 || !device.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(Value::Null);
         }
-        // Kept for as long as One Core keeps it (`OneCore.Hooks` `@device_ttl`), so a call asks the edge nothing, and
+        // Kept for as long as One Core keeps it, so a call asks the edge nothing, and
         // works on while the edge is deployed.
         if let Some((user, _)) = self.owners.lock().unwrap().get(device).filter(|(_, at)| at.elapsed() < OWNER_KEPT) {
             return Ok(json!(user));
@@ -309,7 +309,7 @@ impl Server {
             .as_deref()
             .ok_or_else(|| refused("People sign in at a network's address, and this network has none."))?;
         let body = json!({ "ask": "whose", "device": device }).to_string();
-        // A call waits on this, so it has as long as One Core gives it (`OneCore.Hooks` `@answer`): the edge answers
+        // A call waits on this, so it has as long as One Core gives it: the edge answers
         // in about a hundredth of that.
         let secret = self.secret().map_err(refused)?;
         let asked = edge::ask(address, "/sign-in/ask", body, &secret, self.first_owner());
@@ -333,8 +333,8 @@ impl Server {
 }
 
 impl Server {
-    /// Whether the app `subject` deploys from `source` runs trusted, with its server's full access, as
-    /// `OneCore.Apps.Deploy.trusted?/2` has it: trust is by source, as a person trusts what comes from their own
+    /// Whether the app `subject` deploys from `source` runs trusted, with its server's full access:
+    /// trust is by source, as a person trusts what comes from their own
     /// network. An app of a git repo of this network is trusted, and so is one for the network or a group, which only
     /// an owner deploys. Any other, someone's own from outside, runs behind the wall.
     pub(super) async fn trusted(&self, source: &str, subject: &str) -> Result<bool, String> {
@@ -463,7 +463,7 @@ impl Server {
     }
 }
 
-/// Moves every blob under `from` to the same name under `to`, then removes it from `from`, as `OneCore.Bucket.move/2`:
+/// Moves every blob under `from` to the same name under `to`, then removes it from `from`:
 /// one already at `to` is left if it's the same (a move cut short, finished), and stops it, removing nothing, if it isn't.
 pub(super) fn moved(bucket: &dyn BucketStore, from: &str, to: &str) -> Result<(), String> {
     let blobs = bucket.list(from).map_err(|e| e.to_string())?;

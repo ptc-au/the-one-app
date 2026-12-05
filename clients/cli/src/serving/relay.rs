@@ -1,6 +1,7 @@
 //! The network's relay (`client::relay`) and its tunnel's connector, run by this program for its server, where the
-//! edge names this server to run it (`OneCore.Tunnel`): here, not in the server's runtime, so it goes on as one build
-//! of the server takes over from another and every device stays connected to it, where each start dropped them all
+//! edge names this server to run it: here, not in the server's runtime, so it
+//! goes on as one build of the server takes over from another and every device stays connected to it, where each
+//! start dropped them all
 //! for the 5 to 20 s they took to connect again (PTC, 4 Dec: every window "Can't reach your network" at each of 18
 //! starts in two hours). A network's servers run on Linux, which alone runs it here; elsewhere a server runs it itself.
 
@@ -13,7 +14,8 @@ use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-/// How long it waits before starting the connector again where it ended, as the server did (`OneCore.Tunnel`).
+/// How long it waits before starting the connector again where it ended, as the server does
+/// (`core/runtime/src/serve/tunnel.rs`).
 const AGAIN: Duration = Duration::from_secs(5);
 
 /// The relay this program runs for its server, if it does, and where what's connected to it is told the server. Each
@@ -119,8 +121,8 @@ impl Relays {
 
 /// Runs the relay tunnel's connector, `cloudflared`, passing it to the relay on `port`, until `stopped` is sent or
 /// dropped, when it ends it and waits for it to have ended: one that ends by itself is started again in `AGAIN`. The
-/// first connection it registers is told the server (`Told::RelayRegistered`), as `OneCore.Tunnel` waits for it too,
-/// and what it warns of is passed on.
+/// first connection it registers is told the server (`Told::RelayRegistered`), as
+/// `core/runtime/src/serve/tunnel.rs` waits for it too, and what it warns of is passed on.
 async fn connect(cloudflared: String, token: String, port: u16, mut stopped: oneshot::Receiver<()>, told: UnboundedSender<Told>) {
     loop {
         let started = Command::new(&cloudflared)

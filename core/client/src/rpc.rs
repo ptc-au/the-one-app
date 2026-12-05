@@ -90,8 +90,7 @@ pub fn progress_message(line: &[u8]) -> Option<String> {
 }
 
 /// Whether `message` asks what a server answers whatever version asks it, as it's how a client catches up: the list
-/// of tools, which builds there are, downloading one, updating, and following an update's task (`talks` in
-/// `OneCore.Mcp`).
+/// of tools, which builds there are, downloading one, updating, and following an update's task.
 fn updates(message: &[u8]) -> bool {
     let Ok(request) = serde_json::from_slice::<Value>(message) else { return false };
     let tool = request["params"]["name"].as_str().unwrap_or_default();
@@ -167,7 +166,7 @@ fn unreached(why: &anyhow::Error) -> bool {
 
 /// Whether `request` is asked in the background (`_meta.background`), as a device's own checks every so often and a page's
 /// refresh on a timer are: it neither wakes the network's sleeping fallback server (`held`) nor keeps it awake
-/// (`OneCore.Servers.called/0`), as what it asks about changes only through calls that do.
+/// as what it asks about changes only through calls that do.
 pub(crate) fn background(request: &Value) -> bool {
     request["params"]["_meta"]["background"] == true
 }
@@ -227,7 +226,7 @@ fn idempotent(request: &mut Value) -> String {
 }
 
 /// What a server answered a write it found was done already, which it kept encrypted to this device: the answer it
-/// gave then, as a JSON-RPC response to this request (`OneCore.Writes`). Anything else as it is.
+/// gave then, as a JSON-RPC response to this request. Anything else as it is.
 fn opened(key: &SecretKey, idempotency: &str, response: Vec<u8>) -> Vec<u8> {
     let Ok(mut answer) = serde_json::from_slice::<Value>(&response) else { return response };
     let Some(sealed) = answer["result"]["_meta"]["sealed"].as_str() else { return response };
@@ -262,7 +261,7 @@ fn opened_task(key: &SecretKey, idempotency: &str, response: Vec<u8>) -> Vec<u8>
     if let Some(result) = then.get("result") {
         task["result"] = result.clone();
     } else if let Some(error) = then.get("error") {
-        // As a task that failed is kept (`OneCore.Tasks`).
+        // As a task that failed is kept (`core/runtime/src/serve/tasks.rs`).
         task.as_object_mut().expect("it's a response").remove("result");
         task["status"] = json!("failed");
         task["statusMessage"] = error["message"].clone();
@@ -570,7 +569,8 @@ impl Client {
     /// Has `request` say who it's from, in its `_meta`: the device this run is of, which the connection it's asked over
     /// attests to for its run (`Reached::said`), and what the environment says, unless the request says otherwise, as
     /// one of a device's own does. It says the protocols it speaks too, which a server refuses, saying why, only where
-    /// it speaks none of them (`OneCore.Mcp`), and this build, and which client this is, as MCP's 2026-07-28 has each
+    /// it speaks none of them (`core/runtime/src/mcp/mod.rs`), and this build, and which client this is, as MCP's
+    /// 2026-07-28 has each
     /// request say (`one-cli`, `one-app`), unless it's an MCP client's own request that says which that is.
     pub(crate) fn say(&self, request: &mut Value) {
         request["params"]["_meta"]["device"] = json!(self.key.public().to_string());

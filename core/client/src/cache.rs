@@ -412,7 +412,7 @@ impl Subscription {
             return self.read(method, unkeyed(params)).await;
         }
         let response = self.client.request(method, params.clone()).await?;
-        // What it may have changed, as its server tells every client (`changed` in `OneCore.MCP`): the answers of what
+        // What it may have changed, as its server tells every client: the answers of what
         // an app's tool says it changes, else of its app's, and One Core's own anything, the tools listed too. A tool
         // that failed changed nothing.
         let changed = self.client.changed(&json!({"method": method, "params": params})).await;

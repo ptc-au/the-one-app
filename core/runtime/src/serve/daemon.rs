@@ -1,5 +1,5 @@
 //! What the runtime's server and the program keeping it running (`one serve run`, `clients/cli/src/serving/daemon.rs`)
-//! say to each other, as One Core's release does (`OneCore.Release`): a line of JSON each, one of the `client` crate's
+//! say to each other, as One Core's release does: a line of JSON each, one of the `client` crate's
 //! messages (`client::serve`), `Said` on its output and `Told` on its input. The program says what the server is in
 //! `ONE_SERVER_STATUS` as it starts it, and on its input as that changes; the server says it's running, that the edge
 //! took what it said it is, and what the network's updater asks of it. Its input closing is its stop.
@@ -55,7 +55,7 @@ impl Daemon {
         self.status.lock().unwrap().clone()
     }
 
-    /// Whether it's ready: active, one of the network's servers, and running (`OneCore.Server.up?/0`).
+    /// Whether it's ready: active, one of the network's servers, and running.
     pub fn ready(&self) -> bool {
         let status = self.status();
         status.server_membership == ServerMembership::Active && status.server_daemon_status == ServerDaemonStatus::Running
@@ -73,7 +73,7 @@ impl Daemon {
     }
 
     /// Says it has loaded what it runs on standby, and returns once it's told to take over, the build beside it having
-    /// stopped (`OneCore.Release.take_over/0`).
+    /// stopped.
     pub async fn take_over(&self) {
         let told = self.taken_over.notified();
         tokio::pin!(told);
@@ -113,7 +113,7 @@ impl Daemon {
                 self.standby.store(false, Ordering::SeqCst);
                 self.taken_over.notify_one();
             }
-            // Kept for the next report, as One Core keeps them (`OneCore.Release`): a run connects to the relay and leaves
+            // Kept for the next report, as One Core keeps them: a run connects to the relay and leaves
             // for each terminal `one`, which reported each time 0.5 times a second on the personal network (5 Dec).
             Told::RelayDevices { relay_devices } => *self.relay_devices.lock().unwrap() = relay_devices,
             Told::RelayRegistered { .. } => self.relay_registered.notify_one(),
@@ -136,10 +136,10 @@ impl Daemon {
 }
 
 /// The core's latest builds for the kind of machine `target`, each with its link, as its release lists them now
-/// (`OneCore.Builds.download/2`): none for a kind it makes no builds for.
+/// none for a kind it makes no builds for.
 pub async fn released(target: &str) -> anyhow::Result<Map<String, Value>> {
     // GitHub serves a list by its link as it was for minutes after a release replaces it, so each read asks for one it
-    // hasn't served (`OneCore.Builds.listed/1`).
+    // hasn't served.
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos();
     let response = client::web()?.get(format!("{RELEASES}/{target}.json?{nanos}")).send().await?;
     match response.status().as_u16() {
@@ -153,7 +153,7 @@ pub async fn released(target: &str) -> anyhow::Result<Map<String, Value>> {
     }
 }
 
-/// What a server tells its network's edge it is, beside its status (`OneCore.Servers.say/0`).
+/// What a server tells its network's edge it is, beside its status.
 pub fn presence(daemon: &Daemon, name: &str, installed: bool, devices: Value, last_call: Option<i64>) -> Value {
     let mut said = serde_json::to_value(daemon.status()).unwrap_or_default();
     let protocol: Value = serde_json::from_str(include_str!("../../../protocol.json")).expect("core/protocol.json");

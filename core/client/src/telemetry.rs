@@ -46,7 +46,7 @@ const REPORTED: Duration = Duration::from_secs(1);
 /// How long a request takes before its span is kept though it was answered.
 const SLOW: Duration = Duration::from_secs(2);
 
-/// The buckets a duration in milliseconds is counted in, as a server's are (`OneCore.Otlp.buckets/0`).
+/// The buckets a duration in milliseconds is counted in, as a server's are (`core/runtime/src/bindings/telemetry.rs`).
 const BUCKETS: [f64; 16] =
     [1.0, 2.0, 5.0, 10.0, 25.0, 50.0, 100.0, 250.0, 500.0, 1000.0, 2500.0, 5000.0, 10000.0, 30000.0, 60000.0, 300000.0];
 

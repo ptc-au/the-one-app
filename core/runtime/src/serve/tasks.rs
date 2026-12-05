@@ -1,4 +1,4 @@
-//! MCP's Tasks, as its extension `io.modelcontextprotocol/tasks` has them from MCP's 2026-07-28 (`OneCore.Tasks`): a
+//! MCP's Tasks, as its extension `io.modelcontextprotocol/tasks` has them from MCP's 2026-07-28: a
 //! tool call a client starts, carries on from, checks back on with `tasks/get`, answers with `tasks/update` and
 //! cancels with `tasks/cancel`.
 //!
@@ -248,7 +248,7 @@ impl Server {
     }
 
     /// Removes what's kept of `subject`'s tasks that ended over an hour ago, and has those whose server stopped fail, as
-    /// each task made does (`OneCore.Tasks.swept/1`): so none is kept for long, however few are asked about again.
+    /// each task made does: so none is kept for long, however few are asked about again.
     async fn task_sweep(&self, subject: &str) -> Result<(), String> {
         let old = now() - KEPT;
         let (bucket, prefix) = (self.config.bucket.clone(), self.task_key(subject, ""));

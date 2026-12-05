@@ -284,7 +284,7 @@ async function replaced(session: { token: string }, ctx: GenericEndpointContext 
  * Makes what changed of whose a device is, as a device that's let in, replaced or taken out, or a browser's sign-in that ended,
  * known on every server: each is told to ask again whose a device is, as it asks the edge (`whoseDevice`), after the
  * answer, as where none answers the relay waits 30 s for one. One that's off asks as it's back, and keeps nothing for
- * longer than five minutes (`OneCore.Hooks`).
+ * longer than five minutes (`core/runtime/src/serve/bindings.rs`).
  */
 async function gone() {
   waitUntil(env.NETWORK.notify(JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/invalidate", params: { hooks: ["device"] } })));
@@ -1254,7 +1254,7 @@ async function invitedToGoogle(adapter: Adapter) {
 
 /**
  * A username, as GitHub's: lowercase letters, digits, dots and hyphens, starting and ending with a letter or a digit,
- * at most 39 (`OneCore.User.named/1`).
+ * at most 39 (`core/runtime/src/serve/renames.rs`).
  */
 const USERNAME = /^[a-z0-9](?:[a-z0-9.-]{0,37}[a-z0-9])?$/;
 const RULE = "A username is lowercase letters, digits, dots and hyphens, starting and ending with a letter or a digit.";

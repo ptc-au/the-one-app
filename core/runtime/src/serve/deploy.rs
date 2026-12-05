@@ -442,7 +442,7 @@ impl Server {
 }
 
 /// The git repo a deploy's `from` names, written one way however it was given: `owner/repo` for GitHub's, as
-/// `one deploy` takes it (`OneCore.Apps.Store.repo/1`).
+/// `one deploy` takes it.
 fn repo_of(from: &Value) -> Option<String> {
     let source = from["source"].as_str()?.to_lowercase();
     let source = source.trim_end_matches('/').trim_end_matches(".git");
@@ -460,7 +460,7 @@ fn folder(copy: &Path, commit: &str, name: &str) -> String {
     }
 }
 
-/// The app that the app deployed from `from` at `path` is a fork of, as GitHub has a fork (`OneCore.Apps.Lifecycle`):
+/// The app that the app deployed from `from` at `path` is a fork of, as GitHub has a fork:
 /// an app of another repo, itself no fork, at the same folder of a repo whose history this one's shares, by their first
 /// commit, or for one deployed before that was kept, by its commit being in this one's history, which git is asked of
 /// all at once. Its artifact, or none.
@@ -533,7 +533,7 @@ fn present(copy: &Path, commits: &[&str]) -> Result<std::collections::HashSet<St
         .collect())
 }
 
-/// An icon, the file `path` of an app's folder, as a `data:` address (`OneCore.Apps.Version`'s `icon`).
+/// An icon, the file `path` of an app's folder, as a `data:` address.
 fn icon_data(folder: &Path, path: &str) -> Option<String> {
     if path.contains("..") {
         return None;

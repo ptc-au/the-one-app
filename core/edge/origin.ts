@@ -1,5 +1,6 @@
 // How the edge reaches its network's servers: through the network's Cloudflare Tunnel, of which every network server
-// runs a replica (`OneCore.Tunnel`), at the tunnel's own hostname (`ORIGIN`, which `deployer/deploy.ts` names). Cloudflare sends
+// runs a replica (`core/runtime/src/serve/tunnel.rs`), at the tunnel's own hostname (`ORIGIN`, which
+// `deployer/deploy.ts` names). Cloudflare sends
 // each request to the closest replica that's connected, and to another at once where one goes (its "Deploy replicas"),
 // which is how a call reaches a server that's on: the edge picks none. A server answers only what carries the
 // network's origin secret (`secret`), which only the edge and the network's servers know (from the tunnel's token), as
@@ -118,7 +119,8 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
   }
 }
 
-/** Tells the network's servers `message`, a JSON-RPC notification: the one it reaches tells the others (`OneCore.Mcp`). */
+/** Tells the network's servers `message`, a JSON-RPC notification: the one it reaches tells the others
+ * (`core/runtime/src/mcp/mod.rs`). */
 export async function notify(env: Env, message: string): Promise<void> {
   await forward(env, message, 0, undefined, "notification").catch(() => {});
 }

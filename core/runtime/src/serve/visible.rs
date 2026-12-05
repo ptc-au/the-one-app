@@ -1,4 +1,4 @@
-//! What runs for whom, as `OneCore.Apps.Visible` has it. An app is its owner's, as its listing says (`network`, a
+//! What runs for whom. An app is its owner's, as its listing says (`network`, a
 //! group or a user), and runs for:
 //!
 //! - everyone, where it's the network's;

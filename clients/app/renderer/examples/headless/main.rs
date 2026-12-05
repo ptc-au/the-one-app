@@ -299,7 +299,7 @@ fn run(args: &[String], context: &Context, bytecode: Option<&std::path::Path>, o
     let launching = icon.is_some();
     screen.splash = icon;
     // A picture its page names by its path (Settings' `updates.svg`) is one of its files, read as an app's window
-    // fetches it from its app's (`OneCore.Entrypoint` serves them as deployed), a `data:` address, or none where it
+    // fetches it from its app's, a `data:` address, or none where it
     // isn't there.
     let (arrived, pictures) = (screen.arrived.clone(), folder.clone());
     screen.fetch = Some(Box::new(move |src: &str| {

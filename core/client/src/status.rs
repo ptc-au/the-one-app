@@ -1,5 +1,5 @@
 //! What kind of error a request ended with, as Google's AIP-193 has one: `google.rpc.Status` in its JSON form, which a
-//! server says in a JSON-RPC error's `data` (`OneCore.Status` in core/server) and a page's `call` reads
+//! server says in a JSON-RPC error's `data` (`core/runtime/src/mcp/mod.rs`) and a page's `call` reads
 //! (`core/ui/src/status.ts`). This client says one of its own where it couldn't reach a server.
 
 use serde::{Deserialize, Serialize};
@@ -39,7 +39,7 @@ pub fn is(error: &Value, code: i32, reason: &str) -> bool {
     data["code"] == code && data["details"].as_array().is_some_and(|details| details.iter().any(|one| one["reason"] == reason))
 }
 
-/// The error a server answers a device that's nobody's (`OneCore.User`).
+/// The error a server answers a device that's nobody's.
 pub fn nobody(error: &Value) -> bool {
     is(error, code::UNAUTHENTICATED, "DEVICE_NOT_SIGNED_IN")
 }

@@ -1,8 +1,8 @@
 // Runs one code mode script, for MCP's execute and `one run`, with OpenCode's interpreter: a JavaScript subset with no
 // eval, network, files or timers, that reaches the world only through `tools`. It runs bundled (`bun run build`) in a
-// server's QuickJS sandbox (`core/server/nif/codemode`), which gives `__say` and calls `run` once with the script, then
-// `reply` with each call's answer. Each tool call goes back to the server (`OneCore.CodeMode`), which runs it as the
-// person, as any MCP call; this side only asks. Its limits and how its result reads are here.
+// server's QuickJS sandbox, which gives `__say` and calls `run` once with the script, then
+// `reply` with each call's answer. Each tool call goes back to the server (`core/runtime/src/codemode/mod.rs`),
+// which runs it as the person, as any MCP call; this side only asks. Its limits and how its result reads are here.
 //
 // run({ code, tools: [{ name, app, description, input, output }], namespaces: { <app>: what it's for } }) gives
 // { ok, text }. __say({ call, name, input }) for each call; reply({ reply, ok | error }) answers it.
@@ -32,7 +32,8 @@ globalThis.reply = (line) => {
 
 globalThis.run = async ({ code, tools: list, namespaces = {} }) => {
   // An app's tool is tools.<app>.<tool>, in a namespace that says what the app is for, which the script's
-  // `search()` ranks by as One Core's `search` does (`OneCore.Search`), and One Core's own is tools.<name>.
+  // `search()` ranks by as the server's `search` does (`core/runtime/src/serve/search.rs`), and One Core's own is
+  // tools.<name>.
   const tools = {}
   const apps = {}
   for (const t of list) {

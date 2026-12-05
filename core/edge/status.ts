@@ -1,6 +1,6 @@
 /**
  * An error as Google's AIP-193 has one, `google.rpc.Status` in its JSON form, as a server says it in a JSON-RPC error's
- * `data` (`OneCore.Status` in core/server, `core/ui/src/status.ts`). The edge reads what a server said, and says one
+ * `data` (`core/runtime/src/mcp/mod.rs`, `core/ui/src/status.ts`). The edge reads what a server said, and says one
  * of its own, `ErrorInfo`'s domain being `edge`.
  */
 export const Code = { INVALID_ARGUMENT: 3, NOT_FOUND: 5, PERMISSION_DENIED: 7, FAILED_PRECONDITION: 9, UNAVAILABLE: 14, UNAUTHENTICATED: 16 } as const;
@@ -21,7 +21,7 @@ export const status = (code: number, reason: string, message: string): Status =>
 export const is = (error: RpcError | undefined, code: number, reason: string) =>
   error?.data?.code === code && !!error.data.details?.some((detail) => detail.reason === reason);
 
-/** The error a server answers a device that's nobody's (`OneCore.User`). */
+/** The error a server answers a device that's nobody's. */
 export const nobody = (error: RpcError | undefined) => is(error, Code.UNAUTHENTICATED, "DEVICE_NOT_SIGNED_IN");
 
 const PHRASES: Record<number, string> = { 400: "Bad Request", 401: "Unauthorized", 403: "Forbidden", 404: "Not Found", 405: "Method Not Allowed", 409: "Conflict", 413: "Content Too Large", 429: "Too Many Requests", 499: "Client Closed Request", 500: "Internal Server Error", 501: "Not Implemented", 502: "Bad Gateway", 503: "Service Unavailable", 504: "Gateway Timeout" };

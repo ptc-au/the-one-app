@@ -627,7 +627,7 @@ pub(super) fn signed(name: &str, build: &Value) -> Result<()> {
 }
 
 /// The count of commits in a build's metadata (`tooling/version`), which only grows on main: `0.25.13+3670.9046435e40b3`
-/// is 3670, as `OneCore.Builds.count/1` reads it.
+/// is 3670.
 pub fn count(build: &str) -> u64 {
     build.split_once('+').and_then(|(_, metadata)| metadata.split('.').next()?.parse().ok()).unwrap_or(0)
 }

@@ -10,10 +10,12 @@
 // from since as gone, where it would have waited 45 s for one that went without a word. It starts too when a call finds
 // no server to take it (the edge holds it meanwhile, `origin.ts`), as after it stopped with
 // every server still off; and for the network's timed jobs, as nothing else runs them while every server is off: at
-// the next alarm one of them saw (a person's timer, `OneCore.Jobs`), and every `WAKE` for the jobs that are due every
+// the next alarm one of them saw (a person's timer, `core/runtime/src/serve/timer.rs`), and every `WAKE` for the
+// jobs that are due every
 // so often, which run late meanwhile. It stops once it has taken no call for `IDLE`, unless an alarm is due within it
 // while no other server is ready to run it. Once another server is ready, the fallback steps aside
-// (`OneCore.Servers.Aside`): calls and leases go to that one, so it takes none, and the same rule stops it.
+// (`core/runtime/src/serve/presence.rs`): calls and leases go to that one, so it takes none, and the same rule
+// stops it.
 //
 // Its Durable Object looks as something that can change the answer happens, not on a timer: `Presence` tells it as a
 // server comes or goes (or starts or stops, or joins or leaves) and as a call finds none (`Presence.poke`), and each
@@ -55,7 +57,7 @@ export type Seen = {
   unserved: number | null;
   /** What the network's tunnel said as it looked (`Presence.probe`), `null` where it didn't answer in time. */
   tunnel: Tunnel | null;
-  /** When it last took a call, as it said (`OneCore.Servers.say/0`). */
+  /** When it last took a call, as it said (`core/runtime/src/serve/presence.rs`). */
   called: number | null;
   /** When the next alarm each of the network's servers last saw is due, which for one gone may have passed. */
   alarms: number[];

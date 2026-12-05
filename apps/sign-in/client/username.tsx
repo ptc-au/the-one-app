@@ -9,7 +9,7 @@ const look = styles({
   form: { gap: tokens.length.gutter },
 })
 
-/// The rule a username keeps (`OneCore.User.named/1`), as it's said under the field.
+/// The rule a username keeps (`core/runtime/src/serve/renames.rs`), as it's said under the field.
 export const RULE = "Lowercase letters, digits, dots and hyphens, starting and ending with a letter or a digit."
 
 /// A sheet to change `who`'s username, `users/<username>`, filled in with `username` where one's given, which calls

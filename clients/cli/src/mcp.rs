@@ -1,6 +1,7 @@
 //! MCP over stdio. Servers speak MCP themselves, so each message read is passed to the server and its answer
-//! written back. With `--code`, each says it's for code mode (`OneCore.Mcp`), whose `execute` and `call` a server
-//! runs, as it does for an agent over the web. Each says which client asked, as the client said in `initialize`, where
+//! written back. With `--code`, each says it's for code mode (`core/runtime/src/mcp/mod.rs`), whose `execute` and
+//! `call` a server runs, as it does for an agent over the web. Each says which client asked, as the client said in
+//! `initialize`, where
 //! MCP's 2026-07-28 has every request say it.
 
 use std::env;

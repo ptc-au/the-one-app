@@ -117,8 +117,9 @@ pub enum Connection {
     /// Asking again after its network didn't answer, or its servers said it's behind them, and not answered yet.
     Reconnecting,
     /// Its servers answer, but refused it for being on a version before theirs that doesn't talk with them
-    /// (`OneCore.Mcp`), saying why: from then on it asks only what brings it up to date (`updates`), as an app that
-    /// requires an update does nothing but offer it, rather than being refused again for everything it asks. It's
+    /// (`core/runtime/src/mcp/mod.rs`), saying why: from then on it asks only what brings it up to date
+    /// (`updates`), as an app that requires an update does nothing but offer it, rather than being refused again for
+    /// everything it asks. It's
     /// behind until a server talks with it again, which it asks afresh as it reconnects and as its person tries again
     /// (`retry`): a reason kept from before is never taken for a server's answer now.
     Behind(String),

@@ -1,5 +1,5 @@
 /**
- * Apps' containers where the network's fallback server stands in (`OneCore.Container`): each a Cloudflare Container
+ * Apps' containers where the network's fallback server stands in: each a Cloudflare Container
  * of its own, beside the fallback server's, from an image `../deployer/deploy.ts` added to this Worker's (`app-<id>`). The fallback
  * server's container reaches them at `http://10.0.0.9`, which its Durable Object has Cloudflare send here (`APPS`):
  *

@@ -1,4 +1,4 @@
-//! One Core's tools for the platform's builds (`OneCore.Tools.Builds`): which build each server and device runs and
+//! One Core's tools for the platform's builds: which build each server and device runs and
 //! the latest of each (`builds`), the latest for a kind of machine (`download`), and Software Update's Update Now
 //! (`update`), as each server says what it is at the edge (`presence`) and in `servers/<key>/build`.
 use super::{Principal, Server, daemon, presence};
@@ -6,7 +6,7 @@ use crate::database::bucket::BucketStore;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
 
-/// The kinds of machine the core's release makes builds for (`OneCore.Builds`).
+/// The kinds of machine the core's release makes builds for.
 const TARGETS: [&str; 4] = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64"];
 
 /// How long Update Now waits for the network's update to finish: a restart is seconds, and each server restarts in turn.
@@ -48,13 +48,13 @@ impl Server {
         self.config.bucket.read(blob).ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
     }
 
-    /// `download`: the latest builds for the kind of machine `target`, each with its link (`OneCore.Builds.download/1`).
+    /// `download`: the latest builds for the kind of machine `target`, each with its link.
     pub async fn download(&self, target: &str) -> Result<Value, String> {
         daemon::released(target).await.map(Value::Object).map_err(|e| format!("The core's builds for {target} couldn't be read: {e:#}"))
     }
 
     /// `builds`: which build each of the network's servers and each of whoever asks' devices runs, as each said and the
-    /// edge says now, the latest of each kind, and the network's update (`OneCore.Tools.Builds.list/2`).
+    /// edge says now, the latest of each kind, and the network's update.
     pub async fn builds(&self, who: &Principal) -> Result<Value, String> {
         let by = who.actor.clone().ok_or("Only a person's devices are listed")?;
         let bucket = self.config.bucket.clone();
@@ -157,7 +157,7 @@ impl Server {
     }
 
     /// `update`: Software Update's Update Now: tells the network's updater to take every server to the latest build,
-    /// and answers once the network's update says it's up to date, or after `UPDATE_NOW` (`OneCore.Release.update_now/0`).
+    /// and answers once the network's update says it's up to date, or after `UPDATE_NOW`.
     pub async fn update_now(&self, who: &Principal) -> Result<Value, String> {
         self.owns_network(who).await?;
         let mut told = self.network_update.subscribe();
@@ -182,7 +182,7 @@ fn empty_status() -> client::serve::Status {
         .expect("a status")
 }
 
-/// The latest build of each name, for every kind of machine, without their links (`OneCore.Builds.latest/0`).
+/// The latest build of each name, for every kind of machine, without their links.
 async fn latest() -> Value {
     let lists = futures::future::join_all(TARGETS.iter().map(|t| daemon::released(t))).await;
     let mut latest = Map::new();
@@ -197,7 +197,7 @@ async fn latest() -> Value {
     Value::Object(latest)
 }
 
-/// The network's update as a person reads it, in Software Update's words (`OneCore.Release.software_update/1`).
+/// The network's update as a person reads it, in Software Update's words.
 pub fn software_update(update: &Value) -> String {
     if update.is_null() {
         return "This network's edge has no updater yet.".into();
@@ -218,7 +218,7 @@ pub fn software_update(update: &Value) -> String {
     said.join(" · ")
 }
 
-/// How many builds a version's metadata counts (`OneCore.Builds.count/1`): `0.51.20+7124.abc` is 7124, and none is 0.
+/// How many builds a version's metadata counts: `0.51.20+7124.abc` is 7124, and none is 0.
 fn count(build: &Value) -> u64 {
     let digits: String = build.as_str().and_then(|b| b.split_once('+')).map_or("", |(_, m)| m).chars().take_while(char::is_ascii_digit).collect();
     digits.parse().unwrap_or(0)
@@ -227,7 +227,7 @@ fn count(build: &Value) -> u64 {
 impl Server {
     /// `one/token`: a user's device asks for its token, which the relay and the edge take as this server's word for it
     /// for an hour, and it says which build it is, which is kept as `<user>/devices/<device>` for the devices' lists
-    /// (`OneCore.Builds.seen/3`, `OneCore.Mcp`). Kept once it's answered: a device waits a few seconds for its token.
+    /// Kept once it's answered: a device waits a few seconds for its token.
     pub async fn token_for(&self, who: &Principal, meta: &Value, build: &Value) -> Result<Value, String> {
         let user = who.actor.clone().filter(|a| a.starts_with("users/") && !a.contains("/links/"));
         let device = meta["device"].as_str().filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));

@@ -2,15 +2,16 @@
 // devices was last here, and what each server says it is, which the edge's pieces and the network's servers ask
 // (`/presence`, `relay.ts`).
 //
-// A server is here while it says what it is, every 15 s (`OneCore.Servers.Report`), which it does only while it does
-// real work (`OneCore.Liveness`), and a device while it's connected to the network's relay, as the server running that
+// A server is here while it says what it is, every 15 s (`core/runtime/src/serve/presence.rs`), which it does only
+// while it does real work, and a device while it's connected to the network's relay, as the server running that
 // says each time it says what it is (`devices`). Otherwise each was last seen when it last was. A server says what it
-// is as that changes too (`OneCore.Release`): its `server_membership`, whether it's one of the network's servers, and
-// its `server_daemon_status`, whether its program is starting, running or stopping. It's ready once it's active,
-// running and here.
+// is as that changes too (`core/runtime/src/serve/presence.rs`): its `server_membership`, whether it's one of the
+// network's servers, and its `server_daemon_status`, whether its program is starting, running or stopping. It's
+// ready once it's active, running and here.
 //
-// It names the server that runs the network's relay (`relay`, `OneCore.Tunnel`): one of the network's own servers,
-// the same while it's here, so whoever is connected to the relay stays, and another once it's gone.
+// It names the server that runs the network's relay (`relay`, `core/runtime/src/serve/tunnel.rs`): one of the
+// network's own servers, the same while it's here, so whoever is connected to the relay stays, and another once it's
+// gone.
 //
 // Servers are told when one of them comes or goes (`notifications/one/seen`), and the network's updater in the edge
 // (`updater/updater.ts`) is told what each server says of itself and as one comes or goes, and what it answers is told
@@ -44,7 +45,8 @@ export type Subscription = { id: string; url: string; secret: string };
 type Delivery = { id: string; subscription: Subscription; body: string; tries: number; at: number };
 /**
  * How long a delivery that failed waits before it's tried again, and how many tries it has, as the network's own
- * deliveries do (`OneCore.Events`). One being sent is left to whoever sends it for `SENDING`, which a send outlasts.
+ * deliveries do (`core/runtime/src/serve/events.rs`). One being sent is left to whoever sends it for `SENDING`,
+ * which a send outlasts.
  */
 const WAITS = [60_000, 300_000, 1_800_000];
 const TRIES = 5;
@@ -54,7 +56,7 @@ const TELL = 2_000;
 
 /**
  * How long a server may say nothing before it's taken as gone: it says what it is every 15 s
- * (`OneCore.Servers.Report`).
+ * (`core/runtime/src/serve/presence.rs`).
  */
 const SILENT = 45_000;
 /**
@@ -294,7 +296,7 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * A server says the values of its environment that the network's apps read (`OneCore.Servers.environment/1`), as it
+   * A server says the values of its environment that the network's apps read, as it
    * starts and as they change: the network's fallback server is given them as its own when it starts
    * (`fallback/worker.ts`), so a key changed in the servers' environment reaches it as they restart onto it. They're kept
    * sealed to the edge's own key, as the Vault's secrets are (`apps/vault/edge/secrets.ts`), so a read of this object's
@@ -365,9 +367,10 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Has the alert `network down` sent to each subscription as the network's servers send theirs (`OneCore.Events`
-   * does: `greptimedb.alert_firing`, then `greptimedb.alert_resolved`, with the same data), since `since`, so whoever
-   * is subscribed to those hears it with no change. Its label `cause` says which of the two it is.
+   * Has the alert `network down` sent to each subscription as the network's servers send theirs
+   * (`core/runtime/src/serve/events.rs` does: `greptimedb.alert_firing`, then `greptimedb.alert_resolved`, with the
+   * same data), since `since`, so whoever is subscribed to those hears it with no change. Its label `cause` says
+   * which of the two it is.
    */
   async alerted(name: "no_server" | "no_server_resolved" | "edge_failing" | "edge_failing_resolved", since: number, now: number) {
     const { storage } = this.ctx;
@@ -536,8 +539,8 @@ export class Presence extends DurableObject<Env> {
 const random = () => hex.encode(crypto.getRandomValues(new Uint8Array(12)));
 
 /**
- * Sends one delivery, as the network's own are (`OneCore.Events.Webhook`): signed with its subscription's secret, given
- * five seconds, following no redirect. Gives why it failed, or nothing where its receiver answered 2xx.
+ * Sends one delivery, as the network's own are (`core/runtime/src/serve/events.rs`): signed with its subscription's
+ * secret, given five seconds, following no redirect. Gives why it failed, or nothing where its receiver answered 2xx.
  */
 async function send({ id, subscription, body }: Delivery): Promise<string | null> {
   const timestamp = String(Math.floor(Date.now() / 1000));

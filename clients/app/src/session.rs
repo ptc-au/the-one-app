@@ -15,7 +15,7 @@ use crate::settle::Settle;
 use crate::*;
 
 /// How long the same change said with no app is taken as the one already heard: each of a network's servers says it
-/// (`OneCore.Apps.Lifecycle` tells every one, and each tells its own clients), a few ms apart.
+/// a few ms apart.
 const AGAIN: Duration = Duration::from_secs(2);
 
 /// Once the device is signed in to its network, which it's told only once its views are open (`follows`).
@@ -139,7 +139,7 @@ pub(crate) async fn opens() {
     let mut notifications = client.notifications();
     spawn(async move {
         // The last change said with no app, and when it was heard: every server tells its clients of a change to what's
-        // installed (`OneCore.Apps.Lifecycle`), so the same comes from each of them, a few ms apart, and only the first
+        // installed, so the same comes from each of them, a few ms apart, and only the first
         // is asked about.
         let mut last: Option<(Value, Instant)> = None;
         let since = Instant::now();

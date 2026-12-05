@@ -1,7 +1,7 @@
 //! The apps the network has deployed, as its bucket says: `network/deployed/<owner>/<name>` lists each, and a listing
 //! One Core wrote names the build that's live (`generation` and `code`, `<commit>.<generation>`), where it was
 //! deployed from and whether it's trusted. The source it was deployed from is kept beside its builds as a zip
-//! (`<owner>/apps/<name>/commits/<commit>/<generation>/source.zip`, `OneCore.Apps.Store.source_key`), so a server
+//! (`<owner>/apps/<name>/commits/<commit>/<generation>/source.zip`), so a server
 //! builds the app from the bucket, whatever repo it came from, and a deploy or an update, which writes a listing, is
 //! followed as it's listed. An app whose listing is gone is unloaded, as restoring it puts the listing back (Soft Delete).
 //! A deploy through this server (`deploy`) writes the same, and the app's build beside its source (`build.zip`), so a
@@ -138,8 +138,7 @@ impl Server {
 }
 
 /// Where everything of the build of `owner`'s app `name` named `code` (`<commit>.<generation>`) is kept, ending in `/`:
-/// `source.zip`, what it was deployed from, and `build.zip`, the runtime's build of it (`Built::archive`), as
-/// `OneCore.Apps.Store` keeps its own beside them.
+/// `source.zip`, what it was deployed from, and `build.zip`, the runtime's build of it (`Built::archive`).
 pub fn kept(owner: &str, name: &str, code: &str) -> anyhow::Result<String> {
     let (commit, generation) = code.rsplit_once('.').ok_or_else(|| anyhow::anyhow!("its code isn't <commit>.<generation>"))?;
     Ok(format!("{owner}/apps/{name}/commits/{commit}/{generation}/"))

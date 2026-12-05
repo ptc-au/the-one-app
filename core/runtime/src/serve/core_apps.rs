@@ -1,7 +1,7 @@
 // @pure
-//! Which of the network's apps a server build takes to the core's commit it was built from, as One Core's
-//! `OneCore.Apps.Lifecycle.update_core_apps/0` decided, with no I/O: `Server::update_core_apps` reads the listing and
-//! asks git, and `checks/core_apps.rs` gives this every interleaving of servers, builds and deploys.
+//! Which of the network's apps a server build takes to the core's commit it was built from, with no I/O:
+//! `Server::update_core_apps` reads the listing and asks git, and `checks/core_apps.rs` gives this every interleaving
+//! of servers, builds and deploys.
 
 /// The network's app of a name, as its listing says it, against the core's repo.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]

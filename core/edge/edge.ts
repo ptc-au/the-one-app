@@ -29,13 +29,15 @@ declare global {
     ASSETS: Fetcher;
     /** Where the edge reaches the network's servers: its tunnel's hostname, as `deployer/deploy.ts` names it (`origin.ts`). */
     ORIGIN: string;
-    /** The network's tunnel's token, which its servers run their replicas of it with (`OneCore.Tunnel`). */
+    /** The network's tunnel's token, which its servers run their replicas of it with
+     * (`core/runtime/src/serve/tunnel.rs`). */
     TUNNEL_TOKEN: string;
     /** Who's here (`relay/presence.ts`). */
     PRESENCE: DurableObjectNamespace<import("./relay/presence.ts").Presence>;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
-    /** The network's relay tunnel's token, which the server running the relay runs its connector with (`OneCore.Tunnel`). */
+    /** The network's relay tunnel's token, which the server running the relay runs its connector with
+     * (`core/runtime/src/serve/tunnel.rs`). */
     RELAY_TOKEN: string;
   }
 }

@@ -1,6 +1,7 @@
 // @pure
-// Which network server runs the network's relay (`presence.ts`, `OneCore.Tunnel`). Two endpoints meet only on the same
-// relay, and Cloudflare can't be told which replica of a tunnel a request goes to, so one server runs it at a time.
+// Which network server runs the network's relay (`presence.ts`, `core/runtime/src/serve/tunnel.rs`). Two endpoints
+// meet only on the same relay, and Cloudflare can't be told which replica of a tunnel a request goes to, so one server
+// runs it at a time.
 
 /**
  * The server that runs the relay once `key` has said what it is, where `was` ran it: `was` while it's here and still one
@@ -18,7 +19,7 @@ export type Active = { key: string | null; epoch: number };
 
 /**
  * The network's active server once the edge has looked (`Presence.active`), where `was` was: the one server that runs
- * the network's work, its databases, jobs and calls, and holds what they hold (`OneCore.Servers.active?/0`). `was`
+ * the network's work, its databases, jobs and calls, and holds what they hold. `was`
  * stays while it `stays`: it's one of the network's own and ready, or restarting onto an update by the same key. Each
  * move would have everything it holds move twice, as the fallback taking over during a release's restart did (personal
  * network, 4 Dec, 01:59 and 04:26). Otherwise the first of `ready`, the network's own servers that are ready, becomes

@@ -158,7 +158,7 @@ impl Server {
                         Err(e) => return eprintln!("{name}'s schedule {export}: {e:?}"),
                     }
                     // One with `permissions` is housekeeping: once, as nobody. One without runs once, as the app's
-                    // owner (the network, a group or a person), as `OneCore.Jobs` runs it for who it was deployed for.
+                    // owner (the network, a group or a person), as the timer runs it for who it was deployed for.
                     let (subject, caller) = if permissions.is_null() {
                         (Some(owner), json!({ "kind": "housekeeping", "permissions": [] }))
                     } else {

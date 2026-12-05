@@ -6,7 +6,7 @@
 //
 // A person's signed call proves a use only of what it names, where it names it (`uses`: the item, host, method and
 // body's SHA-256), each once, and the request that carries it has a nonce that's spent once too. One from before it
-// named them still proves any use for its 15 minutes (expand, by `OneCore.Protocol`), said in telemetry
+// named them still proves any use for its 15 minutes (expand, by `core/protocol.json`), said in telemetry
 // (`one.vault.unbound`) until none are seen, and then refused.
 //
 // All I/O (time, fetch, WHO, NETWORK) goes through `deps` so `tooling/explore` model-checks the exact production code.

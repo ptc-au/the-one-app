@@ -1,4 +1,4 @@
-//! MCP's `resources/list` and the UI library's files, as One Core lists them (`OneCore.Mcp`'s `pages/1`): each app's
+//! MCP's `resources/list` and the UI library's files, as One Core lists them: each app's
 //! built page and what it loads (`ui://<app>/<code>/client/<path>`), its first screen an MCP App's page with its name,
 //! icon, category and whether it's trusted, and the UI library every page imports by name
 //! (`ui://ui/<code>/client/solid.js`, at `/ui/client/` of the network's address). A client finds a page's version, and
@@ -19,7 +19,7 @@ pub struct Library {
     pub runtime_version: Option<u64>,
 }
 
-/// What a client is told a file is, as `OneCore.Apps.Version.kind/1` says it: a page is an MCP App's.
+/// What a client is told a file is: a page is an MCP App's.
 pub fn kind(path: &str) -> String {
     match path.rsplit('.').next() {
         Some("html") => "text/html;profile=mcp-app".into(),
@@ -28,7 +28,7 @@ pub fn kind(path: &str) -> String {
     }
 }
 
-/// Whether a page loads `path`, as `OneCore.Apps.Version.loaded?/1` says: pages, scripts, stylesheets, the style
+/// Whether a page loads `path`: pages, scripts, stylesheets, the style
 /// tables, pictures, sounds, videos and fonts; never TypeScript source or a source map.
 fn loaded(path: &str) -> bool {
     let kind = kind(path);

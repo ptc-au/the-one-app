@@ -1,7 +1,7 @@
 //! The runtime as one of the network's servers: it joins the network as a server given the network's keys does as it
-//! first starts (`OneCore.Servers.joined?/2`, `started/4`), so its key is on the network's list and acts for the
+//! first starts, so its key is on the network's list and acts for the
 //! network. One Core's servers then believe who it says a call is by and for and which app makes it (`_meta.actor`,
-//! `subject` and `caller`, `OneCore.Mcp`'s `caller/4`), and the edge takes what it signs as a server's (`/vault/fetch`,
+//! `subject` and `caller`), and the edge takes what it signs as a server's (`/vault/fetch`,
 //! `/sign-in/ask`). Another app's call it doesn't run goes to one of One Core's servers over iroh, as theirs go to
 //! each other.
 use super::{Principal, Server};
@@ -71,7 +71,7 @@ impl Server {
     }
 
     /// Calls `app`'s `tool` on one of One Core's servers, acting for whoever `who` is, made by the app their caller
-    /// names (as its artifact's name, as `OneCore.Mcp` takes `caller`), or by its person: what it answered, or why not.
+    /// names (as its artifact's name), or by its person: what it answered, or why not.
     pub(super) async fn one_core_call(
         &self,
         app: &str,
@@ -119,7 +119,7 @@ impl Server {
     /// where it has none yet, its apps are deployed for the network (a network being built's from its checkout, any
     /// other's the core's at this build) and the owner is written (`network/owner`, once). Then, as at each start, the
     /// apps that hook `owner` are told who it is, so Permissions' tuple that makes them its owner is there. A collect
-    /// leaves out an app that couldn't answer, as One Core's does (`OneCore.Hooks.collect`): one whose database another
+    /// leaves out an app that couldn't answer, as One Core's does: one whose database another
     /// server holds, as the network's fallback does while it's active, is told at the next start. Gives its first owner.
     pub(super) async fn set_up(self: &Arc<Self>) -> anyhow::Result<Value> {
         if let Some(owner) = &self.config.first_owner

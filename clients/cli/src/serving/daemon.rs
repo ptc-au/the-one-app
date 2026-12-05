@@ -216,7 +216,7 @@ impl Launch {
     }
 
     /// Starts the build of `pair`, told what it is as `record` says, and on `standby` beside the build it takes over
-    /// from (`OneCore.Release.take_over/0`).
+    /// from (`core/runtime/src/serve/daemon.rs`).
     pub(super) fn start(&self, here: &Here, pair: &Pair, record: &Record, standby: bool) -> Result<Server> {
         let build = here.build(&pair.build);
         let mut server = Command::from(command(build.join("v8/serve")));
@@ -398,7 +398,7 @@ pub(super) async fn stopped() {
 }
 
 /// Tells the server `told`, a line of JSON: what it is, which it says to the network, or to say the latest builds
-/// (`OneCore.Release`). A server that has stopped is told nothing, and needs telling nothing.
+/// (`core/runtime/src/serve/daemon.rs`). A server that has stopped is told nothing, and needs telling nothing.
 pub(super) async fn tell(server: &mut Child, told: &Told) {
     if let Some(input) = server.stdin.as_mut() {
         let _ = input.write_all(format!("{told}\n").as_bytes()).await;
@@ -407,7 +407,7 @@ pub(super) async fn tell(server: &mut Child, told: &Told) {
 }
 
 /// Stops a server that's running, once it's told `told`, by closing its input: it takes nothing new and answers what
-/// it took already (`OneCore.Application`), and is killed if it hasn't stopped within `STOP`.
+/// it took already, and is killed if it hasn't stopped within `STOP`.
 pub(super) async fn stop(server: &mut Child, told: &Told) -> Result<()> {
     tell(server, told).await;
     drop(server.stdin.take());

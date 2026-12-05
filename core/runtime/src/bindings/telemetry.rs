@@ -1,5 +1,5 @@
-//! `env.TELEMETRY.record`: records, as GreptimeDB's tool `record` takes them, made OTLP as One Core's SDK exports
-//! what it gathers (`OneCore.Otlp`), and told to the apps that observe `exported`, as One Core's servers tell them. Each
+//! `env.TELEMETRY.record`: records, as GreptimeDB's tool `record` takes them, made OTLP as the runtime exports
+//! what it gathers, and told to the apps that observe `exported`, as servers tell them. Each
 //! record is
 //! - with a `value`, a number: a histogram's point, by its name and attributes, as `gen_ai.client.token.usage` is;
 //! - with `took`, in milliseconds, something that ended at its `time`: a span, in the trace its `traceId` says if it

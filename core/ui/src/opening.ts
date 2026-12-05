@@ -3,7 +3,7 @@ import { call, open as shown } from "#bridge"
 import { confirm } from "./styled-components/sheet.tsx"
 import { toast } from "./styled-components/toast.tsx"
 
-// What One Core's `open` answers as an app is opened (`OneCore.Apps.Open`).
+// What `open` answers as an app is opened.
 interface Opened {
   title?: string
   asks: { name: string; title: string; why: string; tool: string; inputs: object }[]

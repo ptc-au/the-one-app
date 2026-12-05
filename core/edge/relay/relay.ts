@@ -1,10 +1,11 @@
-// The edge's side of the network's relay, which one of the network's servers runs (`OneCore.Tunnel`): it says who's
+// The edge's side of the network's relay, which one of the network's servers runs
+// (`core/runtime/src/serve/tunnel.rs`): it says who's
 // here (`Presence`), whom the relay admits (`/relay/admits`), and passes the relay's own paths on to its tunnel.
 //
 // A server says what it is here every 15 s and as that changes (`/presence`), and Update Now (`/relay/update`) and a
 // build published (`/relay/released`) are told to the network's updater (`updater/updater.ts`).
 //
-// Parts of the platform talk where the protocols they speak overlap (`OneCore.Protocol`): a server says the range it
+// Parts of the platform talk where the protocols they speak overlap (`core/protocol.json`): a server says the range it
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
 import { verifiedKey } from "../ask.ts";
 import type { Subscription } from "./presence.ts";
@@ -61,7 +62,8 @@ export default {
     if (url.pathname === "/relay/subscriptions") return handleSubscriptions(env, request);
     if (url.pathname === "/relay/environment") return handleEnvironment(env, request);
     // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
-    // tunnel (`OneCore.Tunnel`): passed on as they are, a WebSocket's frames too, which the edge doesn't touch.
+    // tunnel (`core/runtime/src/serve/tunnel.rs`): passed on as they are, a WebSocket's frames too, which the edge
+    // doesn't touch.
     if (url.pathname === "/relay" || url.pathname === "/ping") return reached(env, url.pathname === "/relay" ? "relay" : "ping", await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request)));
     return refuse(404, "The relay is at /relay");
   },
@@ -120,7 +122,7 @@ async function handleSeen(env: Env, request: Request, url: URL) {
 
 /**
  * The network server running the relay asks whether an endpoint is one of the network's own, `{"key": <its key>,
- * "token": <the token it showed>}`, as it connects (`relay.rs` in `one_core_iroh`), and is told the device it runs
+ * "token": <the token it showed>}`, as it connects, and is told the device it runs
  * for, `{"device": <its key>}`, which is itself for a server, or `{"device": null}` for one the network doesn't know.
  */
 async function handleAdmits(env: Env, request: Request) {
@@ -157,7 +159,7 @@ async function handleSubscriptions(env: Env, request: Request) {
 
 /**
  * A server says the values of its environment that the network's apps read, `{"environment": {<NAME>: <value>}}`, with a
- * POST, as it starts (`OneCore.Servers.environment/0`): the network's fallback server is given them as its own
+ * POST, as it starts: the network's fallback server is given them as its own
  * (`presence.ts`). Only a server on the network's list says them, and a name that isn't one an app reads (an
  * upper-case word) is refused, as is one the fallback server is given its own value of.
  */

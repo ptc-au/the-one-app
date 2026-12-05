@@ -1,10 +1,10 @@
 //! The app keeps itself on its network's latest build, and its window on the latest page (`page`), by itself and
 //! without asking, as Chrome and VS Code update and start again: the network's only channel is its dev channel, where
 //! its person sees each change as soon as it's live. Its servers tell it as the network's update moves
-//! (`notifications/one/update`, `OneCore.Release.instructed/1`), with the latest build of each `one` and the build of
-//! the edge, which serves the page; it asks as it opens, as it reconnects, as a window comes on screen, and every
-//! five minutes while it runs, whatever its windows are doing, for what it missed, at most once a minute: a server
-//! that couldn't reach it forgets it watches (`core/server/nif/one_core_iroh`'s `notify`), and one that wrote into a
+//! (`notifications/one/update`, `core/runtime/src/serve/presence.rs`), with the latest build of each `one` and the
+//! build of the edge, which serves the page; it asks as it opens, as it reconnects, as a window comes on screen, and
+//! every five minutes while it runs, whatever its windows are doing, for what it missed, at most once a minute: a
+//! server that couldn't reach it forgets it watches, and one that wrote into a
 //! connection that had gone said it was sent, so a notice alone can be missed for good. A computer's app also hears
 //! its own program replaced, as its device's server or `one update` replaces it, so that alone has it start again,
 //! whatever it heard. What it decides it reports (`one.client.update.*`), as Telemetry shows.
@@ -132,8 +132,8 @@ fn replaced() {
 /// What the network's update says, as a server tells the app (`notifications/one/update`).
 pub async fn heard(update: Value) {
     report("one.client.update.heard", json!({"one.build.latest": update["latest"][cli_name()], "one.edge.build": update["edge"]}));
-    // What it says of each `one` is what servers run (`serving`, `OneCore.Builds`), which may be older than the app's
-    // latest build, so the network is asked for that.
+    // What it says of each `one` is what servers run (`serving`, `core/runtime/src/serve/builds.rs`), which may be
+    // older than the app's latest build, so the network is asked for that.
     #[cfg(not(mobile))]
     caught_up().await;
     #[cfg(target_os = "android")]

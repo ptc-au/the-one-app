@@ -282,7 +282,7 @@ export const call: typeof Page.call = async (tool, inputs = {}, { subject } = {}
   })
 }
 
-// An idempotency key, as a server keeps one (`OneCore.Writes`): when it's made, in ms since 1970, and 128 random bits.
+// An idempotency key, as a server keeps one: when it's made, in ms since 1970, and 128 random bits.
 function idempotencyKey() {
   const random = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("")
   return `${String(Date.now()).padStart(13, "0")}-${random}`

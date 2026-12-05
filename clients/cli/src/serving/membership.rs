@@ -155,8 +155,8 @@ pub(super) fn said_left(left: Vec<String>) -> String {
 /// Makes this device the first server of a new network, at `address` (`core/edge/README.md`), with the user `owner`
 /// its first owner. There's no server yet to sign in to or to download from, so this device isn't signed in, and its
 /// build is the core's latest release (`RELEASES`). Given the network's keys (`keyed`), the server writes the
-/// network's first list of servers as it first starts, and then makes `owner` its first owner, saying where they join
-/// (`OneCore.Apps.Lifecycle.found/1`). Otherwise it's a server as `on` makes one, the network's, run by the system:
+/// network's first list of servers as it first starts, and then makes `owner` its first owner, saying where they join.
+/// Otherwise it's a server as `on` makes one, the network's, run by the system:
 /// its device signs in once its owner has joined, as any does.
 pub async fn first(address: &str, owner: &str) -> Result<String> {
     let home = client::home()?;

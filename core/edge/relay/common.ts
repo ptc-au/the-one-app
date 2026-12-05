@@ -20,7 +20,7 @@ export type Protocol = { oldest: number; newest: number };
 export const SPEAKS: Protocol = { oldest: PROTOCOL_CONFIG.oldest, newest: PROTOCOL_CONFIG.newest };
 /** Whether a part that speaks `theirs` talks with the edge: their ranges overlap. */
 export const talk = (theirs: Protocol | undefined) => !!theirs && theirs.oldest <= SPEAKS.newest && SPEAKS.oldest <= theirs.newest;
-/** The protocols a part speaks, as it `said`: none known for one that said none, as `OneCore.Protocol.of/1` says. */
+/** The protocols a part speaks, as it `said`: none known for one that said none, as `core/protocol.json` says. */
 export function spoken(said: unknown): Protocol | undefined {
   const { oldest, newest } = (said ?? {}) as Partial<Protocol>;
   return Number.isInteger(oldest) && Number.isInteger(newest) && oldest! <= newest! ? { oldest: oldest!, newest: newest! } : undefined;
@@ -32,12 +32,14 @@ export type ServerReadyReason = "joining" | "starting" | "draining" | "aside" | 
 export interface ServerStatus {
   server_membership: ServerMembership;
   server_daemon_status: ServerDaemonStatus;
-  /** Where its update is (`OneCore.Release`): `up_to_date` for one that stops with none under way, for good. */
+  /** Where its update is (`core/runtime/src/serve/presence.rs`): `up_to_date` for one that stops with none under
+   * way, for good. */
   server_update_status?: string;
-  /** When it last took a call, and when the next alarm it saw is due, in ms since 1970 (`OneCore.Servers.say/0`). */
+  /** When it last took a call, and when the next alarm it saw is due, in ms since 1970
+   * (`core/runtime/src/serve/presence.rs`). */
   last_call?: number;
   alarm?: number;
-  /** Whether it stepped aside (`OneCore.Servers.Aside`), so it isn't ready though it runs. */
+  /** Whether it stepped aside (`core/runtime/src/serve/presence.rs`), so it isn't ready though it runs. */
   aside?: boolean;
   at: number;
 }

@@ -47,7 +47,7 @@ const LIST = /^network\/servers$/;
  */
 const SERVER = /^servers\/([0-9a-f]{64})\//;
 /**
- * Whom a server chose to act for, which its owner adds to (`OneCore.Servers.choose/1`): as much a change to who acts
+ * Whom a server chose to act for, which its owner adds to: as much a change to who acts
  * for whom as a list's, so a write of it is held back from belief as one of a list is (`Changes`).
  */
 const MEMBERS = /^servers\/[0-9a-f]{64}\/members$/;
@@ -59,7 +59,7 @@ const MEMBERS = /^servers\/[0-9a-f]{64}\/members$/;
  */
 const OPEN = /^(?:(?:(?:users|groups)\/[^/]+\/|network\/)apps\/.*|network\/(?:servers|owner|server)|network\/deployed\/.*|servers\/)$/;
 /**
- * An app's icon, kept by its SHA-256 the first time a server gives its address (`OneCore.Apps.Icons`): what an app's
+ * An app's icon, kept by its SHA-256 the first time a server gives its address: what an app's
  * code says, which every server reads already. Any of the network's servers writes one, which lands only once, and
  * reads them all, a person's own as much as the network's, since each gives the icons of the apps it runs. It's kept
  * under `cache/`, with what else the servers make again when it's missing.
@@ -105,7 +105,7 @@ export default {
     if (pathname === "/presigner/servers" && request.method === "GET") {
       const lists = reader(env);
       if (!(await admits(lists, by, token))) return problem(403, "This network doesn't know you");
-      // Only the network's own servers run apps, so a client reaches those, in one hop (`OneCore.Apps.runs?/1`).
+      // Only the network's own servers run apps, so a client reaches those, in one hop.
       return Response.json({ servers: await servers(lists) });
     }
     return problem(404, "The presigner signs at /presigner/sign, reads at /presigner/read, writes at /presigner/write and lists servers at /presigner/servers");
@@ -187,7 +187,7 @@ export class Network extends WorkerEntrypoint<Env> {
 
   /**
    * The answer to what was asked at `url` with `headers` whose signature `verifiedKey` refused, as the edge gives it
-   * (`unsigned`), by which a server whose clock is off corrects it (`OneCore.Edge.ask!/2`).
+   * (`unsigned`), by which a server whose clock is off corrects it (`core/runtime/src/bindings/edge.rs`).
    */
   unsigned(url: string, headers: HeadersInit): Response {
     return unsigned(new Request(url, { headers }));
@@ -209,7 +209,7 @@ export class Own extends WorkerEntrypoint<Env, { app: string }> {
   }
 
   /**
-   * Changes the blob `name` in one step, as `OneCore.Artifact.update/3` does, and gives what it wrote: `change` is
+   * Changes the blob `name` in one step, and gives what it wrote: `change` is
    * given what's there, or null for nothing, and gives what's to be there. If someone else wrote it meanwhile,
    * `change` is given theirs and asked again, so neither change is lost: the bucket writes only on a condition, its
    * ETag or nothing there.
@@ -489,7 +489,7 @@ export async function admits(lists: Lists, key: string, shown: string | null): P
 }
 
 /**
- * The keys of the servers that act for the network, as One Core has it (`OneCore.Servers.acts_for/1`): each on its
+ * The keys of the servers that act for the network: each on its
  * list that chose the network, as its `servers/<key>/members` says.
  */
 export async function servers(lists: Lists): Promise<string[]> {
@@ -522,7 +522,7 @@ interface Listed {
  * every copy asks, and answers in the order things happened.
  *
  * A write that only lands if there's no list yet (`write`) can't change one that's there, and a server that starts
- * signs one each time (`OneCore.Servers.joined?/2`), so that holds back only the lists that weren't there.
+ * signs one each time, so that holds back only the lists that weren't there.
  */
 export class Changes extends DurableObject<Env> {
   /** The lists of servers read lately, by their prefixes, as being read, and when each was asked for. */
@@ -614,8 +614,8 @@ export class Changes extends DurableObject<Env> {
   }
 
   /**
-   * Whom each of the servers `keys` acts for, both ways, as One Core has it (`OneCore.Servers.acts_for/1`) and calls
-   * are sent by (`servers`): each it chose whose list has it, without the list's slash, as `network`.
+   * Whom each of the servers `keys` acts for, both ways, and which calls are sent by (`servers`): each it chose whose
+   * list has it, without the list's slash, as `network`.
    */
   async actsFor(keys: string[]): Promise<Record<string, string[]>> {
     const held = await this.until();
@@ -674,7 +674,7 @@ async function chosen(env: Env, key: string): Promise<string[]> {
 }
 
 /**
- * What the network's own app `app` keeps as the blob `name` (`OneCore.Artifact`), or null where it keeps none: the
+ * What the network's own app `app` keeps as the blob `name`, or null where it keeps none: the
  * network's installers, as its Software Update publishes them, which the network's update reads to know which build its
  * own app is (`updater/core.ts`). The presigner is the edge's holder of the bucket's credentials, so the rest of the
  * edge asks it, as it asks for the network's owner.

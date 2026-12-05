@@ -194,7 +194,7 @@ pub struct Server {
     pub named: std::sync::Mutex<BTreeMap<String, (String, String)>>,
     pub reached: std::sync::Mutex<std::collections::HashMap<String, Arc<client::Reached>>>,
     /// The runs of clients connected to the network's relay that answer their device's own tools, by the device each
-    /// is for, as the edge last said, with when it first listed the device (`OneCore.Servers.runs/0`): how a device's
+    /// is for, as the edge last said, with when it first listed the device: how a device's
     /// app is reached when it hasn't said it's watching this server, as one running since before this server started.
     pub runs: std::sync::Mutex<BTreeMap<String, (Vec<String>, std::time::Instant)>>,
     /// The databases this server holds, and those whose alarm is ringing here (`timer`).
@@ -353,7 +353,7 @@ impl Server {
 
     /// Says in a request's `_meta.one/user` whose the device it's by (`_meta.device`) is, as the network's edge says
     /// (`whose`): only this says it, never the request. A request over iroh is by the device that ran it (`over_iroh`),
-    /// and one through the edge by the device the edge checked, as `OneCore.Mcp.Principal` asks for both. One that says
+    /// and one through the edge by the device the edge checked. One that says
     /// it's a link's, a user's in a network being built, or a server's passing on its caller's, says who it's by.
     pub(super) async fn whose_request(&self, message: &mut Value) -> Result<(), String> {
         let Some(meta) = message.get_mut("params").and_then(|p| p.get_mut("_meta")).and_then(Value::as_object_mut) else {
@@ -379,7 +379,7 @@ impl Server {
         }
     }
 
-    /// Who a request is by and for, from what it says of itself (`_meta`), as `OneCore.Mcp.Principal` decides it:
+    /// Who a request is by and for, from what it says of itself (`_meta`):
     /// a sharing link's holder; in a network being built, a user it names; or, from the edge or a server acting for
     /// whoever asked, the `actor` and `subject` it passes on.
     pub fn principal(&self, meta: &Value, trusted: bool) -> Result<Principal, String> {
@@ -398,7 +398,7 @@ impl Server {
         } else {
             return Err(NOBODY.into());
         };
-        // A sharing link's holder runs as itself, as `OneCore.Mcp.Principal` has it: what it reaches is what the link
+        // A sharing link's holder runs as itself: what it reaches is what the link
         // shares, never its owner's or the network's. A tool that says `byLink` and has checked the link may run for its
         // owner by asking to (`for_subject`), as the Vault's sign-in does (`Vault.SignIns.callback/2`).
         let subject = meta["subject"].as_str().map(String::from).or_else(|| actor.clone());
@@ -525,7 +525,7 @@ impl Server {
             self.network_update.send_replace(message["params"].clone());
         }
         // What a client measured of itself, as from the device and person its request proves it is, which is all
-        // that's believed of who said it (`OneCore.Mcp`): told to the apps that hear `measured`, in the background.
+        // that's believed of who said it: told to the apps that hear `measured`, in the background.
         if method == "notifications/one/measured" {
             if let Ok(who) = self.principal(&message["params"]["_meta"], trusted)
                 && let Some(by) = who.actor.clone().filter(|a| !is_link(a))
@@ -860,7 +860,7 @@ impl Server {
         if path.contains("..") {
             return None;
         }
-        // Only its pages: their build, or the files beside them (a section's icon), as `OneCore.MCP` serves only
+        // Only its pages: their build, or the files beside them (a section's icon), as the runtime serves only
         // `client/` (`Version.client?`). Its server's source stays its own.
         let page = path.strip_prefix("client/")?;
         let built = served.client.as_ref().and_then(|c| std::fs::read(c.join(page)).ok());
@@ -971,7 +971,7 @@ impl Server {
 }
 
 /// The address of an app's icon, the file `path` in its folder: `ui://icons/<sha256>/icon.<ext>`, named for what's in
-/// it, as `OneCore.Apps.Icons` gives one.
+/// it.
 pub fn icon(folder: &std::path::Path, path: &str) -> Option<String> {
     if path.contains("..") {
         return None;
@@ -981,7 +981,7 @@ pub fn icon(folder: &std::path::Path, path: &str) -> Option<String> {
     Some(format!("ui://icons/{}/icon.{ext}", hex::encode(Sha256::digest(&data))))
 }
 
-/// The holder of a sharing link, as tuples name it (`OneCore.User.link/1`): named after whose the link leads to (what
+/// The holder of a sharing link, as tuples name it: named after whose the link leads to (what
 /// it starts with) and by the link's hash, so a tuple that names the holder doesn't hold the link.
 pub fn link_holder(link: &str) -> String {
     let parts: Vec<&str> = link.split('/').collect();

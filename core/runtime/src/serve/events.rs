@@ -1,4 +1,4 @@
-//! What happens in an app, as MCP's extension `io.modelcontextprotocol/events` has it (SEP-3415, `OneCore.Events`): an
+//! What happens in an app, as MCP's extension `io.modelcontextprotocol/events` has it (SEP-3415): an
 //! agent or another app follows it by polling, by being sent each one at an address it gives (a webhook, signed as
 //! Standard Webhooks says), or, inside the network, by hooking into it with `onEvent`.
 //!

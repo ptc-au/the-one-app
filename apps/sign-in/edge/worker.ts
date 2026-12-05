@@ -393,7 +393,8 @@ async function theirs(request: Request) {
 const signerKey = (request: Request, body: string) => env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
 
 /**
- * What a server asks for a person in the app: one acting for them, their own, or for the network, which acts for everyone, as servers have it themselves (`OneCore.Apps.covering/1`). Nothing else is
+ * What a server asks for a person in the app: one acting for them, their own, or for the network, which acts for
+ * everyone, as servers have it themselves. Nothing else is
  * believed about who that is. An invitation, the first owner's included, is only the network's to make, since it can
  * make someone nobody acts for yet, and so is taking someone out and listing everyone, which a person's own server
  * isn't told.
@@ -401,7 +402,7 @@ const signerKey = (request: Request, body: string) => env.NETWORK.verifiedKey(re
 async function ask(request: Request, auth: Auth, url: URL) {
   const body = await request.text();
   const server = await signerKey(request, body);
-  // A server whose clock is off is told the edge's, and asks again by it (`OneCore.Edge.ask!/2`).
+  // A server whose clock is off is told the edge's, and asks again by it (`core/runtime/src/bindings/edge.rs`).
   if (!server) return env.NETWORK.unsigned(request.url, Object.fromEntries(request.headers));
   let what: Ask;
   try {

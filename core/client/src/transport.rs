@@ -330,7 +330,7 @@ pub(crate) struct Reach {
 /// once, the app, each agent's MCP and every command, and iroh reaches one endpoint by a key, as the relay does: two
 /// with one key take each other's place there, and neither is answered. So each run is its own endpoint, and what it
 /// shows the relay and says to a server names the device it runs for, with the attestation (`Network::shown`, `say`).
-/// The presigner at the address and a server check it (`core/edge/presigner`, `OneCore.User`).
+/// The presigner at the address and a server check it (`core/edge/presigner`).
 #[derive(Clone)]
 pub(crate) struct Link {
     pub(crate) endpoint: Endpoint,

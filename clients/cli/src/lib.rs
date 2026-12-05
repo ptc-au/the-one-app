@@ -392,7 +392,8 @@ fn answer_text(answer: &str) -> String {
     answer.replace("\"clone\":\"one::", &format!("\"clone\":\"{}::", client::command()))
 }
 
-/// The words that show a skill, from its address (`OneCore.Skills`): an app's own, `skill://<app>/<its own
+/// The words that show a skill, from its address (`core/runtime/src/serve/skills.rs`): an app's own,
+/// `skill://<app>/<its own
 /// name>/SKILL.md`, by the app's name; one of its `skills/` by the app's name and the skill's; and One Core's
 /// own, `skill://<name>/SKILL.md`, by its name.
 fn uri_words(uri: &str) -> Vec<&str> {

@@ -184,7 +184,7 @@ impl Server {
     }
 
     /// `ctx.owns(subject)`: whether whoever called is `subject`, or its owner: one of the network's owners for the
-    /// network, or whom the apps that validate `reach` say owns a group (`OneCore.Call.owns?/1`).
+    /// network, or whom the apps that validate `reach` say owns a group.
     async fn owns(&self, who: &Principal, subject: &str) -> bool {
         let Some(actor) = who.actor.as_deref() else { return who.caller["kind"] == "housekeeping" };
         actor == subject
@@ -228,7 +228,7 @@ impl Server {
         who: &Principal,
     ) -> Result<(Value, Vec<(String, String)>), String> {
         // A moment is hooked into by the apps that run for whoever it's for, the network's among them, and by nobody
-        // else's: what one person deploys has no say in another's (`OneCore.Hooks`). An untrusted app is asked
+        // else's: what one person deploys has no say in another's. An untrusted app is asked
         // nothing, as One Core's sandbox hooks it into nothing it could answer.
         let all: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
         let mut viewer = self.viewer(who.subject.as_deref());
@@ -281,7 +281,7 @@ impl Server {
         ))
     }
 
-    /// An app's icon as a client reads it, by an address named for what's in it (`OneCore.Apps.Icons`):
+    /// An app's icon as a client reads it, by an address named for what's in it:
     /// `ui://icons/<sha256>/icon.<ext>`, or null where it isn't one of the app's files.
     pub(super) fn file(&self, app: &Served, path: Option<&str>) -> Value {
         path.and_then(|p| super::icon(&app.folder, p)).map_or(Value::Null, Value::String)
@@ -401,8 +401,7 @@ impl Server {
     }
 
     /// `env.FETCH(url, { vault, account })`: a request the Vault makes with its item `vault` (one of the app's, picked
-    /// by `account`), on behalf of the app that asks, as One Core's apps ask `vault_fetch`
-    /// (`OneCore.Call.tool(call, "vault", "fetch", request, on_behalf_of: call.caller)`): so whether the app may use it,
+    /// by `account`), on behalf of the app that asks: so whether the app may use it,
     /// renewing its sign-in and what a use while its person is away asks are the Vault's alone.
     async fn vault_fetch(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
@@ -459,7 +458,7 @@ impl Server {
         if name.contains("..") || !(made || own) {
             return Err(refused(format!("{name} isn't an artifact's name")));
         }
-        // As `OneCore.Call.refused/3`: what's someone's sits under their prefix by what it is, what an app made for
+        // What's someone's sits under their prefix by what it is, what an app made for
         // them or an app's own; whoever asked is asked about, and the app too for what another app made.
         let subject = call.subject.as_deref().unwrap_or("network");
         let asking = who.actor.as_deref().unwrap_or(subject);
@@ -675,7 +674,7 @@ fn answered_hooks(app: &Served) -> Vec<Value> {
     triggers.iter().filter(|t| t["kind"] == "hook").filter_map(|t| t["hook"].as_str()).map(|h| json!(h)).collect()
 }
 
-/// What someone may not reach, as One Core says it (`OneCore.Call.refuse/1`): a screen draws it as no access.
+/// What someone may not reach, as One Core says it: a screen draws it as no access.
 fn no_access(why: String) -> String {
     status("permission_denied", "NO_ACCESS", &format!("You don't have access to this.\n\n{why}"))
 }

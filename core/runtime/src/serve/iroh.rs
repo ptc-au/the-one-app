@@ -37,7 +37,7 @@ enum Asked {
 use Asked::{Failed, Unreached};
 
 /// The key of the device a request over a connection from `from` is by: the device whose `one/run/1` attestation
-/// of `from` it carries, as `OneCore.User.device/2` checks one, or `from` itself.
+/// of `from` it carries, or `from` itself.
 fn device(from: &iroh::PublicKey, meta: &Value) -> String {
     let attested = (|| {
         let device: iroh::PublicKey = meta["device"].as_str()?.parse().ok()?;

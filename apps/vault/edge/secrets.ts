@@ -1,7 +1,8 @@
 // What the Vault does with a secret, here at the edge, so no server ever holds one. Each field of an item that's
 // secret is kept sealed to the edge's key, with the websites it's for (`Who.vaultSealed`), and only the edge opens it:
 // for a call its owner's device signed, or what one of them granted (`Who.vaultOpened`). A server asks for what it
-// needs done with one, signed with its own key (`OneCore.Edge.ask!/2`): a web request with it filled in (`fetch`), an
+// needs done with one, signed with its own key (`core/runtime/src/bindings/edge.rs`): a web request with it filled in
+// (`fetch`), an
 // OAuth token request (`token`), a GitHub App's JSON Web Token (`jwt`), it sealed to a device (`open`), an app's data
 // encrypted or opened with it as a key (`encrypt`, `decrypt`), or a value sealed (`seal`, `typed`, or a key made here). What it's given back has no secret in it but where a trusted app's code asks for the value
 // itself (`open`), which is said in the network's telemetry.
@@ -404,7 +405,7 @@ export async function secrets(request: Request, what: string) {
     const asked = JSON.parse(body);
     if (!owner(String(asked.artifact))) throw new Refused("That isn't a Vault item.");
     // The request's own nonce, spent once, so whoever sees it can't send it again. None from a server from before it
-    // had one, said until none are seen (expand, by `OneCore.Protocol`).
+    // had one, said until none are seen (expand, by `core/protocol.json`).
     if (typeof asked.nonce !== "string" || asked.nonce.length < 16) said("one.vault.unbound", { "one.artifact": String(asked.artifact), "one.server": server, "one.form": "nonce" });
     else if (!(await env.WHO.spent(`ask/${server}/${asked.nonce}`))) throw new Refused("This request was sent once already.");
     return Response.json(await ask(server, asked as never));
