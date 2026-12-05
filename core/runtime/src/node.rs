@@ -135,16 +135,17 @@ impl Node {
         self.submit(thread, What::Call { function: function.into() }, app, args, subject, caller)
     }
 
-    /// Calls an actor's method, with its arguments as a JSON array, on the thread its instance lives on.
+    /// Calls an actor's method, with its arguments as a JSON array, on the thread its instance lives on, for `subject`.
     pub fn message(
         &self,
         actor: ActorKey,
         method: &str,
         args: &serde_json::Value,
+        subject: Option<&str>,
     ) -> (Task, impl Future<Output = Answer> + use<>) {
         let thread = actor_thread(&actor, self.threads.len());
         let app = actor.app.clone();
-        self.submit(thread, What::Message { actor, method: method.into() }, &app, args, None, None)
+        self.submit(thread, What::Message { actor, method: method.into() }, &app, args, subject, None)
     }
 
     /// Kills a task wherever it is: every binding it waits on aborted, and its caller told.
