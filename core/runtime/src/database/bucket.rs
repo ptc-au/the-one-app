@@ -113,7 +113,8 @@ impl BucketStore for S3Bucket {
         match res.status().as_u16() {
             200 => {
                 let etag = res.headers().get("etag").and_then(|v| v.to_str().ok()).unwrap_or_default().to_string();
-                let bytes = res.body_mut().read_to_vec()?;
+                // A database's snapshot is often more than ureq's 10 MB default limit.
+                let bytes = res.body_mut().with_config().limit(u64::MAX).read_to_vec()?;
                 Ok(Some((bytes, etag)))
             }
             404 => Ok(None),
