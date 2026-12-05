@@ -105,9 +105,6 @@ chrome_client = { path = "../../apps/chrome/client/native", optional = true }
 
 # A computer's app's event loop, which its native windows open in (`computer`), Tauri's own, at the version Tauri uses.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
-# The apps' functions that run on a device, which a computer's app runs for its servers on the runtime, with its own
-# windows for the Inspector's (`session::open`).
-runtime = { path = "../../core/runtime", optional = true }
 tao = { version = "0.37", optional = true }
 # Opens a web address in the device's own browser, where a passkey works, and a file in the app the device has for its kind.
 open = { version = "5", optional = true }
@@ -119,6 +116,9 @@ global-hotkey = { version = "0.7", optional = true }
 notify = { version = "8", optional = true }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
+# The apps' functions that run on a device, which a computer's or an iPhone's app runs for its servers on the runtime,
+# with its own windows for the Inspector's (`session::open`).
+runtime = { path = "../../core/runtime", optional = true }
 # Each app's icon where the device lists it (`shortcuts`), which is an SVG or a PNG, drawn as a PNG of the size it
 # wants there.
 resvg = { version = "0.47", default-features = false, optional = true }
