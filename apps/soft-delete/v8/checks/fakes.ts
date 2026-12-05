@@ -9,7 +9,7 @@ import type { Artifacts, BlobObject, SqlStorage, SqlStorageValue } from "one";
 
 type ListOptions = Exclude<Parameters<Artifacts["list"]>[0], string>;
 type Listed = { objects: BlobObject[]; truncated: boolean; cursor?: string; delimitedPrefixes: string[] };
-import { ask } from "../../../../tooling/explore/explore.ts";
+import { alive, ask } from "../../../../tooling/explore/explore.ts";
 
 /** An Actor's `ctx.storage.sql`, with `migrations` applied. */
 export function sql(migrations: readonly string[]): SqlStorage & { db: Database } {
@@ -19,6 +19,8 @@ export function sql(migrations: readonly string[]): SqlStorage & { db: Database 
     db,
     databaseSize: 0,
     exec<Row extends Record<string, SqlStorageValue>>(query: string, ...bindings: SqlStorageValue[]) {
+      // A holder that stopped runs nothing more, as an Actor's turn that never ran writes nothing.
+      alive(query.trim().split(/\s+/)[0]);
       const rows = db.query(query).all(...(bindings as never[])) as Row[];
       let at = 0;
       return {

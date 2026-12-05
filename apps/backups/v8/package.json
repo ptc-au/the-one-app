@@ -1,0 +1,9 @@
+{
+  "name": "backups",
+  "private": true,
+  "dependencies": {
+    "@noble/hashes": "^1.8.0",
+    "aws4fetch": "^1.0.20",
+    "fast-xml-parser": "^5.2.5"
+  }
+}
