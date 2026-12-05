@@ -313,6 +313,9 @@ pub struct Engine {
     watchdog: Watchdog,
 }
 
+/// The runtime's own JavaScript, included where this crate is compiled.
+const RUNTIME_JS: &str = include_str!("../js/runtime.js");
+
 mod sources {
     include!(concat!(env!("OUT_DIR"), "/sources.rs"));
 }
@@ -325,8 +328,9 @@ fn embedded(mut ext: deno_core::Extension) -> deno_core::Extension {
             .map(|f| match &f.code {
                 #[allow(deprecated)]
                 deno_core::ExtensionFileSourceCode::LoadedFromFsDuringSnapshot(path) => {
-                    match sources::SOURCES.iter().find(|(p, _)| p == path) {
-                        Some((_, code)) => deno_core::ExtensionFileSource::new_computed(f.specifier, Arc::from(*code)),
+                    let ours = *path == concat!(env!("CARGO_MANIFEST_DIR"), "/js/runtime.js");
+                    match sources::SOURCES.iter().find(|(p, _)| p == path).map(|(_, code)| *code).or(ours.then_some(RUNTIME_JS)) {
+                        Some(code) => deno_core::ExtensionFileSource::new_computed(f.specifier, Arc::from(code)),
                         None => panic!("{path} isn't in the binary (build.rs)"),
                     }
                 }

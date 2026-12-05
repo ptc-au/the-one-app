@@ -1,7 +1,9 @@
 //! deno_core reads its extensions' JavaScript from where Cargo unpacked them, unless the isolate starts from a
 //! snapshot made on the machine that built it. A device doesn't have those files, and makes its own snapshot: so the
 //! JavaScript of the extensions the runtime uses is put in the binary here (`sources.rs`), from where Cargo unpacked
-//! each at the version Cargo.lock has. (`cargo metadata` would say where, but can't run while Cargo builds.)
+//! each at the version Cargo.lock has. (`cargo metadata` would say where, but can't run while Cargo builds.) The
+//! runtime's own (`js/runtime.js`) isn't here: a path this script writes is the folder it ran in, which a build shared
+//! by worktrees doesn't run again in another, so `engine.rs` includes it where the crate itself is compiled.
 use std::fmt::Write;
 
 fn main() {
@@ -34,11 +36,8 @@ fn main() {
                 .unwrap();
         }
     }
-    let ours = format!("{manifest}/js/runtime.js");
-    writeln!(sources, "    ({ours:?}, include_str!({ours:?})),").unwrap();
     sources.push_str("];\n");
     std::fs::write(format!("{}/sources.rs", std::env::var("OUT_DIR").unwrap()), sources).unwrap();
-    println!("cargo:rerun-if-changed=js/runtime.js");
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=../../Cargo.lock");
 }
