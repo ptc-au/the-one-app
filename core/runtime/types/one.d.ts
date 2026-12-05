@@ -135,6 +135,12 @@ export type Caller =
       readonly xWing?: string;
       /** Whether their agent made it over MCP, not they on a screen of theirs or their own device's CLI. */
       readonly agent?: boolean;
+      /**
+       * The program the call came from, by the name it gives (MCP's `clientInfo.name`: `one-app`, `one-web`, `one-cli`),
+       * whether it came over the web, and what its device signed for it, which the network's edge checks before it lets
+       * the call act as its person (`apps/sign-in/edge/signed.ts`). A name is only what the program says.
+       */
+      readonly client?: { readonly name: string; readonly web: boolean; readonly signed?: JsonObject };
     }
   | { readonly kind: "link"; readonly link: `links/${string}` }
   | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] };
@@ -451,7 +457,18 @@ export interface Program {
 export interface Devices {
   /** The person a device belongs to, or `null` where it's nobody's. */
   owner(device: string): Promise<`users/${string}` | null>;
-  list(): Promise<readonly { readonly id: string; readonly name: string; readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web"; readonly online: boolean }[]>;
+  /**
+   * The subject's devices, or with `user` that person's, each as it said it was when it last connected: its name, the
+   * command that ran it where a terminal did (`ptc`), and the machine it runs on as `builds` names them (`macos-aarch64`).
+   */
+  list(options?: { readonly user?: `users/${string}` }): Promise<readonly {
+    readonly id: string;
+    readonly name: string;
+    readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web";
+    readonly online: boolean;
+    readonly command?: string | null;
+    readonly target?: string | null;
+  }[]>;
   call<T = JsonValue>(device: string, tool: string, args?: JsonObject): Promise<T>;
 }
 
@@ -531,6 +548,27 @@ export interface Artifacts {
   delete(paths: string | readonly string[]): Promise<void>;
   /** The prefixes of what the network's servers make again when it's missing (caches, built images), which a copy of the bucket leaves out. */
   readonly remade: readonly string[];
+}
+
+/**
+ * `env.EDGE`: this app's own edge function (`edge/`), as a Workers service binding: `fetch` a path of it at the network's
+ * address, signed as this server, which it answers only for the network's own. It's never sent again by itself, as a
+ * request that changes something once mustn't be.
+ */
+export interface Edge {
+  fetch(path: string, init?: RequestInit): Promise<Response>;
+}
+
+/** `env.USERS`: the network's users, as One Core keeps who's who. */
+export interface Users {
+  /** The network's first owner, who stays an owner, or `null` before it has one. */
+  firstOwner(): Promise<`users/${string}` | null>;
+  /**
+   * Renames a user: everything of theirs moves to the new name, and their old addresses lead there, as GitHub's do;
+   * the apps that hook `renamed` rename them in what they keep, and those that didn't are `unheard`. A `RefusedError`
+   * for a name that's a group's or an app's. Says each stage as the call's progress.
+   */
+  rename(from: `users/${string}`, to: `users/${string}`): Promise<{ readonly unheard: readonly { readonly app: string; readonly why: string }[] }>;
 }
 
 /** `env.ENVIRONMENT`: what this server's environment gives the app, by the names its manifest's `environment` lists. */
@@ -830,6 +868,8 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly CONTAINER: Container;
   readonly TELEMETRY: Telemetry;
   readonly PUSH: Push;
+  readonly EDGE: Edge;
+  readonly USERS: Users;
   // Devices only.
   readonly INSPECTOR: Inspector;
   readonly CHROME: Chrome;
@@ -842,7 +882,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ARTIFACTS" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH";
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ARTIFACTS" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH" | "EDGE" | "USERS";
 export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "MCP" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
