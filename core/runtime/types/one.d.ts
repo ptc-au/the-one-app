@@ -302,6 +302,7 @@ export interface Events {
 
 /** `env.HOOKS`: calls the hooks this app offers, answered by every app that subscribes with `onHook`. */
 export interface Hooks {
+  /** Each answering app's answer, by app. Once every app has been asked, it rejects with an `Error` naming each that subscribes and didn't answer, as `app (why)`. */
   collect<T extends JsonValue = JsonValue>(hook: string, about: JsonObject): Promise<Readonly<Record<string, T>>>;
   validate(hook: string, about: JsonObject): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }>;
   mutate<T extends JsonObject = JsonObject>(hook: string, about: T): Promise<T>;
@@ -348,6 +349,8 @@ export interface InstalledApp {
   readonly settings?: readonly SettingsDeclaration[];
   readonly entrypoints?: readonly AppEntrypoint[];
   readonly widgets?: readonly AppWidget[];
+  /** The hooks it answers (`onHook`), as `<app>.<hook>` for another app's and bare for the platform's. */
+  readonly hooks: readonly string[];
 }
 
 /** Where a deployed app's code came from: a repo's address (`one::users/alice/made/git-repos/notes`), the commit, and the app's folder and ref in it. */
@@ -476,6 +479,25 @@ export interface Network {
   readonly self: string;
   /** The server the network's edge names as active, in the edge's epoch (which only rises), or `null` before it says. */
   active(): Promise<{ readonly key: string; readonly epoch: number } | null>;
+  /** The network's first owner, as the bucket's `network/owner` says now (uncached), or `null` while it has none. */
+  firstOwner(): Promise<`users/${string}` | null>;
+  /**
+   * Tells the network's edge, which keeps who owns the network too (only its owners add a server), that `owner` is added
+   * or removed, as the call's caller asks (an owner's device signed the call). Throws a `RefusedError` of why the edge
+   * refused. Does nothing on a network with no address.
+   */
+  setOwner(change: "add" | "remove", owner: `users/${string}`): Promise<void>;
+}
+
+/**
+ * `env.ARTIFACTS`: every artifact's blobs by their paths in the bucket (`<artifact>/<key>`), for the apps that decide who
+ * reaches what (Permissions). Trusted apps only.
+ */
+export interface Artifacts {
+  /** The paths of the blobs whose path starts with `prefix`, such as `users/alice/made/notes/7/`. */
+  list(prefix: string): Promise<readonly string[]>;
+  /** Moves every blob under `from/` to the same key under `to/`, each moved once and none left behind; run again after a stop, it finishes. */
+  move(from: string, to: string): Promise<void>;
 }
 
 /** `env.ENVIRONMENT`: what this server's environment gives the app, by the names its manifest's `environment` lists. */
@@ -767,6 +789,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly WEBHOOKS: Webhooks;
   readonly NETWORK: Network;
   readonly RUNTIME: Runtime;
+  readonly ARTIFACTS: Artifacts;
   readonly ENVIRONMENT: Environment;
   readonly CONTAINER: Container;
   readonly TELEMETRY: Telemetry;
@@ -783,7 +806,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH";
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ARTIFACTS" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH";
 export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "MCP" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
