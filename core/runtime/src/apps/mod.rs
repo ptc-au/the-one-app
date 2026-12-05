@@ -290,7 +290,7 @@ fn prepare(tools: &Tools, folder: &Path, app: &str) -> Result<()> {
 }
 
 /// An app's `v8/` folder built: its packages installed, its server bundled, its screens listed.
-fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app: &str, work: &Path) -> Result<Built> {
+pub fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let folder = folder.to_path_buf();
     let server = folder.join("server");
     anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");

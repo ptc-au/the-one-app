@@ -137,7 +137,7 @@ pub struct Running {
     pub code: Code,
     pub actor: Option<ActorKey>,
     pub log: CallLog,
-    pub replay: Option<Rc<bindings::Replay>>,
+    pub replay: Option<Rc<dyn bindings::Answers>>,
     pub calls: u32,
     pub returned: u32,
     /// Codecs opened for encrypted databases during this call, dropped when it ends.
@@ -181,6 +181,8 @@ pub struct Host {
     pub platform: Option<Arc<dyn bindings::Platform>>,
     /// What `env.RUNTIME` sees of the calls.
     pub observe: Option<Arc<bindings::runtime::Observe>>,
+    /// What answers every task's bindings in place of the host, where something does (the model checker).
+    pub answers: Option<Rc<dyn bindings::Answers>>,
 }
 
 /// A version's app, files by path, and entry.
@@ -315,10 +317,12 @@ pub struct Engine {
     actors: HashMap<ActorKey, ActorId>,
     actor_keys: HashMap<ActorId, ActorKey>,
     /// What the next started task is handed back, replaying it.
-    replaying: Option<Rc<bindings::Replay>>,
+    replaying: Option<Rc<dyn bindings::Answers>>,
     options: Options,
     oom: Arc<AtomicBool>,
     watchdog: Watchdog,
+    /// Whether the event loop had none of its own work left at the last turn: no op under way, as WebCrypto's.
+    quiet: bool,
 }
 
 /// The runtime's own JavaScript, included where this crate is compiled.
@@ -507,6 +511,7 @@ impl Engine {
             unkept: vec![],
             platform: options.platform.clone(),
             observe: options.observe.clone(),
+            answers: None,
         }));
         let oom = Arc::new(AtomicBool::new(false));
         let (js, fns, watchdog) = isolate(&options, &host, &oom)?;
@@ -527,6 +532,7 @@ impl Engine {
             options,
             oom,
             watchdog,
+            quiet: true,
         })
     }
 
@@ -575,6 +581,7 @@ impl Engine {
             options,
             oom,
             watchdog,
+            quiet: true,
         };
         let files = std::mem::take(&mut e.host.borrow_mut().files);
         e.host.borrow_mut().settled.clear();
@@ -738,6 +745,26 @@ impl Engine {
     /// How many tasks it has, queued or running.
     pub fn pending(&self) -> usize {
         self.invocations.len()
+    }
+
+    /// Whether nothing is left for it to do of its own: no task queued, no op under way, and no binding's answer in
+    /// that its task hasn't heard. What waits is only bindings' work.
+    pub fn quiet(&self) -> bool {
+        let h = self.host.borrow();
+        self.quiet && h.sched.queue.is_empty() && h.inflight.is_empty() && h.settled.is_empty() && self.outgoing.is_empty()
+    }
+
+    /// Kills every task and forgets every actor's instance, as a restart does, keeping the code loaded: what the model
+    /// checker's next run starts from (`src/bin/explore.rs`).
+    pub fn reset(&mut self) -> anyhow::Result<()> {
+        let tasks: Vec<Task> = self.invocations.keys().copied().collect();
+        for task in tasks {
+            self.kill(task)?;
+        }
+        let actions = self.host.borrow_mut().sched.step(Event::Restart);
+        self.apply(actions)?;
+        self.log.clear();
+        Ok(())
     }
 
     pub fn kill(&mut self, task: Task) -> anyhow::Result<()> {
@@ -933,7 +960,7 @@ impl Engine {
             asked: vec![],
             answer: Ok(vec![]),
         };
-        let replay = self.replaying.take();
+        let replay = self.replaying.take().or_else(|| self.host.borrow().answers.clone());
         self.host.borrow_mut().tasks.insert(
             task,
             Running {
@@ -1098,6 +1125,7 @@ impl Engine {
         let polled = self.js.poll_event_loop(cx, PollEventLoopOptions::default());
         self.watchdog.leave();
         self.check_heap()?;
+        self.quiet = matches!(polled, Poll::Ready(Ok(())));
         let fired = self.watchdog.fired();
         if fired {
             self.js.v8_isolate().cancel_terminate_execution();

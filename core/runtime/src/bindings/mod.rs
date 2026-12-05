@@ -115,6 +115,18 @@ impl Abort {
     }
 }
 
+/// What hands a task back what its bindings got, in place of the host doing them: a recorded call's log (`Replay`),
+/// or the model checker (`src/bin/explore.rs`), which answers each as a step it chooses. The bindings it doesn't
+/// `answer` the host does for real.
+pub trait Answers {
+    /// Whether it hands back what binding `name` got.
+    fn answers(&self, name: &str) -> bool;
+    /// A binding that waits: what it got, its task's `call`-th.
+    fn wait(self: Rc<Self>, task: Task, call: u32, name: String, args: Value) -> futures::future::LocalBoxFuture<'static, Got>;
+    /// A binding that answers at once.
+    fn now(&self, task: Task, name: &str, args: &Value) -> Got;
+}
+
 /// What a task got, handed back in the order it came back.
 pub struct Replay {
     asked: Vec<Asked>,
@@ -127,27 +139,35 @@ impl Replay {
     pub fn new(asked: Vec<Asked>) -> Self {
         Self { asked, next: Cell::new(0), sync: Cell::new(0), notify: Notify::new() }
     }
+}
 
-    async fn take(&self, call: u32, name: &str, args: &Value) -> Got {
-        let Some(asked) = self.asked.iter().find(|a| a.call == call) else {
-            return Got::Failed(format!("replay: the task asked for {name} where it didn't"));
-        };
-        if asked.name != name || &asked.args != args {
-            return Got::Failed(format!(
-                "replay: the task asked for {name} {args} where it asked for {} {}",
-                asked.name, asked.args
-            ));
-        }
-        while self.next.get() != asked.order {
-            self.notify.notified().await;
-        }
-        self.next.set(asked.order + 1);
-        self.notify.notify_waiters();
-        asked.got.clone()
+impl Answers for Replay {
+    fn answers(&self, _name: &str) -> bool {
+        true
+    }
+
+    fn wait(self: Rc<Self>, _task: Task, call: u32, name: String, args: Value) -> futures::future::LocalBoxFuture<'static, Got> {
+        Box::pin(async move {
+            let Some(asked) = self.asked.iter().find(|a| a.call == call) else {
+                return Got::Failed(format!("replay: the task asked for {name} where it didn't"));
+            };
+            if asked.name != name || asked.args != args {
+                return Got::Failed(format!(
+                    "replay: the task asked for {name} {args} where it asked for {} {}",
+                    asked.name, asked.args
+                ));
+            }
+            while self.next.get() != asked.order {
+                self.notify.notified().await;
+            }
+            self.next.set(asked.order + 1);
+            self.notify.notify_waiters();
+            asked.got.clone()
+        })
     }
 
     /// The next binding the task asked for that answered at once.
-    fn take_sync(&self, name: &str) -> Got {
+    fn now(&self, _task: Task, name: &str, _args: &Value) -> Got {
         let i = self.sync.get();
         let found = self.asked.iter().filter(|a| a.order == u32::MAX).nth(i);
         self.sync.set(i + 1);
@@ -408,12 +428,15 @@ pub(crate) fn ask(
     h.aborts.insert(binding, abort.clone());
     let running = h.tasks.get_mut(&task).ok_or_else(killed)?;
     running.calls += 1;
-    let (replay, call) = (running.replay.clone(), running.calls - 1);
+    let (replay, call) = (running.replay.clone().filter(|r| r.answers(name)), running.calls - 1);
     h.asked.insert(binding, (task, call, name.to_string(), args.clone()));
     let name = name.to_string();
     h.inflight.push(Box::pin(async move {
-        let got = match &replay {
-            Some(replay) => replay.take(call, &name, &args).await,
+        let got = match replay {
+            Some(replay) => tokio::select! {
+                got = replay.wait(task, call, name, args) => got,
+                _ = abort.wait() => Got::Failed("aborted".into()),
+            },
             None => tokio::select! {
                 got = work => got,
                 _ = abort.wait() => Got::Failed("aborted".into()),
@@ -630,7 +653,14 @@ pub fn op_actor(
         let h = host.borrow();
         let running = h.tasks.get(&task).ok_or_else(killed)?;
         let (subject, caller) = (running.log.subject.clone(), running.caller.clone());
-        (h.forward.is_some(), running.actor.clone(), running.replay.is_some(), h.actor_waits.clone(), subject, caller)
+        (
+            h.forward.is_some(),
+            running.actor.clone(),
+            running.replay.as_ref().is_some_and(|r| r.answers("actor")),
+            h.actor_waits.clone(),
+            subject,
+            caller,
+        )
     };
     if forward {
         return Err(JsErrorBox::generic("an untrusted app reaches no actor"));
@@ -676,9 +706,9 @@ fn answered(
     now: impl FnOnce(&Shared) -> Got,
 ) -> Result<Got, JsErrorBox> {
     let host = host(state);
-    let replay = host.borrow().tasks.get(&task).ok_or_else(killed)?.replay.clone();
+    let replay = host.borrow().tasks.get(&task).ok_or_else(killed)?.replay.clone().filter(|r| r.answers(name));
     let got = match replay {
-        Some(r) => r.take_sync(name),
+        Some(r) => r.now(task, name, &args),
         None => {
             let _paused = state.try_borrow::<crate::watchdog::Host>().and_then(|h| h.pause());
             now(&host)

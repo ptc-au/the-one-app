@@ -158,7 +158,7 @@ pub fn op_worker_post(
         if !files.contains_key(&entry) {
             return Err(JsErrorBox::generic(format!("no worker script {entry}")));
         }
-        (app, files, running.replay.is_some())
+        (app, files, running.replay.as_ref().is_some_and(|r| r.answers("worker")))
     };
     if !replaying && pool.is_none() {
         return Err(JsErrorBox::generic("no workers here"));

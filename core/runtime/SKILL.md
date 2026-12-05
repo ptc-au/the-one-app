@@ -194,3 +194,21 @@ bun core/runtime/check/check.ts <app-dir> [--untrusted]
 
 Strict tsgo against these types and the UI library's, and the few rules types can't say
 (`core/runtime/check/README.md`).
+
+## Model checks
+
+What keeps state over time is checked in every interleaving its environment allows, by the model checker
+(`tooling/explore/explore.ts`), with the app on the real runtime (`tooling/explore/runtime.ts`, as Miniflare runs
+workerd): its code, database and actors are real, and every binding the server would answer is a step the model
+checker chooses, answered by the scenario.
+
+```sh
+bun tooling/explore/explore.ts apps/vault/v8/checks/expire.ts
+```
+
+`apps/vault/v8/checks/` is the example: `world.ts` answers the bindings, each scenario's requests call tools
+(`rt.call`), and `after` rings an alarm (`rt.alarm`) and reads the database (`rt.sql`).
+
+A binding's answer is named by what it is (`apps.call`, `blobs.put`, `secrets.seal`, `fetch`; a timer is `sleep`) and
+handed its arguments and who asked; what it throws, the code hears. The environment's assumptions the checks keep to
+are in `checks/assumptions`.

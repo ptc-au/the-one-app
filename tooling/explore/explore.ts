@@ -1,6 +1,7 @@
 // A stateless model checker: runs real code through every interleaving of its steps that its environment's assumptions
 // allow, and checks the invariants that must hold after each. A step is one thing the environment could order
-// differently: one D1 statement (`d1.ts`), or whatever else a check marks with `step`. Each request of a scenario runs
+// differently: a binding of an app run on the runtime (`runtime.ts`), one D1 statement (`d1.ts`), or whatever else a
+// check marks with `step`. Each request of a scenario runs
 // until it reaches a step; the model checker picks which waiting step goes next, depth first, replaying the scenario
 // from scratch for each sequence of choices, as Concuerror and Shuttle do. A scenario may also let the environment cut
 // a request short at a step (`crashes`), as a Worker stops when its client goes, so the step and everything after it
@@ -157,6 +158,13 @@ for (const name of ["decrypt", "deriveBits", "deriveKey", "digest", "encrypt", "
 }
 
 /**
+ * What else is under way that a request may be waiting on, as WebCrypto's calls are: each says whether it is. The
+ * runtime (`runtime.ts`) is, from a command it's sent until it says it has nothing left but to wait on a step.
+ */
+export const busy = new Set<() => boolean>();
+const idle = () => underway === 0 && ![...busy].some((working) => working());
+
+/**
  * The timers the code set that haven't fired or been cleared: while one is, a run may have more to do in a timer's turn.
  */
 const timers = new Set<unknown>();
@@ -181,13 +189,13 @@ async function settle() {
   for (let before = -1; ; ) {
     for (let still = 0; still < 20; ) {
       await new Promise((resolve) => setImmediate(resolve));
-      if (waiting.length === before && underway === 0) still++;
+      if (waiting.length === before && idle()) still++;
       else (before = waiting.length), (still = 0);
     }
     if (!timers.size) return;
     const was = fired;
     await new Promise((resolve) => realSetTimeout(resolve, 0));
-    if (fired === was && waiting.length === before && underway === 0) return;
+    if (fired === was && waiting.length === before && idle()) return;
   }
 }
 
@@ -446,7 +454,7 @@ export function impure(file: string) {
 
 // A checks file in another repo, an app's own, can't import this file by a path it knows: it takes the same model
 // checker from here, `globalThis[Symbol.for("explore")]`, set before any checks file loads.
-(globalThis as Record<symbol, unknown>)[Symbol.for("explore")] = { actor, Cut, Unanswered, alive, step, ask, clock };
+(globalThis as Record<symbol, unknown>)[Symbol.for("explore")] = { actor, Cut, Unanswered, alive, step, ask, clock, busy };
 
 if (!isMainThread) {
   // A worker of `shared`: it runs each share it's given, telling between runs whether it was asked for one.
