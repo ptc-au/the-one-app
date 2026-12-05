@@ -25,7 +25,8 @@
 // it had since it last stopped, a client's request, an alarm or its timed jobs; the tunnel losing a server a look saw
 // on has it running by the next look, as a call that found no server does while none is restarting, and nothing
 // else a client asks (listening, the relay and its probe) starts it; an alarm that's due while every server is off has it running by the next look; it stops only once it
-// has taken no call for `IDLE`, with no alarm due within it that no other server is ready for; and once it has stepped
+// has taken no call for `IDLE`, with no alarm due within it that no other server is ready for, and not while its own
+// server is still starting (moving the network's data) with no other ready, for `START`, after which it stops all the same; and once it has stepped
 // aside for a server that's ready, it has stopped by the first look `IDLE` after its last call.
 //
 // And the alert the edge raises where there's no server (`relay/outage.ts`), as `Presence` looks each time a request
@@ -36,7 +37,7 @@
 // one ready; it fires once calls have found no server, each within `HOLD` of the last, with none ready, for
 // `NO_SERVER`; and while the fallback can start, only for a server stuck restarting onto an update.
 import type { Machine } from "../../../tooling/explore/states.ts";
-import { decide, HOLD, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../fallback/decide.ts";
+import { decide, HOLD, IDLE, LOOK, REQUESTS, SAFETY, START, unserved as missed, WAKE, type Kept, type Tunnel } from "../fallback/decide.ts";
 import { NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
 
 /** `gone`: it went without a word, so it takes no call, but `Presence` has it as ready still. */
@@ -49,6 +50,9 @@ type State = {
   running: boolean;
   /** Whether the fallback has stepped aside. */
   aside: boolean;
+  /** Whether the fallback's own server is still starting, as it joins or moves the network's data, so takes no call; and when the fallback last started: the invariants' own. */
+  booting: boolean;
+  began: number | null;
   kept: Kept;
   /** When a call last found no server, as `Presence` keeps it. */
   unserved: number | null;
@@ -140,6 +144,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       {
         now: state.now,
         running: state.running,
+        up: !state.booting,
         ready: server === "ready" || server === "gone",
         restarting: server === "restarting",
         unserved: state.unserved,
@@ -155,7 +160,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     const changing = tunnel === null || server === "restarting";
     const future = [(kept.slept ?? 0) + WAKE, ...(state.alarm === null ? [] : [state.alarm])].filter((at) => at > state.now);
     const owed = running || act === "start" ? null : changing ? state.now + LOOK : future.length ? Math.min(...future) : null;
-    return { ...state, server, went: server === "off" ? null : state.went, answered, kept, running, aside: running && state.aside, forgot: running && state.forgot, wake: next, looked: state.now, did: true, owed };
+    return { ...state, server, went: server === "off" ? null : state.went, answered, kept, running, aside: running && state.aside, booting: act === "start" ? running : running && state.booting, began: act === "start" ? state.now : state.began, forgot: running && state.forgot, wake: next, looked: state.now, did: true, owed };
   };
   const passes = (state: State, wanted: number, told = false): State => {
     // Never past when it next looks: what its last look said, or `SAFETY` after it. One that can't start has no look to
@@ -175,7 +180,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     const last = now - (by % RETRY);
     const again = state.calling && none({ ...state, ...tried }, "call") ? { unserved: unserved(tried.unserved ?? state.unserved, last, "call"), asked: last } : {};
     // And the fallback, once it has stepped back, takes them, as it takes any call.
-    const taken = state.calling && state.running && !aside && server !== "ready" ? { called: last, forgot: false } : {};
+    const taken = state.calling && state.running && !state.booting && !aside && server !== "ready" ? { called: last, forgot: false } : {};
     const after = { ...state, ...tried, ...again, ...taken, calling: "asked" in again, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica, did: false };
     // It looks where it's due to, or where `Presence` noticed a server gone and told it.
     return now >= due || (told && noticed) ? look(after) : alert(after);
@@ -185,8 +190,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     breaks,
     most: 40_000_000,
     init: [
-      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
-      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "ready", replica: false, running: false, aside: false, booting: false, began: null, kept: { started: null, slept: null, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "off", replica: false, running: false, aside: false, booting: false, began: null, kept: { started: null, slept: 0, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
     ],
     moves: (state) => {
       const moves: [string, State][] = [];
@@ -200,7 +205,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
         if (tells) moves.push([`${label}, and the edge tells the fallback`, decides(then)]);
       };
       if (state.server === "ready") env("the server takes a call", {});
-      if (state.running && !state.aside) env("the fallback takes a call", { called: state.now, forgot: false });
+      if (state.running && !state.aside && !state.booting) env("the fallback takes a call", { called: state.now, forgot: false });
+      if (state.booting) env("the fallback's server has started", { booting: false });
       if (state.running && !state.forgot) env("the fallback's program restarts onto an update, and says it has taken no call", { forgot: true });
       // It hears the server came or went, and looks.
       if (state.running && state.aside !== said(state)) env(said(state) ? "the fallback steps aside" : "the fallback steps back", { aside: said(state) }, false, true);
@@ -246,7 +252,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     // Times as how long ago they were, where all the step compares them with is at most `WAKE`.
     key: (state) => {
       const ago = (at: number | null) => (at === null ? null : Math.min(state.now - at, WAKE + 1));
-      const kept = { started: ago(state.kept.started), slept: ago(state.kept.slept), served: ago(state.kept.served) };
+      const kept = { started: ago(state.kept.started), slept: ago(state.kept.slept), served: ago(state.kept.served), starting: ago(state.kept.starting) };
       return { ...state, now: 0, kept, outage: state.outage && { ...state.outage, since: ago(state.outage.since)! }, spell: ago(state.spell), looked: ago(state.looked), wake: state.wake === null ? null : state.wake - state.now, owed: state.owed === null ? null : state.owed - state.now, unserved: ago(state.unserved), asked: ago(state.asked), answered: ago(state.answered), lost: ago(state.lost), went: ago(state.went), called: ago(state.called), alarm: state.alarm === null ? null : Math.max(state.alarm - state.now, -WAKE - 1) };
     },
     always: (before, label, after) => {
@@ -254,7 +260,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       if (after.sent === "no_server" && before.firing) return `${label}: it fired again, with no server since ${after.outage?.since}, having fired already`;
       if (after.sent === "no_server" && ready(after)) return `${label}: it fired while a server is ready`;
       if (after.sent === "no_server_resolved" && !before.firing) return `${label}: it resolved what never fired`;
-      if (after.sent === "no_server" && !after.broken && after.server !== "restarting") return `${label}: it fired while the fallback could take over, with the server ${after.server}`;
+      if (after.sent === "no_server" && !after.broken && !before.booting && !after.booting && after.server !== "restarting") return `${label}: it fired while the fallback could take over, with the server ${after.server}`;
       if (looked && after.firing && ready(after)) return `${label}: it still fires at ${after.now}, with a server ready`;
       if (looked && !after.firing && after.spell !== null && after.now - after.spell >= NO_SERVER) return `${label}: requests found no server from ${after.spell} to ${after.unserved}, with none ready, and it hasn't fired at ${after.now}`;
       const slept = before.kept.slept ?? 0;
@@ -274,13 +280,16 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
         if (after.alarm !== null && after.alarm <= after.now && after.alarm > slept) return `${label}: an alarm due at ${after.alarm} has no server to run it at ${after.now}`;
       }
       if (before.running && !after.running) {
-        const idle = after.now - Math.max(before.called ?? 0, before.kept.started ?? after.now) >= IDLE;
+        if (before.booting && !said(after) && after.now - before.began! < START) return `${label}: it stopped at ${after.now} while its server, started at ${before.began}, was still starting`;
+        const idle = after.now - Math.max(before.called ?? 0, before.kept.started ?? after.now, before.kept.starting ?? 0) >= IDLE;
         const soon = !said(after) && after.alarm !== null && after.alarm > after.now && after.alarm - after.now < IDLE;
         if (!idle || soon) return `${label}: it stopped at ${after.now}, having last taken a call at ${before.called}${soon ? `, with an alarm due at ${after.alarm}` : ""}`;
       }
       // Aside for a server that's ready, it takes no call, and the same rule stops it.
-      if (after.did && after.running && after.aside && after.server === "ready" && after.now - Math.max(after.called ?? 0, after.kept.started ?? after.now) >= IDLE)
+      if (after.did && after.running && after.aside && after.server === "ready" && after.now - Math.max(after.called ?? 0, after.kept.started ?? after.now, after.kept.starting ?? 0) >= IDLE)
         return `${label}: it still runs at ${after.now}, aside while the server is ready, having last taken a call at ${after.called}`;
+      // A server of its own that never starts doesn't keep it running.
+      if (after.did && after.running && after.booting && after.now - after.began! >= START + IDLE) return `${label}: it still runs at ${after.now}, its server started at ${after.began} and never up`;
       // Its alarm is what its last look said it would need: time never passes what it owed itself, whatever it was told.
       if (!after.broken && before.owed !== null && before.now < before.owed && after.now > before.owed) return `${label}: time passed ${before.owed}, when its last look at ${before.looked} owed itself another, and it didn't look`;
       return null;
@@ -295,6 +304,8 @@ export const machines: Machine<State>[] = [
   machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, true, (was, seen) => alerted(was && seen.unserved !== null && seen.now - seen.unserved >= HOLD ? null : was, seen)),
   machine("mutant: the alert fires again each time requests come back", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, fired: false }, seen)),
   machine("mutant: it starts whenever no server is ready, as one restarting onto an update isn't", (seen, kept) => decide({ ...seen, restarting: false }, kept), probed, missed, true),
+  machine("mutant: it stops 5 min after it started while its server is still starting, as before 6 Dec", (seen, kept) => decide({ ...seen, up: true }, kept), probed, missed, true),
+  machine("mutant: a server of its own that never starts keeps it running", (seen, kept) => decide(seen, { ...kept, started: seen.running && !seen.up ? seen.now : kept.started }), probed, missed, true),
   machine("mutant: it stops once it has run for 5 min, whatever it was asked", (seen, kept) => decide({ ...seen, called: null }, kept), probed, missed, true),
   machine("mutant: Presence forgets the calls a server's program took before it restarted onto an update, as before 4 Dec", decide, probed, missed, true, true, alerted, true),
   machine("mutant: alarms don't wake it", (seen, kept) => decide({ ...seen, alarms: [] }, kept), probed, missed, true),

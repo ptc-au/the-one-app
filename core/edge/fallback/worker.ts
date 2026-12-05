@@ -143,12 +143,13 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const here: Record<string, Presence | null> = Object.fromEntries(Object.entries(looked.presence));
     // One that stopped to take an update, and isn't back yet, is back within seconds.
     const restarting = (key: string) => ["stopping", "starting"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status !== "up_to_date";
-    const was = await storage.get<number>(["started", "slept", "served"]);
-    const kept: Kept = { started: was.get("started") ?? null, slept: was.get("slept") ?? null, served: was.get("served") ?? null };
+    const was = await storage.get<number>(["started", "slept", "served", "starting"]);
+    const kept: Kept = { started: was.get("started") ?? null, slept: was.get("slept") ?? null, served: was.get("served") ?? null, starting: was.get("starting") ?? null };
     const { act, kept: keep, why, next } = decide(
       {
         now: Date.now(),
         running: container.running,
+        up: !!mine && here[mine]?.server_daemon_status === "running",
         ready: servers.some((key) => here[key]?.server_ready),
         restarting: servers.some(restarting),
         unserved,

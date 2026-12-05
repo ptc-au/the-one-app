@@ -31,6 +31,12 @@ export const SAFETY = 60_000;
 export const HOLD = 28_000;
 /** How long it runs with no call before it stops. */
 export const IDLE = 5 * 60_000;
+/**
+ * How long its own server may take to start, as it joins or moves the network's data to the runtime, which takes no
+ * call and so isn't idle: PTC's took over 5 min on 6 Dec, and was stopped part-way at each wake. One that hasn't
+ * started by then won't, so it's idle from then on, and stops.
+ */
+export const START = 30 * 60_000;
 /** How often it starts, while it's stopped, for the jobs due every so often (an hour, the Backups app's). */
 export const WAKE = 60 * 60_000;
 
@@ -39,6 +45,8 @@ export type Seen = {
   now: number;
   /** Whether its container runs. */
   running: boolean;
+  /** Whether its own server runs, as it said at the edge: one still starting takes no call yet. */
+  up: boolean;
   /** Whether another of the network's servers is ready. */
   ready: boolean;
   /** Whether another stopped to restart onto an update and isn't back yet (`Presence`'s `STOPPING`, a minute at most). */
@@ -80,10 +88,11 @@ export function unserved(was: number | null, now: number, request: Request): num
 }
 
 /**
- * What it keeps between looks: when it started, when it last stopped, and when the network's tunnel last answered as it
- * looked while it wasn't running, which another of the network's servers did.
+ * What it keeps between looks: when it started, when it last stopped, when the network's tunnel last answered as it
+ * looked while it wasn't running, which another of the network's servers did, and when a look while it ran last found
+ * its own server still starting.
  */
-export type Kept = { started: number | null; slept: number | null; served: number | null };
+export type Kept = { started: number | null; slept: number | null; served: number | null; starting: number | null };
 
 export type Do = "start" | "stop" | "nothing";
 
@@ -114,13 +123,16 @@ function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
   if (seen.running) {
     // One that ran before its Durable Object kept when it started is taken as started now.
     const started = kept.started ?? now;
-    const active = Math.max(seen.called ?? 0, started);
+    // Its server takes no call while it starts, so it's idle only from once it runs, or `START` after it started, or
+    // as another server is ready, which takes the calls.
+    const starting = !seen.up && !ready && now - started < START ? now : kept.starting;
+    const active = Math.max(seen.called ?? 0, started, starting ?? 0);
     // An alarm another server that's ready runs isn't the fallback's to wait for.
     const soon = !ready && seen.alarms.some((alarm) => alarm > now && alarm - now < IDLE);
-    if (now - active >= IDLE && !soon) return { act: "stop", kept: { started: null, slept: now, served }, why: `it has taken no call for ${IDLE / 60_000} min` };
-    return { act: "nothing", kept: { ...kept, started, served }, why: "" };
+    if (now - active >= IDLE && !soon) return { act: "stop", kept: { started: null, slept: now, served, starting: null }, why: `it has taken no call for ${IDLE / 60_000} min` };
+    return { act: "nothing", kept: { ...kept, started, served, starting }, why: "" };
   }
-  const nothing = { act: "nothing" as const, kept: { ...kept, started: null, served }, why: "" };
+  const nothing = { act: "nothing" as const, kept: { ...kept, started: null, served, starting: null }, why: "" };
   if (ready || seen.restarting) return nothing;
   // The tunnel had a server since it last stopped, and has none now.
   const lost = seen.tunnel === "empty" && kept.served !== null && kept.served > slept;
@@ -135,5 +147,5 @@ function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
         : now - slept >= WAKE
           ? "its timed jobs are due"
           : "";
-  return why ? { act: "start", kept: { started: now, slept: kept.slept, served }, why } : nothing;
+  return why ? { act: "start", kept: { started: now, slept: kept.slept, served, starting: null }, why } : nothing;
 }
