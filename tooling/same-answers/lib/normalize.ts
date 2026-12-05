@@ -5,12 +5,27 @@
 //    `lease_until`, `expires`) when it's a time in seconds or milliseconds;
 //  - a token or secret an app makes, and the id of a request an error says it was, is random: `<secret>`;
 //  - a list an app keeps as a set, not in an order (`needs`, `readied`: Elixir's maps give them in a random id's order), is sorted.
+//  - a pair of duplicate receipts (`a`, `b`, `keep`) and the list of pairs (`duplicates`) are in the order of their random ids, so
+//    each is put in the order of what it says, with its ids and times left out.
 // Everything else, the order of a list included, has to match.
 const ID = /(?<![A-Za-z0-9_-])(?:[a-z]{2,8}_[A-Za-z0-9_-]{10,}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|r-\d{12,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32})(?![A-Za-z0-9_-])/g;
 const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)\b/g;
 const TIME_KEY = /(?:_at|_until|_by|at|until|expires|expiry|deadline|time|timestamp|due)$/i;
 const SECRET_KEY = /^(?:token|secret|password|key|requestId)$/i;
 const SETS = new Set(["needs", "readied"]);
+
+// What something says, without its random ids and its times, to put what comes in a random id's order in one order.
+const content = (value: unknown) => JSON.stringify(value).replace(ID, "").replace(/\d{10,}/g, "");
+
+// Duplicate receipts in the order of what they say (`claims_duplicates`).
+function ordered(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(ordered);
+  if (!value || typeof value !== "object") return value;
+  const object = Object.fromEntries(Object.entries(value).map(([name, item]) => [name, ordered(item)])) as Record<string, any>;
+  if (object.a && object.b && "keep" in object && content(object.a) > content(object.b)) [object.a, object.b] = [object.b, object.a];
+  if (Array.isArray(object.duplicates)) object.duplicates.sort((x: unknown, y: unknown) => content(x).localeCompare(content(y)));
+  return object;
+}
 
 export function normalize(value: unknown, ids = new Map<string, number>()): unknown {
   const id = (text: string) => text.replace(ID, (found) => `<id ${ids.set(found, ids.get(found) ?? ids.size + 1).get(found)}>`);
@@ -24,7 +39,7 @@ export function normalize(value: unknown, ids = new Map<string, number>()): unkn
     if (inside && typeof inside === "object") return Object.fromEntries(Object.entries(inside).map(([name, item]) => [name, walk(item, name)]));
     return inside;
   };
-  return walk(value);
+  return walk(ordered(value));
 }
 
 // The differences between two answer lists, as `step tool path: was, now`.
