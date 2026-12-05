@@ -57,6 +57,19 @@ impl Platform for Given {
         let rt = server.rt.clone();
         async move { rt.spawn(async move { server.given(call).await }).await.map_err(|e| e.to_string())? }.boxed()
     }
+
+    fn codec(
+        &self,
+        _app: &str,
+        subject: &str,
+        caller: Option<&str>,
+        artifact: &str,
+    ) -> Result<crate::database::bucket::Codec, String> {
+        let Some(server) = self.server.get().and_then(Weak::upgrade) else {
+            return Err("the server is stopping".to_string());
+        };
+        server.open_encrypted_sync(artifact, subject, caller)
+    }
 }
 
 /// A refusal, as `failure` in `js/runtime.js` writes one, which the app's code gets as a `RefusedError`.
@@ -430,7 +443,12 @@ impl Server {
         let asking = who.actor.as_deref().unwrap_or(subject);
         let kind: Vec<&str> = if parts[0] == "network" { parts[1..].iter().take(2).copied().collect() } else { parts[2..].iter().take(2).copied().collect() };
         let app = format!("network/apps/{}", call.app);
-        let about: Vec<&str> = if name == format!("{subject}/own/{}", call.app) {
+        let about: Vec<&str> = if call.app == "encryption"
+            && super::encryption::owner_of(name) == Some(subject)
+            && matches!(relation, "viewer" | "owner")
+        {
+            vec![]
+        } else if name == format!("{subject}/own/{}", call.app) {
             vec![asking]
         } else if kind.first() == Some(&"own") {
             return Err(no_access(format!("{name} is an app's own artifact, which only that app reaches")));
@@ -447,6 +465,17 @@ impl Server {
         Ok((json!({ "name": name }), None))
     }
 
+    /// The artifact name an `env.BLOBS` call targets: the app's own for its subject (`""`), or one it made or opened.
+    pub(super) fn blob_artifact(&self, call: &PlatformCall, artifact: &str) -> String {
+        if artifact.is_empty() {
+            let network = self.served(&call.app).is_some_and(|app| app.described["app"]["own"] == "network");
+            let owner = if network { "network" } else { call.subject.as_deref().unwrap_or("network") };
+            format!("{owner}/own/{}", call.app)
+        } else {
+            artifact.to_string()
+        }
+    }
+
     /// The bucket's key of an artifact's blob: the app's own for its subject (`""`), or one it made or was given.
     fn blob_key(&self, call: &PlatformCall, artifact: &str, key: &str) -> Result<String, String> {
         if key.contains("..") || key.starts_with('/') {
@@ -456,13 +485,7 @@ impl Server {
         if call.what.starts_with("artifacts.") {
             return Ok(format!("blobs/{key}"));
         }
-        let base = if artifact.is_empty() {
-            let network = self.served(&call.app).is_some_and(|app| app.described["app"]["own"] == "network");
-            let owner = if network { "network" } else { call.subject.as_deref().unwrap_or("network") };
-            format!("{owner}/own/{}", call.app)
-        } else {
-            artifact.to_string()
-        };
+        let base = self.blob_artifact(call, artifact);
         Ok(format!("blobs/{base}/{key}"))
     }
 
@@ -535,12 +558,20 @@ impl Server {
         }
         let key = args["key"].as_str().unwrap_or_default().to_string();
         let full = format!("{prefix}{}", self.blob_key(call, &artifact, &key)?);
+        let raw_artifacts = call.what.starts_with("artifacts.");
+        let base = if raw_artifacts { String::new() } else { self.blob_artifact(call, &artifact) };
         match what.as_str() {
             "head" | "get" => {
                 let read = tokio::task::spawn_blocking(move || bucket.read(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
                 Ok(match read {
                     None => (Value::Null, None),
                     Some((bytes, etag)) => {
+                        let bytes = if what == "get" && !raw_artifacts {
+                            let codec = self.blob_codec(&base, &key, who).await?;
+                            codec.open(&format!("{base}/{key}"), &bytes).map_err(|e| e.to_string())?
+                        } else {
+                            bytes
+                        };
                         let meta = json!({ "key": key, "size": bytes.len(), "etag": etag.trim_matches('"') });
                         (meta, (what == "get").then(|| bytes.into()))
                     }
@@ -549,8 +580,14 @@ impl Server {
             "put" => {
                 let body = call.body.clone().unwrap_or_default();
                 let size = body.len();
+                let stored: Vec<u8> = if !raw_artifacts {
+                    let codec = self.blob_codec(&base, &key, who).await?;
+                    codec.seal(&format!("{base}/{key}"), &body).map_err(|e| e.to_string())?
+                } else {
+                    body.to_vec()
+                };
                 // S3's and R2's etag of a blob put in one request: its MD5.
-                let etag = hex::encode(<md5::Md5 as md5::Digest>::digest(&body));
+                let etag = hex::encode(<md5::Md5 as md5::Digest>::digest(&stored));
                 let only_if = &args["onlyIf"];
                 let condition = match (only_if["etagDoesNotMatch"].as_str(), only_if["etagMatches"].as_str()) {
                     (Some("*"), _) => Some(None),
@@ -558,8 +595,8 @@ impl Server {
                     _ => None,
                 };
                 let written = tokio::task::spawn_blocking(move || match condition {
-                    None => bucket.write(&full, &body).map(|_| true),
-                    Some(tag) => bucket.write_if_match(&full, &body, tag.as_deref()).map(|w| matches!(w, WriteStatus::Ok)),
+                    None => bucket.write(&full, &stored).map(|_| true),
+                    Some(tag) => bucket.write_if_match(&full, &stored, tag.as_deref()).map(|w| matches!(w, WriteStatus::Ok)),
                 })
                 .await
                 .map_err(|e| e.to_string())?

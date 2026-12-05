@@ -4,6 +4,7 @@
 //! Every call carries its caller and subject, which a request says in `_meta`.
 pub mod bindings;
 pub mod device;
+pub mod encryption;
 pub mod iroh;
 pub mod listed;
 pub mod network;

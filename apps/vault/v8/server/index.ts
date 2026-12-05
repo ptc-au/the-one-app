@@ -80,6 +80,7 @@ export const app = defineApp({
   icon: "client/icon.svg",
   // Nothing looks into it as it runs (`server-debug`): what it's given and keeps are people's keys and sign-ins.
   sensitive: true,
+  encrypted: "made/vault/items",
   database: Vault,
   migrations: [
     `create table items (

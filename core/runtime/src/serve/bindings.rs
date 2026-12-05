@@ -16,11 +16,13 @@ pub struct Held {
     pub programs: program::Programs,
     /// Who reaches what, as kept (`reach`).
     pub reach: super::reach::Kept,
+    /// The network's edge key and its signed X-Wing key, cached once read (`/encryption/keys/edge`).
+    pub edge: std::sync::Mutex<Option<(String, String)>>,
 }
 
 impl Held {
     pub fn new(key: &str) -> Self {
-        Self { observe: Arc::default(), containers: Containers::new(key), programs: Default::default(), reach: Default::default() }
+        Self { observe: Arc::default(), containers: Containers::new(key), programs: Default::default(), reach: Default::default(), edge: Default::default() }
     }
 }
 

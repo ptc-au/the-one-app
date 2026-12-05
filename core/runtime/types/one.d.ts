@@ -1189,6 +1189,8 @@ export interface AppManifest {
   readonly migrations?: readonly string[];
   /** Its own `Actor` class, for `alarm()` and RPC methods over its database. */
   readonly database?: abstract new (ctx: ActorState, env: any) => Actor<any>;
+  /** Whether its database is encrypted (`true` for `<subject>/own/<app>`, or a relative artifact path like `"made/vault/items"`). */
+  readonly encrypted?: boolean | string;
   readonly sensitive?: boolean;
   /** The server environment variables it needs, and what for: read with `env.ENVIRONMENT.get(name)`. */
   readonly environment?: Readonly<Record<string, string>>;

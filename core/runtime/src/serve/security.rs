@@ -160,7 +160,7 @@ impl Server {
 
     /// POSTs `body` to the network's edge at `path`, signed as this server, which it believes as one of the network's
     /// own (`env.EDGE`): the status and the JSON it answered, never asked again by itself.
-    async fn ask_edge(&self, path: &str, body: String) -> Result<(u16, Value), String> {
+    pub(super) async fn ask_edge(&self, path: &str, body: String) -> Result<(u16, Value), String> {
         let address = self.config.address.as_deref().ok_or_else(|| refused("This network has no edge"))?;
         edge::ask(address, path, body, &self.secret().map_err(refused)?, "network").await
     }

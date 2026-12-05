@@ -73,7 +73,15 @@ impl Server {
         let me = self.clone();
         self.rt.spawn_blocking(move || {
             let class = me.served(&id.app).and_then(|s| s.described["app"]["database"].as_str().map(String::from));
-            let rung = me.actors.alarm(&id, &Codec::Plain, now, |_at| {
+            let codec = match me.codec_for_db(&id.app, &id.key, None) {
+                Ok(codec) => codec,
+                Err(why) => {
+                    eprintln!("{}'s alarm for {} couldn't open its keys: {why}", id.app, id.key);
+                    me.ringing.lock().unwrap().remove(&id);
+                    return;
+                }
+            };
+            let rung = me.actors.alarm(&id, &codec, now, |_at| {
                 let Some(class) = class else { return Ok(()) };
                 let key = ActorKey { app: id.app.clone(), class, name: id.key.clone() };
                 let (_task, answer) = me.node.message(key, "alarm", &json!([]));
@@ -85,7 +93,7 @@ impl Server {
                     None => tx.set_alarm(Some(now + AGAIN)),
                     Some(_) => Ok(()),
                 };
-                let _ = me.actors.call(&id, &Codec::Plain, &[], Seen::Any, again);
+                let _ = me.actors.call(&id, &codec, &[], Seen::Any, again);
             }
             me.ringing.lock().unwrap().remove(&id);
         });

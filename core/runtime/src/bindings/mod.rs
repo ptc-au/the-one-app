@@ -21,22 +21,30 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
-/// Whose an app's database is (a subject's, or the network's for `own: "network"`) and its migrations.
+/// Whose an app's database is (a subject's, or the network's for `own: "network"`), its migrations, and the artifact
+/// whose keys encrypt it (relative to its owner, e.g. `"own/app"` or `"made/vault/items"`), if encrypted.
 #[derive(Clone, Debug, Default)]
 pub struct DatabaseOf {
     pub network: bool,
     pub migrations: Vec<String>,
+    pub encrypted: Option<String>,
 }
 
 impl DatabaseOf {
     /// From an app's manifest (`defineApp`).
     pub fn of(app: &Value) -> Self {
+        let encrypted = match &app["encrypted"] {
+            Value::Bool(true) => Some(format!("own/{}", app["name"].as_str().unwrap_or_default())),
+            Value::String(rel) => Some(rel.clone()),
+            _ => None,
+        };
         Self {
             network: app["own"] == "network",
             migrations: app["migrations"]
                 .as_array()
                 .map(|m| m.iter().filter_map(|s| s.as_str().map(String::from)).collect())
                 .unwrap_or_default(),
+            encrypted,
         }
     }
 }
@@ -61,6 +69,17 @@ pub type PlatformAnswer = Result<(Value, Option<bytes::Bytes>), String>;
 
 pub trait Platform: Send + Sync {
     fn call(&self, call: PlatformCall) -> futures::future::BoxFuture<'static, PlatformAnswer>;
+
+    /// The codec for an encrypted database's `artifact`, fetched from the edge for this call.
+    fn codec(
+        &self,
+        _app: &str,
+        _subject: &str,
+        _caller: Option<&str>,
+        _artifact: &str,
+    ) -> Result<crate::database::bucket::Codec, String> {
+        Ok(crate::database::bucket::Codec::Plain)
+    }
 }
 
 /// Aborts one binding's work.
@@ -495,7 +514,7 @@ pub fn op_binding(
 
 /// The database a task's call is for, its transaction opened this turn if it isn't yet.
 fn database(host: &Shared, task: Task) -> Result<(Arc<crate::actor::ActorHost>, crate::actor::ActorId), String> {
-    let (actors, id, of, open) = {
+    let (actors, id, of, open, cached_codec, platform, app_name, caller) = {
         let h = host.borrow();
         let running = h.tasks.get(&task).ok_or("killed")?;
         let actors = h.actors.clone().ok_or("this runtime keeps no databases")?;
@@ -507,11 +526,25 @@ fn database(host: &Shared, task: Task) -> Result<(Arc<crate::actor::ActorHost>, 
         };
         let id = crate::actor::ActorId::new(running.app_name.clone(), key);
         let open = h.open.get(&task) == Some(&id);
-        (actors, id, of, open)
+        let cached_codec = running.codecs.get(&id).cloned();
+        (actors, id, of, open, cached_codec, h.platform.clone(), running.app_name.clone(), running.caller.clone())
     };
     if !open {
+        let codec = match (&of.encrypted, cached_codec) {
+            (None, _) => crate::database::bucket::Codec::Plain,
+            (Some(_), Some(codec)) => codec,
+            (Some(rel), None) => {
+                let platform = platform.ok_or("this runtime has no encryption platform")?;
+                let artifact = format!("{}/{rel}", id.key.trim_end_matches('/'));
+                let codec = platform.codec(&app_name, &id.key, caller.as_deref(), &artifact)?;
+                if let Some(running) = host.borrow_mut().tasks.get_mut(&task) {
+                    running.codecs.insert(id.clone(), codec.clone());
+                }
+                codec
+            }
+        };
         let schema: Vec<&str> = of.migrations.iter().map(String::as_str).collect();
-        actors.begin(&id, &crate::database::bucket::Codec::Plain, &schema).map_err(|e| e.to_string())?;
+        actors.begin(&id, &codec, &schema).map_err(|e| e.to_string())?;
         host.borrow_mut().open.insert(task, id.clone());
     }
     Ok((actors, id))

@@ -137,6 +137,8 @@ pub struct Running {
     pub replay: Option<Rc<bindings::Replay>>,
     pub calls: u32,
     pub returned: u32,
+    /// Codecs opened for encrypted databases during this call, dropped when it ends.
+    pub codecs: HashMap<crate::actor::ActorId, crate::database::bucket::Codec>,
 }
 
 /// What the ops share with the engine, in the isolate's `OpState`.
@@ -913,6 +915,7 @@ impl Engine {
                 replay,
                 calls: 0,
                 returned: 0,
+                codecs: HashMap::new(),
             },
         );
         let start = self.fns.start.clone();

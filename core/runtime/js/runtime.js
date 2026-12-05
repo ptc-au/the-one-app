@@ -202,8 +202,19 @@ function cursor(rows, written) {
  * query's only reads (`reading`), so what it answers is what's written, and can be kept and asked again. */
 function storage(reading = false) {
   const exec = (query, ...bindings) => {
-    const { rows, written } = op_sql(task(), query, bindings, reading);
-    return cursor(rows, written);
+    try {
+      const { rows, written } = op_sql(task(), query, bindings, reading);
+      return cursor(rows, written);
+    } catch (e) {
+      throw errorFrom(e?.message ?? String(e));
+    }
+  };
+  const alarm = (op, at) => {
+    try {
+      return op_alarm(task(), op, at);
+    } catch (e) {
+      throw errorFrom(e?.message ?? String(e));
+    }
   };
   const writes = () => {
     if (reading) throw new Error("A query only reads, so its answers can be kept and asked again: set an alarm in a mutation.");
@@ -227,9 +238,9 @@ function storage(reading = false) {
         throw e;
       }
     },
-    getAlarm: async () => op_alarm(task(), 0, 0),
-    setAlarm: async (at) => void (writes(), op_alarm(task(), 1, Number(at instanceof Date ? at.getTime() : at))),
-    deleteAlarm: async () => void (writes(), op_alarm(task(), 2, 0)),
+    getAlarm: async () => alarm(0, 0),
+    setAlarm: async (at) => void (writes(), alarm(1, Number(at instanceof Date ? at.getTime() : at))),
+    deleteAlarm: async () => void (writes(), alarm(2, 0)),
   });
 }
 
