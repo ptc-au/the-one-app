@@ -101,6 +101,12 @@ pub struct Served {
     /// Its process, where it's untrusted: its own isolate behind the wall, which its calls go to. A trusted app has
     /// none and runs on the server's threads.
     pub untrusted: Option<crate::untrusted::Untrusted>,
+    /// What `resources/list` says of its page and the files it loads, made the first time it's listed and kept for
+    /// this version, as they never change (`Server::resources`): each file was read and hashed for every listing.
+    pub listed: std::sync::OnceLock<Vec<Value>>,
+    /// Whether the repo of this network's Git Repos it was deployed from is there, once found (`visible`): it was
+    /// read from the bucket for each request.
+    pub repo: tokio::sync::OnceCell<bool>,
 }
 
 impl Served {
@@ -321,6 +327,8 @@ impl Server {
             commit,
             from,
             untrusted,
+            listed: Default::default(),
+            repo: Default::default(),
         };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())

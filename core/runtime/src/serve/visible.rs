@@ -10,7 +10,7 @@
 //! whoever the link leads to), and reaches only the apps that run for it. The network's apps are for everyone, so a
 //! call of one asks nothing.
 use super::{Principal, Served, Server, deploy::network_repo, tools::owner};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -89,20 +89,30 @@ impl Viewer<'_> {
             return self.groups.iter().flatten().any(|g| *g == app.owner).then(|| app.owner.clone());
         }
         // Someone else's app is seen where its repo is one of this network's that the network's apps say they may see.
-        if app.owner.starts_with("users/") && own != "network" && self.repo_viewed(&own, &app.from).await {
+        if app.owner.starts_with("users/") && own != "network" && self.repo_viewed(&own, app).await {
             return Some(own);
         }
         None
     }
 
-    async fn repo_viewed(&self, who: &str, from: &Value) -> bool {
-        let Some(repo) = from["source"].as_str().and_then(network_repo) else { return false };
-        let (bucket, key) = (self.server.config.bucket.clone(), format!("{repo}/repo.json"));
-        let there = tokio::task::spawn_blocking(move || {
-            use crate::database::bucket::BucketStore;
-            bucket.read(&key).map(|r| r.is_some())
-        })
-        .await;
-        matches!(there, Ok(Ok(true))) && self.server.reaches(who, "viewer", &repo).await.is_ok()
+    /// Whether `who` may see the repo `app` was deployed from, one of this network's Git Repos'. Whether the repo is
+    /// there is read from the bucket once for the app's version; a bucket that couldn't say is asked again next time.
+    async fn repo_viewed(&self, who: &str, app: &Served) -> bool {
+        let Some(repo) = app.from["source"].as_str().and_then(network_repo) else { return false };
+        let there = app
+            .repo
+            .get_or_try_init(|| {
+                let (bucket, key) = (self.server.config.bucket.clone(), format!("{repo}/repo.json"));
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        use crate::database::bucket::BucketStore;
+                        bucket.read(&key).map(|r| r.is_some()).map_err(|e| e.to_string())
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                }
+            })
+            .await;
+        matches!(there, Ok(true)) && self.server.reaches(who, "viewer", &repo).await.is_ok()
     }
 }

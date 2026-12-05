@@ -70,33 +70,7 @@ impl Server {
             .map(|(path, _)| json!({ "uri": format!("ui://ui/{}/{path}", library.code), "name": path, "mimeType": kind(path) }))
             .collect();
         for app in self.apps.read().unwrap().values().filter(|a| seen.contains_key(&a.name)) {
-            let Some(client) = &app.client else { continue };
-            // The app's first screen is what it opens to, as an entrypoint is: under its category, where its route
-            // says one, and otherwise its app's.
-            let first = app.routes.iter().find(|r| r.path().trim_matches('/').is_empty());
-            for path in crate::apps::files(client).into_iter().map(|p| format!("client/{p}")).filter(|p| loaded(p)) {
-                let uri = format!("ui://{}/{}/{path}", app.name, app.code);
-                if path == "client/index.html" {
-                    // Every app's page is written with the UI library alone, so a native host with its runtime version
-                    // draws it itself, as One Core's entrypoints say (`runtime_version`); a phone opens it no other way.
-                    let mut meta = json!({ "trusted": app.untrusted.is_none(), "runtimeVersion": library.runtime_version });
-                    if let Some(category) = first.and_then(|r| r.category.clone()) {
-                        meta["category"] = json!(category);
-                    }
-                    let icons: Vec<Value> = app.described["app"]["icon"]
-                        .as_str()
-                        .and_then(|i| icon(&app.folder, i))
-                        .map(|src| json!({ "src": src }))
-                        .into_iter()
-                        .collect();
-                    out.push(json!({ "uri": uri, "name": app.described["app"]["title"], "mimeType": kind(&path), "icons": icons, "_meta": meta }));
-                } else {
-                    // What's in it, so a client that has it from before keeps that rather than read it again.
-                    let data = std::fs::read(client.join(&path["client/".len()..])).unwrap_or_default();
-                    let mime = kind(&path).replace(";profile=mcp-app", "");
-                    out.push(json!({ "uri": uri, "name": path, "mimeType": mime, "_meta": { "sha256": hex::encode(Sha256::digest(&data)) } }));
-                }
-            }
+            out.extend(app.listed.get_or_init(|| listed(app, library)).iter().cloned());
         }
         out
     }
@@ -107,4 +81,38 @@ impl Server {
         (code == library.code && library.files.iter().any(|(p, _)| p == path))
             .then(|| Some((std::fs::read(library.folder.join(path)).ok()?, kind(path))))?
     }
+}
+
+/// What `resources/list` says of `app`'s page and the files it loads, with the UI library's runtime version a page
+/// needs (`library`).
+fn listed(app: &super::Served, library: &Library) -> Vec<Value> {
+    let mut out = vec![];
+    let Some(client) = &app.client else { return out };
+    // The app's first screen is what it opens to, as an entrypoint is: under its category, where its route says one,
+    // and otherwise its app's.
+    let first = app.routes.iter().find(|r| r.path().trim_matches('/').is_empty());
+    for path in crate::apps::files(client).into_iter().map(|p| format!("client/{p}")).filter(|p| loaded(p)) {
+        let uri = format!("ui://{}/{}/{path}", app.name, app.code);
+        if path == "client/index.html" {
+            // Every app's page is written with the UI library alone, so a native host with its runtime version
+            // draws it itself, as One Core's entrypoints say (`runtime_version`); a phone opens it no other way.
+            let mut meta = json!({ "trusted": app.untrusted.is_none(), "runtimeVersion": library.runtime_version });
+            if let Some(category) = first.and_then(|r| r.category.clone()) {
+                meta["category"] = json!(category);
+            }
+            let icons: Vec<Value> = app.described["app"]["icon"]
+                .as_str()
+                .and_then(|i| icon(&app.folder, i))
+                .map(|src| json!({ "src": src }))
+                .into_iter()
+                .collect();
+            out.push(json!({ "uri": uri, "name": app.described["app"]["title"], "mimeType": kind(&path), "icons": icons, "_meta": meta }));
+        } else {
+            // What's in it, so a client that has it from before keeps that rather than read it again.
+            let data = std::fs::read(client.join(&path["client/".len()..])).unwrap_or_default();
+            let mime = kind(&path).replace(";profile=mcp-app", "");
+            out.push(json!({ "uri": uri, "name": path, "mimeType": mime, "_meta": { "sha256": hex::encode(Sha256::digest(&data)) } }));
+        }
+    }
+    out
 }

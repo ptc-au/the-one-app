@@ -113,6 +113,8 @@ impl OnDevice {
             commit: String::new(),
             from: Value::Null,
             untrusted: None,
+            listed: Default::default(),
+            repo: Default::default(),
         }))
     }
 
