@@ -95,8 +95,6 @@ pub struct Built {
     pub routes: Vec<Route>,
     /// Its `v8/` folder in the checkout the build was made from.
     pub folder: PathBuf,
-    /// Its screens' page, built (`client/index.html` and what it loads), where it has screens.
-    pub client: Option<PathBuf>,
 }
 
 fn run(command: &mut Command, what: &str) -> Result<Vec<u8>> {
@@ -178,23 +176,32 @@ pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built>
     )?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
     let files = BTreeMap::from([("server.js".to_string(), std::fs::read(&out)?)]);
-    let client = if routes.is_empty() {
-        None
-    } else {
-        let out = work.join(format!("{commit}-{app}-client"));
-        if !out.join("index.html").is_file() {
-            page(repo, &folder, app, &routes, &out)?;
-        }
-        Some(out)
-    };
-    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server.js".into(), routes, folder, client })
+    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server.js".into(), routes, folder })
 }
 
-/// Its screens' page: `client/index.html`, whose `app.tsx` draws `<Router routes={routes} />` from a route table made
-/// from `client/routes/` as SolidStart's file routes are (a folder's layout route, `receipts.tsx` beside `receipts/`,
-/// draws its child), built by the UI library's builder (`core/ui/app.js`) as One Core builds an app's pages.
-fn page(repo: &Path, folder: &Path, app: &str, routes: &[Route], out: &Path) -> Result<()> {
-    let client = folder.join("client");
+/// Its screens' page, built in `work`: `client/index.html`, whose `app.tsx` draws `<Router routes={routes} />` from a
+/// route table made from `client/routes/` as SolidStart's file routes are (a folder's layout route, `receipts.tsx` beside
+/// `receipts/`, draws its child), built by the UI library's builder (`core/ui/app.js`) as One Core builds an app's
+/// pages. What a screen imports of its server, its queries and mutations (`tools`: each export and the name it's
+/// listed under), is a call of that tool in the page. None where it has no screens.
+pub fn page(repo: &Path, built: (&str, &str, &Path, &[Route]), tools: &[(String, String)], work: &Path) -> Result<Option<PathBuf>> {
+    let (app, commit, folder, routes) = built;
+    let out = work.join(format!("{commit}-{app}-client"));
+    if routes.is_empty() || out.join("index.html").is_file() {
+        return Ok((!routes.is_empty()).then_some(out));
+    }
+    let source = work.join(format!("{commit}-{app}-page"));
+    let _ = std::fs::remove_dir_all(&source);
+    std::fs::create_dir_all(source.join("server"))?;
+    run(Command::new("cp").arg("-r").arg(folder.join("client")).arg(&source), "copying the screens")?;
+    let stubs: Vec<String> = tools
+        .iter()
+        .map(|(export, name)| {
+            format!("export const {export} = async (args = {{}}) => {{ const text = await call({:?}, args); try {{ return JSON.parse(text) }} catch {{ return text }} }}", format!("{app}_{name}"))
+        })
+        .collect();
+    std::fs::write(source.join("server/index.ts"), format!("// Made by the runtime: a screen's call of its server is a call of its tool.\nimport {{ call }} from \"ui\"\n{}\n", stubs.join("\n")))?;
+    let client = source.join("client");
     let mut imports = vec![];
     // Each route's path from `client/routes/`, without `.tsx` and `index`; a layout's children are the routes beneath it.
     let paths: Vec<(String, String)> = routes
@@ -235,10 +242,10 @@ fn page(repo: &Path, folder: &Path, app: &str, routes: &[Route], out: &Path) -> 
     )?;
     std::fs::write(client.join("index.html"), "<!doctype html><script type=\"module\" src=\"./app.tsx\"></script>\n")?;
     run(
-        Command::new("bun").arg(repo.join("core/ui/app.js")).arg(&client).arg(out).arg(format!("apps/{app}/v8/client")),
+        Command::new("bun").arg(repo.join("core/ui/app.js")).arg(&client).arg(&out).arg(format!("apps/{app}/v8/client")),
         &format!("building {app}'s screens"),
     )?;
-    Ok(())
+    Ok(Some(out))
 }
 
 /// Installs the runtime's bundler and route lister where they aren't yet.
