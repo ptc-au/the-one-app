@@ -735,7 +735,7 @@ export const toolInput: typeof Page.toolInput = (first) => {
 /// `navigate("my-week_week", { start: week().next })`: shows another of the app's screens, by its tool and arguments,
 /// as a link to it would (`toolInput`). Or by its path, `navigate("/claims/c_123")` (inputs after it, as the address's
 /// query), as SolidStart's `useNavigate()` does, which the page's routes (`Router`) find a screen for; a path none of
-/// them is at throws. The tool and arguments form is for the Elixir apps' tools, and goes with them at cutover. It's a step Back goes back from: the device's, and a browser's, whose address
+/// them is at throws. No app uses the tool and arguments form now (the renderer's gallery scenes still do). It's a step Back goes back from: the device's, and a browser's, whose address
 /// says it (`/my-week/week/2026-11-30`), so it's kept, loaded again and shared as a link. To the screen it last came
 /// from, it's that Back, as a split's detail closing goes back to its list. `{ replace: true }` shows it in place of the
 /// screen it's on, as the DOM's `history.replaceState`: a renamed thing's screen, where the old name's is gone.
