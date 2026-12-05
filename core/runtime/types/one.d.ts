@@ -238,8 +238,8 @@ export interface Artifact {
     readonly truncated: boolean;
     readonly cursor?: string;
   }>;
-  /** A short-lived presigned URL to read or write `key`, with an optional download `filename`. */
-  link(key: string, options?: { readonly method?: "GET" | "PUT"; readonly filename?: string; readonly expiresIn?: number }): Promise<{ readonly url: string }>;
+  /** A short-lived presigned URL to download `key`, saved as `filename` if given, valid for `expiresIn` seconds. */
+  link(key: string, options?: { readonly filename?: string; readonly expiresIn?: number }): Promise<{ readonly url: string }>;
 }
 
 /** `env.BLOBS`: the subject's artifact of this app, and the artifacts it may create and open. */
@@ -413,7 +413,10 @@ export interface Program {
   readonly folder: string;
 }
 
-/** `env.DEVICES`: the subject's devices, and calling this app's `placement: "device"` functions on one of them. */
+/**
+ * `env.DEVICES`: the subject's devices, and calling a tool on one of them: this app's `placement: "device"` functions,
+ * or the device's built-in tools (`events_subscriptions`, `events_switch`).
+ */
 export interface Devices {
   list(): Promise<readonly { readonly id: string; readonly name: string; readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web"; readonly online: boolean }[]>;
   call<T = JsonValue>(device: string, tool: string, args?: JsonObject): Promise<T>;
