@@ -709,6 +709,11 @@ async function fetch(input, init = {}) {
   const headers = {};
   for (const [k, v] of new Headers(init.headers ?? request?.headers ?? {})) headers[k] = v;
   init = { ...init, body: init.body ?? request?.body };
+  // Form fields go as the Fetch standard sends them: their text, typed as a form where nothing says otherwise.
+  if (init.body instanceof url.URLSearchParams) {
+    headers["content-type"] ??= "application/x-www-form-urlencoded;charset=UTF-8";
+    init.body = init.body.toString();
+  }
   const args = { url: href, method: init.method ?? request?.method ?? "GET", headers };
   if (typeof init.vault === "string") args.vault = init.vault;
   if (typeof init.account === "string") args.account = init.account;
