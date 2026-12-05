@@ -1,0 +1,130 @@
+//! What runs on its own time on this server: each database's alarm (`ctx.storage.setAlarm`) as it's due, its
+//! Actor's `alarm()` once, and each app's schedules (`schedule({ cron })`) at each time their cron names, once on
+//! the network: a schedule's last time is marked in its app's `schedules` database as the call is made, which one
+//! server at a time writes, so another, or this one started again, doesn't make it again.
+use super::Server;
+use crate::actor::ActorId;
+use crate::database::bucket::Codec;
+use crate::database::lease::Seen;
+use crate::engine::ActorKey;
+use chrono::{TimeZone, Utc};
+use serde_json::{Value, json};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How often the bucket's alarm markers are looked at, for the databases this server doesn't hold yet. Each look is a
+/// listing, which a bucket bills.
+const MARKERS_EVERY: u64 = 60;
+
+/// How long after an `alarm()` that threw it's tried again, as a Durable Object's is
+/// (https://developers.cloudflare.com/durable-objects/api/alarms/#alarm).
+const AGAIN: i64 = 10_000;
+
+const SCHEDULED: &str = "create table if not exists scheduled (export text primary key, at integer not null)";
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+impl Server {
+    /// Starts the timer, each second until the server stops.
+    pub fn start_timer(self: &Arc<Self>) {
+        let me = Arc::downgrade(self);
+        self.rt.spawn(async move {
+            let mut tick = tokio::time::interval(Duration::from_secs(1));
+            let mut ticks = 0u64;
+            // Each schedule's time this server last looked at, so the database is asked once for each.
+            let mut looked: HashMap<(String, String), i64> = HashMap::new();
+            loop {
+                tick.tick().await;
+                let Some(me) = me.upgrade() else { return };
+                let now = now();
+                for (id, at) in me.actors.alarms() {
+                    if at <= now {
+                        me.ring(id, now);
+                    }
+                }
+                if ticks % MARKERS_EVERY == 0 {
+                    let actors = me.actors.clone();
+                    if let Ok(Ok(marked)) = tokio::task::spawn_blocking(move || actors.marked(now)).await {
+                        for id in marked {
+                            me.ring(id, now);
+                        }
+                    }
+                }
+                ticks += 1;
+                me.schedules(now, &mut looked);
+            }
+        });
+    }
+
+    /// Runs `id`'s alarm where it's due: cleared first in its database, then its Actor's `alarm()`, as one server
+    /// holds it. One already ringing here isn't rung again until it's done.
+    fn ring(self: &Arc<Self>, id: ActorId, now: i64) {
+        if !self.ringing.lock().unwrap().insert(id.clone()) {
+            return;
+        }
+        let me = self.clone();
+        self.rt.spawn_blocking(move || {
+            let class = me.served(&id.app).and_then(|s| s.described["app"]["database"].as_str().map(String::from));
+            let rung = me.actors.alarm(&id, &Codec::Plain, now, |_at| {
+                let Some(class) = class else { return Ok(()) };
+                let key = ActorKey { app: id.app.clone(), class, name: id.key.clone() };
+                let (_task, answer) = me.node.message(key, "alarm", &json!([]));
+                me.rt.block_on(answer).map(|_| ()).map_err(|why| anyhow::anyhow!(why))
+            });
+            if let Err(e) = rung {
+                eprintln!("{}'s alarm for {}: {e:#}", id.app, id.key);
+                let again = |tx: &mut crate::database::storage::SqlTx<'_>| match tx.get_alarm()? {
+                    None => tx.set_alarm(Some(now + AGAIN)),
+                    Some(_) => Ok(()),
+                };
+                let _ = me.actors.call(&id, &Codec::Plain, &[], Seen::Any, again);
+            }
+            me.ringing.lock().unwrap().remove(&id);
+        });
+    }
+
+    /// Calls each schedule whose cron names a time since it last ran, once, as housekeeping (`ctx.subject` null). A
+    /// schedule first seen is marked, not called: as a cron trigger, it runs at the next time its cron names.
+    fn schedules(self: &Arc<Self>, now: i64, looked: &mut HashMap<(String, String), i64>) {
+        let Some(at) = Utc.timestamp_millis_opt(now).single() else { return };
+        let apps: Vec<_> = self.apps.read().unwrap().values().cloned().collect();
+        for app in apps {
+            for trigger in app.described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule") {
+                let export = trigger["export"].as_str().unwrap_or_default().to_string();
+                let Ok(cron) = trigger["cron"].as_str().unwrap_or_default().parse::<croner::Cron>() else { continue };
+                let Ok(due) = cron.find_previous_occurrence(&at, true) else { continue };
+                let due = due.timestamp_millis();
+                if looked.insert((app.name.clone(), export.clone()), due) == Some(due) {
+                    continue;
+                }
+                let (me, name, permissions) = (self.clone(), app.name.clone(), trigger["permissions"].clone());
+                self.rt.spawn_blocking(move || {
+                    let mark = |tx: &mut crate::database::storage::SqlTx<'_>| {
+                        let rows = tx.exec("select at from scheduled where export = ?1", &[json!(export)], false)?;
+                        let last = rows.first().and_then(|r| r["at"].as_i64());
+                        if last.is_some_and(|last| last >= due) {
+                            return Ok(false);
+                        }
+                        let set = "insert into scheduled (export, at) values (?1, ?2) on conflict (export) do update set at = excluded.at";
+                        tx.exec(set, &[json!(export), json!(due)], false)?;
+                        Ok(last.is_some())
+                    };
+                    let id = ActorId::new(name.clone(), "schedules");
+                    match me.actors.call(&id, &Codec::Plain, &[SCHEDULED], Seen::Any, mark) {
+                        Ok((true, _)) => {}
+                        Ok((false, _)) | Err(crate::database::storage::StorageError::HeldBy(_)) => return,
+                        Err(e) => return eprintln!("{name}'s schedule {export}: {e:?}"),
+                    }
+                    let caller = json!({ "kind": "housekeeping", "permissions": if permissions.is_null() { json!([]) } else { permissions } });
+                    let (_task, answer) = me.node.call_as(&name, &export, &Value::Object(Default::default()), None, Some(&caller));
+                    if let Err(why) = me.rt.block_on(answer) {
+                        eprintln!("{name}'s schedule {export}: {why}");
+                    }
+                });
+            }
+        }
+    }
+}

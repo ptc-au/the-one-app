@@ -23,6 +23,9 @@ impl ActorId {
     }
 }
 
+/// Where every database's alarm markers are, `alarms/<app>/<key>/<due>-<id>`, so one listing finds every one due.
+const ALARMS: &str = "alarms/";
+
 /// The Actors on this server: for each, who holds it as this server last read its log (`None`: not read yet).
 pub struct ActorHost {
     pub server: String,
@@ -51,7 +54,7 @@ impl ActorHost {
         Place {
             server: self.server.clone(),
             prefix: format!("{key}/own/{}/", id.app),
-            alarm_prefix: format!("{key}/alarms/{}/", id.app),
+            alarm_prefix: format!("{ALARMS}{}/{key}/", id.app),
             folder: self.data_dir.join(format!("{}_{}", key.replace('/', "_"), id.app)),
             bucket: Arc::clone(&self.bucket),
         }
@@ -210,6 +213,37 @@ impl ActorHost {
                 *slot = None;
             }
         }
+    }
+
+    /// The alarm of each database this server holds, as its copy here says.
+    pub fn alarms(&self) -> Vec<(ActorId, i64)> {
+        let slots: Vec<_> = self.slots.lock().unwrap().iter().map(|(id, slot)| (id.clone(), slot.clone())).collect();
+        slots
+            .into_iter()
+            .filter_map(|(id, slot)| match &*slot.lock().unwrap() {
+                Some(Held::Here(storage)) => storage.alarm_at().map(|at| (id, at)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The databases whose alarm a marker in the bucket says is due by `now`: those of a server that stopped, or of
+    /// a database this server hasn't opened since it started.
+    pub fn marked(&self, now: i64) -> Result<Vec<ActorId>> {
+        let mut due: Vec<ActorId> = self
+            .bucket
+            .list(ALARMS)?
+            .iter()
+            .filter_map(|k| {
+                let (app, rest) = k.strip_prefix(ALARMS)?.split_once('/')?;
+                let (key, marker) = rest.rsplit_once('/')?;
+                let at: i64 = marker.split('-').next()?.parse().ok()?;
+                (at <= now).then(|| ActorId::new(app, key))
+            })
+            .collect();
+        due.sort_by(|a, b| (&a.app, &a.key).cmp(&(&b.app, &b.key)));
+        due.dedup();
+        Ok(due)
     }
 
     /// Clears `id`'s alarm where it's due by `now` and runs `alarm` with its time: once, on this server, as the

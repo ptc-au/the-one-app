@@ -373,6 +373,11 @@ impl DatabaseStorage {
         }
     }
 
+    /// When its alarm is set for, as its copy here says.
+    pub fn alarm_at(&self) -> Option<i64> {
+        self.db.as_ref().and_then(|db| alarm(db).ok()).and_then(|(at, _, _)| at)
+    }
+
     /// Finds the alarm due by `now` and clears it in a logged transaction, before `alarm()` runs, so it runs once.
     pub fn take_due_alarm(&mut self, now: i64) -> std::result::Result<Option<i64>, StorageError> {
         let codec = self.codec.clone();

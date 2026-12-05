@@ -5,6 +5,7 @@
 pub mod device;
 pub mod iroh;
 pub mod platform;
+pub mod timer;
 
 use crate::apps::{self, Built, Route};
 use crate::mcp;
@@ -103,9 +104,16 @@ impl Served {
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
 pub const DEVICE_BINDINGS: [&str; 7] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "DEVICE"];
 
-/// Refuses a version whose function placed on a server uses a device's own binding, which it would never have.
+/// Refuses a version whose function placed on a server uses a device's own binding, which it would never have, or
+/// whose schedule's cron isn't one.
 pub fn placed(app: &str, described: &Value, bindings: &BTreeMap<String, Vec<String>>) -> Result<()> {
     let functions = described["tools"].as_array().into_iter().chain(described["triggers"].as_array()).flatten();
+    for f in described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule") {
+        let cron = f["cron"].as_str().unwrap_or_default();
+        if let Err(e) = cron.parse::<croner::Cron>() {
+            anyhow::bail!("{app}'s {} has the cron \"{cron}\", which isn't one: {e}", f["export"].as_str().unwrap_or_default());
+        }
+    }
     for f in functions.filter(|f| f["placement"] == "server") {
         let export = f["export"].as_str().unwrap_or_default();
         if let Some(b) = bindings.get(export).into_iter().flatten().find(|b| DEVICE_BINDINGS.contains(&b.as_str())) {
@@ -133,6 +141,9 @@ pub struct Server {
     pub endpoint: OnceLock<::iroh::Endpoint>,
     pub devices: std::sync::Mutex<BTreeMap<String, iroh::Watching>>,
     pub reached: std::sync::Mutex<std::collections::HashMap<String, Arc<client::Reached>>>,
+    /// The databases this server holds, and those whose alarm is ringing here (`timer`).
+    pub actors: Arc<crate::actor::ActorHost>,
+    pub ringing: std::sync::Mutex<std::collections::HashSet<crate::actor::ActorId>>,
 }
 
 impl Server {
@@ -144,7 +155,7 @@ impl Server {
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
         let actors = Arc::new(crate::actor::ActorHost::new(config.key.clone(), config.work.join("databases"), bucket));
         let options = crate::engine::Options {
-            actors: Some(actors),
+            actors: Some(actors.clone()),
             platform: Some(Arc::new(platform::Given { server: me.clone() })),
             address: config.address.clone(),
             ..Default::default()
@@ -158,6 +169,8 @@ impl Server {
             endpoint: OnceLock::new(),
             devices: Default::default(),
             reached: Default::default(),
+            actors,
+            ringing: Default::default(),
         });
         let _ = me.set(Arc::downgrade(&server));
         let builds = server.config.work.join("builds");
@@ -166,6 +179,7 @@ impl Server {
             let built = apps::build(&server.config.repo, &commit, &app, &builds).with_context(|| format!("building {app}"))?;
             server.load(built).await.with_context(|| format!("loading {app}"))?;
         }
+        server.start_timer();
         Ok(server)
     }
 

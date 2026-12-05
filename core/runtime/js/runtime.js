@@ -701,7 +701,7 @@ function describe(ns) {
   return JSON.stringify({
     app: {
       ...app,
-      database: _d === undefined ? undefined : exportOf(_d),
+      database: databaseClass(ns),
       widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })),
       badge: badge === undefined ? undefined : exportOf(badge),
     },
