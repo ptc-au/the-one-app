@@ -473,7 +473,7 @@ impl Server {
             && matches!(relation, "viewer" | "owner")
         {
             vec![]
-        } else if name == format!("{subject}/own/{}", call.app) {
+        } else if name == format!("{}/own/{}", self.owner_of(&call.app, Some(subject)), call.app) {
             vec![asking]
         } else if kind.first() == Some(&"own") {
             return Err(no_access(format!("{name} is an app's own artifact, which only that app reaches")));
