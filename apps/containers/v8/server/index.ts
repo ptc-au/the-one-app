@@ -1387,8 +1387,9 @@ const WHEEL = { up: "4", down: "5", left: "6", right: "7" } as const;
 type Inputs = { x?: number; y?: number; button?: "left" | "right" | "middle"; path?: readonly { x: number; y: number }[]; direction?: "up" | "down" | "left" | "right"; amount?: number; text?: string; keys?: string };
 
 function xdotoolWords(action: string, a: Inputs): string[] {
+  const more = () => new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
   const at = () => {
-    if (a.x === undefined || a.y === undefined) throw new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
+    if (a.x === undefined || a.y === undefined) throw more();
     return [`${a.x}`, `${a.y}`];
   };
   switch (action) {
@@ -1400,17 +1401,20 @@ function xdotoolWords(action: string, a: Inputs): string[] {
       return ["mousemove", ...at()];
     case "drag": {
       const [first, ...rest] = a.path ?? [];
-      if (!first) throw new RefusedError("drag needs more: Computer Use's tools say what each action takes");
+      if (!first) throw more();
       return ["mousemove", `${first.x}`, `${first.y}`, "mousedown", "1", ...rest.flatMap((p) => ["mousemove", `${p.x}`, `${p.y}`]), "mouseup", "1"];
     }
     case "scroll":
-      return ["mousemove", ...at(), "click", "--repeat", `${a.amount ?? 5}`, "--delay", "30", WHEEL[a.direction ?? "down"]];
+      if (a.direction === undefined) throw more();
+      return ["mousemove", ...at(), "click", "--repeat", `${a.amount ?? 5}`, "--delay", "30", WHEEL[a.direction]];
     case "type":
-      return ["type", "--delay", "8", "--", a.text ?? ""];
+      if (a.text === undefined) throw more();
+      return ["type", "--delay", "8", "--", a.text];
     case "key":
-      return ["key", "--delay", "50", "--", ...(a.keys ?? "").split(/\s+/).filter(Boolean)];
+      if (a.keys === undefined) throw more();
+      return ["key", "--delay", "50", "--", ...a.keys.split(/\s+/).filter(Boolean)];
     default:
-      throw new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
+      throw more();
   }
 }
 
@@ -1467,21 +1471,14 @@ export const screen = mutation({
     },
   },
   handler: async (args, env: Env<"DB" | "DEVICES" | "NETWORK" | "BLOBS" | "APPS">, ctx) => {
+    // An action that doesn't say enough is refused before its container is looked for.
+    if (args.action === "resize" && (args.width === undefined || args.height === undefined)) throw new RefusedError("resize needs more: Computer Use's tools say what each action takes");
+    const words = ["screenshot", "resize", "stream"].includes(args.action) ? [] : xdotoolWords(args.action, args);
     const { c, machine } = await container(env, ctx.subject, args.container);
     switch (args.action) {
-      case "screenshot": {
-        const key = `shots/${crypto.randomUUID()}`;
-        try {
-          await ask(env, machine, "screenshotOf", { id: c.id, key });
-          const png = await env.BLOBS.get(key);
-          if (!png) throw new Error("The screenshot didn't arrive.");
-          return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });
-        } finally {
-          await env.BLOBS.delete(key);
-        }
-      }
+      case "screenshot":
+        return picture(env, c.id, machine);
       case "resize": {
-        if (args.width === undefined || args.height === undefined) throw new RefusedError("resize needs more: Computer Use's tools say what each action takes");
         await ask(env, machine, "resizeDisplay", { id: c.id, width: args.width, height: args.height });
         return { done: `Resized to ${args.width}×${args.height}` };
       }
@@ -1493,9 +1490,31 @@ export const screen = mutation({
         return ask(env, machine, "streamOf", { id: c.id, request: { ...ice, offer: args.offer, sender } as JsonObject });
       }
       default:
-        await ask(env, machine, "xdotool", { id: c.id, args: xdotoolWords(args.action, args) });
+        await ask(env, machine, "xdotool", { id: c.id, args: words });
         return { done: did(args.action, args) };
     }
+  },
+});
+
+async function picture(env: Env<"DEVICES" | "BLOBS">, id: string, machine: Parameters<typeof ask>[1]) {
+  const key = `shots/${crypto.randomUUID()}`;
+  try {
+    await ask(env, machine, "screenshotOf", { id, key });
+    const png = await env.BLOBS.get(key);
+    if (!png) throw new Error("The screenshot didn't arrive.");
+    return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });
+  } finally {
+    await env.BLOBS.delete(key);
+  }
+}
+
+/** A screenshot of the container's display, as `screen` takes one, for Computer Use's looks, which only read. */
+export const look = query({
+  internal: true,
+  args: { type: "object", required: ["container"], properties: { container: containerArg } },
+  handler: async (args, env: Env<"DB" | "DEVICES" | "NETWORK" | "BLOBS">, ctx) => {
+    const { c, machine } = await container(env, ctx.subject, args.container);
+    return picture(env, c.id, machine);
   },
 });
 
@@ -1527,7 +1546,7 @@ async function stopIdle(env: Env<"DB" | "DEVICES" | "NETWORK">) {
 
 export const stop_idle = mutation({
   description:
-    "Stop running containers unused for 2 hours, remove exited non-kept containers unused for 3 days, and prune older desktop and dangling images on each machine. Its person's timer calls it as their first running container would have gone unused that long, or their first exited one would be removed, and it gives what it did.",
+    "Stop running containers unused for 2 hours, remove exited non-kept containers unused for 3 days, and prune older desktop and dangling images on each machine. It's called every quarter of an hour, and it gives what it did.",
   args: { type: "object", properties: {} },
   returns: {
     type: "object",
@@ -1551,7 +1570,9 @@ export const housekeeping = schedule({
   handler: async (env: Env<"DB" | "DEVICES" | "NETWORK">) => {
     await stopIdle(env);
     const made = await madeBy(env);
-    for (const machine of (await machines(env)).ready) await ask(env, machine, "desktop", { made, start: true }).catch(() => undefined);
+    const built = await Promise.allSettled((await machines(env)).ready.map((machine) => ask(env, machine, "desktop", { made, start: true })));
+    const failed = built.flatMap((b) => (b.status === "rejected" ? [said(b.reason)] : []));
+    if (failed.length > 0) throw new Error(`The desktop image couldn't be built ahead: ${failed.join("; ")}`);
   },
 });
 
@@ -1568,7 +1589,7 @@ export const screens = onHook({
         try {
           for (const s of await ask<(Listed & { width: number; height: number })[]>(env, machine, "screensHere", { made }))
             if (s.whose === ctx.subject)
-              out.push({ name: s.name, description: `${s.description}, a container on ${machine.name}`, width: s.width, height: s.height, tool: "screen", inputs: { container: s.name } });
+              out.push({ name: s.name, description: `${s.description}, a container on ${machine.name}`, width: s.width, height: s.height, tool: "screen", look: "look", inputs: { container: s.name } });
         } catch (e) {
           failed[machine.name] = said(e).replace(`${machine.name}: `, "");
         }
