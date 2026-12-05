@@ -376,23 +376,29 @@ impl Server {
     }
 
     /// `env.BLOBS.open(name, relation)`: another artifact's blobs, where whoever the call is by may reach it so: one
-    /// its subject made (`<subject>/made/…`), or one the permissions app says they may (`permissions_check`).
+    /// its subject made (`<subject>/made/…`), or one the `reach` hook says they may, as One Core's `Call.reach/3`: an
+    /// app's own artifact for someone (`<owner>/own/<app>`, as `env.BLOBS.name` says it) or one made.
     async fn blobs_open(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let name = call.args["name"].as_str().unwrap_or_default();
         let relation = call.args["relation"].as_str().unwrap_or("viewer");
         if !matches!(relation, "viewer" | "editor") {
             return Err(refused(format!("An artifact's blobs are opened as its viewer or editor, not {relation}")));
         }
-        let made = name.split('/').collect::<Vec<_>>();
-        if name.contains("..") || !made.iter().position(|p| *p == "made").is_some_and(|at| at > 0 && made.len() > at + 2) {
+        let parts = name.split('/').collect::<Vec<_>>();
+        let made = parts.iter().position(|p| *p == "made").is_some_and(|at| at > 0 && parts.len() > at + 2);
+        let own = parts.iter().position(|p| *p == "own").is_some_and(|at| at > 0 && parts.len() == at + 2);
+        if name.contains("..") || !(made || own) {
             return Err(refused(format!("{name} isn't an artifact's name")));
         }
         let subject = call.subject.as_deref().unwrap_or("network");
         if !name.starts_with(&format!("{subject}/made/")) {
-            let asked = json!({ "artifact": name, "relation": relation });
-            let checked = self.apps_call("permissions", "check", asked, who).await?;
-            if checked["may"] != true {
-                return Err(refused(format!("You may not open {name} as its {relation}.")));
+            let asking = who.actor.as_deref().unwrap_or(subject);
+            let about = json!({ "who": asking, "relation": relation, "artifact": name });
+            let answer = self.hook("validate", "reach", about, who).await?;
+            if answer["ok"] != true {
+                // What a person reads first, which why follows for an agent, as One Core's `Call.refuse/1`.
+                let why = format!("You don't have access to this.\n\n{}", answer["reason"].as_str().unwrap_or_default());
+                return Err(status("permission_denied", "NO_ACCESS", &why));
             }
         }
         Ok((json!({ "name": name }), None))
@@ -404,7 +410,9 @@ impl Server {
             return Err(refused(format!("{key} isn't a blob's name")));
         }
         let base = if artifact.is_empty() {
-            format!("{}/own/{}", call.subject.as_deref().unwrap_or("network"), call.app)
+            let network = self.served(&call.app).is_some_and(|app| app.described["app"]["own"] == "network");
+            let owner = if network { "network" } else { call.subject.as_deref().unwrap_or("network") };
+            format!("{owner}/own/{}", call.app)
         } else {
             artifact.to_string()
         };

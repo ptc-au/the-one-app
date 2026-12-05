@@ -133,14 +133,14 @@ function asking(ctx: CallContext): string | null {
   return ctx.caller.kind === "person" ? ctx.caller.user : ctx.subject;
 }
 
-async function member(env: Env<"APPS">, ctx: CallContext): Promise<boolean> {
+/** Whether whoever asked is in the network, as whoever says who reaches what answers the `reach` hook. */
+async function member(env: Env<"HOOKS">, ctx: CallContext): Promise<boolean> {
   const who = asking(ctx);
   if (who === "network") return true;
-  const { members } = await env.APPS.call<{ members: string[] }>("permissions", "members", { of: "network" });
-  return who !== null && members.includes(who);
+  return who !== null && (await env.HOOKS.validate("reach", { who, relation: "member", artifact: "network" })).ok;
 }
 
-async function refuseOutsiders(env: Env<"APPS">, ctx: CallContext, why: string) {
+async function refuseOutsiders(env: Env<"HOOKS">, ctx: CallContext, why: string) {
   if (!(await member(env, ctx))) throw new RefusedError(why);
 }
 
@@ -370,7 +370,7 @@ export const everyone = query({
     },
     required: ["people", "invitations"],
   },
-  handler: async (_args, env: Env<"EDGE" | "APPS" | "BLOBS" | "USERS">, ctx) => {
+  handler: async (_args, env: Env<"EDGE" | "APPS" | "BLOBS" | "USERS" | "HOOKS">, ctx) => {
     await refuseOutsiders(env, ctx, "Only a member of the network sees who's in it.");
     const [first, { people, invitations }] = await Promise.all([
       env.USERS.firstOwner(),
@@ -387,7 +387,7 @@ export const domains = query({
     "Says which Google Workspace domains' people join the network by signing in with Google, with no invitation (`set_domains`). Everyone else joins by an invitation",
   args: none,
   returns: domainsSchema,
-  handler: async (_args, env: Env<"EDGE" | "APPS">, ctx) => {
+  handler: async (_args, env: Env<"EDGE" | "APPS" | "HOOKS">, ctx) => {
     await refuseOutsiders(env, ctx, "Only a member of the network sees who joins it.");
     return { domains: (await ask<{ domains: string[] }>(env, { ask: "domains" })).domains };
   },
@@ -421,7 +421,7 @@ export const network = query({
     "Says the network's name, icon and logo, as its sign-in page and its web app show them and as its own apps are finished with, and its own iPhone app's ID and Android app's package name, which its passkeys and links are trusted to (`set_network`). Without them, it's the One App's",
   args: none,
   returns: networkSchema,
-  handler: async (_args, env: Env<"EDGE" | "APPS">, ctx) => {
+  handler: async (_args, env: Env<"EDGE" | "APPS" | "HOOKS">, ctx) => {
     await refuseOutsiders(env, ctx, "Only a member of the network sees what it's called.");
     return networkSays(env, {});
   },
@@ -554,7 +554,7 @@ export const people = query({
   // Whoever may see who's in the network sees who each of them is. Everyone sees who they are themselves, and a
   // scheduled job, which nobody asks, sees who it runs for. A call that runs for the network or a group, with nobody
   // asking, has no one of its own: it names whom it wants.
-  handler: async (args, env: Env<"APPS" | "BLOBS">, ctx) => {
+  handler: async (args, env: Env<"APPS" | "BLOBS" | "HOOKS">, ctx) => {
     const who = asking(ctx);
     const users = args.users ?? (who?.startsWith("users/") ? [who] : null);
     if (!users) throw new RefusedError("This is a person's to ask: name the `users` you want, as no person is asking.");
@@ -587,7 +587,7 @@ export const pictures = query({
     },
     required: ["pictures", "members"],
   },
-  handler: async (args, env: Env<"APPS" | "BLOBS">, ctx) => {
+  handler: async (args, env: Env<"APPS" | "BLOBS" | "HOOKS">, ctx) => {
     const me = ctx.caller.kind === "person" ? ctx.caller.user : null;
     if (args.subjects.some((subject) => subject !== me)) await refuseOutsiders(env, ctx, "Only a member of the network sees who's in it.");
     // The people in each group asked about that you're in too, as Permissions has them.

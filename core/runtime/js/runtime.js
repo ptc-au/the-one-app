@@ -400,6 +400,9 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
     DB: cls === undefined ? db : new Proxy(database(app, cls, subject), { get: (rpc, k) => (k in db ? db[k] : rpc[k]) }),
     BLOBS: Object.freeze({
       ...artifact(""),
+      // Its subject's own artifact of this app, or the network's for an app whose data is the network's (`own`), by the
+      // name others open it with.
+      name: `${ns.app?.own === "network" ? "network" : (subject ?? "network")}/own/${app}`,
       create: async (id) => artifact((await platform("blobs.create", { id })).name),
       open: async (name, relation = "viewer") => artifact((await platform("blobs.open", { name, relation })).name),
     }),
