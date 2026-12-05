@@ -51,6 +51,10 @@ fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
 }
 
+
+/// How long whose a device is, as the edge said, is taken as said (`whose`).
+const OWNER_KEPT: std::time::Duration = std::time::Duration::from_secs(300);
+
 impl Server {
     pub(super) async fn bindings(self: &Arc<Self>, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
@@ -262,6 +266,11 @@ impl Server {
         if device.len() != 64 || !device.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Ok(Value::Null);
         }
+        // Kept for as long as One Core keeps it (`OneCore.Hooks` `@device_ttl`), so a call asks the edge nothing, and
+        // works on while the edge is deployed.
+        if let Some((user, _)) = self.owners.lock().unwrap().get(device).filter(|(_, at)| at.elapsed() < OWNER_KEPT) {
+            return Ok(json!(user));
+        }
         let address = self
             .config
             .address
@@ -281,7 +290,13 @@ impl Server {
         if let Some(why) = answer["error"].as_str() {
             return Err(why.into());
         }
-        Ok(answer["who"].as_str().filter(|w| w.starts_with("users/")).map_or(Value::Null, |w| json!(w)))
+        let who = answer["who"].as_str().filter(|w| w.starts_with("users/"));
+        let mut owners = self.owners.lock().unwrap();
+        match who {
+            Some(who) => owners.insert(device.to_string(), (who.to_string(), std::time::Instant::now())),
+            None => owners.remove(device),
+        };
+        Ok(who.map_or(Value::Null, |w| json!(w)))
     }
 }
 

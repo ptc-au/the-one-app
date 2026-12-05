@@ -186,6 +186,8 @@ pub struct Server {
     pub held: bindings::Held,
     /// The listings the apps loaded from the bucket were loaded at, by app (`listed`).
     pub listed: tokio::sync::Mutex<BTreeMap<String, listed::Seen>>,
+    /// Whose each device the edge said is somebody's is, and when it said so (`whose`).
+    pub owners: std::sync::Mutex<BTreeMap<String, (String, std::time::Instant)>>,
     /// The network's update, as the edge last told this server (`notifications/one/update`, `presence`).
     pub network_update: tokio::sync::watch::Sender<Value>,
     /// What it tells the clients watching, which the browsers listening through the edge hear (`listen`).
@@ -223,6 +225,7 @@ impl Server {
             ringing: Default::default(),
             held,
             listed: Default::default(),
+            owners: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,
             told: tokio::sync::broadcast::channel(listen::TOLD).0,
         });
