@@ -656,6 +656,21 @@ export interface Accessibility {
   perform(action: string, inputs?: JsonObject): Promise<{ readonly png?: string; readonly done?: string }>;
 }
 
+/** A program an app brings for a device's own system: a build the device fetches from `url`, checks against `sha256`, and runs as `program` in it. */
+export interface McpBuild {
+  readonly url: string;
+  readonly sha256: string;
+  readonly program: string;
+}
+/**
+ * `env.MCP` (device only): a helper the app brings, run on this device as an MCP server over stdio: fetched and checked
+ * once, started when first called and stopped once unused. It is how an app reaches what only the device's system
+ * gives (a Mac's Calendars, Contacts, Reminders), as a small signed app of its own that the system asks the person
+ * about. `call` is one of its tools by name: its `structuredContent.result`, or a `RefusedError` with the text of its error.
+ */
+export interface Mcp {
+  call<T = JsonValue>(server: McpBuild, tool: string, args?: JsonObject): Promise<T>;
+}
 /** `env.DEVICE` (device only): the device this runs on. */
 export interface ThisDevice {
   readonly name: string;
@@ -763,12 +778,13 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly ACCESSIBILITY: Accessibility;
   readonly SHELL: Shell;
   readonly FILES: Files;
+  readonly MCP: Mcp;
   readonly DEVICE: ThisDevice;
 }
 
 export type BindingName = keyof Bindings;
 export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH";
-export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "DEVICE";
+export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "MCP" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
   : P extends "server" ? Exclude<BindingName, DeviceBinding>
