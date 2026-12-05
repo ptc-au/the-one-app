@@ -299,7 +299,11 @@ impl Server {
         };
         placed(&built.app, &described, &built.bindings)?;
         let client = self.page(&built.app, &built.commit, &built.client)?;
-        let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
+        // The app's own folder: its code's (`apps::code`), or that folder's parent where the code is in its `v8/`.
+        let folder = match built.folder.parent() {
+            Some(parent) if built.folder.ends_with("v8") => parent.to_path_buf(),
+            _ => built.folder,
+        };
         let commit = built.commit;
         // Programs the app kept running end with the version that started them: one that doesn't use PROGRAM can't stop them.
         if !trusted || !built.bindings.values().flatten().any(|b| b == "PROGRAM") {
