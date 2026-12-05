@@ -126,8 +126,37 @@ const listApps = (installed: readonly InstalledApp[]) =>
 
 export const sections = query({
   description:
-    "What the apps you have add to Settings (`settings`): each with the app that adds it and its title and icon, and a section's red count where it says one. It's Settings' first screen, its sidebar.",
+    "What the apps you have add to Settings (`settings/0`): each with the app that adds it and its title and icon, and a section's red count where it says one. It's Settings' first screen, its sidebar.",
   args: { type: "object" },
+  returns: {
+    type: "object",
+    required: ["sections"],
+    properties: {
+      sections: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["id", "app", "title", "component", "in", "order"],
+          properties: {
+            id: { type: "string", description: "<app>/<component>" },
+            app: { type: "string", description: "The name the app goes by" },
+            title: { type: "string", description: "What a person calls the app" },
+            icon: { type: ["string", "null"], description: "Where a client reads it: ui://<app>/<code>/<path>" },
+            app_icon: { type: ["string", "null"], description: "The app's own icon, as Home Screen gives it" },
+            component: { type: "string" },
+            in: { type: "string" },
+            name: { type: ["string", "null"] },
+            group: { type: ["string", "null"] },
+            order: { type: "integer" },
+            kinds: { anyOf: [{ type: "array", items: { type: "string" } }, { type: "null" }], description: "The kinds of device a device's group is for" },
+            service: { type: "boolean", description: "Whether a device's group is only where the app's service runs" },
+            needs: { type: ["string", "null"], description: "What a client must say of itself (a `one/client` field that isn't null) for a section to be listed there" },
+            count: { type: ["integer", "null"], description: "Its red count, where it has a badge" },
+          },
+        },
+      },
+    },
+  },
   async handler(_args, env: Env<"APPS">, ctx) {
     const list = await declared(env, ctx);
     const counts = await badgeCounts(env, list);
@@ -137,7 +166,7 @@ export const sections = query({
 
 export const section = query({
   description:
-    "One section of Settings' sidebar, as `sections` lists it, by the app that adds it and its component: Settings' screen of it, /settings/vault/accounts. Without `section`, the app's first.",
+    "One section of Settings' sidebar, as `sections` lists it, by the app that adds it and its component: Settings' screen of it, /settings/vault/accounts. Without `section`, the app's first. Its other inputs are the section's own, which its component reads for its screens: a device or a group open in it, a form (`/settings/sign-in/devices?device=mac`).",
   args: {
     type: "object",
     required: ["app"],
@@ -146,6 +175,7 @@ export const section = query({
       section: { type: "string", description: "Its component, like accounts" },
     },
   },
+  returns: { type: "object", required: ["section"], properties: { section: { type: "object" } } },
   async handler(args, env: Env<"APPS">, ctx) {
     const theirs = (await declared(env, ctx)).filter((s) => s.in === "settings" && s.app === args.app);
     const found = args.section ? theirs.find((s) => s.component === args.section) : theirs[0];
@@ -157,6 +187,7 @@ export const section = query({
 export const badge = query({
   description: "The red count on Settings' icon: what waits in its sections, together",
   args: { type: "object" },
+  returns: { type: "object", required: ["count"], properties: { count: { type: "integer" } } },
   async handler(_args, env: Env<"APPS">, ctx) {
     const counts = await badgeCounts(env, await declared(env, ctx));
     let total = 0;
@@ -167,8 +198,29 @@ export const badge = query({
 
 export const apps = query({
   description:
-    "The apps you have, as Settings lists them: each one's name, who it's deployed for, its title and icon, and whether you may remove it.",
+    "The apps you have, as Settings lists them: each one's name, who it's deployed for, its title and icon, and whether you may remove it. `apps` says the rest: its state, whether it's trusted, where it's from.",
   args: { type: "object" },
+  returns: {
+    type: "object",
+    required: ["apps"],
+    properties: {
+      apps: {
+        type: "array",
+        items: {
+          type: "object",
+          required: ["name", "app", "for", "title"],
+          properties: {
+            name: { type: "string", description: "The name it goes by" },
+            app: { type: "string", description: "Its artifact" },
+            for: { type: "string", description: "Who it's deployed for" },
+            title: { type: "string" },
+            icon: { type: ["string", "null"], description: "ui://icons/<sha256>/icon.<ext>" },
+            category: { type: ["string", "null"] },
+          },
+        },
+      },
+    },
+  },
   async handler(_args, env: Env<"APPS">) {
     return { apps: listApps(await env.APPS.list()) };
   },
@@ -185,6 +237,7 @@ export const appInfo = query({
       for: { type: "string", description: "Who it's deployed for, where more than one has it: users/sam, groups/family or network" },
     },
   },
+  returns: { type: "object", required: ["app"], properties: { app: { type: "object" } } },
   async handler(args, env: Env<"APPS">) {
     const found = listApps(await env.APPS.list()).find((a) => a.name === args.name && (args.for === undefined || a.for === args.for));
     if (!found) throw new RefusedError(`You have no app ${args.name}.`);
@@ -194,7 +247,7 @@ export const appInfo = query({
 
 export const wake_ups = query({
   description:
-    "The events a device of yours wakes an agent on it about (`one events subscribe --device` there), each with what's woken but not its address, and whether they're switched off.",
+    "The events a device of yours wakes an agent on it about (`one events subscribe --device` there), each with what's woken but not its address, and whether they're switched off. Only the device's person adds or changes one, on the device itself.",
   args: { type: "object", required: ["device"], properties: { device: { type: "string", description: "The device's key" } } },
   returns: wakeUpsSchema,
   handler(args, env: Env<"DEVICES">) {
