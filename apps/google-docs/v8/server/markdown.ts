@@ -106,8 +106,18 @@ function parseBlocks(source: string, quoted: boolean, state: { nextList: number 
       const listId = state.nextList++;
       const indents: number[] = [];
       for (; i < lines.length; i++) {
-        const m = /^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(lines[i]!);
-        if (!m) break;
+        // Blank lines between items keep it one list (else a numbered one starts again at 1); an indented line that
+        // starts no item goes on the item before it.
+        let next = i;
+        while (next < lines.length && !lines[next]!.trim()) next++;
+        const m = /^(\s*)(?:([-*+])|(\d+)[.)])\s+(.*)$/.exec(lines[next] ?? "");
+        if (!m) {
+          if (next > i || !/^\s+\S/.test(lines[i] ?? "")) break;
+          const item = out[out.length - 1]!;
+          out[out.length - 1] = { ...item, runs: [...item.runs, [" ", {}], ...parseInline(lines[i]!.trim(), {})] };
+          continue;
+        }
+        i = next;
         const indent = m[1]!.replace(/\t/g, "  ").length;
         while (indents.length > 0 && indents[indents.length - 1]! > indent) indents.pop();
         if (indents.length === 0 || indents[indents.length - 1]! < indent) indents.push(indent);
@@ -138,16 +148,18 @@ function parseInline(text: string, style: InlineStyle): Run[] {
     const rest = text.slice(i);
     const code = /^`([^`]+)`/.exec(rest);
     if (code) { flush(); runs.push([code[1]!, { ...style, code: true }]); i += code[0].length; continue; }
-    const img = /^!\[([^\]]*)\]\([^)]+\)/.exec(rest);
+    const img = /^!\[([^\]]*)\]\(\s*[^)\s]+(?:\s+"[^"]*")?\s*\)/.exec(rest);
     if (img) { flush(); if (img[1]) runs.push([img[1], style]); i += img[0].length; continue; }
-    const link = /^\[([^\]]+)\]\(([^)]+)\)/.exec(rest);
+    const link = /^\[([^\]]+)\]\(\s*([^)\s]+)(?:\s+"[^"]*")?\s*\)/.exec(rest);
     if (link) { flush(); runs.push(...parseInline(link[1]!, { ...style, link: link[2]! })); i += link[0].length; continue; }
-    const bold = /^(?:\*\*([\s\S]+?)\*\*|__([\s\S]+?)__)/.exec(rest);
-    if (bold) { flush(); runs.push(...parseInline(bold[1] ?? bold[2]!, { ...style, bold: true })); i += bold[0].length; continue; }
+    // As CommonMark has it: an opening * or _ is followed by a word, not a space, and an _ inside a word (snake_case) is just an _.
+    const intraword = /\w/.test(text[i - 1] ?? "");
+    const bold = /^\*\*(?!\s)([\s\S]+?)(?<!\s)\*\*/.exec(rest) ?? (intraword ? null : /^__(?!\s)([\s\S]+?)(?<!\s)__(?!\w)/.exec(rest));
+    if (bold) { flush(); runs.push(...parseInline(bold[1]!, { ...style, bold: true })); i += bold[0].length; continue; }
     const strike = /^~~([\s\S]+?)~~/.exec(rest);
     if (strike) { flush(); runs.push(...parseInline(strike[1]!, { ...style, strikethrough: true })); i += strike[0].length; continue; }
-    const italic = /^(?:\*([^*]+?)\*|_([^_]+?)_)/.exec(rest);
-    if (italic) { flush(); runs.push(...parseInline(italic[1] ?? italic[2]!, { ...style, italic: true })); i += italic[0].length; continue; }
+    const italic = /^\*(?![\s*])([^*]+?)(?<!\s)\*/.exec(rest) ?? (intraword ? null : /^_(?![\s_])([^_]+?)(?<!\s)_(?!\w)/.exec(rest));
+    if (italic) { flush(); runs.push(...parseInline(italic[1]!, { ...style, italic: true })); i += italic[0].length; continue; }
     plain += text[i++]!;
   }
   flush();

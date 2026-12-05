@@ -26,7 +26,7 @@ export const scopes = onHook({
 
 const documentId = {
   type: "string",
-  description: "The document's id, or its address, like https://docs.google.com/document/d/1AbC.../edit. google-drive_files_list finds documents",
+  description: "The document's id, or its address, like https://docs.google.com/document/d/1AbC.../edit. google-drive_files_list finds documents (q mimeType = 'application/vnd.google-apps.document' and name contains '...')",
 } as const;
 
 type TextStyle = {
@@ -185,14 +185,15 @@ function render(doc: DocumentTab, markdown: boolean): string {
 }
 
 export const read = query({
-  description: "A document (Docs' documents.get): its title, address and body, as markdown or plain text. Gives every tab in order, or the one tab asked for.",
+  description:
+    "A document (Docs' documents.get): its title, address and body, as markdown (headings, lists, tables, bold, italic, links) or plain text. A document with tabs gives every tab in order, each headed by its title (a nested tab's is its parents' too, as Parent / Child), or the one tab asked for.",
   args: {
     type: "object",
     properties: {
       account,
       documentId,
       format: { type: "string", enum: ["markdown", "text"], description: "markdown, the default, or text" },
-      tab: { type: "string", description: "Read only this tab: its title (or Parent / Child) or its id. Every tab if left out" },
+      tab: { type: "string", description: "Read only this tab: its title (or Parent / Child) or its id, as a document's tabs list gives. Every tab if left out" },
     },
     required: ["documentId"],
   },
@@ -223,7 +224,8 @@ export const read = query({
 });
 
 export const create = mutation({
-  description: "Makes a document in the person's Drive (in My Drive, Docs' documents.create), with its first text if given, as markdown or plain text.",
+  description:
+    "Makes a document in the person's Drive (in My Drive, Docs' documents.create), with its first text if given, as markdown formatted as Docs does (see write) or plain text. Gives {id, title, url}.",
   args: {
     type: "object",
     properties: {
@@ -247,14 +249,15 @@ export const create = mutation({
 });
 
 export const write = mutation({
-  description: "Replaces a document's whole body, or one tab's, with markdown formatted as Docs does (Docs' batchUpdate). Do it only when the person asked.",
+  description:
+    "Replaces a document's whole body, or one tab's, with markdown formatted as Docs does (Docs' batchUpdate): the document keeps its id and link. This deletes what the document had, which only google-docs_read has kept: do it only when the person asked.",
   args: {
     type: "object",
     properties: {
       account,
       documentId,
       markdown: { type: "string", description: MARKDOWN_DESC },
-      tab: { type: "string", description: "The tab to write: its title (or Parent / Child) or its id. Needed where the document has several" },
+      tab: { type: "string", description: "The tab to write: its title (or Parent / Child) or its id, as google-docs_read gives its tabs. Needed where the document has several" },
     },
     required: ["documentId", "markdown"],
   },
@@ -280,7 +283,8 @@ export const write = mutation({
 });
 
 export const append = mutation({
-  description: "Adds text at the end of a document, as a new paragraph (a batchUpdate insertText). Do it only when the person asked.",
+  description:
+    "Adds text at the end of a document, as a new paragraph (a batchUpdate insertText). This changes the person's document: do it only when they asked.",
   args: {
     type: "object",
     properties: { account, documentId, text: { type: "string", description: "The text, as plain text: markdown stays as typed" } },
@@ -294,7 +298,8 @@ export const append = mutation({
 });
 
 export const replace = mutation({
-  description: "Replaces every match of some text in a document (a batchUpdate replaceAllText), and says how many changed. Do it only when the person asked.",
+  description:
+    "Replaces every match of some text in a document (a batchUpdate replaceAllText), and says how many changed: 0 when it found none, which google-docs_read with format text shows the text to match. Do it only when the person asked.",
   args: {
     type: "object",
     properties: {
