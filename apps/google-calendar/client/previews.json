@@ -1,0 +1,69 @@
+{
+  "New Event": {
+    "page": "client/new-event.html#create_event&summary=Lunch%20with%20Mia&start=%7B%22dateTime%22%3A%222026-01-05T12%3A30%3A00%22%7D&end=%7B%22dateTime%22%3A%222026-01-05T13%3A30%3A00%22%7D&location=Caf%C3%A9%20on%20Pitt%20St&description=Talk%20through%20the%20retreat%20numbers&attendees=%5B%7B%22email%22%3A%22mia%40example.org%22%7D%5D&sendUpdates=all"
+  },
+  "New Event, empty": {
+    "page": "client/new-event.html#create_event"
+  },
+  "New Event, all day": {
+    "page": "client/new-event.html#create_event&summary=Retreat&start=%7B%22date%22%3A%222026-03-13%22%7D"
+  },
+  "New Event, added": {
+    "page": "client/new-event.html#create_event&summary=Lunch%20with%20Mia&start=%7B%22dateTime%22%3A%222026-01-05T12%3A30%3A00%22%7D&end=%7B%22dateTime%22%3A%222026-01-05T13%3A30%3A00%22%7D&location=Caf%C3%A9%20on%20Pitt%20St&description=Talk%20through%20the%20retreat%20numbers&attendees=%5B%7B%22email%22%3A%22mia%40example.org%22%7D%5D&sendUpdates=all",
+    "taps": [
+      "Add"
+    ],
+    "answers": {
+      "google-calendar_create_event": {
+        "attendees": [],
+        "colorId": null,
+        "conferenceData": null,
+        "end": {
+          "dateTime": "2026-12-07T23:30:00Z",
+          "timeZone": "UTC"
+        },
+        "eventType": "default",
+        "hangoutLink": null,
+        "htmlLink": "https://www.google.com/calendar/event?eid=f88kp175fchg8fmo1lpjfproj5",
+        "id": "f88kp175fchg8fmo1lpjfproj5",
+        "location": null,
+        "recurringEventId": null,
+        "start": {
+          "dateTime": "2026-01-05T12:30:00",
+          "timeZone": "UTC"
+        },
+        "status": "confirmed",
+        "summary": "Lunch with Mia"
+      }
+    }
+  },
+  "New Event, can't add": {
+    "page": "client/new-event.html#create_event&summary=Lunch%20with%20Mia&start=%7B%22dateTime%22%3A%222026-01-05T12%3A30%3A00%22%7D&end=%7B%22dateTime%22%3A%222026-01-05T13%3A30%3A00%22%7D&location=Caf%C3%A9%20on%20Pitt%20St&description=Talk%20through%20the%20retreat%20numbers&attendees=%5B%7B%22email%22%3A%22mia%40example.org%22%7D%5D&sendUpdates=all",
+    "taps": [
+      "Add"
+    ],
+    "errors": [
+      "Couldn't add it"
+    ],
+    "answers": {
+      "google-calendar_create_event": {
+        "$error": "Google Calendar: The specified time range is empty."
+      }
+    }
+  },
+  "New Event, Google not signed in": {
+    "page": "client/new-event.html#create_event&summary=Lunch%20with%20Mia&start=%7B%22dateTime%22%3A%222026-01-05T12%3A30%3A00%22%7D&end=%7B%22dateTime%22%3A%222026-01-05T13%3A30%3A00%22%7D&location=Caf%C3%A9%20on%20Pitt%20St&description=Talk%20through%20the%20retreat%20numbers&attendees=%5B%7B%22email%22%3A%22mia%40example.org%22%7D%5D&sendUpdates=all",
+    "taps": [
+      "Add"
+    ],
+    "errors": [
+      "Couldn't add it"
+    ],
+    "answers": {
+      "google-calendar_create_event": {
+        "$error": "Sign Google in first.",
+        "$code": 16
+      }
+    }
+  }
+}
