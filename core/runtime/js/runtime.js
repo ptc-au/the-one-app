@@ -958,7 +958,8 @@ function start(t, code, kind, actor, member, args, subject, caller) {
           // Its messages wait until `callback` settles, as a Durable Object's input gate does.
           blockConcurrencyWhile: (callback) => {
             const done = PromisePrototypeThen(Promise.resolve(), callback);
-            const gate = PromisePrototypeThen(done, () => blocked.delete(actor), () => blocked.delete(actor));
+            const open = () => blocked.get(actor) === gate && blocked.delete(actor);
+            const gate = PromisePrototypeThen(done, open, open);
             blocked.set(actor, gate);
             return done;
           },
@@ -993,12 +994,16 @@ globalThis[Symbol.for("one.runtime")] = {
   forget: (t) => {
     for (const [id, w] of waits) if (w.t === t) waits.delete(id);
   },
+  // An instance made again, or forgotten, takes its `blockConcurrencyWhile` gate with it: the callback that opens it may
+  // have been stopped with the instance, and never settle.
   construct: (actor, code, cls, name) => {
     instances.delete(actor);
+    blocked.delete(actor);
     pending.set(actor, { code, cls, name });
   },
   evict: (actor) => {
     instances.delete(actor);
+    blocked.delete(actor);
     pending.delete(actor);
   },
   code: (id, ns, app) => codes.set(id, { ns, app }),
