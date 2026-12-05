@@ -1,12 +1,12 @@
 //! The Actors this server holds, each a database with SQLite storage (`ctx.storage.sql`, `setAlarm`, `alarm()`),
 //! held by one server of the network at a time (`database::lease`). A call for one another server holds is
-//! answered `HeldBy` that server, for the caller to pass on; where that server doesn't answer, `take_over`.
+//! answered `HeldBy` that server, for the caller to pass on; where that server is gone (`gone`), it's taken over.
 use crate::database::bucket::{BucketStore, Codec};
 use crate::database::lease::Seen;
 use crate::database::storage::{DatabaseStorage, Held, Place, SqlTx, StorageError};
 use anyhow::Result;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -35,6 +35,8 @@ pub struct ActorHost {
     /// The databases with a transaction open, a turn of JavaScript's, and whether it set the alarm: another waits.
     open: Mutex<HashMap<ActorId, bool>>,
     closed: Condvar,
+    /// The network's servers that aren't here (`serve::switch::others`): a database whose lease one holds is taken over.
+    gone: Mutex<HashSet<String>>,
 }
 
 impl ActorHost {
@@ -46,7 +48,13 @@ impl ActorHost {
             slots: Mutex::default(),
             open: Mutex::default(),
             closed: Condvar::new(),
+            gone: Mutex::default(),
         }
+    }
+
+    /// Says which of the network's servers are gone, as the edge last said.
+    pub fn gone(&self, servers: impl IntoIterator<Item = String>) {
+        *self.gone.lock().unwrap() = servers.into_iter().collect();
     }
 
     fn place(&self, id: &ActorId) -> Place {
@@ -76,6 +84,11 @@ impl ActorHost {
         let mut slot = slot.lock().unwrap();
         if slot.is_none() {
             *slot = Some(DatabaseStorage::open(self.place(id), codec.clone(), true)?);
+        }
+        if let Some(Held::By { holder: Some(holder), number }) = slot.as_ref()
+            && self.gone.lock().unwrap().contains(holder)
+        {
+            *slot = Some(DatabaseStorage::take_over(self.place(id), codec.clone(), Some(holder.clone()), *number, false)?);
         }
         let storage = match slot.as_mut().expect("opened") {
             Held::Here(storage) => storage,
@@ -213,17 +226,6 @@ impl ActorHost {
             }
             let _ = std::fs::remove_dir_all(self.place(&id).folder);
         }
-    }
-
-    /// Takes `id`'s lease from the server holding it, which didn't run a call passed to it, unless that server is
-    /// still `connected` to others (so it's this one that's cut off).
-    pub fn take_over(&self, id: &ActorId, codec: &Codec, connected: bool) -> std::result::Result<(), StorageError> {
-        let slot = self.slot(id);
-        let mut slot = slot.lock().unwrap();
-        if let Some(Held::By { holder, number }) = slot.take() {
-            *slot = Some(DatabaseStorage::take_over(self.place(id), codec.clone(), holder, number, connected)?);
-        }
-        Ok(())
     }
 
     /// Looks at the log of each database this server holds, as it does now and then, so one whose lease another

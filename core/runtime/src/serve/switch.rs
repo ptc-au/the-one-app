@@ -38,13 +38,15 @@ const LEFT: i64 = 60_000;
 pub struct Others {
     pub ready: bool,
     pub here: bool,
+    /// The servers that aren't here, or are aside (a fallback takes no calls): a database whose lease one holds is taken over.
+    pub gone: Vec<String>,
 }
 
 /// What the edge says of the servers `listed`, but for `me`, as the server whose key is `key` asks (`core/edge/relay/presence.ts`).
 pub async fn others(network: &client::Network, key: &::iroh::SecretKey, listed: &[String], me: &str) -> Result<Others> {
     let keys: Vec<&str> = listed.iter().map(String::as_str).filter(|listed| *listed != me).collect();
     if keys.is_empty() {
-        return Ok(Others { ready: false, here: false });
+        return Ok(Others { ready: false, here: false, gone: vec![] });
     }
     let path = "/presence";
     let mut request = client::web()?.get(format!("{}{path}", network.address.trim_end_matches('/'))).query(&[("keys", keys.join(","))]);
@@ -54,19 +56,48 @@ pub async fn others(network: &client::Network, key: &::iroh::SecretKey, listed: 
     let presence: Value = request.timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await?;
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
     let at = |key: &&str| presence["presence"][*key].clone();
+    let here = |at: &Value| {
+        at["server_ready"] == true
+            || matches!(at["server_daemon_status"].as_str(), Some("starting" | "stopping"))
+            || at["connected"] == true
+            || at["last_seen"].as_i64().is_some_and(|seen| now - seen < LEFT)
+    };
     Ok(Others {
         ready: keys.iter().any(|key| at(key)["server_ready"] == true),
-        here: keys.iter().map(at).any(|at| {
-            at["server_ready"] == true
-                || matches!(at["server_daemon_status"].as_str(), Some("starting" | "stopping"))
-                || at["connected"] == true
-                || at["last_seen"].as_i64().is_some_and(|seen| now - seen < LEFT)
-        }),
+        here: keys.iter().map(at).any(|at| here(&at)),
+        gone: keys.iter().filter(|key| !here(&at(key)) || at(key)["server_ready_reason"] == "aside").map(|key| key.to_string()).collect(),
     })
 }
 
 fn read(bucket: &S3Bucket, key: &str) -> Result<Value> {
     Ok(bucket.read(key)?.and_then(|(b, _)| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null))
+}
+
+/// How a server reaches the network's edge before it can report as a server (`Lifecycle`): to say it's starting while it
+/// waits on or moves the network's data, which is how the network's fallback sees it's here and leaves that to it.
+pub struct Edge<'a> {
+    pub network: &'a client::Network,
+    pub key: &'a ::iroh::SecretKey,
+    pub name: &'a str,
+    pub installed: bool,
+}
+
+impl Edge<'_> {
+    async fn says(&self, daemon: &Daemon) {
+        let said = super::daemon::presence(daemon, self.name, self.installed, json!({}), None).to_string();
+        let path = "/presence";
+        let sent = async {
+            let mut request = client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/'))).body(said.clone());
+            for (name, value) in self.network.signed(self.key, path, &said)? {
+                request = request.header(name, value);
+            }
+            request.timeout(Duration::from_secs(10)).send().await?.error_for_status()?;
+            anyhow::Ok(())
+        };
+        if let Err(why) = sent.await {
+            eprintln!("Couldn't say at the edge that this server is starting, so it's said again: {why:#}");
+        }
+    }
 }
 
 /// Returns once the network's data is the runtime's for the switch `network/server` says: moved by this server, the
@@ -81,12 +112,14 @@ pub async fn converted(
     convert: &Path,
     work: &Path,
     args: &[(&str, String)],
-    fallback: Option<(&client::Network, &::iroh::SecretKey)>,
+    edge: &Edge<'_>,
 ) -> Result<()> {
     let yields = || async {
-        let Some((network, key)) = fallback else { return anyhow::Ok(false) };
+        if !fallback() {
+            return anyhow::Ok(false);
+        }
         let listed: Vec<String> = serde_json::from_value(read(bucket, "network/servers")?).unwrap_or_default();
-        Ok(others(network, key, &listed, me).await?.here)
+        Ok(others(edge.network, edge.key, &listed, me).await?.here)
     };
     let server = read(bucket, SERVER)?;
     if server["runs"] != "runtime" {
@@ -97,6 +130,7 @@ pub async fn converted(
         if read(bucket, SWITCHED)?["at"] == *at {
             return Ok(());
         }
+        edge.says(daemon).await;
         if yields().await? {
             daemon.say(&Said::Waiting { why: "another of the network's servers is here, so this fallback leaves moving the data to the runtime to it".into() });
             tokio::time::sleep(WAITING).await;
@@ -145,6 +179,7 @@ pub async fn converted(
                 ended = converting.wait() => break Some(ended?),
                 () = tokio::time::sleep(WAITING) => {
                     daemon.say(&Said::Waiting { why: "moving the network's data to the runtime".into() });
+                    edge.says(daemon).await;
                     if yields().await? {
                         break None;
                     }

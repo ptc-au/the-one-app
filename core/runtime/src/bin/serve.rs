@@ -126,8 +126,8 @@ fn main() -> Result<()> {
         }
         let network = client::Network { address: config.address.clone().unwrap_or_default(), token: runtime::serve::presence::token("network") };
         let key = client::key(&work.join("key"))?;
-        let fallback = switch::fallback().then_some((&network, &key));
-        rt.block_on(switch::converted(&bucket, daemon, &config.key, &convert, &work.join("convert"), &args, fallback))?;
+        let edge = switch::Edge { network: &network, key: &key, name: &config.name, installed: !config.development };
+        rt.block_on(switch::converted(&bucket, daemon, &config.key, &convert, &work.join("convert"), &args, &edge))?;
     }
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, rt.handle().clone()))?;

@@ -87,7 +87,7 @@ impl Lifecycle {
         let mut updates = self.server.network_update.subscribe();
         loop {
             let stopped = *stopping.borrow();
-            self.look_aside().await;
+            self.look_others().await;
             self.tunnel.takes(self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
             if let Err(why) = self.report().await {
                 eprintln!("Couldn't say this server's status at the edge, so it's said again: {why:#}");
@@ -112,20 +112,19 @@ impl Lifecycle {
         }
     }
 
-    /// Steps aside, as the network's fallback does while another of its servers is ready, and back in once none is: it
-    /// takes no calls then, and the main server takes them all. Where the edge can't say, it stays as it was.
-    async fn look_aside(&self) {
-        if !super::switch::fallback() {
-            return;
-        }
+    /// Looks at the network's other servers: it takes over the databases of one that's gone, and a fallback steps aside,
+    /// as it does while another is ready, and back in once none is: it takes no calls then, and the main server takes
+    /// them all. Where the edge can't say, it stays as it was.
+    async fn look_others(&self) {
         let listed = self.server.server_keys().await.unwrap_or_default();
         match super::switch::others(&self.network, &self.key, &listed, &self.server.config.key).await {
             Ok(others) => {
-                if self.aside.swap(others.ready, Ordering::SeqCst) != others.ready {
+                self.server.actors.gone(others.gone);
+                if super::switch::fallback() && self.aside.swap(others.ready, Ordering::SeqCst) != others.ready {
                     eprintln!("{}", if others.ready { "This fallback steps aside while another of the network's servers is ready" } else { "This fallback is back: no other of the network's servers is ready" });
                 }
             }
-            Err(why) => eprintln!("Couldn't tell whether another of the network's servers is ready, so this fallback stays as it was: {why:#}"),
+            Err(why) => eprintln!("Couldn't tell which of the network's other servers are here, so this server stays as it was: {why:#}"),
         }
     }
 
