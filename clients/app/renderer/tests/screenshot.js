@@ -621,7 +621,7 @@ const OPENS_WITHIN_MS = 300
 
 // Every app's tools, named as a client calls them (`<app>_<tool>`), and those a client answers from what it keeps as a
 // page opens: those that only read, One Core's by `readOnlyHint` (`core/runtime/src/serve/tools.json`) and an app's
-// each `query` it exports (`apps/<app>/v8/server/`).
+// each `query` it exports (`apps/<app>/server/`).
 const { tools, kept } = (() => {
   const [tools, kept] = [new Set(), new Set()]
   for (const tool of JSON.parse(readFileSync(join(root, "core/runtime/src/serve/tools.json"), "utf8"))) {
@@ -629,7 +629,7 @@ const { tools, kept } = (() => {
     if (tool.annotations?.readOnlyHint) kept.add(tool.name)
   }
   for (const app of readdirSync(join(root, "apps"))) {
-    const server = join(root, "apps", app, "v8", "server")
+    const server = join(root, "apps", app, "server")
     if (!existsSync(server)) continue
     for (const file of readdirSync(server, { recursive: true })) {
       if (!/\.tsx?$/.test(String(file))) continue

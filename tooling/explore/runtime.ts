@@ -5,7 +5,7 @@
 // one only reading (`blobs.get`, `apps.list`) is only ever answered or not. `Date.now()` is the model checker's clock
 // and randomness is seeded by the run, so every run of the same choices is the same.
 //
-//   const rt = runtime(new URL("..", import.meta.url).pathname);   // the app's v8 folder, once per checks file
+//   const rt = runtime(new URL("..", import.meta.url).pathname);   // the app's folder, once per checks file
 //   world: async () => (await rt.reset({ "apps.call": (args) => ({}) }), {}),
 //   requests: { handle: () => rt.call("handle", { item: "Key" }, { subject: ALICE, caller }) },
 //
@@ -248,7 +248,7 @@ export class Runtime {
 
 const started = new Map<string, Runtime>();
 
-/** The app in `folder` (its `v8/`) on the runtime, one per thread. */
+/** The app in `folder` on the runtime, one per thread. */
 export function runtime(folder: string) {
   folder = resolve(folder);
   const app = basename(dirname(folder));

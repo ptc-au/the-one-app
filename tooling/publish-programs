@@ -71,12 +71,9 @@ for app in "${apps[@]}"; do
     fi
   done | jq -s 'add' -S >"$checksums.new"
   mv "$checksums.new" "$checksums"
-  # The runtime serves an app's v8/ folder (`env.ASSETS`), so it's there too until v8/ takes the app's place.
-  [[ ! -d apps/$app/v8/server ]] || cp "$checksums" "apps/$app/v8/server/checksums.json"
 done
 
 git add apps/*/server/checksums.json
-for app in "${apps[@]}"; do [[ ! -f apps/$app/v8/server/checksums.json ]] || git add "apps/$app/v8/server/checksums.json"; done
 git commit -qm "chore: publish the builds of apps' programs at ${commit:0:12}, in the Release $release"
 git fetch -q && git rebase -q origin/main && git push -q origin HEAD:main
 echo "Published to https://github.com/$repo/releases/tag/$release, and pushed $(git rev-parse --short HEAD)."

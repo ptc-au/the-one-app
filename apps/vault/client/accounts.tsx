@@ -718,7 +718,9 @@ function RequestAlert(props: Shown) {
     }
   }
   const filled = () => !!item() || request()!.fields.every(({ name }) => typed()[name])
-  const allow = () => answer(item() ? { item: item() } : { values: JSON.stringify(Object.fromEntries(request()!.fields.map(({ name }) => [name, typed()[name]]))) })
+  // A secret field's value goes in `secrets`, which the device encrypts to the network's edge before it's sent.
+  const given = (secret: boolean) => Object.fromEntries(request()!.fields.filter((field) => (field.secret ?? true) === secret).map(({ name }) => [name, typed()[name]]))
+  const allow = () => answer(item() ? { item: item() } : { values: given(false), secrets: given(true) })
   const where = () => {
     const hosts = request()!.hosts
     const sent = hosts.length ? `Sent only to ${listed(hosts)}` : "Sent to no new website"

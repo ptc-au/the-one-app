@@ -7,6 +7,7 @@
 import { createMemo, createSignal, refresh, Show } from "solid-js"
 import { Avatar, Button, call, changed, confirm, Empty, Errored, Field, Icon, Input, List, Loading, Menu, Row, Screen, Section, share, Sheet, Spinner, Split, styles, toast, tokens, View } from "ui"
 import { Username } from "./username.tsx"
+import { cancel_invite, everyone as fetchEveryone, invite, name, people as fetchPeople, remove_person } from "../server/index.ts"
 
 const look = styles({
   form: { gap: tokens.length.gutter },
@@ -15,7 +16,7 @@ const look = styles({
 /** Someone in the network, or invited to it, as `sign-in_everyone` answers it. */
 interface Person {
   who: string
-  called?: string
+  called?: string | null
   email?: string | null
   joined?: boolean
   /** The network's first owner, who stays an owner: Permissions writes their tuple again whenever the network is set up. */
@@ -42,8 +43,8 @@ const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> =
 
 const all = createMemo(async () => {
   const [{ people: everyone, invitations }, [me], owners] = await Promise.all([
-    json<{ people: Person[]; invitations: Invitation[] }>("sign-in_everyone"),
-    json<{ people: Person[] }>("sign-in_people").then(({ people }) => people),
+    fetchEveryone({}),
+    fetchPeople({}).then(({ people }) => people as Person[]),
     // The network's owners invite and take out, and are said to be its owners.
     json<{ tuples: { relation: string; who: string }[] }>("permissions_shared", { artifact: "network" }).then(({ tuples }): string[] => tuples.filter(({ relation }) => relation === "owner").map(({ who }) => who)),
   ])
@@ -67,12 +68,13 @@ function about(person: Person, all: All) {
 
 /// Does something as the person, says why if it couldn't be done, and shows everything as it is after. → whether it
 /// was done.
-async function change(tool: string, inputs: object, me?: string) {
+async function change(does: () => Promise<unknown>) {
   try {
-    await call(tool, inputs, { subject: me })
+    await does()
     return true
   } catch (error) {
     toast(error as Error)
+    return false
   } finally {
     refresh(all)
   }
@@ -87,7 +89,7 @@ async function own(artifact: string, of: string, who: string, owner: boolean, al
   const question = owner
     ? { heading: `Remove ${name} as an owner?`, text: `${you ? "You" : "They"} will no longer be able to change anything in ${of}. ${means}`, action: "Remove as Owner", destructive: true }
     : { heading: `Make ${name} an owner?`, text: means, action: "Make Owner" }
-  if (await confirm(question)) change(owner ? "permissions_unshare" : "permissions_share", { artifact, relation: "owner", who }, all.me)
+  if (await confirm(question)) change(() => call(owner ? "permissions_unshare" : "permissions_share", { artifact, relation: "owner", who }, { subject: all.me }))
 }
 
 /// Takes someone out, or ends an invitation, once whoever's looking has said so.
@@ -95,12 +97,12 @@ async function remove(person: Person, all: All) {
   const question = person.joined
     ? { heading: `Remove ${all.named(person.who)}?`, text: "Their devices stop working at once. What they made stays.", action: "Remove" }
     : { heading: `Cancel ${all.named(person.who)}'s invitation?`, text: "The link they were sent stops working.", action: "Cancel Invitation" }
-  if (await confirm({ ...question, destructive: true })) change("sign-in_remove_person", { who: person.who })
+  if (await confirm({ ...question, destructive: true })) change(() => remove_person({ who: person.who }))
 }
 
 /// Ends a link made for someone new, once whoever's looking has said so.
 async function cancel(invitation: Invitation) {
-  if (await confirm({ heading: "Cancel This Invitation?", text: "The link stops working.", action: "Cancel Invitation", destructive: true })) change("sign-in_cancel_invite", { id: invitation.id })
+  if (await confirm({ heading: "Cancel This Invitation?", text: "The link stops working.", action: "Cancel Invitation", destructive: true })) change(() => cancel_invite({ id: invitation.id }))
 }
 
 /// What's open, as the section's screen says it (`settings_section`'s own arguments): a group beside the list, `group`,
@@ -130,7 +132,7 @@ function Name(props: { open: boolean; onClose: () => void; called?: string }) {
     setWorking(true)
     setError()
     try {
-      await call("sign-in_name", { called: called().trim() })
+      await name({ called: called().trim() })
       refresh(all)
       props.onClose()
     } catch (thrown) {
@@ -165,7 +167,7 @@ function Invite(props: { open: boolean; email?: string; onClose: () => void }) {
     setWorking(true)
     setError()
     try {
-      setLink(JSON.parse(await call("sign-in_invite", only ? { email: only } : {})).link)
+      setLink((await invite(only ? { email: only } : {})).link)
       refresh(all)
     } catch (thrown) {
       setError((thrown as Error).message)
@@ -209,7 +211,7 @@ function NewGroup(props: { open: boolean; name?: string; onClose: () => void; me
   const [name, setName] = createSignal(() => props.name ?? "")
   const close = () => (props.onClose(), setName(""))
   const send = async () => {
-    if (await change("permissions_group", { name: name().trim() }, props.me)) close()
+    if (await change(() => call("permissions_group", { name: name().trim() }, { subject: props.me }))) close()
   }
   return (
     <Sheet heading="New Group" open={props.open} onClose={close}>
@@ -296,7 +298,7 @@ function GroupScreen(props: { group: Group; all: All; show: Shown["show"] }) {
   const owns = () => props.group.owners.includes(props.all.me)
   const remove = async (member: string) => {
     if (await confirm({ heading: `Remove ${props.all.named(member)} from ${props.group.called}?`, text: "They stop seeing its Home Screen and what's the group's.", action: "Remove", destructive: true }))
-      change("permissions_unshare", { artifact: props.group.group, relation: "member", who: member }, props.all.me)
+      change(() => call("permissions_unshare", { artifact: props.group.group, relation: "member", who: member }, { subject: props.all.me }))
   }
   return (
     <Screen heading={props.group.called} back action={<Show when={owns()}><Button variant="outline" onPress={() => props.show({ group: props.group.group, form: "member" })}>Add Member</Button></Show>}>
@@ -344,7 +346,7 @@ function AddMember(props: { all: All; group?: Group; open: boolean; show: Shown[
     <Sheet heading="Add Member" open={props.open} onClose={() => props.show({ group: props.group?.group })}>
       <Show when={outside().length} fallback={<Empty>Everyone in the network is in it.</Empty>}>
         <List each={outside()} keyed={(person) => person.who}>
-          {(person) => <Row start={<Avatar subject={person().who} name={props.all.named(person().who)} />} heading={props.all.named(person().who)} text={person().email ?? undefined} onPress={() => (props.show({ group: props.group?.group }), change("permissions_share", { artifact: props.group!.group, relation: "member", who: person().who }, props.all.me))} />}
+          {(person) => <Row start={<Avatar subject={person().who} name={props.all.named(person().who)} />} heading={props.all.named(person().who)} text={person().email ?? undefined} onPress={() => (props.show({ group: props.group?.group }), change(() => call("permissions_share", { artifact: props.group!.group, relation: "member", who: person().who }, { subject: props.all.me })))} />}
         </List>
       </Show>
     </Sheet>
@@ -388,7 +390,7 @@ function UsersAndGroups(props: { all: All } & Shown) {
         </Screen>
       </Split>
       <Invite open={form("invite")} email={form("invite") ? props.inputs.email : undefined} onClose={() => props.show()} />
-      <Name open={form("name")} onClose={() => props.show()} called={(form("name") && props.inputs.called) || props.all.joined.find((person) => person.who === props.all.me)?.called} />
+      <Name open={form("name")} onClose={() => props.show()} called={(form("name") && props.inputs.called) || (props.all.joined.find((person) => person.who === props.all.me)?.called ?? undefined)} />
       <Show when={form("username") ? props.inputs.who : undefined} keyed>
         {(who) => <Username who={who} you={who === props.all.me} username={props.inputs.username} open onClose={() => props.show()} onChanged={() => refresh(all)} />}
       </Show>

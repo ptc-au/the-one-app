@@ -12,6 +12,7 @@ import { Avatar, Button, call, changed, client, confirm, date, Errored, List, Lo
 import { Remove } from "./mine.tsx"
 import { Username } from "./username.tsx"
 import { addPasskey, unlockWithPasskey } from "./with-passkey.ts"
+import { devices, encrypt_for_passkeys, people, picture, remove_passkey, revoke_grant } from "../server/index.ts"
 
 /** A passkey, as `sign-in_devices` answers it. */
 interface Passkey {
@@ -32,7 +33,7 @@ interface Grant {
   added: string
 }
 
-const mineAnswer = createProjection(() => call("sign-in_devices").then((text): { passkeys: Passkey[]; grants?: Grant[] } => JSON.parse(text)))
+const mineAnswer = createProjection(() => devices({}))
 const mine = () => mineAnswer
 /// Whether this device holds its person's key, which it encrypts to their passkeys.
 const holdsAnswer = createProjection(() => call("encryption_key").then((text): { slot: string | null } => JSON.parse(text)))
@@ -52,8 +53,8 @@ async function choose(upload_: boolean) {
     if (upload_) {
       const [file] = await pickFiles({ accept: ["image/*"] })
       if (!file) return
-      await call("sign-in_picture", { upload: await upload(file) })
-    } else await call("sign-in_picture")
+      await picture({ upload: await upload(file) })
+    } else await picture({})
   } catch (error) {
     toast(error as Error)
   }
@@ -113,11 +114,10 @@ function Handle(props: { open: boolean; username?: string; show: Shown["show"] }
 /// The servers waiting for a key a passkey of this person's hands them: their own, and those of the network and the
 /// groups they own, whose keys are encrypted to theirs. One row each, by whose key it is.
 const waitingForAnswer = createProjection(async () => {
-  const [key, owned, people] = await Promise.all([call("encryption_key"), call("permissions_groups"), call("sign-in_people")])
+  const [key, owned, { people: [{ who }] }] = await Promise.all([call("encryption_key"), call("permissions_groups"), people({})])
   const me: Held = JSON.parse(key)
   const groups: { group: string; owners: string[] }[] = JSON.parse(owned).groups
   // A key's `owner` is who it was made for, by the username they had then: the groups they own say who they are now.
-  const who: string = JSON.parse(people).people[0].who
   const scopes = ["network", ...groups.filter((group) => group.owners.includes(who)).map((group) => group.group)]
   const theirs = await Promise.all(scopes.map((subject) => call("encryption_key", {}, { subject }).then((text): Held => JSON.parse(text))))
   return {
@@ -128,7 +128,7 @@ const waitingForAnswer = createProjection(async () => {
 })
 const waitingFor = () => waitingForAnswer.waiting
 /// Who they are here, and whose picture they're shown by: the one they set (`own`), Google's, or none.
-const youAnswer = createProjection(() => call("sign-in_people").then((text): { people: { who: string; called: string | null; picture: "own" | "google" | null }[] } => JSON.parse(text)))
+const youAnswer = createProjection(() => people({}))
 const you = () => youAnswer.people[0]
 
 const again = () => [mineAnswer, holdsAnswer, waitingForAnswer, youAnswer].forEach(refresh)
@@ -160,7 +160,7 @@ async function allow(passkey: Passkey) {
     action: "Allow",
   }
   if (!(await confirm(question))) return
-  await call("sign-in_encrypt_for_passkeys", { passkey: passkey.id, code: passkey.code }).catch(toast)
+  await encrypt_for_passkeys({ passkey: passkey.id, ...(passkey.code && { code: passkey.code }) }).catch(toast)
   refresh(mineAnswer)
 }
 
@@ -174,14 +174,14 @@ createEffect(
     if (!holding) return
     for (const passkey of passkeys.filter((passkey) => waiting(passkey) && passkey.from === device && !allowing.has(passkey.id))) {
       allowing.add(passkey.id)
-      call("sign-in_encrypt_for_passkeys", { passkey: passkey.id, code: passkey.code }).then(() => refresh(mineAnswer), toast)
+      encrypt_for_passkeys({ passkey: passkey.id, ...(passkey.code && { code: passkey.code }) }).then(() => refresh(mineAnswer), toast)
     }
   },
 )
 
 async function remove(passkey: Passkey) {
   if (!(await confirm({ heading: `Remove ${passkey.name}?`, text: "You won't be able to sign in with it again, or unlock your key with it.", action: "Remove", destructive: true }))) return
-  await call("sign-in_remove_passkey", { passkey: passkey.id }).catch(toast)
+  await remove_passkey({ passkey: passkey.id }).catch(toast)
   refresh(mineAnswer)
 }
 
@@ -225,7 +225,7 @@ function Waiting() {
 
 async function revoke(grant: Grant) {
   if (!(await confirm({ heading: `Stop ${grant.name}?`, text: "Your servers won't ask your device for it again unless you ask.", action: "Stop", destructive: true }))) return
-  await call("sign-in_revoke_grant", { id: grant.id }).catch(toast)
+  await revoke_grant({ id: grant.id }).catch(toast)
   refresh(mineAnswer)
 }
 

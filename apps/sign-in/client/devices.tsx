@@ -9,6 +9,7 @@ import { createMemo, createSignal, For, refresh, Show } from "solid-js"
 import { Badge, Button, call, changed, client, CodeTabs, confirm, date, Empty, Errored, Icon, List, Loading, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, type CodeProblem, type Element, View } from "ui"
 import { LetIn, Unlock } from "./let-in.tsx"
 import ShowCode from "./show-code.tsx"
+import { devices as fetchDevices, remove_device } from "../server/index.ts"
 
 /** A build a machine is on, as `builds` answers it. */
 interface Built {
@@ -96,7 +97,7 @@ const json = <T,>(tool: string, inputs?: object, who?: string): Promise<T> => ca
 /// What's known of the devices and servers, each as a row says it. Whoever owns the network sees its servers too.
 const mine = createMemo(async () => {
   const [{ devices }, here, builds, network, services, networkServices] = await Promise.all([
-    json<{ devices: Omit<Thing, "here">[] }>("sign-in_devices"),
+    fetchDevices({}),
     client(),
     json<Builds>("builds"),
     json<Builds>("builds", {}, "network"),
@@ -167,6 +168,7 @@ function underway(thing: Thing) {
   if (thing.server_update_status === "downloading" || thing.server_update_status === "verifying") return updates[thing.server_update_status].row
   if (thing.server_daemon_status === "starting" || thing.server_daemon_status === "stopping") return `${capital(thing.server_daemon_status)}…`
   if (thing.here && thing.kind && working() === thing.id) return "Downloading update…"
+  return undefined
 }
 
 /// A device's or a server's grey line: what's under way for it, or whether it's on, and that an update is ready for
@@ -191,6 +193,7 @@ async function doing(does: () => Promise<unknown>) {
     return true
   } catch (error) {
     toast(error as Error)
+    return false
   } finally {
     refresh(mine)
   }
@@ -211,7 +214,7 @@ async function remove(device: Thing) {
     ? { heading: "Sign out of this device?", text: "It stops acting as you, and has to be approved again.", action: "Sign Out" }
     : { heading: `Remove ${called(device)}?`, text: "It stops acting as you at once. What it kept of yours is erased if someone else signs in on it.", action: "Remove" }
   if (!(await confirm({ ...question, destructive: true }))) return
-  if (await doing(() => call("sign-in_remove_device", { device: device.id })) && device.here) client({ leave: true })
+  if (await doing(() => remove_device({ device: device.id })) && device.here) client({ leave: true })
 }
 
 /// Takes a server off the network's list. It no longer runs its apps.
@@ -311,8 +314,8 @@ function Detail(props: { thing: Thing; all: All; groups?: Groups }) {
                       value={service().on}
                       onValueChange={async (on) => {
                         // What it needs of the machine is read as it's switched on, where its owner decides.
-                        if (on && !(await confirm({ heading: `Switch on ${service().called}?`, text: service().needs, action: "Switch On" }))) return refresh(mine)
-                        doing(() => call(on ? "install_service" : "uninstall_service", { app: service().app, service: service().service, server: server()!.id }, { subject: server()!.subject }))
+                        if (on && !(await confirm({ heading: `Switch on ${service().called}?`, text: service().needs, action: "Switch On" }))) return void refresh(mine)
+                        void doing(() => call(on ? "install_service" : "uninstall_service", { app: service().app, service: service().service, server: server()!.id }, { subject: server()!.subject }))
                       }}
                     />
                   )

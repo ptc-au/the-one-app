@@ -1,39 +1,17 @@
 // Backups: when the network was last backed up and how big the backups are, or what's wrong; how often they're made and
-// which are kept; its backups, Restore and Check. Backups are the network's, so every call is for the network.
+// which are kept; its backups, Restore and Check. Backups are the network's, and its owners see and change them as themselves.
 import { createProjection, createSignal, Match, refresh, Show, Switch } from "solid-js"
 import { Button, call, changed, date, Errored, Field, Input, List, Loading, plural, Problem, RadioGroup, Row, Screen, Section, Select, Sheet, since, size, Spinner, Status, styles, Text, toast, tokens } from "ui"
+import { check as checkNow, now as backUpNow, restore as restoreBlobs, schedule_ as setSchedule, status as fetchStatus } from "../server/index.ts"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel },
 })
 
-/** A backup made. */
-interface Backup {
-  name: string
-  at: number
-  bytes: number
-  sent_bytes: number
-  took: number
-}
+/** How backups stand, as `status` answers it. */
+type Standing = Awaited<ReturnType<typeof fetchStatus>>
 
-/** How backups stand, as `backups_status` answers it. */
-interface Standing {
-  where: string
-  size: number
-  last?: { at: number }
-  /** No backup has finished within its schedule and a day. */
-  overdue: boolean
-  state: "never" | "backing_up" | "backed_up" | "failed" | "changed" | "interrupted"
-  running?: { at: number; machine?: string }
-  problem?: { kind: string; text: string }
-  backups: Backup[]
-  /** How often backups are made, and which are kept. */
-  every: string
-  retention: string
-}
-
-const network = { subject: "network" }
-const statusAnswer = createProjection(() => call("backups_status", {}, network).then((text): Standing => JSON.parse(text)))
+const statusAnswer = createProjection(() => fetchStatus({}))
 const status = () => statusAnswer
 changed(() => refresh(statusAnswer))
 
@@ -92,7 +70,7 @@ const schedules = [
 function Standings(props: { standing: Standing; show: Shown["show"] }) {
   const standing = () => props.standing
   const check = press("check", async () => {
-    const checked = JSON.parse(await call("backups_check", {}, network)) as { backup: string | null; objects?: number }
+    const checked = await checkNow({})
     toast(checked.backup ? `Read back ${checked.objects} objects. Every one is as it was sent.` : "There's no backup yet.")
   })
   const on = () => (standing().running?.machine ? ` on ${standing().running!.machine}` : "")
@@ -186,12 +164,15 @@ function Restore(props: { standing: Standing; from?: string; blobs?: string; sho
     // What a select has chosen until someone picks another is its first.
     const owner = whose() ?? choices().owners[0]?.value
     const which = app() ?? choices().apps[0]?.value
-    if (what() === "file" ? !file().trim() : false) return setMissing(true)
+    if (what() === "file" && !file().trim()) {
+      setMissing(true)
+      return
+    }
     const blobs = what() === "file" ? [file().trim()] : what() === "app" ? [`${owner}/own/${which}/`, `${owner}/made/${which}/`] : [`${owner}/`]
     setWorking("restore")
     const result = await doing(async () => {
       let restored = 0
-      for (const one of blobs) restored += JSON.parse(await call("backups_restore", { backup: backup() ?? props.standing.backups[0]?.name, blobs: one }, network)).restored.length
+      for (const one of blobs) restored += (await restoreBlobs({ backup: backup() ?? props.standing.backups[0]?.name, blobs: one })).restored.length
       return restored ? `Brought back ${plural(restored, "file")}.` : "Nothing was gone, so nothing changed."
     })
     setWorking()
@@ -236,8 +217,8 @@ function Restore(props: { standing: Standing; from?: string; blobs?: string; sho
 }
 
 function Backups(props: { standing: Standing } & Shown) {
-  const now = press("now", () => call("backups_now", {}, network))
-  const schedule = (every: string) => every !== props.standing.every && doing(() => call("backups_schedule", { every }, network))
+  const now = press("now", () => backUpNow({}))
+  const schedule = (every: string) => every !== props.standing.every && doing(() => setSchedule({ every: every as Standing["every"] }))
   return (
     <>
       <Screen heading="Backups" back action={<Button loading={working() === "now" || props.standing.state === "backing_up"} onPress={now}>Back Up Now</Button>}>

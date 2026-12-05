@@ -203,10 +203,10 @@ workerd): its code, database and actors are real, and every binding the server w
 checker chooses, answered by the scenario.
 
 ```sh
-bun tooling/explore/explore.ts apps/vault/v8/checks/expire.ts
+bun tooling/explore/explore.ts apps/vault/checks/expire.ts
 ```
 
-`apps/vault/v8/checks/` is the example: `world.ts` answers the bindings, each scenario's requests call tools
+`apps/vault/checks/` is the example: `world.ts` answers the bindings, each scenario's requests call tools
 (`rt.call`), and `after` rings an alarm (`rt.alarm`) and reads the database (`rt.sql`).
 
 A binding's answer is named by what it is (`apps.call`, `blobs.put`, `secrets.seal`, `fetch`; a timer is `sleep`) and

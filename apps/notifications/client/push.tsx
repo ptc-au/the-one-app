@@ -1,7 +1,7 @@
 // Where this phone or browser is with being woken by its notifications, which the inbox and Settings' Notifications
 // both show: fine is silent, and a phone or browser that isn't woken says so, and why, with what turns them on.
 import { Show } from "solid-js"
-import { Button, client, List, Problem, Row, Spinner, styles, Text, toast, tokens, View } from "ui"
+import { Button, client, List, Problem, Row, Spinner, styles, Text, toast, tokens, View } from "ui";
 
 const look = styles({ waiting: { flexDirection: "row", alignItems: "center", gap: tokens.grid[2], color: tokens.colour.secondaryLabel } })
 

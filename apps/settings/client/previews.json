@@ -784,7 +784,7 @@
         "$ref": "#/$defs/d42"
       }
     },
-    "page": "client/index.html#updates",
+    "page": "client/index.html#/",
     "size": [
       1100,
       720
@@ -1023,7 +1023,7 @@
   },
   "An app": {
     "like": "Settings",
-    "page": "client/index.html#app&name=containers&for=network"
+    "page": "client/index.html#/apps/containers?for=network"
   },
   "Can't show Settings": {
     "like": "Settings",
@@ -1042,7 +1042,7 @@
   },
   "Devices": {
     "like": "Settings",
-    "page": "client/index.html#section&app=sign-in&section=devices",
+    "page": "client/index.html#/sign-in/devices",
     "answers": {
       "sign-in_devices": {
         "$ref": "#/$defs/d46"
@@ -1074,7 +1074,7 @@
   },
   "People & Groups": {
     "like": "Settings",
-    "page": "client/index.html#section&app=sign-in&section=people",
+    "page": "client/index.html#/sign-in/people",
     "answers": {
       "sign-in_everyone": {
         "invitations": [],
@@ -1153,7 +1153,7 @@
   },
   "Appearance": {
     "like": "Settings",
-    "page": "client/index.html#section&app=home-screen&section=appearance",
+    "page": "client/index.html#/home-screen/appearance",
     "uses": [
       "home-screen"
     ],
@@ -1165,7 +1165,7 @@
   },
   "Accounts": {
     "like": "Settings",
-    "page": "client/index.html#section&app=vault&section=accounts",
+    "page": "client/index.html#/vault/accounts",
     "uses": [
       "vault"
     ],
@@ -1917,7 +1917,7 @@
   },
   "Notifications": {
     "like": "Settings",
-    "page": "client/index.html#section&app=notifications&section=settings",
+    "page": "client/index.html#/notifications/settings",
     "uses": [
       "notifications"
     ],
@@ -1960,7 +1960,7 @@
   },
   "Backups": {
     "like": "Settings",
-    "page": "client/index.html#section&app=backups&section=backups",
+    "page": "client/index.html#/backups/backups",
     "uses": [
       "backups"
     ],
@@ -2007,7 +2007,7 @@
   },
   "Recently Deleted": {
     "like": "Settings",
-    "page": "client/index.html#section&app=soft-delete&section=deleted",
+    "page": "client/index.html#/soft-delete/deleted",
     "uses": [
       "soft-delete"
     ],
@@ -2158,7 +2158,7 @@
   },
   "AI": {
     "like": "Settings",
-    "page": "client/index.html#section&app=sign-in&section=ai",
+    "page": "client/index.html#/sign-in/ai",
     "uses": [
       "sign-in"
     ],
@@ -2286,7 +2286,7 @@
   },
   "Sign In & Security": {
     "like": "Settings",
-    "page": "client/index.html#section&app=sign-in&section=passkeys",
+    "page": "client/index.html#/sign-in/passkeys",
     "uses": [
       "sign-in"
     ],

@@ -1,10 +1,10 @@
 // Appearance, as Settings draws it: light, dark, or as the device is, for every app on this device.
-import { createSignal, Show } from "solid-js"
-import { client, Field, RadioGroup, Screen } from "ui"
+import { createSignal, Show } from "solid-js";
+import { client, Field, RadioGroup, Screen } from "ui";
 
-const [mode, setMode] = createSignal<string>()
-client().then(({ theme }) => setMode(theme ?? "device"))
-const choose = (mode: string) => client({ theme: mode === "device" ? null : (mode as "light" | "dark") }).then(() => setMode(mode))
+const [mode, setMode] = createSignal<string>();
+client().then(({ theme }) => setMode(theme ?? "device"));
+const choose = (next: string) => client({ theme: next === "device" ? null : (next as "light" | "dark") }).then(() => setMode(next));
 
 export default function Appearance() {
   return (
@@ -23,5 +23,5 @@ export default function Appearance() {
         </Field>
       </Show>
     </Screen>
-  )
+  );
 }

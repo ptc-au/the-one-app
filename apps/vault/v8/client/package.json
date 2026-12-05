@@ -1,5 +1,0 @@
-{
-  "exports": {
-    "./accounts": "./accounts.tsx"
-  }
-}

@@ -10,8 +10,8 @@ default-members = ["core/client", "clients/cli", "clients/cli/checks/record-wasm
 # Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`). And Sandbox's
 # relay, removed on 4 Dec, whose builds a checkout that fetched them still holds there, ignored by git, where Cargo would
 # take the folder for a package with no manifest. And Images' raster code, a crate of its own that the app's deploy
-# builds from the app's folder alone (`apps/images/v8/package.json`).
-exclude = ["apps/computer-use/server/bin/helper", "apps/sandbox/server/bin/relay", "apps/images/v8/raster"]
+# builds from the app's folder alone (`apps/images/package.json`).
+exclude = ["apps/computer-use/server/bin/helper", "apps/sandbox/server/bin/relay", "apps/images/raster"]
 
 [workspace.package]
 version = "0.1.0"

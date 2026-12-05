@@ -1250,7 +1250,7 @@
   },
   "App Library": {
     "like": "Home, two pages",
-    "page": "client/index.html#library",
+    "page": "client/index.html#/library",
     "motions": {
       "Open a category": {
         "$ref": "#/$defs/d58"
@@ -2549,7 +2549,7 @@
   },
   "Launcher, App Library": {
     "like": "Home, two pages",
-    "page": "client/index.html#library",
+    "page": "client/index.html#/library",
     "size": [
       1040,
       671
@@ -5090,7 +5090,7 @@
   },
   "App Library, a held app's menu, its Add to": {
     "like": "Home, three groups",
-    "page": "client/index.html#library",
+    "page": "client/index.html#/library",
     "answers": {
       "home-screen_pages": {
         "who": "users/mira",

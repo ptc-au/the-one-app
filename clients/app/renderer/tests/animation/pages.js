@@ -3,7 +3,7 @@ import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statS
 import { basename, dirname, join, relative } from "node:path"
 import { inputs } from "../../../../../core/ui/inputs.js"
 import { cachedBuild, digest } from "./cache.js"
-import { root, slot, ui, v8 } from "./options.js"
+import { root, slot, ui } from "./options.js"
 
 /// What's built from other than what's there now, as after a pull, so what a run draws and checks would be of the
 /// build, not the source: the UI library, by the hash of what it's built from (`inputs`). → what to build again, if anything.
@@ -95,7 +95,7 @@ async function install(client) {
 /// content, so packages installed in it, and what it's built into, are not.
 function sources(folder) {
   const listed = Bun.spawnSync(["git", "-C", folder, "ls-files", "-co", "--exclude-standard", "-z", "--", "."], { stdout: "pipe" }).stdout.toString()
-  // A folder git doesn't list (`--v8`'s made page, in a folder git ignores) is read as it is.
+  // A folder git doesn't list (the made page, in a folder git ignores) is read as it is.
   const files = listed ? listed.split("\0") : readdirSync(folder, { recursive: true }).map(String).filter((file) => !file.split("/").includes("node_modules"))
   return files.filter((file) => file && statSync(join(folder, file)).isFile()).sort().map((file) => [file, digest(join(folder, file))])
 }
@@ -116,10 +116,7 @@ const bundle = (source, out, client = source) =>
 /// a data URL that several scenes share, said once in the top-level `$defs`) replaced by what it names.
 export function previewsOf(target) {
   const read = (file) => (existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {})
-  const { $defs: oldDefs = {}, ...old } = read(join(target, "client/previews.json"))
-  const { $defs: newDefs = {}, ...made } = v8 ? read(join(target, "v8/client/previews.json")) : {}
-  const defs = { ...oldDefs, ...newDefs }
-  const scenes = { ...old, ...made }
+  const { $defs: defs = {}, ...scenes } = read(join(target, "client/previews.json"))
   if (!Object.keys(scenes).length) return {}
   const expand = (value) => {
     if (Array.isArray(value)) return value.map(expand)
@@ -134,13 +131,10 @@ export function previewsOf(target) {
 /// client into COMPONENTS, with a page beside each module a scene names, that draws it. → why it didn't build, if it didn't.
 export async function build(whole, built) {
   const scenes = previewsOf(whole)
-  // With `--v8`, what the runtime builds of the app's screens (`page()`): their page and server, made by check/page.ts.
-  let target = whole
-  if (v8) {
-    target = join(dirname(built), "v8-page")
-    const made = Bun.spawnSync(["bun", join(root, "core/runtime/check/page.ts"), join(whole, "v8"), target, basename(whole)], { stdout: "ignore", stderr: "pipe" })
-    if (made.exitCode !== 0) return `its page didn't make\n${made.stderr.toString().trim()}`
-  }
+  // What the runtime builds of the app's screens (`page()`): their page and server, made by check/page.ts.
+  const target = join(dirname(built), "made-page")
+  const made = Bun.spawnSync(["bun", join(root, "core/runtime/check/page.ts"), whole, target, basename(whole)], { stdout: "ignore", stderr: "pipe" })
+  if (made.exitCode !== 0) return `its page didn't make\n${made.stderr.toString().trim()}`
   const ofComponent = (scene) => !!scene && (scene.component || ofComponent(scenes[scene.like]))
   if (!Object.keys(scenes).length || Object.values(scenes).some((scene) => !ofComponent(scene))) {
     const unbuilt = await bundle(target, built, join(target, "client"))
@@ -183,15 +177,11 @@ function usedApp(app, built) {
       folder,
       (async () => {
         rmSync(folder, { recursive: true, force: true })
-        let client = join(root, "apps", app, "client")
-        if (v8) {
-          // As the runtime builds its page: its server's tools as calls, made by check/page.ts.
-          const source = `${folder}-source`
-          const made = Bun.spawnSync(["bun", join(root, "core/runtime/check/page.ts"), join(root, "apps", app, "v8"), source, app], { stdout: "ignore", stderr: "pipe" })
-          if (made.exitCode !== 0) return `${app}'s page didn't make\n${made.stderr.toString().trim()}`
-          client = join(source, "client")
-        }
-        const unbuilt = await bundle(client, folder)
+        // As the runtime builds its page: its server's tools as calls, made by check/page.ts.
+        const source = `${folder}-source`
+        const made = Bun.spawnSync(["bun", join(root, "core/runtime/check/page.ts"), join(root, "apps", app), source, app], { stdout: "ignore", stderr: "pipe" })
+        if (made.exitCode !== 0) return `${app}'s page didn't make\n${made.stderr.toString().trim()}`
+        const unbuilt = await bundle(join(source, "client"), folder)
         if (unbuilt) return `${app}'s components: ${unbuilt}`
       })(),
     )

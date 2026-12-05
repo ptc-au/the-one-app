@@ -7,6 +7,7 @@
 // and asked for the key (Unlock with a QR code, `unlock`).
 import { createProjection, createSignal, Show } from "solid-js"
 import { Button, call, Errored, Icon, List, Loading, Row, since, Spinner, styles, Switch, Text, toast, tokens, View } from "ui"
+import { approve, deny, scanned as scan } from "../server/index.ts"
 
 const look = styles({
   sheet: { gap: tokens.grid[4], alignItems: "stretch" },
@@ -47,7 +48,7 @@ const handOver = (key: string, name: string, x_wing: string | null) => call("enc
 /// `<LetIn code="WDJBMJHT" onDone={close} />`: the device showing `code`, which `onDone` is told was let in (its
 /// name), or not (nothing), once it's answered.
 export function LetIn(props: { code: string; key?: string; onDone: (name?: string) => void }) {
-  const scanned = createProjection(() => json<Scanned>("sign-in_scanned", { code: props.code }))
+  const scanned = createProjection(() => scan({ code: props.code }) as Promise<Scanned>)
   const holds = createProjection(() => holdsKey().then((holds) => ({ holds })))
   const [vault, setVault] = createSignal(true)
   // The key its code carries is the device's own, which the network says too: one the network says otherwise isn't
@@ -58,7 +59,7 @@ export function LetIn(props: { code: string; key?: string; onDone: (name?: strin
   const answer = (yes: boolean) => async () => {
     setWorking(yes ? "in" : "not")
     try {
-      await call(yes ? "sign-in_approve" : "sign-in_deny", { code: props.code })
+      await (yes ? approve : deny)({ code: props.code })
       if (yes && unlocks()) {
         await handOver(props.key!, scanned.name, scanned.x_wing).then(
           () => toast(`${scanned.name} is signed in, with your Vault unlocked`),

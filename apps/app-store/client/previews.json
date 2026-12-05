@@ -1880,11 +1880,11 @@
   },
   "App page, linked to": {
     "like": "Marketplace",
-    "page": "client/index.html#app&app=users%2Fsam%2Fapps%2Fnotes"
+    "page": "client/index.html#/users%2Fsam%2Fapps%2Fnotes"
   },
   "App See All, linked to": {
     "like": "Marketplace",
-    "page": "client/index.html#details&app=users%2Fsam%2Fapps%2Fnotes"
+    "page": "client/index.html#/users%2Fsam%2Fapps%2Fnotes/details"
   },
   "App page, its Add to": {
     "like": "Category",

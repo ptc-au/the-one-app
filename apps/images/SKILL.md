@@ -12,7 +12,7 @@ Images is for an app that has to look at a photo or a PDF itself: to show a smal
 of a photo of several, to send a page to an AI model, or to put photos into one PDF. It has no tools; an app requires
 it (`requires: { images: "to read your receipts" }`) and imports its functions, which run in that app:
 
-    import { render } from "../../../images/v8/server/index.ts";
+    import { render } from "../../images/server/index.ts";
     const { data, width, height } = await render(photo, { max: 1600 });
 
 - `render(file, options)` opens a photo (JPEG, PNG or WebP, turned upright as its camera recorded) or a page of a PDF

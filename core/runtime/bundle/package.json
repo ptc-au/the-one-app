@@ -1,7 +1,7 @@
 {
   "name": "runtime-bundle",
   "private": true,
-  "description": "The bundler an app's server code is bundled with at deploy (core/runtime/src/apps): its v8/package.json dependencies and its own files in one ES module, types stripped.",
+  "description": "The bundler an app's server code is bundled with at deploy (core/runtime/src/apps): its package.json dependencies and its own files in one ES module, types stripped.",
   "dependencies": {
     "esbuild": "0.25.12"
   }

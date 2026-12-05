@@ -3,6 +3,7 @@
 // whether the name is free.
 import { createSignal } from "solid-js"
 import { Button, call, Field, Input, Sheet, styles, Text, toast, tokens, View } from "ui"
+import { username as changeUsername } from "../server/index.ts"
 
 const look = styles({
   form: { gap: tokens.length.gutter },
@@ -24,7 +25,7 @@ export function Username(props: { who: string; you: boolean; username?: string; 
     setWorking(true)
     setError()
     try {
-      const { who, unheard } = JSON.parse(await call("sign-in_username", props.you ? { username } : { username, who: props.who })) as { who: string; unheard: { app: string; why: string }[] }
+      const { who, unheard } = await changeUsername(props.you ? { username } : { username, ...(props.who && { who: props.who }) })
       props.onChanged(who)
       props.onClose()
       // Renamed, though an app didn't hear it: it isn't an error, so it's said once the sheet is gone.

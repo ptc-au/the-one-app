@@ -89,7 +89,7 @@
     }
   },
   "New Group": {
-    "page": "client/forms.html#group&name=The%20Smiths",
+    "page": "client/index.html#/new-group?name=The%20Smiths",
     "uses": [
       "sign-in"
     ],
@@ -99,7 +99,7 @@
   },
   "New Group, no name": {
     "like": "New Group",
-    "page": "client/forms.html#group"
+    "page": "client/index.html#/new-group"
   },
   "New Group, made": {
     "like": "New Group",

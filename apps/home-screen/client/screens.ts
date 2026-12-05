@@ -1,5 +1,6 @@
 import { createEffect, createMemo, untrack } from "solid-js"
-import { link, navigate, safeArea, toolInput, viewport } from "ui"
+import { navigate, safeArea, viewport } from "ui"
+import { PATHS, shown as routed } from "./route.ts"
 import { launcherRoom, measure } from "./layout.ts"
 import { type Kind, pack, type Page, shown, spans } from "./machine.ts"
 import { home, state, seen, at, screensOf, lastOf, editingNow, editing, drafts, editingOwner, launcher, room, setRoom, kept, setKept } from "./store.ts"
@@ -59,7 +60,7 @@ export function createScreens(props: { owners: Owner[] }) {
   const sent: string[] = []
   let owed = false
   createEffect(
-    () => (link(), { name: toolInput("home-screen_pages").name, screens: laid().screens }),
+    () => ({ name: routed(), screens: laid().screens }),
     ({ name, screens }, was) => {
       const echo = sent.indexOf(name)
       if (echo >= 0) return void sent.splice(0, echo + 1)
@@ -68,7 +69,7 @@ export function createScreens(props: { owners: Owner[] }) {
       const { owner, screen } = home.getSnapshot().context.at
       const library = screens[owner]?.indexOf("library") ?? -1
       owed = library < 0
-      const wanted = name === "home-screen_library"
+      const wanted = name === "library"
       if (owed || wanted === (screen === library)) return
       home.send(wanted ? { type: "link", screen: library } : { type: "go", screen: library - 1 })
     },
@@ -82,10 +83,10 @@ export function createScreens(props: { owners: Owner[] }) {
   createEffect(
     () => library(),
     (now) => {
-      const name = now ? "home-screen_library" : "home-screen_pages"
-      if (toolInput("home-screen_pages").name === name) return
+      const name = now ? "library" : "home"
+      if (routed() === name) return
       sent.push(name)
-      navigate(name)
+      navigate(PATHS[name])
     },
     { defer: true },
   )

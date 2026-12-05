@@ -4,6 +4,7 @@
 // the same two are in its row's menu, and Delete All is for everything.
 import { createProjection, refresh, Show } from "solid-js"
 import { call, changed, confirm, Empty, Errored, Image, List, Loading, Menu, Row, Screen, Spinner, Split, styles, Text, toast, tokens, View } from "ui"
+import { list, purge as purgeItem, purge_all, restore as restoreItem } from "../server/index.ts"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel, maxWidth: tokens.length.readable },
@@ -13,22 +14,10 @@ const look = styles({
   working: { width: tokens.length.control, alignItems: "center" },
 })
 
-/** A deleted item, as `soft-delete_list` answers it. */
-interface Item {
-  item: string
-  state: "deleted" | "purging"
-  artifacts: string[]
-  app: string | null
-  title: string
-  icon: string | null
-  opens: boolean
-  owner: string
-  names: string | null
-  purges: number
-  why: string | null
-}
+/** A deleted item, as `list` answers it. */
+type Item = Awaited<ReturnType<typeof list>>["deleted"][number]
 
-const itemsAnswer = createProjection(() => call("soft-delete_list").then((text): { deleted: Item[] } => JSON.parse(text)))
+const itemsAnswer = createProjection(() => list({}))
 const items = () => itemsAnswer.deleted
 /// What the apps that name their own artifacts call them, by artifact, asked from this device: the Vault's are ids, as
 /// its items' names are encrypted, and only a server its person chose reads them.
@@ -84,32 +73,33 @@ function about(item: Item) {
 }
 
 /// Does something, says why if it couldn't, and shows everything as it is after. → what it answered, or nothing.
-async function doing(tool: string, inputs: object = {}): Promise<any> {
+async function doing<T>(does: () => Promise<T>): Promise<T | undefined> {
   try {
-    return JSON.parse(await call(tool, inputs))
+    return await does()
   } catch (error) {
     toast(error as Error)
+    return undefined
   } finally {
     refresh(itemsAnswer)
   }
 }
 
 async function restore(item: Item) {
-  const restored = await doing("soft-delete_restore", { item: item.item })
+  const restored = await doing(() => restoreItem({ item: item.item }))
   if (!restored) return
-  const moved = (restored.restored as { artifact: string; as: string }[]).filter((one) => one.as !== one.artifact)
+  const moved = restored.restored.filter((one) => one.as !== one.artifact)
   if (moved.length) toast(`${named(moved[0].artifact)} is back as ${named(moved[0].as)}, beside the one made since.`)
   else if (!restored.opens) toast(`${heading(item)} is back. It opens once you have ${restored.title} again.`)
 }
 
 async function purge(item: Item) {
   const question = { heading: `Delete ${heading(item)} for good?`, text: "It can't be restored.", action: "Delete", destructive: true }
-  if (await confirm(question)) await doing("soft-delete_purge", { item: item.item })
+  if (await confirm(question)) await doing(() => purgeItem({ item: item.item }))
 }
 
 async function purgeAll() {
   const question = { heading: "Delete everything for good?", text: "None of it can be restored.", action: "Delete All", destructive: true }
-  if (await confirm(question)) await doing("soft-delete_purge_all")
+  if (await confirm(question)) await doing(() => purge_all({}))
 }
 
 /// Where this page loads an icon, from its address, `ui://icons/<sha256>/<file>`: beside its app's own files, at that hash, where the client serves every app's files by version (`<app>@<version>/`), so it's asked for once.
@@ -140,7 +130,7 @@ function Detail(props: { item: Item }) {
   )
 }
 
-function Deleted(props: { items: Item[]; open?: string; show: (inputs?: { item: string }) => void }) {
+function Deleted(props: { items: readonly Item[]; open?: string; show: (inputs?: { item: string }) => void }) {
   const open = () => props.open
   const setOpen = (item?: string) => props.show(item ? { item } : undefined)
   const deleted = () => props.items.filter((item) => item.state === "deleted")

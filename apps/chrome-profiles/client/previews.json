@@ -1,6 +1,6 @@
 {
   "Profile, new": {
-    "page": "client/update.html#update&profile=Work",
+    "page": "client/index.html#/Work",
     "answers": {
       "chrome-profiles_list": {
         "profiles": [
@@ -30,7 +30,8 @@
           }
         ]
       }
-    }
+    },
+    "page": "client/index.html#/Work"
   },
   "Profile, opening": {
     "like": "Profile, new",
@@ -52,7 +53,8 @@
           }
         ]
       }
-    }
+    },
+    "page": "client/index.html#/Work"
   },
   "Profile, open on a computer": {
     "like": "Profile, new",
@@ -75,7 +77,8 @@
           }
         ]
       }
-    }
+    },
+    "page": "client/index.html#/Work"
   },
   "Profile, couldn't open": {
     "like": "Profile, new",
@@ -97,7 +100,8 @@
           }
         ]
       }
-    }
+    },
+    "page": "client/index.html#/Work"
   },
   "Profile, couldn't save": {
     "like": "Profile, new",
@@ -120,7 +124,8 @@
           }
         ]
       }
-    }
+    },
+    "page": "client/index.html#/Work"
   },
   "Profile, saving": {
     "like": "Profile, new",
@@ -142,10 +147,18 @@
           }
         ]
       }
-    }
+    },
+    "page": "client/index.html#/Work"
   },
   "Profile, renaming": {
     "like": "Profile, saved",
-    "page": "client/update.html#rename&profile=Work&name=Client"
+    "page": "client/index.html#/Work/rename?name=Client"
+  },
+  "Profile, renaming from the profile": {
+    "like": "Profile, saved",
+    "page": "client/index.html#/Work",
+    "taps": [
+      "Rename…"
+    ]
   }
 }

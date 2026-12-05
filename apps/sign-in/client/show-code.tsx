@@ -5,6 +5,7 @@
 // draws it, and Get the App's phone card (`component("sign-in", "show-code")`).
 import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
 import { Button, call, changed, client, Errored, Icon, List, Loading, Problem, QrCode, Row, styles, Text, toast, tokens, View, visible } from "ui"
+import { devices, phone_code, remove_device } from "../server/index.ts"
 
 const look = styles({
   shown: { alignSelf: "stretch", alignItems: "center", gap: tokens.grid[3], textAlign: "center" },
@@ -35,7 +36,7 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; to?:
   const [shown, setShown] = createSignal(!!props.open)
   const [now, setNow] = createSignal(Date.now())
   // The browsers already signed in by this device's codes, so only a new one says it was just signed in.
-  const mine = createProjection(() => json<{ devices: Browser[] }>("sign-in_devices"))
+  const mine = createProjection(() => devices({}))
   onCleanup(changed(() => refresh(mine)))
   let before: Set<string> | undefined
   const ticking = setInterval(() => setNow(Date.now()), 1000)
@@ -45,7 +46,7 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; to?:
   // The code, made once it's shown and again a few seconds before it ends; none while it's hidden.
   const code = createProjection(async (): Promise<{ link?: string; ends?: number }> => {
     if (!shown()) return { link: undefined, ends: undefined }
-    const { link, expires_in } = await json<{ link: string; expires_in: number }>("sign-in_phone_code")
+    const { link, expires_in } = await phone_code({})
     const to = new URL(link)
     if (props.to) to.searchParams.set("callbackURL", props.to)
     return { link: to.href, ends: Date.now() + expires_in * 1000 }
@@ -78,7 +79,7 @@ export default function ShowCode(props: { open?: boolean; scanner?: string; to?:
   )
   const signOut = async () => {
     try {
-      await call("sign-in_remove_device", { device: signedIn()!.id })
+      await remove_device({ device: signedIn()!.id })
       before = undefined
       setShown(false)
       refresh(mine)

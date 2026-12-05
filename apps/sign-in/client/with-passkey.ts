@@ -7,6 +7,7 @@
 import { call, canUsePasskeys, createPasskey, getPasskey, open, toast, type PasskeyJSON } from "ui"
 import { answered, listed, unlock, type Asks, type Used } from "./hand-over.ts"
 import { base64, prf, unbase64 } from "./passkey.ts"
+import { add_passkey, passkey_request, unlock_with_passkey } from "../server/index.ts"
 
 /// What the passkey's requests and the network's tools are asked as: the sign-in edge's session the passkey makes,
 /// whose cookies each request gives back for the next, as a browser keeps them. Each request goes by way of a server,
@@ -18,7 +19,7 @@ function asking(): Asks {
     async ask<T>(path: string, body: object) {
       const reply = crypto.getRandomValues(new Uint8Array(32))
       const request = JSON.stringify({ path, body, cookie, reply: base64(reply) })
-      const { sealed } = JSON.parse(await call("sign-in_passkey_request", { request })) as { sealed: string }
+      const { sealed } = (await passkey_request({ request })) as { sealed: string }
       const bytes = unbase64(sealed)
       const key = await crypto.subtle.importKey("raw", reply, "AES-GCM", false, ["decrypt"])
       const opened = await crypto.subtle.decrypt({ name: "AES-GCM", iv: bytes.slice(0, 12), additionalData: new TextEncoder().encode("one/sign-in/1/passkey-answer") }, key, bytes.slice(12))
@@ -76,7 +77,7 @@ const said = (handed: [whose: string, names: string[]][]) =>
 /// waiting for the keys it opens, theirs, or only a group's or the network's they own (`scope`). A passkey with no PRF
 /// is replaced on the sign-in page, which says so. → whether it was done here, which it says.
 export async function unlockWithPasskey(inputs: { device?: string; scope?: string } = {}) {
-  const { link } = JSON.parse(await call("sign-in_unlock_with_passkey", inputs))
+  const { link } = await unlock_with_passkey(inputs)
   if (!canUsePasskeys()) return elsewhere(link)
   const asks = asking()
   try {
@@ -99,7 +100,7 @@ export async function unlockWithPasskey(inputs: { device?: string; scope?: strin
 /// `encryption_key` lists it asking, or "" for none), as the sign-in page's Set Up Your Passkey does. → whether it was
 /// done here, which it says.
 export async function addPasskey(inputs: { unlock?: string } = {}) {
-  const { link, message } = JSON.parse(await call("sign-in_add_passkey")) as { link?: string; message?: string }
+  const { link, message } = await add_passkey({})
   if (!link) throw new Error(message)
   const browser = inputs.unlock === undefined ? link : `${link}&unlock=${inputs.unlock}`
   if (!canUsePasskeys()) return elsewhere(browser)

@@ -256,7 +256,7 @@
     }
   },
   "Blocked Task": {
-    "page": "client/index.html#thread&id=msg_blocked1",
+    "page": "client/index.html#/threads/msg_blocked1",
     "answers": {
       "agent-board_channels": {
         "channels": [
@@ -385,11 +385,11 @@
   },
   "New Post Filled In": {
     "like": "Threads",
-    "page": "client/index.html#post&channel=dev&body=Deploy%20is%20done"
+    "page": "client/index.html#/post?channel=dev&body=Deploy+is+done"
   },
   "Reply Filled In": {
     "like": "Blocked Task",
-    "page": "client/index.html#reply&id=msg_blocked1&body=Approved%2C%20go%20ahead"
+    "page": "client/index.html#/threads/msg_blocked1/reply?body=Approved%2C+go+ahead"
   },
   "Loading": {
     "like": "Threads",
@@ -425,7 +425,7 @@
   },
   "Failed Task": {
     "like": "Threads",
-    "page": "client/index.html#thread&id=msg_failed1",
+    "page": "client/index.html#/threads/msg_failed1",
     "answers": {
       "agent-board_thread": {
         "thread": {
@@ -466,7 +466,7 @@
   },
   "Blocked By Failed Task": {
     "like": "Threads",
-    "page": "client/index.html#thread&id=msg_waiting1",
+    "page": "client/index.html#/threads/msg_waiting1",
     "answers": {
       "agent-board_thread": {
         "thread": {
@@ -515,7 +515,7 @@
   },
   "Failed Tab": {
     "like": "Threads",
-    "page": "client/index.html#read&state=failed",
+    "page": "client/index.html#/?state=failed",
     "answers": {
       "agent-board_read": {
         "threads": [
@@ -529,7 +529,7 @@
   },
   "Mark Completed": {
     "like": "Threads",
-    "page": "client/index.html#thread&id=msg_claimed1",
+    "page": "client/index.html#/threads/msg_claimed1",
     "taps": [
       {
         "role": "button",
@@ -589,7 +589,7 @@
   },
   "Failed Sync Message": {
     "like": "Threads",
-    "page": "client/index.html#thread&id=msg_syncfail1",
+    "page": "client/index.html#/threads/msg_syncfail1",
     "answers": {
       "agent-board_thread": {
         "channel_sync": [
@@ -1021,7 +1021,7 @@
   },
   "A Channel Open": {
     "like": "Many Channels",
-    "page": "client/index.html#read&channel=apps/claims&subject=network",
+    "page": "client/index.html#/?channel=apps%2Fclaims&subject=network",
     "answers": {
       "agent-board_read": {
         "threads": [

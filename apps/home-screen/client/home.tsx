@@ -13,7 +13,7 @@
 // carried onto any owner's pages. Where it is, what's open over it and the editing are one state machine (machine.ts),
 // whose snapshot is one signal here. It's written on the UI library's primitives, so a native host draws it as the DOM does.
 import { createEffect, createMemo, createProjection, createSignal, onCleanup, refresh, Show } from "solid-js"
-import { Button, call, connection, covers, Errored, haptic, keydown, Loading, mutation, PresentationContext, Problem, render, Screen, Spinner, Stepper, styles, tokens, type Element, View, viewport } from "ui"
+import { Button, call, connection, covers, Errored, haptic, keydown, Loading, mutation, PresentationContext, Problem, Screen, Spinner, Stepper, styles, tokens, type Element, View, viewport } from "ui"
 import { looks } from "./looks.ts"
 import { home, state, at, editing, launcher, windowWidth, device } from "./store.ts"
 import { answered, json, type Owner, owners } from "./owners.ts"
@@ -27,6 +27,7 @@ import { Phone } from "./phone.tsx"
 import { createScreens } from "./screens.ts"
 import { createPaging } from "./paging.ts"
 import { Carried, createCarry } from "./carry.tsx"
+import { type Shown, setShown } from "./route.ts"
 import { Welcome } from "./welcome.tsx"
 import { GetApp, offered } from "./get-app.tsx"
 import { ConnectAI } from "./connect.tsx"
@@ -220,10 +221,14 @@ function Waiting() {
   )
 }
 
-render(() => (
-  <Errored heading="Home Screen didn't open">
-    <Loading fallback={<Waiting />}>
-      <HomeScreen owners={owners()} />
-    </Loading>
-  </Errored>
-))
+/** The Home Screen, drawn by the Home route (`/`) and the App Library's (`/library`), which say which is shown. */
+export function Home(props: { shown: Shown }) {
+  setShown(props.shown)
+  return (
+    <Errored heading="Home Screen didn't open">
+      <Loading fallback={<Waiting />}>
+        <HomeScreen owners={owners()} />
+      </Loading>
+    </Errored>
+  )
+}
