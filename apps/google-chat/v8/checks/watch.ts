@@ -1,12 +1,11 @@
 // A person watching a space, in every interleaving: `bun tooling/explore/explore.ts apps/google-chat/v8/checks/watch.ts`.
 //
-// Port of `apps/google-chat/server/checks/watch.exs`, driving the real `apps/google-chat/v8/server/index.ts` over
-// real SQLite (`bun:sqlite`) and a fake of Google Workspace Events, Google Chat and Pub/Sub.
-import { SqliteActorStorage } from "./shim.ts";
-import { ask, clock, step, type Scenario } from "../../../../tooling/explore/explore.ts";
+// Port of `apps/google-chat/server/checks/watch.exs`, running Google Chat on the runtime, each subject's Actor real,
+// with Google Workspace Events, Google Chat and Pub/Sub as the scenario answers its requests.
+import { ask, clock, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { alone, runtime, type Asker } from "../../../../tooling/explore/runtime.ts";
 
-const chat = await import("../server/index.ts");
-
+const rt = runtime(new URL("..", import.meta.url).pathname);
 const TOPIC = "projects/p/topics/t";
 const SPACE = "spaces/S";
 const ALICE = "users/alice" as const;
@@ -38,22 +37,13 @@ interface KeptEvent {
 }
 
 interface World {
-  dbs: Map<string, SqliteActorStorage>;
   subs: Map<string, Sub>;
   msgs: Map<string, Msg>;
   pushes: Push[];
   events: KeptEvent[];
   seenEventKeys: Set<string>;
   seq: { made: number; posted: number; published: number };
-}
-
-function getDb(w: World, subject: string): SqliteActorStorage {
-  let db = w.dbs.get(subject);
-  if (!db) {
-    db = new SqliteActorStorage(chat.app.migrations ?? []);
-    w.dbs.set(subject, db);
-  }
-  return db;
+  wrong?: string | null;
 }
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -135,57 +125,43 @@ function googleDone(w: World, user: string, method: string, url: URL, bodyText?:
   throw new Error(`Unexpected Google request: ${method} ${url}`);
 }
 
-function makeEnv(w: World, subject: string) {
-  const db = getDb(w, subject);
-  const env: any = {
-    DB: db,
-    FETCH: async (input: string | URL | Request, init?: RequestInit) => {
-      const url = input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url);
-      const method = (init?.method ?? "GET").toUpperCase();
-      const reads = method === "GET";
-      const touches = reads ? { reads: ["google"] } : { writes: ["google"] };
-      const bodyText = typeof init?.body === "string" ? init.body : undefined;
-      const res = await ask(`${method} ${url.pathname}`, () => googleDone(w, subject, method, url, bodyText), reads, touches);
-      return new Response(JSON.stringify(res.body), { status: res.status, headers: { "content-type": "application/json" } });
-    },
-    APPS: {
-      call: async (_app: string, tool: string, args: any = {}, opts?: { subject?: string }) => {
-        const target = opts?.subject ?? subject;
-        await step(`apps.${tool}(${target})`, { writes: [`db:${target}`] });
-        const fn = (chat as any)[tool];
-        return await fn.handler(args, makeEnv(w, target), makeCtx(target));
+/** What the server answers Google Chat's bindings with, Google's answers as `googleDone` gives them. */
+function answers(w: World) {
+  return {
+    fetch: {
+      answer: ({ url, method, body }: { url: string; method: string; body?: string }, { subject }: Asker) => {
+        const res = googleDone(w, subject!, method.toUpperCase(), new URL(url), body);
+        return { status: res.status, headers: { "content-type": "application/json" }, body: JSON.stringify(res.body) };
       },
+      label: ({ url, method }: { url: string; method: string }) => `${method.toUpperCase()} ${new URL(url).pathname}`,
+      touches: ({ method }: { method: string }) => (method.toUpperCase() === "GET" ? { reads: ["google"] } : { writes: ["google"] }),
     },
-    EVENTS: {
-      emit: async (event: string, payload: any, opts?: { subject?: string; idempotencyKey?: string }) => {
-        const target = opts?.subject ?? subject;
-        await ask(
-          `emit ${event}`,
-          () => {
-            const key = opts?.idempotencyKey ? `${target}:${event}:${opts.idempotencyKey}` : null;
-            if (key && w.seenEventKeys.has(key)) return;
-            if (key) w.seenEventKeys.add(key);
-            w.events.push({ subject: target, event, payload, idempotencyKey: opts?.idempotencyKey });
-          },
-          false,
-          { writes: ["events"] },
-        );
+    // The app's own tools, for another subject: as the server calls them.
+    "apps.call": {
+      answer: ({ tool, args, subject }: { tool: string; args: unknown; subject?: string }, asker: Asker) =>
+        rt.call(tool, args, { subject: subject ?? asker.subject, caller: asker.caller }),
+      label: ({ tool, subject }: { tool: string; subject?: string }) => `apps.${tool}(${subject ?? ""})`,
+      touches: ({ subject }: { subject?: string }) => ({ writes: [`db:${subject}`] }),
+      kept: true,
+    },
+    "events.emit": {
+      answer: ({ event, payload, idempotencyKey, subject }: { event: string; payload: any; idempotencyKey?: string; subject?: string }, asker: Asker) => {
+        const target = subject ?? asker.subject!;
+        const key = idempotencyKey ? `${target}:${event}:${idempotencyKey}` : null;
+        if (key && w.seenEventKeys.has(key)) return null;
+        if (key) w.seenEventKeys.add(key);
+        w.events.push({ subject: target, event, payload, idempotencyKey });
+        return null;
       },
+      label: ({ event }: { event: string }) => `emit ${event}`,
+      touches: () => ({ writes: ["events"] }),
     },
-    WEBHOOKS: {
-      create: async (name: string) => ({ url: `https://one.test/webhooks/network/google-chat/${name}` }),
-    },
+    "webhooks.create": alone(({ name }) => ({ url: `https://one.example/webhooks/network/google-chat/${name}` })),
+    owns: alone(() => true),
   };
-  return env;
 }
 
-function makeCtx(subject: string) {
-  return {
-    subject,
-    caller: { kind: "person", user: ALICE },
-    owns: async () => true,
-  } as any;
-}
+const as = (subject: string) => ({ subject, caller: { kind: "person", user: ALICE } });
 
 function postMessage(w: World, space: string, text: string): Push[] {
   const n = ++w.seq.posted;
@@ -216,33 +192,30 @@ function postMessage(w: World, space: string, text: string): Push[] {
 }
 
 async function deliverPush(w: World, push: Push) {
-  const res = await chat.events.handler(new Request("https://one.test/webhooks/network/google-chat/events", { method: "POST", body: push.body }), makeEnv(w, "network"), makeCtx("network"));
-  if (res.status === 200) push.acked = true;
+  // As the server hands a webhook its request, as the network's.
+  const request = { url: "https://one.example/webhooks/network/google-chat/x", method: "POST", headers: {}, body: push.body };
+  const res = await rt.call("events", request, { subject: "network", caller: { kind: "housekeeping", permissions: [] } });
+  if (res.$response.status === 200) push.acked = true;
   return res;
 }
 
-async function runClock(w: World) {
+async function runClock() {
   for (let tick = 0; tick < 2; tick++) {
     clock.jump(3 * HOUR);
-    const now = Date.now();
-    for (const [subject, db] of [...w.dbs.entries()]) {
-      if (db.alarmAt !== null && db.alarmAt <= now) {
-        const actor = new chat.GoogleChatActor({ id: { name: subject as any }, storage: db, blockConcurrencyWhile: (f: any) => f(), waitUntil: () => {} }, makeEnv(w, subject));
-        try {
-          await actor.alarm();
-        } catch {}
-      }
+    for (const subject of ["network", ALICE]) {
+      try {
+        await rt.alarm(subject);
+      } catch {}
     }
   }
 }
 
 function makeWorld(mode: "nobody" | "watched" | "lapsed") {
   return async (): Promise<World> => {
-    const w: World = { dbs: new Map(), subs: new Map(), msgs: new Map(), pushes: [], events: [], seenEventKeys: new Set(), seq: { made: 0, posted: 0, published: 0 } };
-    getDb(w, "network").sql.exec("insert into config (name, value) values ('pubsub_topic', ?), ('webhook_path', '/webhooks/network/google-chat/x')", TOPIC);
-    if (mode !== "nobody") {
-      await chat.watch_space.handler({ space: SPACE }, makeEnv(w, ALICE), makeCtx(ALICE));
-    }
+    const w: World = { subs: new Map(), msgs: new Map(), pushes: [], events: [], seenEventKeys: new Set(), seq: { made: 0, posted: 0, published: 0 } };
+    await rt.reset(answers(w));
+    await rt.sql("network", "insert into config (name, value) values ('pubsub_topic', ?), ('webhook_path', '/webhooks/network/google-chat/x')", TOPIC);
+    if (mode !== "nobody") await rt.call("watch_space", { space: SPACE }, as(ALICE));
     if (mode === "lapsed") {
       clock.jump(5 * HOUR);
       postMessage(w, SPACE, "in the lapse");
@@ -251,20 +224,16 @@ function makeWorld(mode: "nobody" | "watched" | "lapsed") {
   };
 }
 
-function isWatching(w: World): boolean {
-  return getDb(w, ALICE).sql.exec("select 1 from subscriptions where space = ? and watched = 1", SPACE).toArray().length > 0;
+async function isWatching(): Promise<boolean> {
+  return (await rt.sql(ALICE, "select 1 from subscriptions where space = ? and watched = 1", SPACE)).length > 0;
 }
 
-function checkSubscribed(w: World, moment: string): string | null {
-  const watching = isWatching(w);
+async function checkSubscribed(w: World, moment: string): Promise<string | null> {
+  const watching = await isWatching();
   const held = liveUserSubs(w, ALICE, SPACE).map((s) => s.name);
-  const named = getDb(w, ALICE).sql
-    .exec<{ name: string }>("select name from subscriptions where space = ? and watched = 1 and name is not null", SPACE)
-    .toArray()
-    .map((r) => r.name);
-  const routed = held.flatMap((name) =>
-    getDb(w, "network").sql.exec<{ owner: string }>("select owner from routes where subscription = ?", name).toArray().map((r) => `${name}:${r.owner}`),
-  );
+  const named = (await rt.sql<{ name: string }>(ALICE, "select name from subscriptions where space = ? and watched = 1 and name is not null", SPACE)).map((r) => r.name);
+  const routed: string[] = [];
+  for (const name of held) for (const r of await rt.sql<{ owner: string }>("network", "select owner from routes where subscription = ?", name)) routed.push(`${name}:${r.owner}`);
   if (watching && held.length !== 1) return `${moment}, alice watches ${SPACE}, and Google holds ${held.length} subscriptions of it`;
   if (watching && JSON.stringify(named) !== JSON.stringify(held)) return `${moment}, Google holds ${JSON.stringify(held)} of ${SPACE}, and the app says ${JSON.stringify(named)}`;
   if (watching && JSON.stringify(routed) !== JSON.stringify([`${held[0]}:${ALICE}`])) return `${moment}, Google holds ${JSON.stringify(held)} of ${SPACE}, and the network routes to ${JSON.stringify(routed)}`;
@@ -272,27 +241,30 @@ function checkSubscribed(w: World, moment: string): string | null {
   return null;
 }
 
-const after = async (w: World) => {
-  for (const push of w.pushes.filter((p) => !p.acked)) await deliverPush(w, push);
-  await runClock(w);
-};
-
-const always = (run: { trace: string[]; results: Record<string, any>; world: World }): string | null => {
-  const w = run.world;
-  const subErr = checkSubscribed(w, "once the clock ran twice, 3 h apart");
+/** What's wrong, once every push not acknowledged is delivered again and the clock has run twice. */
+async function wrong(w: World): Promise<string | null> {
+  const subErr = await checkSubscribed(w, "once the clock ran twice, 3 h apart");
   if (subErr) return subErr;
-  if (isWatching(w)) {
+  if (await isWatching()) {
     for (const msgName of w.msgs.keys()) {
       const count = w.events.filter((e) => e.subject === ALICE && e.event === "message_created" && e.payload?.message === msgName).length;
       if (count !== 1) return `${msgName} was kept as ${count} events, for alice who watches ${SPACE}`;
     }
   }
   return null;
+}
+
+const after = async (w: World) => {
+  for (const push of w.pushes.filter((p) => !p.acked)) await deliverPush(w, push);
+  await runClock();
+  w.wrong = await wrong(w);
 };
 
-const watch = (w: World) => chat.watch_space.handler({ space: SPACE }, makeEnv(w, ALICE), makeCtx(ALICE));
-const unwatch = (w: World) => chat.unwatch_space.handler({ space: SPACE }, makeEnv(w, ALICE), makeCtx(ALICE));
-const timer = (w: World) => chat.renew_subscriptions.handler({}, makeEnv(w, ALICE), makeCtx(ALICE));
+const always = ({ world }: { world: World }) => world.wrong ?? null;
+
+const watch = () => rt.call("watch_space", { space: SPACE }, as(ALICE));
+const unwatch = () => rt.call("unwatch_space", { space: SPACE }, as(ALICE));
+const timer = () => rt.call("renew_subscriptions", {}, as(ALICE));
 const post = async (w: World) => {
   const pushes = await ask("someone posts", () => postMessage(w, SPACE, "while watched"), false, { writes: ["google"] });
   for (const push of pushes) await deliverPush(w, push);
