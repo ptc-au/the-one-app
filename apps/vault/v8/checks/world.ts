@@ -51,12 +51,14 @@ export interface World {
   spent: Set<string>;
   /** What each use of a secret while nobody asked answered, in the order the code heard it. */
   used: ("used" | "refused")[];
+  /** Each artifact of the Vault's and its blobs (`env.BLOBS`). */
+  artifacts: Map<string, Map<string, string>>;
 }
 
 export function world(): World {
   const sql = new Database(":memory:");
   for (const migration of vault.app.migrations ?? []) sql.run(migration);
-  return { sql, alarm: null, notified: [], granted: false, spent: new Set(), used: [] };
+  return { sql, alarm: null, notified: [], granted: false, spent: new Set(), used: [], artifacts: new Map() };
 }
 
 /** The bindings, for a call its person's device asked for (`asked`) or not, which is how the edge tells. */
@@ -113,8 +115,32 @@ export function env(w: World, asked = false) {
           return {};
         }),
     },
+    BLOBS: blobs(w),
     HOOKS: { collect: () => ask("types", () => ({}), true) },
     NETWORK: { address: "https://one.example" },
+  };
+}
+
+/** `env.BLOBS` as `core/runtime/types/one.d.ts` has it: `open` refuses an artifact that isn't there, `create` makes one, each blob's `head`, `get` and `put` an ask of another part. */
+function blobs(w: World) {
+  const artifact = (name: string) => ({
+    name,
+    head: (key: string) => ask(`blobs_head`, () => (w.artifacts.get(name)?.has(key) ? { key } : null), true),
+    put: (key: string, value: string) =>
+      ask(`blobs_put`, () => {
+        w.artifacts.get(name)!.set(key, value);
+        return { key };
+      }),
+  });
+  return {
+    ...artifact(`${ALICE}/made/vault`),
+    open: (name: string) => ask(`blobs_open`, () => (w.artifacts.has(name) ? artifact(name) : Promise.reject(new RefusedError("No such artifact."))), true),
+    create: (id: string) =>
+      ask(`blobs_create`, () => {
+        const name = `${ALICE}/made/vault/${id}`;
+        if (!w.artifacts.has(name)) w.artifacts.set(name, new Map());
+        return artifact(name);
+      }),
   };
 }
 

@@ -148,7 +148,8 @@ async function returned(env: SignInEnv, ctx: CallContext, signIn: Row, inputs: {
     else if (inputs.error !== undefined) throw new RefusedError(`${s.name} didn't sign you in: ${inputs.error}.`);
     else ended = await signedIn(env, ctx, signIn, s, inputs.code ?? refuse(`${s.name} sent no code back.`));
   } catch (why) {
-    ended = { status: "failed", problem: why instanceof Error ? why.message : String(why) };
+    // One whose item kept its tokens signed in, whatever came after (its artifact, asked of another part, may be lost).
+    ended = settledEnding(env.DB, row(env.DB, signIn.state) ?? signIn) ?? { status: "failed", problem: why instanceof Error ? why.message : String(why) };
   }
   return move(env.DB, signIn, ended);
 }
