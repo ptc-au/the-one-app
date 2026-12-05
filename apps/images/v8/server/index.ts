@@ -5,8 +5,7 @@
 //   import { render } from "../../../images/v8/server/index.ts";
 //   const { data, width, height } = await render(photo, { max: 1600 });
 //
-// `raster.wasm` is built by the deploy: `cargo build -p raster-wasm --target wasm32-unknown-unknown --profile web`,
-// then `wasm-opt -Oz --all-features --strip-debug` into this folder.
+// `raster.wasm` is built by the deploy, by `build` in `../package.json`.
 import { defineApp, RefusedError } from "one";
 import type { Answer, Request } from "./raster.worker.ts";
 

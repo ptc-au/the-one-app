@@ -1,9 +1,9 @@
 [package]
 name = "raster-wasm"
 description = "The images app's raster code as WebAssembly: photos and PDF pages made small, cropped and drawn on, which the app's TypeScript loads."
-version.workspace = true
-edition.workspace = true
-license.workspace = true
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
 
 [lib]
 crate-type = ["cdylib"]
@@ -14,4 +14,15 @@ doctest = false
 hayro = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 serde = { version = "1", features = ["derive"] }
-serde_json.workspace = true
+serde_json = "1"
+
+# A crate of its own, as the app's deploy builds it from the app's folder alone (`v8/package.json`'s `build`).
+[workspace]
+
+[profile.web]
+inherits = "release"
+opt-level = "s"
+strip = false
+lto = true
+codegen-units = 1
+panic = "abort"
