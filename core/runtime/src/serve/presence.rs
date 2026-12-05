@@ -138,9 +138,13 @@ impl Lifecycle {
         let mut devices: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let told = self.daemon.relay_devices.lock().unwrap().clone();
         let runs = [told, self.tunnel.devices().await].concat();
-        // A run that says it doesn't answer the device's own tools is a terminal's `one` (`OneCore.Server.Runs`).
-        for (device, run, _) in runs.into_iter().filter(|(_, _, tools)| *tools != Some(false)) {
-            devices.entry(device).or_default().push(run);
+        // A device is connected while any run of it is, listed with the runs a server asks: all but a terminal's `one`,
+        // which says it answers none of the device's own tools (`OneCore.Server.Runs.listed/1`).
+        for (device, run, tools) in runs {
+            let asked = devices.entry(device).or_default();
+            if tools != Some(false) {
+                asked.push(run);
+            }
         }
         let mut said = daemon::presence(&self.daemon, &self.server.config.name, self.installed, json!(devices), None);
         said["aside"] = json!(self.aside.load(Ordering::SeqCst));
