@@ -430,7 +430,7 @@ export interface Assets {
   fetch(input: string | URL | Request): Promise<Response>;
 }
 
-/** `env.PROGRAM`: runs a program on the server in its own process group, as Deno's `Deno.Command`. */
+/** `env.PROGRAM`: runs programs on the machine the code runs on, each in its own process group: `output` as Deno's `Deno.Command`. */
 export interface Program {
   output(
     command: string,
@@ -442,17 +442,26 @@ export interface Program {
       readonly signal?: AbortSignal;
     },
   ): Promise<{ readonly code: number; readonly stdout: ReadableStream<Uint8Array>; readonly stderr: ReadableStream<Uint8Array> }>;
-  spawn(
+  /**
+   * Starts `command` as this app's program `name`, kept running on this machine (a server, or with `placement:
+   * "device"` the person's own device) past the call that starts it, until `stop`, it ends, or the runtime does; a
+   * program already running by that name is left as it is. It's given a free local port as `PORT`, to be reached at
+   * `http://127.0.0.1:<port>`, and its standard input and output (`write`, `read`).
+   */
+  start(
+    name: string,
     command: string,
     options?: { readonly args?: readonly string[]; readonly cwd?: string; readonly env?: Readonly<Record<string, string>> },
-  ): Promise<{
-    readonly pid: number;
-    readonly stdin: WritableStream<Uint8Array>;
-    readonly stdout: ReadableStream<Uint8Array>;
-    readonly stderr: ReadableStream<Uint8Array>;
-    readonly status: Promise<{ readonly code: number }>;
-    kill(signal?: "SIGTERM" | "SIGKILL"): void;
-  }>;
+  ): Promise<{ readonly pid: number; readonly port: number }>;
+  /** Stops the program `name` (SIGTERM to its process group), if it runs. */
+  stop(name: string): Promise<void>;
+  /** Gives `input` to the program `name`'s standard input. */
+  write(name: string, input: Uint8Array | string): Promise<void>;
+  /**
+   * What the program `name` printed on its standard output since it was last read, waiting for it to print if it
+   * hasn't; once it's ended and all it printed is read, its exit code and the end of its standard error.
+   */
+  read(name: string): Promise<{ readonly stdout: Uint8Array; readonly code?: number; readonly stderr?: string }>;
   /** This app's folder on this machine, kept across updates and removed with the app. */
   readonly folder: string;
 }
@@ -954,7 +963,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ARTIFACTS" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH" | "EDGE" | "USERS";
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ARTIFACTS" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH" | "EDGE" | "USERS";
 export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "MCP" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>

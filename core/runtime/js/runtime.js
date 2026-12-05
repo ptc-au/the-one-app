@@ -541,6 +541,14 @@ function serverBindings(app) {
         const stderr = new streams.ReadableStream({ start(c) { c.enqueue(err); c.close(); } });
         return { code: r.code, stdout: new HostBlob(r.blob).stream(), stderr };
       },
+      start: (name, command, { args = [], cwd = null, env = {} } = {}) => platform("program.start", { name, command, args, cwd, env }),
+      stop: async (name) => void (await platform("program.stop", { name })),
+      write: async (name, input) => void (await platform("program.write", { name, blob: (await blob(input)).id })),
+      async read(name) {
+        const r = await platform("program.read", { name });
+        const stdout = r.blob === undefined ? new Uint8Array() : await new HostBlob(r.blob).bytes();
+        return r.code === null ? { stdout } : { stdout, code: r.code, stderr: r.stderr };
+      },
     }),
     NOTIFY: Object.freeze({
       send: async (n) => void (await platform("notify.send", n)),

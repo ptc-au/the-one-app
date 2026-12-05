@@ -13,13 +13,14 @@ use std::sync::Arc;
 pub struct Held {
     pub observe: Arc<Observe>,
     pub containers: Containers,
+    pub programs: program::Programs,
     /// Who reaches what, as kept (`reach`).
     pub reach: super::reach::Kept,
 }
 
 impl Held {
     pub fn new(key: &str) -> Self {
-        Self { observe: Arc::default(), containers: Containers::new(key), reach: Default::default() }
+        Self { observe: Arc::default(), containers: Containers::new(key), programs: Default::default(), reach: Default::default() }
     }
 }
 
@@ -142,15 +143,9 @@ impl Server {
                     .await
                     .map_err(refused)?
             }
-            "program.output" => {
-                let program: Vec<String> = args["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
-                let env: BTreeMap<String, String> =
-                    args["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+            what if what.starts_with("program.") => {
                 std::fs::create_dir_all(self.config.work.join("apps").join(&call.app)).map_err(|e| e.to_string())?;
-                let (code, stdout, stderr) =
-                    program::output(text("command"), &program, args["cwd"].as_str(), &env, call.body.clone()).await.map_err(refused)?;
-                let stderr = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, stderr);
-                return Ok((json!({ "code": code, "stderr": stderr }), Some(stdout.into())));
+                return self.held.programs.answer(call).await;
             }
             // What an app tells a person, through Notifications' `send`, as the app that sends it.
             "notify.send" => {

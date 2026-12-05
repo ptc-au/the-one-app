@@ -42,7 +42,7 @@ impl OnDevice {
         let key = client::key(&home.join("key"))?;
         let (name, folder) = (client::name(), home.join("apps"));
         let native = Arc::new(crate::native::Natives::new(name.clone(), folder.clone(), windows));
-        let device = Arc::new(Device { key, name, folder, native });
+        let device = Arc::new(Device { key, name, folder, native, programs: Default::default() });
         let me: Arc<OnceLock<Weak<OnDevice>>> = Arc::default();
         let options = crate::engine::Options {
             platform: Some(Arc::new(Forward(me.clone()))),

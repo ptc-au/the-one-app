@@ -33,6 +33,8 @@ pub struct Device {
     pub name: String,
     pub folder: PathBuf,
     pub native: Arc<dyn Native>,
+    /// The programs its apps run on it (`env.PROGRAM`).
+    pub programs: crate::bindings::program::Programs,
 }
 
 /// A refusal in a person's words, which the app's code gets as a `RefusedError`.
@@ -64,6 +66,7 @@ impl Device {
             }),
             "files.copy" => Box::pin(async move { tokio::task::spawn_blocking(move || copy(&call.args)).await.map_err(|e| e.to_string())?.map(|v| (v, None)) }),
             "files.append" => Box::pin(async move { tokio::task::spawn_blocking(move || append(&call.args)).await.map_err(|e| e.to_string())?.map(|v| (v, None)) }),
+            what if what.starts_with("program.") => Box::pin(async move { me.programs.answer(&call).await }),
             "device.open" => Box::pin(async move { plain(json!(me.open(&call.args)?)) }),
             what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => me.native.call(call),
             _ => return Err(call),
