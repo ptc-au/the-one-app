@@ -45,3 +45,11 @@ select
   coalesce(json_extract(c.value, '$.at'), 0)
 from temp.blobs b, json_each(cast(b.body as text), '$.contents') c
 where b.name like '%/made/vault/%/item' and json_valid(cast(b.body as text));
+
+-- A request's and a sign-in's app are named One Core's way too, and a sign-in's `apps` (the apps it began for).
+update requests set app = substr(app, instr(app, '/apps/') + 6) where instr(app, '/apps/') > 0;
+update sign_ins set app = substr(app, instr(app, '/apps/') + 6) where instr(app, '/apps/') > 0;
+update sign_ins set apps = (
+  select json_group_array(case when instr(value, '/apps/') > 0 then substr(value, instr(value, '/apps/') + 6) else value end)
+  from json_each(sign_ins.apps)
+) where json_valid(apps) and instr(apps, '/apps/') > 0;
