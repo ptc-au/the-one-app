@@ -3,11 +3,10 @@
 // the core's release of that build (`server-code`, whose `edge/` `tooling/release` packs), taken only as the platform
 // signed it (`RELEASE_KEY`), as `one` takes a build: a server of the network has no part in it.
 //
-// It answers on port 8080 with how it's going, `{ended, why}`, which the deployer asks, and ends once `deploy.js` has
-// and the deployer has heard it ended, and any image it pushes for the fallback server's apps is pushed (`registry.js`),
-// which outlives the deploy.
+// It answers on port 8080 with how it's going, `{ended, why}`, which the deployer asks, and ends once `deploy.js`
+// has ended and the deployer has heard so.
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 
 const { BUILD, UNTIL, ADDRESS, RELEASES, RELEASE_KEY } = process.env;
 /** @type {{ended: boolean, why?: string}} */
@@ -65,18 +64,6 @@ try {
   said = { ended: true, why: error instanceof Error ? error.message : String(error) };
 }
 
-// An app's image `deploy.js` pushes (`registry.js`) is pushed by a process of its own, which says its PID in a file.
-const pushing = () =>
-  readdirSync("/tmp")
-    .filter((file) => /^one-app-image-.*\.pid$/.test(file) && existsSync(`/tmp/${file}`))
-    .some((file) => {
-      try {
-        return process.kill(Number(readFileSync(`/tmp/${file}`, "utf8")), 0);
-      } catch {
-        return false;
-      }
-    });
-while (pushing()) await Bun.sleep(5_000);
 // Until the deployer has asked after it ended, so it hears how it went before the Container stops (or its time is up).
 while (!heard && Date.now() < Number(UNTIL)) await Bun.sleep(500);
 await server.stop();

@@ -16,8 +16,7 @@
 // the next (`--until`, in ms since 1970, `updater/rules.ts`): this stops whatever it's doing a minute before, Wrangler
 // and all, rolled back or not, so no two deploys ever run at once, as a rollback to what was live as one began undid
 // the other's (3 Dec).
-import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { parseEnv } from "node:util";
 import { $, Glob } from "bun";
@@ -402,9 +401,8 @@ async function appImages(/** @type {Registry} */ registry) {
       if (!id) continue;
       const tag = id.slice(0, 16);
       kept.add(tag);
-      const digest = await registry.has(tag);
-      if (digest) images[`app-${tag}`] = { image: `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}` };
-      else console.log(push(registry, bucket, key, tag));
+      const digest = (await registry.has(tag)) ?? (await push(registry, bucket, key, tag));
+      images[`app-${tag}`] = { image: `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}` };
     }
     cursor = listed.result_info?.cursor ?? "";
   } while (cursor);
@@ -415,22 +413,14 @@ async function appImages(/** @type {Registry} */ registry) {
 }
 
 /**
- * Pushes the app's image `key` of `bucket` to `registry` as `tag`, in a process of its own that outlives the deploy:
- * an image is hundreds of MB (Chrome's 537), which a server's uplink takes longer to send than a deploy may run (personal
- * network, 4 Dec: 0.8 MB/s, so every deploy ran out of time and none put the fallback up). The fallback takes it from the
- * deploy after it's there. Not where a push of it still runs. Says which.
+ * Pushes the app's image `key` of `bucket` to `registry` as `tag`, and gives its digest, so the Worker this deploy makes
+ * has it. It's bounded by the deploy's end of time (`--until`), which stops the process; the next deploy pushes it again,
+ * the registry having kept the layers it took.
  */
-function push(/** @type {Registry} */ registry, /** @type {string} */ bucket, /** @type {string} */ key, /** @type {string} */ tag) {
-  const running = `${tmpdir()}/one-app-image-${tag}`;
-  const pid = existsSync(`${running}.pid`) && Number(readFileSync(`${running}.pid`, "utf8"));
-  try {
-    if (pid && process.kill(pid, 0)) return `The app's image ${tag} isn't on Cloudflare yet: it's being pushed to the account's registry (${pid})`;
-  } catch {}
-  const log = openSync(`${running}.log`, "w");
-  const env = { ...process.env, REGISTRY_AT: registry.at, REGISTRY_AUTHORIZATION: registry.authorization };
-  const pushing = spawn(process.execPath, [`${here}/registry.js`, zone.account.id, bucket, key, tag, `${running}.pid`], { detached: true, stdio: ["ignore", log, log], env });
-  pushing.unref();
-  return `The app's image ${tag} isn't on Cloudflare yet: it's pushed to the account's registry from now (${pushing.pid}, saying how in ${running}.log), and is there from a deploy after`;
+async function push(/** @type {Registry} */ registry, /** @type {string} */ bucket, /** @type {string} */ key, /** @type {string} */ tag) {
+  const answer = await fetch(`https://api.cloudflare.com/client/v4/accounts/${zone.account.id}/r2/buckets/${bucket}/objects/${key}`, { headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` }, keepalive: false });
+  if (!answer.ok) throw new Error(`Cloudflare's R2 API refused ${key}: ${answer.status}`);
+  return registry.archived(tag, await answer.bytes());
 }
 
 

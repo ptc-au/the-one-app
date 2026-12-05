@@ -1,8 +1,5 @@
-// A repository of the account's container registry, which `deploy.js` pushes images to, and which pushes an app's image
-// from the network's bucket in a process of its own (`push` in `deploy.js`), as it takes longer than a deploy may run:
-//
-//     REGISTRY_AT=<repository URL> REGISTRY_AUTHORIZATION=<header> CLOUDFLARE_API_TOKEN=<token> bun registry.js <account> <bucket> <key> <tag> <pid file>
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// A repository of the account's container registry, which `deploy.js` pushes images to.
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { extract } from "tar";
 
@@ -100,18 +97,5 @@ class Registry {
     const body = JSON.stringify({ ...manifest, config: { ...manifest.config, digest: await this.put(configured), size: configured.length }, layers: [...manifest.layers, added] });
     const answer = await this.ask(`manifests/${tag}`, { method: "PUT", body, headers: { "content-type": manifest.mediaType ?? "application/vnd.oci.image.manifest.v1+json" } });
     return answer.headers.get("docker-content-digest") ?? `sha256:${new Bun.CryptoHasher("sha256").update(body).digest("hex")}`;
-  }
-}
-
-if (import.meta.main) {
-  const [account, bucket, key, tag, running] = process.argv.slice(2);
-  writeFileSync(running, `${process.pid}`);
-  try {
-    const answer = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/${bucket}/objects/${key}`, { headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}` } });
-    if (!answer.ok) throw new Error(`Cloudflare's R2 API refused ${key}: ${answer.status}`);
-    const registry = new Registry(process.env.REGISTRY_AT ?? "", process.env.REGISTRY_AUTHORIZATION ?? "");
-    console.log(`${tag}: ${await registry.archived(tag, await answer.bytes())}`);
-  } finally {
-    rmSync(running, { force: true });
   }
 }
