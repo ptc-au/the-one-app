@@ -483,7 +483,7 @@ server_inputs() {
       # and the UI library's builder isn't in the crate), and the protocols its binaries have built in.
       echo "$runtime_inputs" && tooling/input-hash core/runtime/ "$(triple "$kind")" &&
         git ls-files -s -- core/runtime/bundle/package.json core/runtime/bundle/bun.lock core/runtime/check/package.json core/runtime/check/bun.lock \
-          core/ui/build/package.json core/ui/build/bun.lock core/protocol.json
+          core/ui/package.json core/ui/bun.lock core/protocol.json
     } | sha256sum | cut -d' ' -f1) || { echo "What the server for $kind is built from wasn't worked out, so nothing was released" >&2 && exit 1; }
   done
   code_inputs=$({
