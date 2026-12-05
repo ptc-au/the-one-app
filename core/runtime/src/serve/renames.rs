@@ -95,17 +95,19 @@ impl Server {
             let mut blobs: Vec<String> = servers.iter().map(|k| format!("servers/{k}/members")).collect();
             blobs.extend(owners.iter().map(|o| format!("{o}installs")));
             blobs.extend(folders(&*bucket, &format!("{to}/apps/"))?.iter().map(|a| format!("{a}latest")));
+            // Each is updated as it is when it's written, as another server may be writing it at once.
             for blob in blobs {
                 let Some((data, _)) = bucket.read(&blob).map_err(|e| e.to_string())? else { continue };
-                if String::from_utf8_lossy(&data).contains(&from) {
-                    let renamed = value(
-                        &serde_json::from_slice(&data).map_err(|e| format!("{blob} isn't JSON: {e}"))?,
-                        &from,
-                        &to,
-                    )
-                    .to_string();
-                    bucket.write(&blob, renamed.as_bytes()).map_err(|e| e.to_string())?;
+                if !String::from_utf8_lossy(&data).contains(&from) {
+                    continue;
                 }
+                serde_json::from_slice::<Value>(&data).map_err(|e| format!("{blob} isn't JSON: {e}"))?;
+                bucket
+                    .update(&blob, &|was| match was.and_then(|b| serde_json::from_slice::<Value>(b).ok()) {
+                        Some(said) => value(&said, &from, &to).to_string().into_bytes(),
+                        None => was.unwrap_or_default().to_vec(),
+                    })
+                    .map_err(|e| e.to_string())?;
             }
             // What names them in its blob's name: that an app is installed for them, and what they deployed.
             let mut apps = vec![];
