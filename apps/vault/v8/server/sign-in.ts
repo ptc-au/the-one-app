@@ -12,7 +12,7 @@
 // are renewed as they're used (`used`), by one call at a time.
 import { getDomain } from "tldts";
 import { RefusedError, type CallContext, type Env, type JsonObject, type KeptSecret, type SealedSecret, type Subject } from "one";
-import { artifact, byId, cli, field, find, keptBy, may, notify, random, refuse, siteOf, sites, sitesOf, types, write, type Db, type Field, type Item } from "./items.ts";
+import { artifact, byId, cli, field, find, keptBy, madeArtifact, may, notify, random, refuse, siteOf, sites, sitesOf, types, write, type Db, type Field, type Item } from "./items.ts";
 
 export const STATES = ["started", "ok", "cancelled", "failed"] as const;
 
@@ -50,7 +50,7 @@ interface Row {
   readonly [column: string]: string | number | null;
 }
 type Ending = { readonly status: (typeof STATES)[number]; readonly item?: string; readonly account?: string; readonly problem?: string };
-type SignInEnv = Env<"DB" | "SECRETS" | "APPS" | "NETWORK" | "HOOKS">;
+type SignInEnv = Env<"DB" | "SECRETS" | "APPS" | "NETWORK" | "HOOKS" | "BLOBS">;
 
 const now = () => Math.floor(Date.now() / 1000);
 
@@ -187,6 +187,7 @@ async function signedIn(env: SignInEnv, ctx: CallContext, signIn: Row, s: Servic
       access: [...new Set([...(had?.access ?? []), app])],
     },
   });
+  await madeArtifact(env, ctx, target);
   ctx.changed();
   return ended;
 }

@@ -22,6 +22,7 @@ import {
   fieldName,
   find,
   found,
+  madeArtifact,
   picked,
   holds,
   KINDS,
@@ -395,7 +396,7 @@ export const set = mutation({
     required: ["item", "field", "value"],
   },
   returns: { type: "object", properties: { item, field: { type: "string" } }, required: ["item", "field"] },
-  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS">, ctx) => {
+  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "BLOBS">, ctx) => {
     forPerson(ctx, "set");
     const secret = args.secret ?? true;
     const given = args.hosts ?? [];
@@ -411,6 +412,7 @@ export const set = mutation({
     const more = there ? await resealed(env, there, artifact(ctx, id), given) : { hosts: made.hosts, fields: [] };
     const fields = await sealed(env, artifact(ctx, id), more.hosts, [[args.field, args.value, secret]]);
     write(env.DB, id, args.item, made, { fields: [...more.fields, ...fields], hosts: more.hosts });
+    await madeArtifact(env, ctx, id);
     return { item: args.item, field: args.field };
   },
 });
@@ -481,6 +483,7 @@ export const save_from_browser = mutation({
     const all = [...new Set([...(there?.hosts ?? []), ...made.hosts])];
     const fields = await sealed(env, artifact(ctx, id), all, Object.entries(values).map(([name, value]) => [name, value, secret[name] ?? true] as const));
     const saved = write(env.DB, id, args.item, made, { fields, hosts: made.hosts, set: { added: { by: args.by ?? null, from: site, at: now() } } });
+    await madeArtifact(env, ctx, id);
     ctx.changed();
     await env.APPS.call("notifications", "send", {
       title: `An agent${args.by ? ` on ${args.by}` : ""} saved ${saved.name} to your Vault`.slice(0, 120),
@@ -687,7 +690,7 @@ export const answer = mutation({
     properties: { state: { type: "string", enum: ["allowed", "declined"] }, item: { type: "string", description: "The item it was allowed with" } },
     required: ["state"],
   },
-  handler: async (args, env: Env<"DB" | "SECRETS">, ctx) => {
+  handler: async (args, env: Env<"DB" | "SECRETS" | "BLOBS">, ctx) => {
     person(ctx, "Answering a request");
     type Waiting = { title: string; fields: string; hosts: string; app: string | null; type: string | null };
     const waiting = () => env.DB.sql.exec<Waiting>("select title, fields, hosts, app, type from requests where id = ? and state = 'waiting'", args.id).toArray()[0];
@@ -731,6 +734,7 @@ export const answer = mutation({
     if (!waiting()) refuse("That request isn't waiting any more.");
     const access = byId(env.DB, id)?.access ?? made?.access ?? [];
     write(env.DB, id, name, made, { fields, hosts: more, set: { access: [...new Set([...access, who])] } });
+    await madeArtifact(env, ctx, id);
     moved("allowed", name);
     return { state: "allowed" as const, item: name };
   },
@@ -1183,7 +1187,7 @@ export const keep = mutation({
     properties: { item, fields: { type: "object", additionalProperties: { type: "string" } }, random: { type: "array", items: { type: "string" } }, hosts },
     required: ["item"],
   },
-  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "HOOKS">, ctx) => {
+  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "HOOKS" | "BLOBS">, ctx) => {
     const caller = forApp(ctx, "keep");
     const there = find(env.DB, args.item);
     if (there) may(there, { app: caller });
@@ -1196,6 +1200,7 @@ export const keep = mutation({
     const k = Object.keys(values).length === 0 ? {} : await env.SECRETS.seal(artifact(ctx, id), values, all);
     const fields = Object.entries(k).map(([name, s]) => ({ name, secret: true, value: null, sealed: s.sealed, length: s.length, sha256: s.sha256 }));
     write(env.DB, id, args.item, made, { fields, ...(made.hosts.length > 0 ? { hosts: made.hosts } : {}) });
+    await madeArtifact(env, ctx, id);
     return {};
   },
 });

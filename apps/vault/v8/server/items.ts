@@ -97,6 +97,16 @@ export function whose(ctx: CallContext): Subject {
 
 export const artifact = (ctx: CallContext, id: string) => `${whose(ctx)}/made/vault/${id}`;
 
+/**
+ * Makes sure an item's artifact has a blob, `item`, as One Core kept the item's record there: soft delete finds what's
+ * an artifact's to move aside by what's at its name, so an item with nothing there couldn't be deleted.
+ */
+export async function madeArtifact(env: Env<"BLOBS">, ctx: CallContext, id: string) {
+  const name = artifact(ctx, id);
+  const there = await env.BLOBS.open(name, "owner").catch(() => env.BLOBS.create(id));
+  if (!(await there.head("item"))) await there.put("item", "{}");
+}
+
 /** The app that makes the call (its `caller`), or `null` for its person themselves, on a screen, in a terminal or by an agent. */
 export function appOf(ctx: CallContext): string | null {
   const app = ctx.caller.kind === "link" ? undefined : ctx.caller.app;
