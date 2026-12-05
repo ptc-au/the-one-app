@@ -141,7 +141,7 @@ export const installer = query({
   async handler(args, env: Env<"DB" | "BLOBS">) {
     const row = env.DB.sql.exec<InstallerRow>("select platform, name, build, file, size, sha256 from installers where name = ?", args.name).toArray()[0];
     if (!row) throw new RefusedError(`The network has no installer named ${args.name}: \`installers\` lists them.`);
-    const { url } = await env.BLOBS.link(row.file, { method: "GET", filename: row.name, expiresIn: 60 });
+    const { url } = await env.BLOBS.link(row.file, { filename: row.name, expiresIn: 60 });
     return { ...showInstaller(row), link: url };
   },
 });
