@@ -28,6 +28,11 @@ export function generate(b: Builder) {
     b.add(as, "call", { calls: [{ path: "privacy.sections" }, { path: "tools.nothing.here" }, { path: "tools.apps", input: { name: "gmail" } }] });
     b.add(as, "call", { calls: { path: "tools.nothing.here" } });
     b.add(as, "call", { calls: [] });
+    b.add(as, "open", { name: "privacy" });
+    b.add(as, "open", { name: "gmail" });
+    b.add(as, "open", { name: "google-docs", denied: ["google-account"] });
+    b.add(as, "open", { name: "google-docs" });
+    b.add(as, "open", { name: "nothing-by-this-name" });
     b.add(as, "upload", { app: "gmail" });
     b.add(as, "upload", { app: "nothing" });
   }

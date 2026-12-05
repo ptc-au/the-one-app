@@ -235,7 +235,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7c61a528c0c2f50ce2fd5e7e7e9cce76"
+        "requestId": "c6e7a062fac625fe8d0124616665a1f3"
        }
       ]
      }
@@ -256,7 +256,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "89448d6c47892d346d5f9db32a73e22e"
+        "requestId": "e63413f7fda850764b94bfd721d605ee"
        }
       ]
      }
@@ -277,7 +277,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6ab37a041dd0f2c3f5653e9f4bbfe95a"
+        "requestId": "a696fa46d66263d7cf5efeb362685ce9"
        }
       ]
      }
@@ -298,7 +298,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "df675ac20f0df745ec99189711029616"
+        "requestId": "9a6648dd2a91c6fae8e040b8a0b530d7"
        }
       ]
      }
@@ -391,7 +391,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "66ff0a703f4435562a6d76a96b048816"
+        "requestId": "70fdc586534b8dd6ff94ba7aafcbe81f"
        }
       ]
      }
@@ -480,7 +480,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5aca893eeed5969aa676498afc742a99"
+        "requestId": "a7f48c77fdc65ddb3b9921cb4ee25b89"
        }
       ]
      }
@@ -507,7 +507,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4cee7e2d589641c92ea2fd2fde7863ef"
+        "requestId": "ab0d88a1af2dce96825b291aff8df274"
        }
       ]
      }
@@ -517,21 +517,115 @@
   {
    "step": 24,
    "as": "owner",
-   "tool": "upload",
+   "tool": "open",
    "answer": {
     "structuredContent": {
-     "method": "PUT",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/3aeb673c7af0984ab059296098d7c88b?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065806Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=16059954f9b9c2d7337681a3c2766b27fef781dc6701a24c5ef1721fa3c5d697",
-     "headers": {
-      "if-none-match": "*"
-     },
-     "upload": "uploads/3aeb673c7af0984ab059296098d7c88b"
+     "title": "Privacy",
+     "asks": [],
+     "missing": []
     },
     "page": {}
    }
   },
   {
    "step": 25,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "title": "Gmail",
+     "asks": [],
+     "missing": [
+      {
+       "name": "google-account",
+       "title": "google-account",
+       "by": "gmail",
+       "why": "to reach your mail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "title": "Google Docs",
+     "asks": [],
+     "missing": [
+      {
+       "name": "google-account",
+       "title": "google-account",
+       "by": "google-docs",
+       "why": "to reach your documents"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "title": "Google Docs",
+     "asks": [],
+     "missing": [
+      {
+       "name": "google-account",
+       "title": "google-account",
+       "by": "google-docs",
+       "why": "to reach your documents"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named nothing-by-this-name",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no app named nothing-by-this-name",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c5fd1c92a5f726ad2045d742982e0f17"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "upload",
+   "answer": {
+    "structuredContent": {
+     "method": "PUT",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/97e2f6e5f1a6e245921b658b77b40d63?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T070007Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=e077042f08f4319320c2ac0f8469bc0106e9e70e42d190fd3e2f6a3a1bcaaf1a",
+     "headers": {
+      "if-none-match": "*"
+     },
+     "upload": "uploads/97e2f6e5f1a6e245921b658b77b40d63"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
    "as": "owner",
    "tool": "upload",
    "answer": {
@@ -544,7 +638,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b2540c8f6edb7705b787477de6b00bf5"
+        "requestId": "919ad17ba7eb9c7a87cac187f73c541b"
        }
       ]
      }
@@ -552,7 +646,7 @@
    }
   },
   {
-   "step": 26,
+   "step": 31,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -611,7 +705,7 @@
    }
   },
   {
-   "step": 27,
+   "step": 32,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -640,7 +734,7 @@
    }
   },
   {
-   "step": 28,
+   "step": 33,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -652,7 +746,7 @@
    }
   },
   {
-   "step": 29,
+   "step": 34,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -710,7 +804,7 @@
    }
   },
   {
-   "step": 30,
+   "step": 35,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -727,7 +821,7 @@
    }
   },
   {
-   "step": 31,
+   "step": 36,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -738,7 +832,7 @@
    }
   },
   {
-   "step": 32,
+   "step": 37,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -749,7 +843,7 @@
    }
   },
   {
-   "step": 33,
+   "step": 38,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -760,7 +854,7 @@
    }
   },
   {
-   "step": 34,
+   "step": 39,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -771,7 +865,7 @@
    }
   },
   {
-   "step": 35,
+   "step": 40,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -784,7 +878,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f1ebaed319a93832f17d405d85fbd564"
+        "requestId": "16a81e6bdb9217618e7402cc6c40b5be"
        }
       ]
      }
@@ -792,7 +886,7 @@
    }
   },
   {
-   "step": 36,
+   "step": 41,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -805,7 +899,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "1bbc1c2a5ca3fd5f745ea9a4f30e43cc"
+        "requestId": "b9e659aa24a15c712350421673286bf0"
        }
       ]
      }
@@ -813,7 +907,7 @@
    }
   },
   {
-   "step": 37,
+   "step": 42,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -826,7 +920,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "98ab5906031abeeaea7d93cd1bc15c05"
+        "requestId": "4a2ce4e6ecaf771dd520876dba9b83f2"
        }
       ]
      }
@@ -834,7 +928,7 @@
    }
   },
   {
-   "step": 38,
+   "step": 43,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -847,7 +941,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e4ea94bd0c5f39d7f15f0f4b8523ca7b"
+        "requestId": "29ce3debd350252791aa02b2ae9e94ea"
        }
       ]
      }
@@ -855,7 +949,7 @@
    }
   },
   {
-   "step": 39,
+   "step": 44,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -866,7 +960,7 @@
    }
   },
   {
-   "step": 40,
+   "step": 45,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -877,7 +971,7 @@
    }
   },
   {
-   "step": 41,
+   "step": 46,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -888,7 +982,7 @@
    }
   },
   {
-   "step": 42,
+   "step": 47,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -899,7 +993,7 @@
    }
   },
   {
-   "step": 43,
+   "step": 48,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -910,7 +1004,7 @@
    }
   },
   {
-   "step": 44,
+   "step": 49,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -921,7 +1015,7 @@
    }
   },
   {
-   "step": 45,
+   "step": 50,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -940,7 +1034,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a753b83d48f75b18c2e419406033f61f"
+        "requestId": "bd95efa3310f7926408eed18c0023ca8"
        }
       ]
      }
@@ -948,7 +1042,7 @@
    }
   },
   {
-   "step": 46,
+   "step": 51,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -967,7 +1061,7 @@
    }
   },
   {
-   "step": 47,
+   "step": 52,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -1016,7 +1110,7 @@
    }
   },
   {
-   "step": 48,
+   "step": 53,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -1029,7 +1123,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "60db6a735ed94bfc2b4897b31695b113"
+        "requestId": "9f6304c5122f3444257005edf99fe427"
        }
       ]
      }
@@ -1037,7 +1131,7 @@
    }
   },
   {
-   "step": 49,
+   "step": 54,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -1056,7 +1150,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "19d90226731984e6daa3e39e3080099d"
+        "requestId": "79af9ba89d37f2071bbff4de35610c4d"
        }
       ]
      }
@@ -1064,23 +1158,117 @@
    }
   },
   {
-   "step": 50,
+   "step": 55,
    "as": "alice",
-   "tool": "upload",
+   "tool": "open",
    "answer": {
     "structuredContent": {
-     "method": "PUT",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/390f9944d8fe81ff78f352323721c532?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065807Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=77b16396bd9733b09049fe71b7f29c524225c8ee40d4cbbe954a05e3006db1bc",
-     "headers": {
-      "if-none-match": "*"
-     },
-     "upload": "uploads/390f9944d8fe81ff78f352323721c532"
+     "title": "Privacy",
+     "asks": [],
+     "missing": []
     },
     "page": {}
    }
   },
   {
-   "step": 51,
+   "step": 56,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "title": "Gmail",
+     "asks": [],
+     "missing": [
+      {
+       "name": "google-account",
+       "title": "google-account",
+       "by": "gmail",
+       "why": "to reach your mail"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 57,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "title": "Google Docs",
+     "asks": [],
+     "missing": [
+      {
+       "name": "google-account",
+       "title": "google-account",
+       "by": "google-docs",
+       "why": "to reach your documents"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 58,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "title": "Google Docs",
+     "asks": [],
+     "missing": [
+      {
+       "name": "google-account",
+       "title": "google-account",
+       "by": "google-docs",
+       "why": "to reach your documents"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 59,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named nothing-by-this-name",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no app named nothing-by-this-name",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f3eff7d2958970389c9f8c7decaeff2b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "alice",
+   "tool": "upload",
+   "answer": {
+    "structuredContent": {
+     "method": "PUT",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/5bad2008186af78d78536aa9881bf080?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T070007Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=449aa963486095cf4485745f3e381e85805dd0d9f430f4a92988aa322fd877a1",
+     "headers": {
+      "if-none-match": "*"
+     },
+     "upload": "uploads/5bad2008186af78d78536aa9881bf080"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 61,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -1093,7 +1281,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "81f54bf27034be0b30201f6b7babdea2"
+        "requestId": "067cbb146146f602df8c03ef4a4d3e7d"
        }
       ]
      }
@@ -1101,7 +1289,7 @@
    }
   },
   {
-   "step": 52,
+   "step": 62,
    "as": "owner",
    "tool": "apps",
    "answer": {
@@ -1120,7 +1308,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "20164e0ceafd351fe0685b5072ca635c"
+        "requestId": "d4a276091d7822c6331fd21f59be40e6"
        }
       ]
      }

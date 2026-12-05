@@ -189,6 +189,44 @@
   },
   {
    "as": "owner",
+   "tool": "open",
+   "args": {
+    "name": "privacy"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "open",
+   "args": {
+    "name": "gmail"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "open",
+   "args": {
+    "name": "google-docs",
+    "denied": [
+     "google-account"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "open",
+   "args": {
+    "name": "google-docs"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "open",
+   "args": {
+    "name": "nothing-by-this-name"
+   }
+  },
+  {
+   "as": "owner",
    "tool": "upload",
    "args": {
     "app": "gmail"
@@ -384,6 +422,44 @@
    "tool": "call",
    "args": {
     "calls": []
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "open",
+   "args": {
+    "name": "privacy"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "open",
+   "args": {
+    "name": "gmail"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "open",
+   "args": {
+    "name": "google-docs",
+    "denied": [
+     "google-account"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "open",
+   "args": {
+    "name": "google-docs"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "open",
+   "args": {
+    "name": "nothing-by-this-name"
    }
   },
   {

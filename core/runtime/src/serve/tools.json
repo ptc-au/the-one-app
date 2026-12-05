@@ -329,6 +329,106 @@
   }
  },
  {
+  "name": "open",
+  "description": "What a client calls as its person opens an app, as a phone opens one: makes the app's data for them, and its\nrequirements', so its scheduled jobs run for them, and gives what to ask them for first (`asks`), as a phone asks\nfor a permission the first time an app needs it: each a permission an app it requires says isn't allowed yet,\nas a Google account not signed in, with the tool that allows it, which gives the `url` to open. One they said\nDon't Allow to is given in `denied`, and isn't asked again for this app. `missing` is what it requires that\ndoesn't run here.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "The name it runs by"
+    },
+    "denied": {
+     "type": "array",
+     "description": "The permissions, by name, they said Don't Allow to",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "asks",
+    "missing"
+   ],
+   "properties": {
+    "missing": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "title",
+       "by",
+       "why"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "why": {
+        "type": "string"
+       },
+       "by": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "title": {
+     "type": "string",
+     "description": "The app's name, as a person reads it"
+    },
+    "asks": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "title",
+       "why",
+       "tool",
+       "inputs"
+      ],
+      "properties": {
+       "name": {
+        "type": "string",
+        "description": "The app it's of: google-account"
+       },
+       "title": {
+        "type": "string",
+        "description": "That app's name, as a person reads it: Google Account"
+       },
+       "why": {
+        "type": "string",
+        "description": "Why it's needed: to reach your mail"
+       },
+       "inputs": {
+        "type": "object"
+       },
+       "tool": {
+        "type": "string",
+        "description": "The tool that allows it, which gives the url to open"
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
   "name": "upload",
   "description": "Gives somewhere to send a file that's too large to go in a call: a link that takes it once, within a minute.\nSend the file as the link says, by its `method` to its `url` with its `headers`, then give `upload`, its\nname, to the app's tool that takes one. `one <app> <tool> --<input>-from <path>` does all of this.\n",
   "inputSchema": {

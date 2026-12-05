@@ -1129,7 +1129,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7f5eeefc76b2e4f1db91916354d78fd5"
+        "requestId": "476eafb24c245296e71be565fc6712e6"
        }
       ],
       "message": "solid-2.0 has no file nothing.md. Its files: CHEATSHEET.md"
@@ -1150,7 +1150,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "c18bb430e610d763eab549dd84198cd8"
+        "requestId": "27935a56ce58ac0f1698d77936077cec"
        }
       ],
       "message": "There's no skill nothing. skills {} lists every one."
@@ -1171,7 +1171,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8c992c05c517a06b0c72720edee7d3f3"
+        "requestId": "894ec998b2c91b76b417146d35925bb7"
        }
       ],
       "message": "nothing has no skills here. skills {} lists every one."
@@ -1192,7 +1192,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "59b5e9a6c3cdb5b1dc4304b050c44ee2"
+        "requestId": "ec4b9c45be53654c669738352bd777a1"
        }
       ],
       "message": "file is one of a skill's files, so it needs the skill's name: { name: \"building-apps\", file: \"...\" }."
@@ -1285,7 +1285,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "56569be6187093bdbd27aed8b7e88051"
+        "requestId": "cbbcf148763db86d648533f3e9161af5"
        }
       ],
       "message": "query is needed."
@@ -1472,7 +1472,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "1e09eb34ad31944853c71c9180d02b12"
+        "requestId": "dc8566d983d92fc28220f662a856a4fc"
        }
       ],
       "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}"
@@ -1499,7 +1499,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "f75b9c8a6cb030fd287bc0048f77dfa9"
+        "requestId": "40dfaa35622feb26b355b2f8eadca1b4"
        }
       ],
       "message": "calls: Expected any of the schemata to match but none did."
@@ -1510,6 +1510,87 @@
   {
    "step": 24,
    "as": "owner",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [],
+     "missing": [],
+     "title": "Privacy"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [
+      {
+       "inputs": {},
+       "name": "google-account",
+       "title": "Google Account",
+       "tool": "google-account_sign_in",
+       "why": "to reach your mail"
+      }
+     ],
+     "missing": [],
+     "title": "Gmail"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [],
+     "missing": [],
+     "title": "Google Docs"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [],
+     "missing": [],
+     "title": "Google Docs"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "open",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named nothing-by-this-name",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "834a26cb8d764f935f825f4ebcc3b168"
+       }
+      ],
+      "message": "There's no app named nothing-by-this-name"
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
    "tool": "upload",
    "answer": {
     "structuredContent": {
@@ -1517,14 +1598,14 @@
       "if-none-match": "*"
      },
      "method": "PUT",
-     "upload": "uploads/fd157e666cdabc5e2ab65c3f7f938dd8",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/fd157e666cdabc5e2ab65c3f7f938dd8?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065736Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=84b00841a8c8ae75e423140868061f3578d7a731acb235ef7289495fc508305b"
+     "upload": "uploads/283b0b23acc923caf559fed531640336",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/283b0b23acc923caf559fed531640336?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065929Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=ab43bedae64df86346ecdafa8809a3c6e3e312673741f9d4ee1a11729b29f7b5"
     },
     "page": {}
    }
   },
   {
-   "step": 25,
+   "step": 30,
    "as": "owner",
    "tool": "upload",
    "answer": {
@@ -1536,7 +1617,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "2168f50a6a9e11c2a3f227949144c6e2"
+        "requestId": "a502693fc82c0101a7ef60673c329138"
        }
       ],
       "message": "There's no app named nothing"
@@ -1545,7 +1626,7 @@
    }
   },
   {
-   "step": 26,
+   "step": 31,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2314,7 +2395,7 @@
    }
   },
   {
-   "step": 27,
+   "step": 32,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2343,7 +2424,7 @@
    }
   },
   {
-   "step": 28,
+   "step": 33,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2355,7 +2436,7 @@
    }
   },
   {
-   "step": 29,
+   "step": 34,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2598,7 +2679,7 @@
    }
   },
   {
-   "step": 30,
+   "step": 35,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2615,7 +2696,7 @@
    }
   },
   {
-   "step": 31,
+   "step": 36,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2626,7 +2707,7 @@
    }
   },
   {
-   "step": 32,
+   "step": 37,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2637,7 +2718,7 @@
    }
   },
   {
-   "step": 33,
+   "step": 38,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2648,7 +2729,7 @@
    }
   },
   {
-   "step": 34,
+   "step": 39,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2659,7 +2740,7 @@
    }
   },
   {
-   "step": 35,
+   "step": 40,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2671,7 +2752,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b8f2b2a47385529e2e95155ab0a29e37"
+        "requestId": "c0463c3129ec7b7c53bafa9bfc93cd8b"
        }
       ],
       "message": "solid-2.0 has no file nothing.md. Its files: CHEATSHEET.md"
@@ -2680,7 +2761,7 @@
    }
   },
   {
-   "step": 36,
+   "step": 41,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2692,7 +2773,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "64328ab85d180a7fb820c0e043fb44b4"
+        "requestId": "7656955439fac306ab0666395ea8088c"
        }
       ],
       "message": "There's no skill nothing. skills {} lists every one."
@@ -2701,7 +2782,7 @@
    }
   },
   {
-   "step": 37,
+   "step": 42,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2713,7 +2794,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b4bee1b8cfe82f8f9228c9f62998983f"
+        "requestId": "9f1bc0ee24539c879a2c59818c45a1d7"
        }
       ],
       "message": "nothing has no skills here. skills {} lists every one."
@@ -2722,7 +2803,7 @@
    }
   },
   {
-   "step": 38,
+   "step": 43,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2734,7 +2815,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "235edc284cead846252796ce41ccc331"
+        "requestId": "4033a48eedccd80505b117588d4c1c6f"
        }
       ],
       "message": "file is one of a skill's files, so it needs the skill's name: { name: \"building-apps\", file: \"...\" }."
@@ -2743,7 +2824,7 @@
    }
   },
   {
-   "step": 39,
+   "step": 44,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2754,7 +2835,7 @@
    }
   },
   {
-   "step": 40,
+   "step": 45,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2765,7 +2846,7 @@
    }
   },
   {
-   "step": 41,
+   "step": 46,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2776,7 +2857,7 @@
    }
   },
   {
-   "step": 42,
+   "step": 47,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2787,7 +2868,7 @@
    }
   },
   {
-   "step": 43,
+   "step": 48,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2798,7 +2879,7 @@
    }
   },
   {
-   "step": 44,
+   "step": 49,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2809,7 +2890,7 @@
    }
   },
   {
-   "step": 45,
+   "step": 50,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2827,7 +2908,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "2a314940c12cffa1f66bde79a20cea58"
+        "requestId": "8e7bb327db6bd378554b16e068e173e3"
        }
       ],
       "message": "query is needed."
@@ -2836,7 +2917,7 @@
    }
   },
   {
-   "step": 46,
+   "step": 51,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -2904,7 +2985,7 @@
    }
   },
   {
-   "step": 47,
+   "step": 52,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -3002,7 +3083,7 @@
    }
   },
   {
-   "step": 48,
+   "step": 53,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -3014,7 +3095,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "922b402e40e8823635ce899bd6f16938"
+        "requestId": "8d2f94fc3ec783249627e9d068ab4d29"
        }
       ],
       "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}"
@@ -3023,7 +3104,7 @@
    }
   },
   {
-   "step": 49,
+   "step": 54,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -3041,7 +3122,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3d4854111be8b27e4654458cc9cbe160"
+        "requestId": "105b5fa8f7c018060a76cbf9ada1c26c"
        }
       ],
       "message": "calls: Expected any of the schemata to match but none did."
@@ -3050,7 +3131,88 @@
    }
   },
   {
-   "step": 50,
+   "step": 55,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [],
+     "missing": [],
+     "title": "Privacy"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 56,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [
+      {
+       "inputs": {},
+       "name": "google-account",
+       "title": "Google Account",
+       "tool": "google-account_sign_in",
+       "why": "to reach your mail"
+      }
+     ],
+     "missing": [],
+     "title": "Gmail"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 57,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [],
+     "missing": [],
+     "title": "Google Docs"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 58,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "structuredContent": {
+     "asks": [],
+     "missing": [],
+     "title": "Google Docs"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 59,
+   "as": "alice",
+   "tool": "open",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named nothing-by-this-name",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bb657bbf4dba0272d68962d290cbb364"
+       }
+      ],
+      "message": "There's no app named nothing-by-this-name"
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -3059,14 +3221,14 @@
       "if-none-match": "*"
      },
      "method": "PUT",
-     "upload": "uploads/8f338345c29a6f8e90083f743a3c7b50",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/8f338345c29a6f8e90083f743a3c7b50?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065744Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=993bee7bb2a617d4469d935bf413a927a8f6e8103ced1042acb7a9cec59b61f5"
+     "upload": "uploads/918c1d7267431fd66b0b41ea5a83e61a",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/918c1d7267431fd66b0b41ea5a83e61a?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065939Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=df6723198d33eb752a4c1b08ab94b12f0ed4ea85d274576b50deef1f35dec822"
     },
     "page": {}
    }
   },
   {
-   "step": 51,
+   "step": 61,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -3078,7 +3240,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a7caa204dce24cc0a357350d6022c521"
+        "requestId": "4978ba3f7bd41e00f1b0533c426f7068"
        }
       ],
       "message": "There's no app named nothing"
@@ -3087,7 +3249,7 @@
    }
   },
   {
-   "step": 52,
+   "step": 62,
    "as": "owner",
    "tool": "apps",
    "answer": {
@@ -3105,7 +3267,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "1e92400f68644e1c3fad7b5540a7e51a"
+        "requestId": "e656ecc596eceeef8e7a2c7efbe88e48"
        }
       ],
       "message": "name is text, not a whole number."

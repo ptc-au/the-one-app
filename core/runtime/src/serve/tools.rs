@@ -51,6 +51,10 @@ impl Server {
                 let limit = args["limit"].as_u64().unwrap_or(8) as usize;
                 mcp::answered(json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode) }))
             }
+            "open" => match self.open(args["name"].as_str().unwrap_or_default(), args["denied"].as_array(), who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
             "call" => self.code_calls(&args["calls"], who).await,
             "skills" => match self.skills_run(args) {
                 Ok(answer) => mcp::answered(answer),
@@ -152,4 +156,118 @@ impl Server {
         }
         result
     }
+}
+
+impl Server {
+    /// `open`: an app opened by a person, as a phone's app is: its data is made, as its requirements' are, and what it
+    /// needs that they haven't allowed yet is asked for, then and there. What's asked is read again each time, never kept.
+    /// Its data is `<whose>/own/<app>/`, where `opened` is written once and a Don't Allow is a blob of its own,
+    /// `denied/<permission>`, so two devices that each deny one don't write over each other.
+    async fn open(&self, name: &str, denied: Option<&Vec<Value>>, who: &Principal) -> Result<Value, String> {
+        let app = self.served(name).ok_or_else(|| format!("There's no app named {name}"))?;
+        let requires = |app: &str| -> Map<String, Value> {
+            self.served(app).and_then(|a| a.described["app"]["requires"].as_object().cloned()).unwrap_or_default()
+        };
+        let mine = requires(name);
+        // Every app it requires names, and those each requires in turn, each with why the opened app needs it: the whys of
+        // its own requirements it's reached through, and for one it requires itself, what it says there.
+        let reach = |from: &str| -> Vec<String> {
+            let (mut seen, mut todo) = (vec![], vec![from.to_string()]);
+            while let Some(next) = todo.pop() {
+                if next == "core" || seen.contains(&next) {
+                    continue;
+                }
+                todo.extend(requires(&next).keys().cloned());
+                seen.push(next);
+            }
+            seen
+        };
+        let mut whys: std::collections::BTreeMap<String, Vec<String>> = Default::default();
+        for (required, why) in mine.iter().filter(|(n, _)| *n != "core") {
+            for reached in reach(required) {
+                let list = whys.entry(reached).or_default();
+                let why = why.as_str().unwrap_or_default().to_string();
+                if !list.contains(&why) {
+                    list.push(why);
+                }
+            }
+        }
+        let closure: std::collections::BTreeMap<String, String> = whys
+            .into_iter()
+            .map(|(n, whys)| {
+                let why = match mine.get(&n).and_then(Value::as_str) {
+                    Some(own) => own.to_string(),
+                    None if whys.len() == 1 => whys[0].clone(),
+                    None => format!("{} and {}", whys[..whys.len() - 1].join(", "), whys[whys.len() - 1]),
+                };
+                (n, why)
+            })
+            .collect();
+        let subject = who.subject.clone().unwrap_or_else(|| "network".into());
+        let data = |app: &str| format!("{subject}/own/{app}/");
+        let (bucket, prefix) = (self.config.bucket.clone(), data(name));
+        let made: Vec<String> = closure.keys().filter(|r| self.served(r).is_some()).map(|r| data(r)).collect();
+        let denied_now: Vec<String> = denied.into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
+        let (before, listed) = {
+            let (bucket, prefix, denied_now, made) = (bucket.clone(), prefix.clone(), denied_now.clone(), made.clone());
+            tokio::task::spawn_blocking(move || -> Result<(bool, Vec<String>), String> {
+                use crate::database::bucket::BucketStore;
+                let e = |e: anyhow::Error| e.to_string();
+                let before = bucket.read(&format!("{prefix}opened")).map_err(e)?.is_some();
+                let listed = bucket.list(&format!("{prefix}denied/")).map_err(e)?;
+                for name in &denied_now {
+                    bucket.write(&format!("{prefix}denied/{name}"), b"").map_err(e)?;
+                }
+                // Its requirements' data is made with it, so their scheduled jobs run for them too.
+                for at in &made {
+                    if bucket.read(&format!("{at}opened")).map_err(e)?.is_none() {
+                        bucket.write(&format!("{at}opened"), opened().as_bytes()).map_err(e)?;
+                    }
+                }
+                Ok((before, listed.iter().filter_map(|k| k.rsplit('/').next().map(String::from)).collect()))
+            })
+            .await
+            .map_err(|e| e.to_string())??
+        };
+        // Each requirement that answers `permission` with something to ask, as its tool, its title and why it's needed.
+        let about = json!({ "app": name, "requires": closure.keys().collect::<Vec<_>>() });
+        let (collected, _failed) = self.heard("collect", "permission", about, who).await?;
+        let mut parts: Vec<(&String, &Value)> = collected.as_object().into_iter().flatten().collect();
+        parts.sort_by(|a, b| a.0.cmp(b.0));
+        let permissions: Vec<Value> = parts
+            .into_iter()
+            .filter(|(by, part)| closure.contains_key(*by) && part["tool"].is_string())
+            .map(|(by, part)| {
+                let title = self.served(by).and_then(|a| a.described["app"]["title"].as_str().map(String::from)).unwrap_or(by.clone());
+                json!({
+                    "name": by, "title": title, "why": closure[by],
+                    "tool": format!("{by}_{}", part["tool"].as_str().unwrap_or_default()),
+                    "inputs": if part["inputs"].is_null() { json!({}) } else { part["inputs"].clone() },
+                })
+            })
+            .collect();
+        let all_denied: Vec<&String> = listed.iter().chain(&denied_now).collect();
+        let asks: Vec<&Value> = permissions.iter().filter(|p| !all_denied.iter().any(|d| *d == p["name"].as_str().unwrap_or_default())).collect();
+        if !before {
+            let (bucket, at) = (bucket.clone(), format!("{prefix}opened"));
+            tokio::task::spawn_blocking(move || {
+                use crate::database::bucket::BucketStore;
+                bucket.write(&at, opened().as_bytes()).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+        }
+        // The requirements that don't run for them, each by the app that requires it.
+        let missing: Vec<Value> = mine
+            .iter()
+            .filter(|(n, _)| self.served(n).is_none())
+            .map(|(n, why)| json!({ "name": n, "title": n, "by": name, "why": why }))
+            .collect();
+        Ok(json!({ "title": app.described["app"]["title"], "asks": asks, "missing": missing }))
+    }
+}
+
+fn opened() -> String {
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    json!({ "at": at }).to_string()
 }
