@@ -327,11 +327,9 @@ const out = what === "build" ? resolve(rest[0]) : `${built}/edge`;
 rmSync(out, { recursive: true, force: true });
 mkdirSync(`${out}/workers`, { recursive: true });
 cpSync(web, `${out}/web`, { recursive: true });
-// Its deploy, bundled to run where it's unpacked, as it is by the deployer of a network that ran one in a Container,
-// which installs its packages first (`package.json`, until no network's deployer does).
+// Its deploy, bundled to run where it's unpacked (`edge.js deploy`).
 const bundled = await Bun.build({ entrypoints: [`${here}/deploy.js`], target: "bun", outdir: out, naming: "deploy.js" });
 if (!bundled.success) throw new AggregateError(bundled.logs, "The deploy didn't bundle");
-for (const file of ["package.json", "bun.lock"]) cpSync(`${here}/${file}`, `${out}/${file}`);
 const listed = [];
 const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /** @type {string} */ kind, /** @type {string} */ from) => {
   const { at, shipped, d1 } = await bundle(out, config, worker, kind, from);
