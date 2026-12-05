@@ -142,8 +142,9 @@ fn not_found(id: &Value) -> Value {
 impl Server {
     /// The tool `name`'s task support, `optional` or `required`, or none.
     pub(super) fn task_support(&self, name: &str) -> Option<String> {
+        // One Core's own that run as a task, once this server has them (`tools.json`).
         if OWN.contains(&name) {
-            return Some("optional".into());
+            return super::tools::has(name).then(|| "optional".into());
         }
         let (app, tool) = self.of(name)?;
         app.tool(&tool)?["taskSupport"].as_str().map(String::from)

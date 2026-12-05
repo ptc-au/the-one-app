@@ -381,3 +381,8 @@ impl Server {
         }
     }
 }
+
+/// Whether `name` is a tool of One Core's own that this server answers.
+pub fn has(name: &str) -> bool {
+    TOOLS.iter().any(|t| t["name"] == name)
+}
