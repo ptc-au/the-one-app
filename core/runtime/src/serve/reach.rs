@@ -3,7 +3,7 @@
 //! tool for a group or the network (`OneCore.Apps.Calls`), and deploying for someone. An answer that lets it is kept, until an app that validates `reach` changes what it knows
 //! (any mutation of it); one that refuses is asked again each time. Where no app validates `reach`, only the network's
 //! first owner may do anything, but in a network being built.
-use super::{Principal, Served, Server, led};
+use super::{Principal, Served, Server};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -66,7 +66,7 @@ impl Server {
     /// Whether whoever asked may ask for whoever else the request is for: a member of the group or the network.
     pub async fn acts(&self, who: &Principal) -> Result<(), String> {
         match (&who.actor, &who.subject) {
-            (Some(actor), Some(subject)) if actor != subject && led(actor) != Some(subject) => {
+            (Some(actor), Some(subject)) if actor != subject => {
                 self.reaches(actor, "member", subject).await
             }
             _ => Ok(()),
@@ -77,7 +77,7 @@ impl Server {
     /// viewer of what the app made for them (`<subject>/made/<app>`), a mutation as an editor.
     pub async fn may_run(&self, app: &Served, tool: &Value, who: &Principal) -> Result<(), String> {
         let (Some(actor), Some(subject)) = (&who.actor, &who.subject) else { return Ok(()) };
-        if actor == subject || led(actor) == Some(subject) {
+        if actor == subject {
             return Ok(());
         }
         let relation = if tool["kind"] == "query" { "viewer" } else { "editor" };

@@ -153,11 +153,14 @@ impl Server {
     }
 
     /// Whoever a call of another app's (`APPS.call`, `HOOKS`) runs for where the app names `subject`: a call running
-    /// for the network, a network app's record of someone's thing, runs it for anyone; anyone else only for what
-    /// they're a member of (`reach`).
+    /// for the network, a network app's record of someone's thing, runs it for anyone; a sharing link's holder's, run by
+    /// a `byLink` tool, for whoever the link leads to, which the tool's code asks for once it has checked the link, as an
+    /// Elixir app sets its call's subject (`Vault.SignIns.callback/2`); anyone else only for what they're a member of
+    /// (`reach`).
     pub(super) async fn for_subject(&self, who: &Principal, subject: Option<&str>) -> Result<Principal, String> {
         let Some(subject) = subject.filter(|s| Some(*s) != who.subject.as_deref()) else { return Ok(who.clone()) };
-        if who.subject.as_deref() != Some("network") {
+        let led = who.actor.as_deref().filter(|a| who.subject.as_deref() == Some(*a)).and_then(super::led);
+        if who.subject.as_deref() != Some("network") && led != Some(subject) {
             let asking = who.actor.as_deref().or(who.subject.as_deref()).unwrap_or("network");
             self.reaches(asking, "member", subject)
                 .await

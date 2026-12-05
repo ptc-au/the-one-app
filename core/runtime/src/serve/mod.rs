@@ -317,11 +317,12 @@ impl Server {
         } else {
             return Err("This device isn't signed in here. Sign in on it, or approve it from a device of yours.".into());
         };
-        let led = actor.as_deref().and_then(led).map(String::from);
-        let subject = meta["subject"].as_str().map(String::from).or(led.clone()).or_else(|| actor.clone());
+        // A sharing link's holder runs as itself, as `OneCore.Mcp.Principal` has it: what it reaches is what the link
+        // shares, never its owner's or the network's. A tool that says `byLink` and has checked the link may run for its
+        // owner by asking to (`for_subject`), as the Vault's sign-in does (`Vault.SignIns.callback/2`).
+        let subject = meta["subject"].as_str().map(String::from).or_else(|| actor.clone());
         if let (Some(a), Some(s)) = (&actor, &subject)
             && a != s
-            && led.as_ref() != Some(s)
         {
             if is_link(a) {
                 return Err("A sharing link's holder asks for nobody else".into());
@@ -858,8 +859,8 @@ pub fn is_link(who: &str) -> bool {
     who.starts_with("links/") || who.contains("/links/")
 }
 
-/// Who the sharing link `who` holds leads to, its owner: a link holder runs for them, through only the tools that say
-/// `byLink`, as the Vault's sign-in finishes in its person's Vault.
+/// Who the sharing link `who` holds leads to, its owner, whose apps it reaches through the tools that say `byLink`, and
+/// for whom such a tool's code may ask to run once it has checked the link (`for_subject`).
 pub fn led(who: &str) -> Option<&str> {
     who.split_once("/links/").map(|(owner, _)| owner)
 }
