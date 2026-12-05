@@ -16,6 +16,7 @@ export const args = {
     location: { type: "string" },
     description: { type: "string" },
     attendees: { type: "array", items: { type: "object", required: ["email"], properties: { email: { type: "string" }, optional: { type: "boolean" } } } },
+    recurrence: { type: "array", items: { type: "string" } },
     sendUpdates: { type: "string", enum: ["all", "externalOnly", "none"] },
   },
 } as const;
@@ -59,6 +60,7 @@ export default function NewEvent(props: RouteSectionProps<typeof args>) {
         location: location() || undefined,
         description: notes() || undefined,
         attendees: emails.length > 0 ? emails.map((email) => ({ email })) : undefined,
+        recurrence: given.recurrence,
         sendUpdates: tell() && emails.length > 0 ? "all" : "none",
       });
       yield;

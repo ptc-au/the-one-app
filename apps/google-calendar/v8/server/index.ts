@@ -37,10 +37,10 @@ const sendUpdates = {
   description: "Who Google emails about it: all guests, externalOnly (guests outside your organisation), or none, the default",
 } as const;
 
-const eventTime = (description: string) =>
+const eventTime = (what: string, more: string) =>
   ({
     type: "object",
-    description,
+    description: `${what}, as Calendar's EventDateTime: {"dateTime": "2026-11-02T09:30:00+11:00"}, {"dateTime": "2026-11-02T09:30:00", "timeZone": "Australia/Sydney"} (with neither, the calendar's time zone), or {"date": "2026-11-02"} for a whole day${more}`,
     properties: {
       dateTime: { type: "string", description: "An RFC 3339 date-time, like 2026-11-02T09:30:00+11:00" },
       date: { type: "string", description: "A whole day, like 2026-11-02" },
@@ -51,13 +51,13 @@ const eventTime = (description: string) =>
 const fields = {
   calendarId,
   summary: { type: "string", description: "The event's title, like Dentist" },
-  start: eventTime("When it starts, as Calendar's EventDateTime: dateTime (with offset or timeZone) or date for a whole day"),
-  end: eventTime("When it ends, the day after its last for a whole day. An hour after start if left out, or the next day"),
+  start: eventTime("When it starts", ""),
+  end: eventTime("When it ends", ", the day after its last. An hour after start if left out, or the next day"),
   location: { type: "string", description: "Where, like an address or a room" },
   description: { type: "string", description: "Notes, as plain text or simple HTML" },
   attendees: {
     type: "array",
-    description: 'The guests, each {"email": ..., "optional": ...}. Google tells them only with sendUpdates',
+    description: 'The guests, each {"email": ..., "optional": ...}, like [{"email": "sam@example.org"}]. Google tells them only with sendUpdates',
     items: {
       type: "object",
       required: ["email"],
@@ -135,9 +135,11 @@ function wallToUtc(wall: string, zone: string): Date {
     const shown = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour) % 24, Number(parts.minute), Number(parts.second));
     return shown - (msEpoch - (msEpoch % 1000));
   };
-  let guess = target - offsetAt(target);
-  guess = target - offsetAt(guess);
-  return new Date(guess);
+  // As Temporal's "compatible" does: a wall time that happens twice is its first, and one a clock skips is read with
+  // the offset from before the skip.
+  const before = offsetAt(target - DAY_MS);
+  const instants = [before, offsetAt(target + DAY_MS)].map((offset) => target - offset).filter((at) => target - at === offsetAt(at));
+  return new Date(instants.length > 0 ? Math.min(...instants) : target - before);
 }
 
 function instant(given: string | undefined, zone: string | undefined, fallback: Date): Date {
@@ -227,7 +229,8 @@ async function eventBody(env: Env<"FETCH">, acct: string | undefined, args: Fiel
 }
 
 export const calendars = query({
-  description: "The account's calendars (Calendar's calendarList.list), the primary first: each one's id, name, access and time zone.",
+  description:
+    "The account's calendars (Calendar's calendarList.list), the primary first: each one's id (what calendarId takes elsewhere), name, your access (owner, writer or reader) and time zone.",
   args: { type: "object", properties: { account } },
   async handler(args, env: Env<"FETCH">) {
     const { items = [] } = await calApi<{
@@ -248,17 +251,21 @@ export const calendars = query({
 });
 
 export const events = query({
-  description: "Events in a time range (Calendar's events.list, each repeat on its own, soonest first). The coming week of the primary calendar if left out.",
+  description:
+    "Events in a time range, to see what's on today or this week or find a meeting (Calendar's events.list, each repeat on its own, soonest first): each event's id, start and end (a dateTime, or a date for a whole day), summary, where, guests, colour, type and call link. The coming week of the primary calendar if left out. google-calendar_event gives one event's notes, organizer and how it repeats too. Where there are more, nextPageToken is the next page's pageToken.",
   args: {
     type: "object",
     properties: {
       account,
       calendarId,
-      timeMin: { type: "string", description: "Start of range, RFC 3339 (without offset, or a date, in the calendar's time zone). Now if left out" },
-      timeMax: { type: "string", description: "End of range, the same way. A week after timeMin if left out" },
-      q: { type: "string", description: "Words to find in events' summaries, places, notes and guests" },
+      timeMin: {
+        type: "string",
+        description: "The start of the range, RFC 3339, like 2026-11-02T00:00:00+11:00 (without an offset, or a date like 2026-11-02, in the calendar's time zone). Now if left out",
+      },
+      timeMax: { type: "string", description: "The end of the range, the same way. A week after timeMin if left out" },
+      q: { type: "string", description: "Words to find in events' summaries, places, notes and guests, like standup" },
       maxResults: { type: "integer", description: "At most this many. 50 if left out, and at most 250" },
-      pageToken: { type: "string", description: "The nextPageToken the last events gave, with the same calendarId, timeMin and timeMax" },
+      pageToken: { type: "string", description: "The next page: the nextPageToken the last events gave, with the same calendarId, timeMin and timeMax" },
     },
   },
   async handler(args, env: Env<"FETCH">) {
@@ -304,7 +311,7 @@ export const event = query({
 });
 
 export const create_event = mutation({
-  description: "Adds an event to a calendar (Calendar's events.insert). This changes the person's calendar: do it only when they asked. Guests are told only with sendUpdates.",
+  description: "Adds an event to a calendar (Calendar's events.insert). This changes the person's calendar: do it only when they asked. Guests are told only with sendUpdates. Gives the event, with its id and link.",
   args: { type: "object", properties: { account, ...fields }, required: ["summary", "start"] },
   async handler(args, env: Env<"FETCH">) {
     const body = await eventBody(env, args.account, args, "new");
@@ -318,7 +325,8 @@ export const create_event = mutation({
 });
 
 export const update_event = mutation({
-  description: "Changes an event (Calendar's events.patch): only what's given changes, and attendees and recurrence replace the whole list. Do it only when the person asked.",
+  description:
+    "Changes an event (Calendar's events.patch): only what's given changes, and attendees and recurrence, given, replace the whole list. A repeating event's id changes every repeat, and one repeat's id just that one. This changes the person's calendar: do it only when they asked. Guests are told only with sendUpdates.",
   args: { type: "object", properties: { account, eventId, ...fields }, required: ["eventId"] },
   async handler(args, env: Env<"FETCH">) {
     const body = await eventBody(env, args.account, args, "change");
@@ -332,7 +340,8 @@ export const update_event = mutation({
 });
 
 export const delete_event = mutation({
-  description: "Deletes an event for good (Calendar's events.delete). Do it only when the person asked. Guests are told only with sendUpdates.",
+  description:
+    "Deletes an event for good (Calendar's events.delete): a repeating event's id deletes every repeat, and one repeat's id just that one. Do it only when the person asked. Guests are told only with sendUpdates.",
   idempotent: true,
   args: { type: "object", properties: { account, eventId, calendarId, sendUpdates }, required: ["eventId"] },
   async handler(args, env: Env<"FETCH">) {
