@@ -1,130 +1,80 @@
-// Claims — proof on paper in the V8 runtime app model.
-// Maps all 44 tools and background work (`Task.start` receipt AI reading, Drive sync, Gmail reply polling ->
-// `ReceiptPipeline` Actor with `ctx.storage.setAlarm` / `alarm()`) from PTC repo `claims` (`apps/claims/server/claims.ex`).
-//
-// Bindings: `DB`, `BLOBS`, `AI`, `APPS` (`images`, `gmail`, `google-drive`, `sign-in`), `FILES` (`.xlsx` templates),
-//   `ACTORS` (`ReceiptPipeline`), and `VISION` + `DEVICE` (on-device OCR `scan_receipt`, `placement: "device"`).
-// Placement:
-//   - `"device"`: `scan_receipt` (on-device Vision OCR + image resize, no AI token spend for word boxes).
-//   - `"smart"`: local DB reads/edits (`draft`, `receipt`, `details`, `update_receipt`, `history`, `claim`, `widget`, ...).
-//   - `"server"`: AI reading, Drive sync, Gmail send/reply check, `.xlsx`/`.zip` generation.
-// Caller: person (`users/<name>`), own per-user database (`own: "subject"`).
-//
-// Model fit notes:
-// - `send_claim` / `send_strategy_form` / `send_fix` write to both `env.DB` and `gmail` (`env.APPS.call`):
-//   deploy check #5 enforces `{ idempotencyKey }` on the `gmail` call so retries cannot send duplicate emails.
-// - Claims' `.xlsx` / `.zip` generation (`claim_form`, `claim_zip`, `strategy_form_file`) reads static templates via
-//   `env.FILES.read("server/claims-form-26-27.xlsx")` and returns `blob(...)` or `file(...)`.
-// - Split-pane master-detail routes (`Draft` + `Receipt`, `History` + `Claim`) work best with SolidStart nested
-//   layout routes (`client/routes/receipts.tsx`) so the sidebar isn't duplicated.
-import {
-  Actor,
-  blob,
-  defineApp,
-  mutation,
-  query,
-  RefusedError,
-  type Env,
-} from "one";
+// Claims: turn receipts into an expense claim, and send it from the person's own Gmail.
+// Mirrors PTC's `claims` app (`apps/claims/server/claims.ex`).
+import { Actor, defineApp, mutation, query, RefusedError, type Env } from "one";
 
-const SCHEMA = Object.freeze([
-  "create table if not exists receipts (id text primary key, upload text not null, kind text not null, status text not null, vendor text, amount_cents integer, gst_cents integer, category text, receipt_date text, drive_id text, created_at integer not null)",
-  "create table if not exists claims (id text primary key, status text not null, total_cents integer not null, gmail_thread_id text, paid_at integer, created_at integer not null)",
-  "create table if not exists details (id integer primary key check (id = 1), name text, email text, rc text, approver_email text, drive_folder_id text)",
-  "create table if not exists strategy_owners (rc text primary key, owner_name text, owner_email text not null)",
-  "create table if not exists replies (id text primary key, claim_id text not null, subject text, snippet text, dismissed integer not null default 0)",
-]);
+const XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 
-// ---------------------------------------------------------------------------
-// Actor: replaces `Task.start` / `Task.async_stream` for AI reading, Drive sync, reply checks
-// ---------------------------------------------------------------------------
+const migrations = [
+  "create table receipts (id text primary key, upload text not null, kind text not null, status text not null, vendor text, amount_cents integer, gst_cents integer, category text, receipt_date text, drive_id text, words text, created_at integer not null)",
+  "create table claims (id text primary key, status text not null, total_cents integer not null, gmail_thread_id text, paid_at integer, created_at integer not null)",
+  "create table details (id integer primary key check (id = 1), name text, email text, rc text, approver_email text, drive_folder_id text)",
+  "create table strategy_owners (rc text primary key, owner_name text, owner_email text not null)",
+  "create table replies (id text primary key, claim_id text not null, subject text, snippet text, dismissed integer not null default 0)",
+  "create table queue (id text primary key, kind text not null, at_ms integer not null)",
+];
 
-/** Coordinates background receipt reading, Google Drive backup sync, and finance Gmail reply checks. */
-export class ReceiptPipeline extends Actor<Env<"DB" | "BLOBS" | "AI" | "APPS">> {
-  async enqueueRead(receiptId: string): Promise<void> {
-    this.ctx.storage.sql.exec(
-      "create table if not exists queue (id text primary key, kind text not null, at_ms integer not null)",
-    );
-    this.ctx.storage.sql.exec(
-      "insert or replace into queue (id, kind, at_ms) values (?, 'read', ?)",
-      receiptId,
-      this.ctx.now(),
-    );
-    await this.ctx.storage.setAlarm(this.ctx.now());
-  }
-
-  async scheduleSync(): Promise<void> {
-    this.ctx.storage.sql.exec(
-      "create table if not exists queue (id text primary key, kind text not null, at_ms integer not null)",
-    );
-    this.ctx.storage.sql.exec(
-      "insert or replace into queue (id, kind, at_ms) values ('sync', 'sync', ?)",
-      this.ctx.now(),
-    );
-    await this.ctx.storage.setAlarm(this.ctx.now());
-  }
-
+/** Reads new receipts with AI, and checks finance's replies, when the queue says. */
+export class Claims extends Actor<Env<"AI" | "APPS">> {
   override async alarm(): Promise<void> {
-    this.ctx.storage.sql.exec(
-      "create table if not exists queue (id text primary key, kind text not null, at_ms integer not null)",
-    );
-    const items = this.ctx.storage.sql
-      .exec<{ id: string; kind: string }>("select id, kind from queue where at_ms <= ?", this.ctx.now())
+    const due = this.ctx.storage.sql
+      .exec<{ id: string; kind: string }>("select id, kind from queue where at_ms <= ?", Date.now())
       .toArray();
-    for (const item of items) {
+    for (const item of due) {
       if (item.kind === "read") {
-        const res = await this.env.AI.chat("google/gemini-flash-latest", {
-          messages: [{ role: "user", content: `Extract vendor, date, total, and GST for receipt ${item.id}.` }],
-          responseFormat: { type: "json_object" },
+        const row = this.ctx.storage.sql
+          .exec<{ words: string | null }>("select words from receipts where id = ?", item.id)
+          .toArray()[0];
+        const read = await this.env.AI.run("google/gemini-flash-latest", {
+          messages: [
+            {
+              role: "user",
+              content: `Extract vendor, date, total, and GST for receipt ${item.id}.${row?.words ? ` Its device read: ${row.words}` : ""}`,
+            },
+          ],
+          response_format: { type: "json_object" },
         });
-        const parsed = JSON.parse(res.content || "{}") as { vendor?: string; amount_cents?: number };
-        await this.env.DB.transaction((sql) => {
-          sql.exec(
-            "update receipts set status = 'ready', vendor = ?, amount_cents = ? where id = ?",
-            parsed.vendor ?? null,
-            parsed.amount_cents ?? null,
-            item.id,
-          );
-        });
+        const parsed = JSON.parse(read.response || "{}") as { vendor?: string; amount_cents?: number };
+        this.ctx.storage.sql.exec(
+          "update receipts set status = 'ready', vendor = ?, amount_cents = ? where id = ?",
+          parsed.vendor ?? null,
+          parsed.amount_cents ?? null,
+          item.id,
+        );
       } else if (item.kind === "sync") {
-        await this.env.APPS.call("gmail", "search", { q: "from:finance newer_than:30d" });
+        const found = await this.env.APPS.call<{ messages: { id: string; threadId: string; subject: string; snippet: string }[] }>(
+          "gmail",
+          "search",
+          { q: "from:finance newer_than:30d" },
+        );
+        for (const m of found.messages) {
+          this.ctx.storage.sql.exec(
+            "insert or ignore into replies (id, claim_id, subject, snippet) select ?, id, ?, ? from claims where gmail_thread_id = ?",
+            m.id,
+            m.subject,
+            m.snippet,
+            m.threadId,
+          );
+        }
       }
       this.ctx.storage.sql.exec("delete from queue where id = ?", item.id);
     }
   }
 }
 
-// ---------------------------------------------------------------------------
-// Device-placed function: on-device OCR & document scan (zero AI spend for word boxes)
-// ---------------------------------------------------------------------------
-
-export const scan_receipt = mutation({
-  description: "Scans a receipt photo on-device with Vision OCR and uploads the resized image.",
-  placement: "device",
-  args: {
-    type: "object",
-    properties: { maxWidth: { type: "integer", description: "Max pixel dimension (default 1600)" } },
-  },
-  async handler(args, env: Env<"VISION" | "DEVICE" | "BLOBS">, ctx) {
-    const docs = await env.VISION.scanDocuments();
-    const first = docs[0];
-    if (!first) throw new RefusedError("No document scanned.");
-    const resized = await env.DEVICE.resizeImage(first, { maxWidthOrHeight: args.maxWidth ?? 1600, quality: 0.85 });
-    const boxes = env.VISION.canDetectText() ? await env.VISION.detectText(resized) : [];
-    const bytes = new Uint8Array(await resized.arrayBuffer());
-    const path = `uploads/scan_${ctx.now()}.jpg`;
-    await env.BLOBS.write(path, bytes);
-    return { upload: path, words: boxes.length };
-  },
-});
+/** Queues a job for the alarm, which runs at the earliest moment one is waiting. */
+async function enqueue(env: Env<"DB">, id: string, kind: "read" | "sync"): Promise<void> {
+  const now = Date.now();
+  env.DB.sql.exec("insert or replace into queue (id, kind, at_ms) values (?, ?, ?)", id, kind, now);
+  const armed = await env.DB.getAlarm();
+  if (armed === null || now < armed) await env.DB.setAlarm(now);
+}
 
 // ---------------------------------------------------------------------------
-// Queries (17 read-only tools)
+// Queries
 // ---------------------------------------------------------------------------
 
 export const draft = query({
   description: "Current draft receipts, unread finance replies, and summary totals.",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     const receipts = env.DB.sql
@@ -143,7 +93,6 @@ export const draft = query({
 
 export const receipt = query({
   description: "One receipt's full details and suggested categories.",
-  placement: "smart",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
     const row = env.DB.sql
@@ -159,7 +108,6 @@ export const receipt = query({
 
 export const details = query({
   description: "The person's claim details (name, email, RC, approver, Drive folder).",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     const row = env.DB.sql
@@ -173,7 +121,6 @@ export const details = query({
 
 export const submit = query({
   description: "Questions still needed before the draft claim can be submitted.",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     const missing = env.DB.sql
@@ -185,7 +132,6 @@ export const submit = query({
 
 export const duplicates = query({
   description: "Likely duplicate receipts in the current draft.",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     const rows = env.DB.sql
@@ -199,7 +145,6 @@ export const duplicates = query({
 
 export const email = query({
   description: "Preview of the claim email and available Gmail accounts.",
-  placement: "server",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "APPS">) {
     const claimRow = env.DB.sql.exec<{ id: string; total_cents: number }>("select id, total_cents from claims where id = ?", args.id).toArray()[0];
@@ -211,7 +156,6 @@ export const email = query({
 
 export const glint = query({
   description: "Checks a claim for any last-minute warnings before sending.",
-  placement: "smart",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
     return { id: args.id, warnings: env.DB.sql.exec("select id from receipts where category is null").toArray().length };
@@ -220,27 +164,16 @@ export const glint = query({
 
 export const claim_form = query({
   description: "Generates the filled-in Excel claim form (.xlsx) for a claim.",
-  placement: "server",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-  async handler(_args, env: Env<"DB" | "FILES">) {
-    const template = await env.FILES.read("server/claims-form-26-27.xlsx");
-    return blob("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", template);
-  },
-});
-
-export const claim_zip = query({
-  description: "Bundles a claim's receipts and form into a ZIP file.",
-  placement: "server",
-  args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-  async handler(_args, env: Env<"DB" | "BLOBS">) {
-    const names = await env.BLOBS.list("uploads/");
-    return blob("application/zip", new TextEncoder().encode(names.join("\n")));
+  async handler(_args, env: Env<"ASSETS">) {
+    const template = await env.ASSETS.fetch("server/claims-form-26-27.xlsx");
+    if (!template.ok) throw new RefusedError("The claim form template is missing.");
+    return new Response(template.body, { headers: { "content-type": XLSX } });
   },
 });
 
 export const history = query({
   description: "Lists past submitted and paid claims, newest first.",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     return {
@@ -255,7 +188,6 @@ export const history = query({
 
 export const claim = query({
   description: "One submitted claim's full screen state.",
-  placement: "smart",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
     const row = env.DB.sql
@@ -271,7 +203,6 @@ export const claim = query({
 
 export const drive_folders = query({
   description: "Lists Google Drive folders so the person can pick where receipts back up.",
-  placement: "server",
   args: { type: "object", properties: { id: { type: "string" } } },
   async handler(args, env: Env<"APPS">) {
     return env.APPS.call("google-drive", "list", { folderId: args.id ?? "root" });
@@ -280,7 +211,6 @@ export const drive_folders = query({
 
 export const strategy_lists = query({
   description: "Lists strategy RCs and their owners.",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     return { owners: env.DB.sql.exec("select rc, owner_name, owner_email from strategy_owners").toArray() };
@@ -289,7 +219,6 @@ export const strategy_lists = query({
 
 export const strategy_email = query({
   description: "Preview of a strategy claim email.",
-  placement: "smart",
   args: { type: "object", properties: { key: { type: "string" } }, required: ["key"] },
   async handler(args, env: Env<"DB">) {
     return { key: args.key, owners: env.DB.sql.exec("select * from strategy_owners").toArray() };
@@ -298,17 +227,16 @@ export const strategy_email = query({
 
 export const strategy_form_file = query({
   description: "Generates the filled-in strategy claim spreadsheet (.xlsx).",
-  placement: "server",
   args: { type: "object", properties: { key: { type: "string" } }, required: ["key"] },
-  async handler(_args, env: Env<"FILES">) {
-    const template = await env.FILES.read("server/strategy-form.xlsx");
-    return blob("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", template);
+  async handler(_args, env: Env<"ASSETS">) {
+    const template = await env.ASSETS.fetch("server/strategy-form.xlsx");
+    if (!template.ok) throw new RefusedError("The strategy form template is missing.");
+    return new Response(template.body, { headers: { "content-type": XLSX } });
   },
 });
 
 export const fix_preview = query({
   description: "Preview of a follow-up fix email replying to finance.",
-  placement: "smart",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
     return { id: args.id, claim: env.DB.sql.exec("select * from claims where id = ?", args.id).toArray()[0] ?? null };
@@ -317,7 +245,6 @@ export const fix_preview = query({
 
 export const categories = query({
   description: "Lists expense categories, optionally suggesting matches for a vendor.",
-  placement: "smart",
   args: { type: "object", properties: { vendor: { type: "string" } } },
   async handler(args, env: Env<"DB">) {
     const prior = args.vendor
@@ -335,7 +262,6 @@ export const categories = query({
 
 export const picture = query({
   description: "Returns a receipt's thumbnail or full image.",
-  placement: "smart",
   args: {
     type: "object",
     properties: {
@@ -348,15 +274,14 @@ export const picture = query({
   async handler(args, env: Env<"DB" | "BLOBS">) {
     const row = env.DB.sql.exec<{ upload: string }>("select upload from receipts where id = ?", args.id).toArray()[0];
     if (!row) throw new RefusedError(`No receipt ${args.id}.`);
-    const entry = await env.BLOBS.read(row.upload);
-    if (!entry) throw new RefusedError(`Receipt image missing for ${args.id}.`);
-    return blob("image/jpeg", entry.data);
+    const image = await env.BLOBS.get(row.upload);
+    if (!image) throw new RefusedError(`Receipt image missing for ${args.id}.`);
+    return new Response(image.body, { headers: { "content-type": image.httpMetadata?.contentType ?? "image/jpeg" } });
   },
 });
 
 export const widget = query({
   description: "Home Screen widget showing current draft receipt count.",
-  placement: "smart",
   args: { type: "object", properties: { size: { type: "string", enum: ["2x2", "4x2", "4x4"] } } },
   async handler(_args, env: Env<"DB">) {
     const count = env.DB.sql.exec<{ c: number }>("select count(*) as c from receipts").toArray()[0]?.c ?? 0;
@@ -365,12 +290,11 @@ export const widget = query({
 });
 
 // ---------------------------------------------------------------------------
-// Mutations (25 state-changing tools)
+// Mutations
 // ---------------------------------------------------------------------------
 
 export const update_details = mutation({
   description: "Updates the person's claim details.",
-  placement: "smart",
   idempotent: true,
   args: {
     type: "object",
@@ -382,17 +306,12 @@ export const update_details = mutation({
     },
   },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert into details (id, name, email, rc, approver_email) values (1, ?, ?, ?, ?) on conflict(id) do update set name = excluded.name, email = excluded.email, rc = excluded.rc, approver_email = excluded.approver_email",
-          args.name ?? null,
-          args.email ?? null,
-          args.rc ?? null,
-          args.approver_email ?? null,
-        );
-      },
-      { schema: SCHEMA },
+    env.DB.sql.exec(
+      "insert into details (id, name, email, rc, approver_email) values (1, ?, ?, ?, ?) on conflict(id) do update set name = excluded.name, email = excluded.email, rc = excluded.rc, approver_email = excluded.approver_email",
+      args.name ?? null,
+      args.email ?? null,
+      args.rc ?? null,
+      args.approver_email ?? null,
     );
     return args;
   },
@@ -400,51 +319,49 @@ export const update_details = mutation({
 
 export const read_claim_form = mutation({
   description: "Imports personal details from an uploaded previous Excel claim form.",
-  placement: "server",
   args: { type: "object", properties: { upload: { type: "string", format: "upload" } }, required: ["upload"] },
   async handler(args, env: Env<"BLOBS">) {
-    const entry = await env.BLOBS.read(args.upload);
-    if (!entry) throw new RefusedError("Uploaded form not found.");
-    return { imported: true, bytes: entry.data.byteLength };
+    const form = await env.BLOBS.get(args.upload);
+    if (!form) throw new RefusedError("Uploaded form not found.");
+    return { imported: true, bytes: form.size };
   },
 });
 
 export const add_receipt = mutation({
-  description: "Adds an uploaded receipt photo or PDF to the draft and enqueues AI reading.",
-  placement: "server",
+  description: "Adds an uploaded receipt photo or PDF to the draft and queues AI reading.",
   changes: ["draft", "widget"],
   args: {
     type: "object",
     properties: {
       upload: { type: "string", format: "upload" },
       type: { type: "string", description: "MIME type" },
+      words: {
+        type: "array",
+        items: { type: "string" },
+        description: "The words the device's reader found, in reading order, for a scan",
+      },
     },
     required: ["upload", "type"],
   },
-  async handler(args, env: Env<"DB" | "BLOBS" | "ACTORS">, ctx) {
-    const head = await env.BLOBS.head(args.upload);
-    if (!head) throw new RefusedError("Receipt upload not found.");
-    const id = `rcpt_${ctx.now()}_${Math.floor(ctx.random() * 1e9)}`;
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert into receipts (id, upload, kind, status, created_at) values (?, ?, ?, 'reading', ?)",
-          id,
-          args.upload,
-          args.type,
-          ctx.now(),
-        );
-      },
-      { schema: SCHEMA },
+  async handler(args, env: Env<"DB" | "BLOBS">) {
+    const uploaded = await env.BLOBS.head(args.upload);
+    if (!uploaded) throw new RefusedError("Receipt upload not found.");
+    const id = `rcpt_${crypto.randomUUID()}`;
+    env.DB.sql.exec(
+      "insert into receipts (id, upload, kind, status, words, created_at) values (?, ?, ?, 'reading', ?, ?)",
+      id,
+      args.upload,
+      args.type,
+      args.words?.join(" ") ?? null,
+      Date.now(),
     );
-    await env.ACTORS.namespace(ReceiptPipeline).getByName(ctx.subject ?? "default").enqueueRead(id);
+    await enqueue(env, id, "read");
     return { id, status: "reading" };
   },
 });
 
 export const update_receipt = mutation({
   description: "Updates a receipt's vendor, amount, category, or date.",
-  placement: "smart",
   idempotent: true,
   changes: ["draft", "receipt", "submit"],
   args: {
@@ -459,23 +376,20 @@ export const update_receipt = mutation({
     required: ["id"],
   },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec(
-        "update receipts set vendor = coalesce(?, vendor), amount_cents = coalesce(?, amount_cents), category = coalesce(?, category), receipt_date = coalesce(?, receipt_date) where id = ?",
-        args.vendor ?? null,
-        args.amount_cents ?? null,
-        args.category ?? null,
-        args.receipt_date ?? null,
-        args.id,
-      );
-    });
+    env.DB.sql.exec(
+      "update receipts set vendor = coalesce(?, vendor), amount_cents = coalesce(?, amount_cents), category = coalesce(?, category), receipt_date = coalesce(?, receipt_date) where id = ?",
+      args.vendor ?? null,
+      args.amount_cents ?? null,
+      args.category ?? null,
+      args.receipt_date ?? null,
+      args.id,
+    );
     return { id: args.id };
   },
 });
 
 export const update_receipts = mutation({
   description: "Updates multiple receipts at once.",
-  placement: "smart",
   idempotent: true,
   args: {
     type: "object",
@@ -483,65 +397,54 @@ export const update_receipts = mutation({
     required: ["ids"],
   },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      for (const id of args.ids) {
-        sql.exec("update receipts set category = coalesce(?, category) where id = ?", args.category ?? null, id);
-      }
-    });
+    for (const id of args.ids) {
+      env.DB.sql.exec("update receipts set category = coalesce(?, category) where id = ?", args.category ?? null, id);
+    }
     return { receipts: args.ids };
   },
 });
 
 export const read_receipt = mutation({
   description: "Re-runs AI reading on an existing receipt.",
-  placement: "server",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-  async handler(args, env: Env<"ACTORS">, ctx) {
-    await env.ACTORS.namespace(ReceiptPipeline).getByName(ctx.subject ?? "default").enqueueRead(args.id);
+  async handler(args, env: Env<"DB">) {
+    await enqueue(env, args.id, "read");
     return { id: args.id, status: "reading" };
   },
 });
 
 export const remove_receipt = mutation({
   description: "Removes a receipt from the draft.",
-  placement: "smart",
   idempotent: true,
   changes: ["draft", "widget"],
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("delete from receipts where id = ?", args.id);
-    });
+    env.DB.sql.exec("delete from receipts where id = ?", args.id);
     return { id: args.id };
   },
 });
 
 export const merge_receipts = mutation({
   description: "Merges a duplicate receipt into the kept receipt.",
-  placement: "smart",
   idempotent: true,
   args: { type: "object", properties: { keep: { type: "string" }, remove: { type: "string" } }, required: ["keep", "remove"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("delete from receipts where id = ?", args.remove);
-    });
+    env.DB.sql.exec("delete from receipts where id = ?", args.remove);
     return { keep: args.keep, removed: args.remove };
   },
 });
 
 export const keep_both_receipts = mutation({
   description: "Marks two similar receipts as distinct so they are no longer flagged as duplicates.",
-  placement: "smart",
   idempotent: true,
   args: { type: "object", properties: { a: { type: "string" }, b: { type: "string" } }, required: ["a", "b"] },
-  async handler(args, _env: Env<never>) {
+  async handler(args) {
     return { a: args.a, b: args.b };
   },
 });
 
 export const keep_statement_lines = mutation({
   description: "Keeps selected lines from a bank/card statement and removes the rest.",
-  placement: "smart",
   idempotent: true,
   args: {
     type: "object",
@@ -549,52 +452,42 @@ export const keep_statement_lines = mutation({
     required: ["keep", "remove"],
   },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      for (const id of args.remove) sql.exec("delete from receipts where id = ?", id);
-    });
+    for (const id of args.remove) env.DB.sql.exec("delete from receipts where id = ?", id);
     return { receipts: args.keep };
   },
 });
 
 export const join_receipts = mutation({
   description: "Joins multi-page photos into a single receipt.",
-  placement: "smart",
   args: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] },
   async handler(args, env: Env<"DB">) {
     const [first, ...rest] = args.ids;
     if (!first) throw new RefusedError("Give at least two receipt ids.");
-    await env.DB.transaction((sql) => {
-      for (const id of rest) sql.exec("delete from receipts where id = ?", id);
-    });
+    for (const id of rest) env.DB.sql.exec("delete from receipts where id = ?", id);
     return { id: first };
   },
 });
 
 export const split_receipt = mutation({
   description: "Splits a multi-receipt photo into separate receipts.",
-  placement: "server",
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-  async handler(args, _env: Env<never>) {
+  async handler(args) {
     return { receipts: [args.id] };
   },
 });
 
 export const update_claim = mutation({
   description: "Updates a draft claim's metadata before sending.",
-  placement: "smart",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" }, status: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update claims set status = coalesce(?, status) where id = ?", args.status ?? null, args.id);
-    });
+    env.DB.sql.exec("update claims set status = coalesce(?, status) where id = ?", args.status ?? null, args.id);
     return { id: args.id };
   },
 });
 
 export const send_claim = mutation({
   description: "Sends the claim email from the person's Gmail and marks the claim submitted.",
-  placement: "server",
   changes: ["draft", "history", "claim"],
   args: {
     type: "object",
@@ -602,23 +495,19 @@ export const send_claim = mutation({
     required: ["id"],
   },
   async handler(args, env: Env<"DB" | "APPS">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update claims set status = 'sent' where id = ?", args.id);
-    });
-    // Second write to an external app (`gmail`): carries an idempotencyKey so retries never double-send.
     const sent = await env.APPS.call<{ id: string; threadId: string }>(
       "gmail",
       "send",
       { account: args.account, to: args.to ?? ["finance@powertochange.org.au"], subject: `Expense claim ${args.id}` },
       { idempotencyKey: `claims:send:${args.id}` },
     );
+    env.DB.sql.exec("update claims set status = 'sent', gmail_thread_id = ? where id = ?", sent.threadId, args.id);
     return { id: args.id, threadId: sent.threadId };
   },
 });
 
 export const draft_in_gmail = mutation({
   description: "Saves the claim email as a Gmail draft instead of sending.",
-  placement: "server",
   args: { type: "object", properties: { id: { type: "string" }, account: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"APPS">) {
     return env.APPS.call(
@@ -632,32 +521,23 @@ export const draft_in_gmail = mutation({
 
 export const mark_paid = mutation({
   description: "Marks a submitted claim as paid.",
-  placement: "smart",
   idempotent: true,
   changes: ["history", "claim"],
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-  async handler(args, env: Env<"DB">, ctx) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update claims set status = 'paid', paid_at = ? where id = ?", ctx.now(), args.id);
-    });
+  async handler(args, env: Env<"DB">) {
+    env.DB.sql.exec("update claims set status = 'paid', paid_at = ? where id = ?", Date.now(), args.id);
     return { id: args.id, status: "paid" };
   },
 });
 
 export const pick_drive_folder = mutation({
   description: "Saves the chosen Google Drive folder for receipt backups.",
-  placement: "smart",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert into details (id, drive_folder_id) values (1, ?) on conflict(id) do update set drive_folder_id = excluded.drive_folder_id",
-          args.id,
-        );
-      },
-      { schema: SCHEMA },
+    env.DB.sql.exec(
+      "insert into details (id, drive_folder_id) values (1, ?) on conflict(id) do update set drive_folder_id = excluded.drive_folder_id",
+      args.id,
     );
     return { drive_folder_id: args.id };
   },
@@ -665,7 +545,6 @@ export const pick_drive_folder = mutation({
 
 export const set_rc_owner = mutation({
   description: "Sets the approver/owner email for a strategy RC.",
-  placement: "smart",
   idempotent: true,
   args: {
     type: "object",
@@ -673,16 +552,11 @@ export const set_rc_owner = mutation({
     required: ["rc", "ownerEmail"],
   },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert or replace into strategy_owners (rc, owner_name, owner_email) values (?, ?, ?)",
-          args.rc,
-          args.ownerName ?? null,
-          args.ownerEmail,
-        );
-      },
-      { schema: SCHEMA },
+    env.DB.sql.exec(
+      "insert or replace into strategy_owners (rc, owner_name, owner_email) values (?, ?, ?)",
+      args.rc,
+      args.ownerName ?? null,
+      args.ownerEmail,
     );
     return { rc: args.rc };
   },
@@ -690,7 +564,6 @@ export const set_rc_owner = mutation({
 
 export const send_strategy_form = mutation({
   description: "Sends a strategy claim form from the person's Gmail.",
-  placement: "server",
   args: { type: "object", properties: { key: { type: "string" }, account: { type: "string" } }, required: ["key"] },
   async handler(args, env: Env<"APPS">) {
     return env.APPS.call(
@@ -704,58 +577,47 @@ export const send_strategy_form = mutation({
 
 export const check_replies = mutation({
   description: "Checks Gmail for new replies from finance on open claims.",
-  placement: "server",
   args: { type: "object", properties: {} },
-  async handler(_args, env: Env<"ACTORS">, ctx) {
-    await env.ACTORS.namespace(ReceiptPipeline).getByName(ctx.subject ?? "default").scheduleSync();
+  async handler(_args, env: Env<"DB">) {
+    await enqueue(env, "sync", "sync");
     return { scheduled: true };
   },
 });
 
 export const sync = mutation({
   description: "Triggers background Google Drive receipt backup and Gmail reply check.",
-  placement: "server",
   changes: [],
   args: { type: "object", properties: {} },
-  async handler(_args, env: Env<"ACTORS">, ctx) {
-    await env.ACTORS.namespace(ReceiptPipeline).getByName(ctx.subject ?? "default").scheduleSync();
+  async handler(_args, env: Env<"DB">) {
+    await enqueue(env, "sync", "sync");
     return { synced: true };
   },
 });
 
 export const dismiss_reply = mutation({
   description: "Dismisses a finance reply banner.",
-  placement: "smart",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update replies set dismissed = 1 where id = ?", args.id);
-    });
+    env.DB.sql.exec("update replies set dismissed = 1 where id = ?", args.id);
     return { id: args.id };
   },
 });
 
 export const start_fix = mutation({
   description: "Starts a fix draft for a claim finance queried.",
-  placement: "smart",
   args: { type: "object", properties: { id: { type: "string" }, replyId: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update claims set status = 'fixing' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update claims set status = 'fixing' where id = ?", args.id);
     return { id: args.id, status: "fixing" };
   },
 });
 
 export const send_fix = mutation({
   description: "Sends a fix reply email to finance and marks the claim sent again.",
-  placement: "server",
   args: { type: "object", properties: { id: { type: "string" }, account: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "APPS">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update claims set status = 'sent' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update claims set status = 'sent' where id = ?", args.id);
     await env.APPS.call(
       "gmail",
       "send",
@@ -768,24 +630,20 @@ export const send_fix = mutation({
 
 export const cancel_fix = mutation({
   description: "Cancels an in-progress claim fix.",
-  placement: "smart",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update claims set status = 'sent' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update claims set status = 'sent' where id = ?", args.id);
     return { id: args.id };
   },
 });
 
 export const import_old_claims = mutation({
   description: "Imports historical claims from an uploaded export file.",
-  placement: "server",
   args: { type: "object", properties: { upload: { type: "string", format: "upload" } }, required: ["upload"] },
   async handler(args, env: Env<"BLOBS">) {
-    const entry = await env.BLOBS.read(args.upload);
-    if (!entry) throw new RefusedError("Import upload not found.");
+    const exported = await env.BLOBS.get(args.upload);
+    if (!exported) throw new RefusedError("Import upload not found.");
     return { imported: true };
   },
 });
@@ -797,7 +655,8 @@ export const app = defineApp({
   about: "Add receipts as photos, scans, or PDFs, answer the few questions AI can't, and send your claim from your own Gmail.",
   category: "Utilities",
   icon: "client/icon.svg",
-  own: "subject",
+  migrations,
+  database: Claims,
   requires: {
     gmail: "to send your claim from your own Gmail",
     "google-drive": "to keep a copy of each receipt in your Google Drive",

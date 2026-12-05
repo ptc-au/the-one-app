@@ -1,26 +1,9 @@
-// Gmail — proof on paper in the V8 runtime app model.
-// Maps all 13 tools and 1 hook from `apps/gmail/server/gmail.ex`.
-//
-// Bindings: `FETCH` (with `{ vault: "google-account" }` injected by the edge), `BLOBS` (uploaded attachments).
-// Placement: `"smart"` (defaults to server because Gmail API calls go through edge Vault OAuth).
-// Caller: person (`users/<name>`), or another app on behalf of a person (e.g. Claims calling `gmail_send`).
-// Screens: none (Connector app).
-//
-// Model fit notes:
-// - `env.FETCH(url, { vault: "google-account", account })` lets the edge inject OAuth tokens directly, replacing
-//   the Elixir proxy `google-account_request`, provided the edge Vault middleware handles OAuth token refresh
-//   using the union of scopes collected from `google-account.scopes`.
-// - Attachments up to 25 MB are currently assembled in memory; streaming `BLOBS` -> `FETCH` avoids V8 heap spikes.
-import {
-  blob,
-  defineApp,
-  mutation,
-  onHook,
-  query,
-  RefusedError,
-  type CallContext,
-  type Env,
-} from "one";
+// Gmail: the person's own Gmail accounts through Google's API, as `apps/gmail` does today.
+// Every call is the person's (or another app's on their behalf), through `env.FETCH` with the `google-account` Vault
+// item, whose OAuth token the edge adds and refreshes. Nothing is kept, so it has no database.
+import { defineApp, mutation, onHook, query, RefusedError, type Env, type InferSchema } from "one";
+import * as Message from "./message.ts";
+import { boundary, concat, recipients, rfc822, type Mail } from "./mime.ts";
 
 const API = "https://gmail.googleapis.com/gmail/v1/users/me/";
 const UPLOAD = "https://gmail.googleapis.com/upload/gmail/v1/users/me/";
@@ -28,370 +11,377 @@ const UPLOAD = "https://gmail.googleapis.com/upload/gmail/v1/users/me/";
 export const app = defineApp({
   name: "gmail",
   title: "Gmail",
-  subtitle: "Read, search, draft, and send your email",
-  about: "Reaches your own Gmail accounts through Google's API so you and your agents can read, search, label, draft, and send mail.",
+  subtitle: "Read, search, draft and send your email",
+  about: "Reaches your own Gmail accounts through Google's API, so you and your agents can read, search, label, draft and send mail.",
   category: "Connectors",
   icon: "icon.png",
   requires: { "google-account": "to reach your mail" },
 });
 
-/** Hook: tells `google-account` which OAuth scope Gmail needs. Caller: `google-account` collect hook. */
-export const googleScopes = onHook({
+export const scopes = onHook({
   hook: "google-account.scopes",
-  description: "Declares the Gmail modify OAuth scope for Google Account sign-in",
-  handler() {
-    return ["https://www.googleapis.com/auth/gmail.modify"];
+  handler: () => ["https://www.googleapis.com/auth/gmail.modify"],
+});
+
+const account = {
+  type: "string",
+  description: "Which account: its address or a unique part of it. The first one if left out.",
+} as const;
+
+const writing = {
+  account,
+  to: { type: "array", items: { type: "string" }, description: "Who it's to" },
+  cc: { type: "array", items: { type: "string" } },
+  bcc: { type: "array", items: { type: "string" } },
+  subject: { type: "string" },
+  body: { type: "string", description: "Its text" },
+  html: { type: "string", description: "Its HTML, with body as its text, or the HTML made plain if not" },
+  reply_to: { type: "string", description: "The id of the message it answers: it takes its thread, sender and subject" },
+  attachments: {
+    type: "array",
+    description: "Files to attach, at most 50 and 25 MB in all, each uploaded or in base64",
+    items: {
+      type: "object",
+      required: ["name"],
+      properties: {
+        name: { type: "string" },
+        type: { type: "string", description: "Its MIME type, from its name if left out" },
+        upload: { type: "string", format: "upload" },
+        base64: { type: "string", contentEncoding: "base64" },
+      },
+    },
   },
-});
+} as const;
 
-const accountProp = Object.freeze({
-  type: "string" as const,
-  description: "Which account: its address or a unique substring. First account if omitted.",
-});
+type Init = { readonly query?: Record<string, string | number | readonly string[] | undefined>; readonly json?: unknown; readonly missing?: string };
 
-const writingProperties = Object.freeze({
-  account: accountProp,
-  to: Object.freeze({ type: "array" as const, items: Object.freeze({ type: "string" as const }), description: "Recipients" }),
-  cc: Object.freeze({ type: "array" as const, items: Object.freeze({ type: "string" as const }), description: "Copied to" }),
-  bcc: Object.freeze({ type: "array" as const, items: Object.freeze({ type: "string" as const }), description: "Blind copied to" }),
-  subject: Object.freeze({ type: "string" as const, description: "Email subject" }),
-  body: Object.freeze({ type: "string" as const, description: "Plain text body" }),
-  html: Object.freeze({ type: "string" as const, description: "HTML body" }),
-  reply_to: Object.freeze({ type: "string" as const, description: "Message id to reply to" }),
-  attachments: Object.freeze({
-    type: "array" as const,
-    description: "Files to attach, up to 50 and 25 MB total",
-    items: Object.freeze({
-      type: "object" as const,
-      required: Object.freeze(["name"] as const),
-      properties: Object.freeze({
-        name: Object.freeze({ type: "string" as const, description: "File name" }),
-        type: Object.freeze({ type: "string" as const, description: "MIME type" }),
-        base64: Object.freeze({ type: "string" as const, contentEncoding: "base64" as const }),
-        upload: Object.freeze({ type: "string" as const, format: "upload" as const }),
-      }),
-    }),
-  }),
-});
-
-async function gmailApi<T>(
-  env: Env<"FETCH">,
-  ctx: CallContext,
-  account: string | undefined,
-  method: string,
-  path: string,
-  options: {
-    readonly query?: Readonly<Record<string, string | number | boolean | readonly string[] | undefined>>;
-    readonly json?: unknown;
-    readonly body?: string;
-    readonly contentType?: string;
-    readonly base?: string;
-  } = {},
-): Promise<T> {
-  const onBehalfOf = ctx.caller.kind === "app" ? ctx.caller.app : undefined;
-  const res = await env.FETCH((options.base ?? API) + path, {
+/** Gmail's API as the account names it; a 404 is the caller's mistake, said as `missing`. */
+async function gmail<T>(env: Env<"FETCH">, account: string | undefined, method: string, path: string, init: Init = {}): Promise<T> {
+  const url = new URL(API + path);
+  for (const [key, value] of Object.entries(init.query ?? {})) {
+    for (const v of [value].flat()) if (v !== undefined) url.searchParams.append(key, String(v));
+  }
+  const response = await env.FETCH(url, {
     method,
     vault: "google-account",
     account,
-    onBehalfOf,
-    query: options.query,
-    headers: options.json
-      ? { "content-type": "application/json" }
-      : options.contentType
-        ? { "content-type": options.contentType }
-        : undefined,
-    body: options.json ? JSON.stringify(options.json) : options.body,
+    headers: init.json === undefined ? undefined : { "content-type": "application/json" },
+    body: init.json === undefined ? undefined : JSON.stringify(init.json),
   });
-  if (res.status === 404) throw new RefusedError(`Gmail resource not found: ${path}`);
-  if (!res.ok) throw new Error(`Gmail API ${method} ${path} failed (${res.status})`);
-  return (await res.json()) as T;
+  if (response.status === 404 && init.missing) throw new RefusedError(init.missing);
+  if (!response.ok) throw new Error(`Gmail ${method} ${path}: ${response.status} ${await response.text()}`);
+  return response.status === 204 ? (undefined as T) : response.json();
 }
 
-// ---------------------------------------------------------------------------
-// Queries (6 read-only tools)
-// ---------------------------------------------------------------------------
+const segment = (id: string) => encodeURIComponent(id);
+const noMessage = (id: string) => `No message ${id}: message ids come from gmail_search.`;
+const noDraft = (id: string) => `No draft ${id}: draft ids come from gmail_drafts.`;
+const most = (given: number | undefined) => Math.min(given ?? 20, 100);
+
+async function labelNames(env: Env<"FETCH">, account: string | undefined): Promise<Map<string, string>> {
+  const { labels = [] } = await gmail<{ labels?: { id: string; name: string }[] }>(env, account, "GET", "labels");
+  return new Map(labels.map((l) => [l.id, l.name]));
+}
+
+/** Each message's headers. */
+function metadata(env: Env<"FETCH">, account: string | undefined, ids: readonly string[]): Promise<Message.Message[]> {
+  return Promise.all(
+    ids.map((id) =>
+      gmail<Message.Message>(env, account, "GET", `messages/${segment(id)}`, {
+        query: { format: "metadata", metadataHeaders: ["From", "To", "Subject", "Date"] },
+      }),
+    ),
+  );
+}
 
 export const profile = query({
-  description: "The account's address and how many messages and threads it has.",
-  placement: "smart",
-  args: { type: "object", properties: { account: accountProp } },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    const data = await gmailApi<{ emailAddress: string; messagesTotal: number; threadsTotal: number }>(
-      env,
-      ctx,
-      args.account,
-      "GET",
-      "profile",
+  description: "The account's address, and how many messages and threads it has.",
+  args: { type: "object", properties: { account } },
+  async handler(args, env: Env<"FETCH">) {
+    const { emailAddress, messagesTotal, threadsTotal } = await gmail<{ emailAddress: string; messagesTotal: number; threadsTotal: number }>(
+      env, args.account, "GET", "profile",
     );
-    return {
-      emailAddress: data.emailAddress,
-      messagesTotal: data.messagesTotal,
-      threadsTotal: data.threadsTotal,
-    };
+    return { emailAddress, messagesTotal, threadsTotal };
   },
 });
 
 export const search = query({
-  description: "Finds email messages (Gmail's messages.list), newest first, with metadata and snippet.",
-  placement: "smart",
+  description: "Finds messages with Gmail's search, newest first: each one's sender, subject, labels and snippet.",
   args: {
     type: "object",
     properties: {
-      account: accountProp,
-      q: { type: "string", description: "Gmail search query" },
+      account,
+      q: { type: "string", description: "Gmail's search, such as `from:anna is:unread`" },
       labelIds: { type: "array", items: { type: "string" }, description: "Only messages with all these labels" },
-      maxResults: { type: "integer", description: "At most this many (default 20, max 100)" },
-      pageToken: { type: "string", description: "Pagination token from previous search" },
+      maxResults: { type: "integer", description: "At most this many, 20 if left out, up to 100" },
+      pageToken: { type: "string", description: "The nextPageToken of the search before" },
     },
   },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    const found = await gmailApi<{ messages?: readonly { id: string }[]; nextPageToken?: string }>(
-      env,
-      ctx,
-      args.account,
-      "GET",
-      "messages",
-      {
-        query: {
-          q: args.q,
-          labelIds: args.labelIds,
-          maxResults: Math.min(args.maxResults ?? 20, 100),
-          pageToken: args.pageToken,
-        },
-      },
-    );
-    return { messages: found.messages ?? [], nextPageToken: found.nextPageToken ?? null };
+  async handler(args, env: Env<"FETCH">) {
+    const found = await gmail<{ messages?: { id: string }[]; nextPageToken?: string }>(env, args.account, "GET", "messages", {
+      query: { q: args.q, labelIds: args.labelIds, maxResults: most(args.maxResults), pageToken: args.pageToken },
+    });
+    const ids = (found.messages ?? []).map((m) => m.id);
+    const [names, messages] = await Promise.all([labelNames(env, args.account), metadata(env, args.account, ids)]);
+    return { messages: messages.map((m) => Message.found(m, names)), nextPageToken: found.nextPageToken ?? null };
   },
 });
 
 export const read = query({
-  description: "One message in full: headers, timestamp, labels, attachments, and body text.",
-  placement: "smart",
-  args: {
-    type: "object",
-    properties: { account: accountProp, id: { type: "string", description: "Message id" } },
-    required: ["id"],
-  },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    return gmailApi<Record<string, unknown>>(
-      env,
-      ctx,
-      args.account,
-      "GET",
-      `messages/${encodeURIComponent(args.id)}`,
-      { query: { format: "full" } },
-    );
+  description: "One message in full: its headers, when it came, its labels, its attachments and its text.",
+  args: { type: "object", properties: { account, id: { type: "string", description: "The message's id" } }, required: ["id"] },
+  async handler(args, env: Env<"FETCH">) {
+    const [message, names] = await Promise.all([
+      gmail<Message.Message>(env, args.account, "GET", `messages/${segment(args.id)}`, { query: { format: "full" }, missing: noMessage(args.id) }),
+      labelNames(env, args.account),
+    ]);
+    return Message.message(message, names);
   },
 });
 
 export const thread = query({
-  description: "A whole email conversation, oldest message first.",
-  placement: "smart",
-  args: {
-    type: "object",
-    properties: { account: accountProp, id: { type: "string", description: "Thread id" } },
-    required: ["id"],
-  },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    return gmailApi<{ id: string; messages: readonly unknown[] }>(
-      env,
-      ctx,
-      args.account,
-      "GET",
-      `threads/${encodeURIComponent(args.id)}`,
-      { query: { format: "full" } },
-    );
+  description: "A whole conversation, oldest message first.",
+  args: { type: "object", properties: { account, id: { type: "string", description: "The thread's id" } }, required: ["id"] },
+  async handler(args, env: Env<"FETCH">) {
+    const [thread, names] = await Promise.all([
+      gmail<{ id: string; messages: Message.Message[] }>(env, args.account, "GET", `threads/${segment(args.id)}`, {
+        query: { format: "full" },
+        missing: noMessage(args.id),
+      }),
+      labelNames(env, args.account),
+    ]);
+    return { id: thread.id, messages: thread.messages.map((m) => Message.message(m, names)) };
   },
 });
 
 export const attachment = query({
-  description: "One of a message's attachments, returned as an inline file blob.",
-  placement: "smart",
+  description: "One of a message's files, by its name or its number in gmail_read's list.",
   args: {
     type: "object",
     properties: {
-      account: accountProp,
-      id: { type: "string", description: "Message id" },
-      name: { type: "string", description: "Attachment filename or substring" },
-      number: { type: "integer", description: "1-based attachment index" },
+      account,
+      id: { type: "string", description: "The message's id" },
+      name: { type: "string", description: "Its file name, or a part of it" },
+      number: { type: "integer", description: "Its number, 1 for the first" },
     },
     required: ["id"],
   },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    const data = await gmailApi<{ data?: string }>(
-      env,
-      ctx,
-      args.account,
-      "GET",
-      `messages/${encodeURIComponent(args.id)}`,
-      { query: { format: "full" } },
-    );
-    return blob("application/octet-stream", new TextEncoder().encode(data.data ?? ""));
+  // Gmail gives a file's bytes inside JSON, as base64, so they pass through V8 once (25 MB at most).
+  async handler(args, env: Env<"FETCH">) {
+    const message = await gmail<Message.Message>(env, args.account, "GET", `messages/${segment(args.id)}`, {
+      query: { format: "full" },
+      missing: noMessage(args.id),
+    });
+    const all = Message.attachments(message.payload);
+    if (all.length === 0) throw new RefusedError(`Message ${args.id} has no attachments.`);
+    const wanted = args.name?.toLowerCase();
+    const file = wanted
+      ? (all.find((f) => f.name === args.name) ?? all.find((f) => f.name.toLowerCase().includes(wanted)))
+      : all[(args.number ?? 1) - 1];
+    if (!file) {
+      const has = all.map((f, i) => `${i + 1}. ${f.name}`).join(", ");
+      throw new RefusedError(`No attachment ${args.name ?? args.number} on message ${args.id}. It has: ${has}.`);
+    }
+    const data = file.id
+      ? (await gmail<{ data: string }>(env, args.account, "GET", `messages/${segment(message.id)}/attachments/${segment(file.id)}`)).data
+      : (file.data ?? "");
+    return new Response(Message.bytes(data), { headers: { "content-type": file.type } });
   },
 });
 
 export const labels = query({
-  description: "The account's labels, Gmail's system labels first, then user labels.",
-  placement: "smart",
-  args: { type: "object", properties: { account: accountProp } },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    const data = await gmailApi<{ labels?: readonly { id: string; name: string; type: string }[] }>(
-      env,
-      ctx,
-      args.account,
-      "GET",
-      "labels",
-    );
-    return { labels: data.labels ?? [] };
+  description: "The account's labels, Gmail's own first.",
+  args: { type: "object", properties: { account } },
+  async handler(args, env: Env<"FETCH">) {
+    const { labels = [] } = await gmail<{ labels?: { id: string; name: string; type: string }[] }>(env, args.account, "GET", "labels");
+    const sorted = labels.toSorted((a, b) => a.type.localeCompare(b.type) || a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+    return { labels: sorted.map(({ id, name, type }) => ({ id, name, type })) };
   },
 });
-
-export const drafts = query({
-  description: "The account's drafts, newest first.",
-  placement: "smart",
-  args: {
-    type: "object",
-    properties: {
-      account: accountProp,
-      maxResults: { type: "integer" },
-      pageToken: { type: "string" },
-    },
-  },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    const data = await gmailApi<{ drafts?: readonly unknown[]; nextPageToken?: string }>(
-      env,
-      ctx,
-      args.account,
-      "GET",
-      "drafts",
-      { query: { maxResults: Math.min(args.maxResults ?? 20, 100), pageToken: args.pageToken } },
-    );
-    return { drafts: data.drafts ?? [], nextPageToken: data.nextPageToken ?? null };
-  },
-});
-
-// ---------------------------------------------------------------------------
-// Mutations (6 state-changing tools)
-// ---------------------------------------------------------------------------
 
 export const label = mutation({
-  description: "Adds and removes labels on messages (archive, mark read, star).",
-  placement: "smart",
+  description: "Adds and removes labels on messages: archive (remove INBOX), mark read (remove UNREAD), star (add STARRED).",
   idempotent: true,
   args: {
     type: "object",
     properties: {
-      account: accountProp,
-      ids: { type: "array", items: { type: "string" } },
-      addLabelIds: { type: "array", items: { type: "string" } },
-      removeLabelIds: { type: "array", items: { type: "string" } },
+      account,
+      ids: { type: "array", items: { type: "string" }, description: "Messages' ids, from gmail_search" },
+      addLabelIds: { type: "array", items: { type: "string" }, description: "Label ids or names" },
+      removeLabelIds: { type: "array", items: { type: "string" }, description: "Label ids or names" },
     },
     required: ["ids"],
   },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    if (args.ids.length === 0) throw new RefusedError("Give ids: message ids from gmail_search.");
-    await gmailApi(env, ctx, args.account, "POST", "messages/batchModify", {
-      json: { ids: args.ids, addLabelIds: args.addLabelIds ?? [], removeLabelIds: args.removeLabelIds ?? [] },
+  async handler(args, env: Env<"FETCH">) {
+    if (args.ids.length === 0) throw new RefusedError("Give ids: messages' ids, from gmail_search.");
+    const given = [args.addLabelIds ?? [], args.removeLabelIds ?? []] as const;
+    if (given[0].length + given[1].length === 0) throw new RefusedError("Give addLabelIds or removeLabelIds: label ids or names, as gmail_labels lists them.");
+    const { labels = [] } = await gmail<{ labels?: { id: string; name: string }[] }>(env, args.account, "GET", "labels");
+    const [adding, removing] = given.map((names) =>
+      names.map((name) => {
+        const found = labels.find((l) => l.id === name || l.name.toLowerCase() === name.toLowerCase());
+        if (!found) throw new RefusedError(`No label "${name}": gmail_labels lists them.`);
+        return found;
+      }),
+    ) as [typeof labels, typeof labels];
+    await gmail(env, args.account, "POST", "messages/batchModify", {
+      json: { ids: args.ids, addLabelIds: adding.map((l) => l.id), removeLabelIds: removing.map((l) => l.id) },
+      missing: `No message among ${args.ids.join(", ")}: message ids come from gmail_search.`,
     });
-    return { ids: args.ids, added: args.addLabelIds ?? [], removed: args.removeLabelIds ?? [] };
+    return { ids: args.ids, added: adding.map((l) => l.name), removed: removing.map((l) => l.name) };
   },
 });
 
 export const trash = mutation({
-  description: "Moves messages to the trash (kept 30 days in Gmail).",
-  placement: "smart",
+  description: "Moves messages to the trash, where Gmail keeps them 30 days.",
   idempotent: true,
-  args: {
-    type: "object",
-    properties: { account: accountProp, ids: { type: "array", items: { type: "string" } } },
-    required: ["ids"],
-  },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    for (const id of args.ids) {
-      await gmailApi(env, ctx, args.account, "POST", `messages/${encodeURIComponent(id)}/trash`);
+  args: { type: "object", properties: { account, ids: { type: "array", items: { type: "string" } } }, required: ["ids"] },
+  async handler(args, env: Env<"FETCH">) {
+    if (args.ids.length === 0) throw new RefusedError("Give ids: messages' ids, from gmail_search.");
+    for (const [done, id] of args.ids.entries()) {
+      try {
+        await gmail(env, args.account, "POST", `messages/${segment(id)}/trash`, { missing: noMessage(id) });
+      } catch (error) {
+        if (done === 0) throw error;
+        throw new Error(`Trashed ${done} of ${args.ids.length}, then: ${(error as Error).message}`);
+      }
     }
     return { trashed: args.ids };
   },
 });
 
-export const draft = mutation({
-  description: "Saves or replaces an email draft (with optional uploaded attachments).",
-  placement: "smart",
-  args: {
-    type: "object",
-    properties: {
-      ...writingProperties,
-      id: { type: "string", description: "Existing draft id to replace" },
-    },
-  },
-  async handler(args, env: Env<"FETCH" | "BLOBS">, ctx) {
-    for (const file of args.attachments ?? []) {
-      if (file.upload) {
-        const entry = await env.BLOBS.read(file.upload);
-        if (!entry) throw new RefusedError(`Attachment ${file.name} was not uploaded.`);
-      }
-    }
-    const method = args.id ? "PUT" : "POST";
-    const path = args.id ? `drafts/${encodeURIComponent(args.id)}` : "drafts";
-    const saved = await gmailApi<{ id: string; message: { id: string } }>(env, ctx, args.account, method, path, {
-      base: UPLOAD,
-      query: { uploadType: "multipart" },
-      body: args.body ?? "",
-      contentType: "message/rfc822",
+export const drafts = query({
+  description: "The account's drafts, newest first.",
+  args: { type: "object", properties: { account, maxResults: { type: "integer" }, pageToken: { type: "string" } } },
+  async handler(args, env: Env<"FETCH">) {
+    const found = await gmail<{ drafts?: { id: string; message: { id: string } }[]; nextPageToken?: string }>(env, args.account, "GET", "drafts", {
+      query: { maxResults: most(args.maxResults), pageToken: args.pageToken },
     });
-    return { id: saved.id, messageId: saved.message.id };
+    const drafts = found.drafts ?? [];
+    const messages = await metadata(env, args.account, drafts.map((d) => d.message.id));
+    return {
+      drafts: drafts.map((draft, i) => {
+        const m = messages[i]!;
+        return { id: draft.id, messageId: m.id, date: Message.time(m), to: Message.header(m.payload, "To"), subject: Message.header(m.payload, "Subject") };
+      }),
+      nextPageToken: found.nextPageToken ?? null,
+    };
+  },
+});
+
+type Writing = InferSchema<{ type: "object"; properties: typeof writing }>;
+
+/** The email the args say: a reply takes its thread, who it goes to and its subject from what it answers. */
+async function compose(env: Env<"FETCH" | "BLOBS">, args: Writing): Promise<{ mail: Mail; thread?: string }> {
+  const files = await attach(env, args.attachments ?? []);
+  const mail = { to: recipients(args.to), cc: recipients(args.cc), bcc: recipients(args.bcc), subject: args.subject ?? "", text: args.body, html: args.html, files };
+  if (!args.reply_to) return { mail };
+  const original = await gmail<Message.Message>(env, args.account, "GET", `messages/${segment(args.reply_to)}`, {
+    query: { format: "metadata", metadataHeaders: ["From", "Reply-To", "Subject", "Message-ID", "References"] },
+    missing: noMessage(args.reply_to),
+  });
+  const header = (name: string) => Message.header(original.payload, name);
+  const subject = header("Subject");
+  return {
+    thread: original.threadId,
+    mail: {
+      ...mail,
+      inReplyTo: header("Message-ID"),
+      references: `${header("References")} ${header("Message-ID")}`.trim(),
+      to: mail.to.length > 0 ? mail.to : recipients([header("Reply-To") || header("From")]),
+      subject: mail.subject || (/^re:/i.test(subject) ? subject : `Re: ${subject}`),
+    },
+  };
+}
+
+/** The files to attach, each streaming from Gmail's own artifact (an upload) or from its base64. */
+async function attach(env: Env<"BLOBS">, given: NonNullable<Writing["attachments"]>): Promise<Mail["files"]> {
+  if (given.length > 50) throw new RefusedError("At most 50 attachments.");
+  let total = 0;
+  const files = await Promise.all(
+    given.map(async (file) => {
+      const name = file.name.replace(/[\r\n"]/g, "");
+      const type = file.type ?? "application/octet-stream";
+      if (file.upload) {
+        const blob = await env.BLOBS.get(file.upload);
+        if (!blob) throw new RefusedError(`Attachment ${name} wasn't uploaded.`);
+        total += blob.size;
+        return { name, type: file.type ?? blob.httpMetadata?.contentType ?? type, body: blob.body };
+      }
+      if (file.base64) {
+        const bytes = Message.bytes(file.base64);
+        total += bytes.length;
+        return { name, type, body: new Blob([bytes]).stream() };
+      }
+      throw new RefusedError(`Attachment ${name} needs base64 or upload.`);
+    }),
+  );
+  if (total > 25 * 1024 * 1024) throw new RefusedError("Attachments may be 25 MB in all.");
+  return files;
+}
+
+/** Sends or saves an email through Gmail's upload address, with what it belongs to (its thread, its draft) beside it. */
+async function upload(env: Env<"FETCH">, account: string | undefined, method: string, path: string, mail: Mail, meta: object, missing?: string) {
+  const b = boundary("upload");
+  const body = concat([
+    `--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: message/rfc822\r\n\r\n`,
+    rfc822(mail),
+    `\r\n--${b}--\r\n`,
+  ]);
+  const response = await env.FETCH(`${UPLOAD}${path}?uploadType=multipart`, {
+    method,
+    vault: "google-account",
+    account,
+    headers: { "content-type": `multipart/related; boundary=${b}` },
+    body,
+  });
+  if (response.status === 404 && missing) throw new RefusedError(missing);
+  if (!response.ok) throw new Error(`Gmail ${method} ${path}: ${response.status} ${await response.text()}`);
+  return response.json() as Promise<{ id: string; threadId?: string; message?: { id: string } }>;
+}
+
+export const draft = mutation({
+  description: "Saves an email as a draft, or replaces a draft's.",
+  args: { type: "object", properties: { ...writing, id: { type: "string", description: "The draft to replace, from gmail_drafts" } } },
+  async handler(args, env: Env<"FETCH" | "BLOBS">) {
+    const { mail, thread } = await compose(env, args);
+    const message = thread ? { threadId: thread } : {};
+    const saved = args.id
+      ? await upload(env, args.account, "PUT", `drafts/${segment(args.id)}`, mail, { id: args.id, message }, noDraft(args.id))
+      : await upload(env, args.account, "POST", "drafts", mail, { message });
+    return { id: saved.id, messageId: saved.message?.id };
   },
 });
 
 export const send_draft = mutation({
-  description: "Sends an existing draft as real email.",
-  placement: "smart",
-  args: {
-    type: "object",
-    properties: { account: accountProp, id: { type: "string", description: "Draft id" } },
-    required: ["id"],
-  },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    return gmailApi<{ id: string; threadId: string }>(env, ctx, args.account, "POST", "drafts/send", {
+  description: "Sends a draft as it is.",
+  args: { type: "object", properties: { account, id: { type: "string", description: "The draft's id" } }, required: ["id"] },
+  async handler(args, env: Env<"FETCH">) {
+    const { id, threadId } = await gmail<{ id: string; threadId: string }>(env, args.account, "POST", "drafts/send", {
       json: { id: args.id },
+      missing: noDraft(args.id),
     });
+    return { id, threadId };
   },
 });
 
 export const delete_draft = mutation({
-  description: "Deletes a draft permanently.",
-  placement: "smart",
+  description: "Deletes a draft for good.",
   idempotent: true,
-  args: {
-    type: "object",
-    properties: { account: accountProp, id: { type: "string", description: "Draft id" } },
-    required: ["id"],
-  },
-  async handler(args, env: Env<"FETCH">, ctx) {
-    await gmailApi(env, ctx, args.account, "DELETE", `drafts/${encodeURIComponent(args.id)}`);
+  args: { type: "object", properties: { account, id: { type: "string", description: "The draft's id" } }, required: ["id"] },
+  async handler(args, env: Env<"FETCH">) {
+    await gmail(env, args.account, "DELETE", `drafts/${segment(args.id)}`, { missing: noDraft(args.id) });
     return { id: args.id };
   },
 });
 
 export const send = mutation({
-  description: "Sends an email or reply (with optional uploaded attachments).",
-  placement: "smart",
-  args: { type: "object", properties: writingProperties },
-  async handler(args, env: Env<"FETCH" | "BLOBS">, ctx) {
-    if (!args.reply_to && (args.to?.length ?? 0) + (args.cc?.length ?? 0) + (args.bcc?.length ?? 0) === 0) {
-      throw new RefusedError("Give to: recipients, or reply_to a message.");
-    }
-    for (const file of args.attachments ?? []) {
-      if (file.upload) {
-        const entry = await env.BLOBS.read(file.upload);
-        if (!entry) throw new RefusedError(`Attachment ${file.name} was not uploaded.`);
-      }
-    }
-    return gmailApi<{ id: string; threadId: string }>(env, ctx, args.account, "POST", "messages/send", {
-      base: UPLOAD,
-      query: { uploadType: "multipart" },
-      body: args.body ?? "",
-      contentType: "message/rfc822",
-    });
+  description: "Sends an email, or a reply.",
+  args: { type: "object", properties: writing },
+  async handler(args, env: Env<"FETCH" | "BLOBS">) {
+    const { mail, thread } = await compose(env, args);
+    if (mail.to.length + mail.cc.length + mail.bcc.length === 0) throw new RefusedError("Give to: who it's to, or reply_to a message.");
+    const { id, threadId } = await upload(env, args.account, "POST", "messages/send", mail, thread ? { threadId: thread } : {});
+    return { id, threadId };
   },
 });

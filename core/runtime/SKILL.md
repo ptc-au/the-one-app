@@ -1,183 +1,172 @@
 ---
 name: building-apps
-description: Read before making or changing an app on the V8 runtime. Examples first, covering queries, mutations, Actors, bindings, placement, screens, and deploy checks.
+description: Read before making or changing an app on the V8 runtime. Examples first, covering queries, mutations, the database Actor, bindings, placement, screens, and the deploy check.
 ---
 
-An app is a folder of TypeScript files: `server/` for logic and `client/routes/` for screens. Every bit of I/O goes through `env` or `ctx`, recorded by the runtime so replay and the model checker control time, randomness, and every external answer.
+An app is a folder of TypeScript: `server/` for what it does and `client/routes/` for its screens. Its words are its
+ecosystems': Convex's `query` and `mutation`, a Durable Object's storage and `alarm()`, Workers' `env` bindings,
+`Request` and `Response`, SolidStart's file routes, MCP's tools. Every bit of I/O goes through `env` or `ctx`, and time
+and random values come from the Web APIs (`Date.now()`, `crypto`, timers), all recorded by the runtime, so replay and
+the model checker control them.
 
-Full type signatures: `core/runtime/types/one.d.ts`. Deploy checks: `core/runtime/check/README.md`.
+The types are the reference: `core/runtime/types/one.d.ts`. Examples: `core/runtime/examples/` (Gmail, Agent Board,
+Claims).
 
 ## Quick start
 
 ```ts
 // server/index.ts
-import { query, mutation, type Env } from "one";
+import { defineApp, mutation, query, type Env } from "one";
 
-const SCHEMA = Object.freeze([
-  "create table if not exists greetings (name text primary key, count integer not null)",
-]);
+export const app = defineApp({
+  name: "greetings",
+  title: "Greetings",
+  subtitle: "Who said hello",
+  about: "Counts the hellos each person got.",
+  category: "Utilities",
+  icon: "icon.svg",
+  migrations: ["create table greetings (name text primary key, count integer not null)"],
+});
 
 export const count = query({
-  description: "How many times someone has been greeted",
-  args: {
-    type: "object",
-    properties: { name: { type: "string", description: "Who to look up" } },
-    required: ["name"],
-  },
-  async handler(args, env: Env<"DB">) {
-    const row = env.DB.sql.exec<{ count: number }>(
-      "select count from greetings where name = ?",
-      args.name,
-    ).toArray()[0];
+  description: "How many times someone has been greeted.",
+  args: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+  handler(args, env: Env<"DB">) {
+    const row = env.DB.sql.exec<{ count: number }>("select count from greetings where name = ?", args.name).toArray()[0];
     return { name: args.name, count: row?.count ?? 0 };
   },
 });
 
 export const greet = mutation({
-  description: "Greets someone and increments their count",
-  args: {
-    type: "object",
-    properties: { name: { type: "string", description: "Who to greet" } },
-    required: ["name"],
-  },
-  changes: ["count"],
-  async handler(args, env: Env<"DB">) {
-    const total = await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert into greetings (name, count) values (?, 1) on conflict(name) do update set count = count + 1",
-          args.name,
-        );
-        return sql.exec<{ count: number }>("select count from greetings where name = ?", args.name).one().count;
-      },
-      { schema: SCHEMA },
+  description: "Greets someone.",
+  args: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
+  handler(args, env: Env<"DB">) {
+    env.DB.sql.exec(
+      "insert into greetings values (?, 1) on conflict(name) do update set count = count + 1",
+      args.name,
     );
-    return { greeting: `Hello, ${args.name}!`, count: total };
+    return { greeting: `Hello, ${args.name}!` };
   },
 });
 ```
 
-- `args` is plain JSON Schema (MCP's `inputSchema`). TypeScript infers `args` inside `handler` from it with zero runtime dependencies.
-- Every exported `query` and `mutation` is an MCP tool by default and requires a `description`. Use `internal: true` only for tiny helpers; anything a screen calls must be exposed.
-- Declare bindings on `handler`'s `env` parameter (`env: Env<"DB" | "AI">`). Deploy reads them statically; unannotated `env` has no bindings.
+- `args` is JSON Schema, MCP's `inputSchema`; the handler's `args` type is inferred from it.
+- Every exported query and mutation is an MCP tool and needs a `description`. `internal: true` is for tiny helpers;
+  anything a screen calls is exposed.
+- A function names the bindings it uses on its `env` (`env: Env<"DB" | "AI">`), and a deploy reads them. An `env`
+  without a type has none.
+- A query's answers are kept on clients and asked again when a mutation writes what it read; `changes` on a mutation
+  narrows which, and `ctx.changed()` says so where no write to `env.DB` does (an outside service changed).
 
-## Actors (live state, SQLite, alarms)
+## The database is an Actor
 
-Use an `Actor` (Cloudflare Durable Object surface) when state lives between calls, needs a timer (`setAlarm` / `alarm()`), or coordinates concurrent work. One holder runs per id; the runtime owns the lease.
+Each subject with data (a person, a group, the network for an `own: "network"` app) has one SQLite database, held by
+one runtime at a time. `env.DB` is its Durable Object storage: `sql.exec`, `transactionSync`, and its alarm. A call's
+writes up to its first `await` commit together. `migrations` run once each, in order.
+
+For a timer, or RPC methods over the same SQLite, the app extends `Actor` and names the class:
 
 ```ts
-// server/scheduler.ts
-import { Actor, type Env } from "one";
-
-export class BoardScheduler extends Actor<Env<"EVENTS">> {
-  async schedulePost(channel: string, body: string, atMs: number) {
-    this.ctx.storage.sql.exec(
-      "insert into scheduled (channel, body, at_ms) values (?, ?, ?)",
-      channel,
-      body,
-      atMs,
-    );
-    const next = await this.ctx.storage.getAlarm();
-    if (next === null || atMs < next) await this.ctx.storage.setAlarm(atMs);
-  }
-
+export class Board extends Actor<Env<"EVENTS">> {
   override async alarm() {
-    const now = this.ctx.now();
-    const due = this.ctx.storage.sql
-      .exec<{ id: number; channel: string; body: string }>(
-        "select id, channel, body from scheduled where at_ms <= ?",
-        now,
-      )
-      .toArray();
+    const due = this.ctx.storage.sql.exec<{ id: string; channel: string; body: string }>(
+      "select id, channel, body from schedules where next_at <= ?", Date.now(),
+    ).toArray();
     for (const row of due) {
+      this.ctx.storage.sql.exec("delete from schedules where id = ?", row.id);
       await this.env.EVENTS.emit("message_posted", { channel: row.channel, text: row.body });
-      this.ctx.storage.sql.exec("delete from scheduled where id = ?", row.id);
     }
-    const next = this.ctx.storage.sql.exec<{ at_ms: number }>("select min(at_ms) as at_ms from scheduled").toArray()[0];
-    if (next?.at_ms != null) await this.ctx.storage.setAlarm(next.at_ms);
+    const next = this.ctx.storage.sql.exec<{ at: number | null }>("select min(next_at) as at from schedules").one().at;
+    if (next !== null) await this.ctx.storage.setAlarm(next);
   }
 }
+
+export const app = defineApp({ /* ... */ database: Board });
 ```
 
-Call an Actor's public RPC methods through `env.ACTORS.namespace(BoardScheduler).getByName(id)`.
+A mutation sets the alarm with `await env.DB.setAlarm(at)`, and reaches the class's own methods with
+`env: Env<"DB", Board>`.
 
-## Placement and bindings
+## Bindings
 
-Set `placement` on any `query` or `mutation`:
+| Binding | What it is |
+|---|---|
+| `DB` | The database (above). |
+| `BLOBS` | The subject's artifact of this app, with an R2 bucket's API (`get`, `put`, `head`, `list`, `delete`); `create` and `open` reach other artifacts. |
+| `FETCH` | `fetch`. With `{ vault: "<item>" }` the edge adds that Vault item's secret or OAuth token, so code never sees it. |
+| `APPS` | `call(app, tool, args)` another app's query or mutation, as the same subject. |
+| `ASSETS` | The files deployed with the app, as Workers' static assets: `fetch(path)`. |
+| `AI` | Workers AI's `run(model, { messages })`, through the network's AI Gateway. Servers only. |
+| `NOTIFY`, `EVENTS`, `HOOKS` | Notifications, the app's events, and the hooks it offers. Servers only. |
+| `PROGRAM`, `DEVICES`, `WEBHOOKS` | Programs on the server, the subject's devices, and addresses outside services post to. Servers only. |
 
-- `"smart"` (default): runtime chooses device or server based on bindings and locality.
-- `"device"`: runs on the person's device (phone or computer). Can use `DB` (local copy, queued writes), `BLOBS`, `FETCH`, `APPS`, `WASM`, `FILES`, `ACTORS`, and device-only `VISION` / `DEVICE`. Server-only bindings are refused at deploy.
-- `"server"`: runs on a network server. Can use `AI`, `NOTIFY`, `EVENTS`, `HOOKS`, `TABLE`, `PROGRAM`, `CONTAINERS`, `BUCKET`, `SECRETS`, `DEVICES`, `WEBHOOKS`, `TELEMETRY`. Device-only bindings are refused at deploy.
+`placement` is `"smart"` by default (where its bindings allow), `"server"`, or `"device"`, which can't use the
+servers-only bindings. A device keeps a copy of only the databases its person uses, and its mutations queue to the
+holder.
 
-Secrets stay out of app code:
-- A person's secrets open on their own devices.
-- Network and OAuth secrets are injected by the edge: `await env.FETCH("https://api.example.com/...", { vault: "google-account", account })`.
+## Bytes
 
-## Callers, subjects, and housekeeping
+Big bytes stay in the host. A blob's `body`, a `fetch` response's body and an asset's are host streams: pass them on
+(to `put`, to `FETCH`, or in a `Response`) and they never enter V8. A tool that answers a file returns a `Response`:
 
-Every call carries `ctx.subject` (`users/<name>`, `groups/<name>`, `"network"`, `links/<id>`, or `null` for housekeeping) and `ctx.caller` explicitly. Nothing lives in hidden process state.
+```ts
+const blob = await env.BLOBS.get(args.key);
+if (!blob) throw new RefusedError(`No file ${args.key}.`);
+return new Response(blob.body, { headers: { "content-type": blob.httpMetadata?.contentType ?? "application/octet-stream" } });
+```
 
-- **Sharing links**: set `byLink: true` on a query/mutation to allow link holders (`ctx.caller.kind === "link"`). Keep to what `env.BLOBS.reach(...)` allows.
-- **Housekeeping**: `schedule({ every, description, permissions, handler })` runs with `ctx.subject === null` and `ctx.caller.kind === "housekeeping"`. Its `permissions` are listed to network owners.
-- **Events & hooks**: `onEvent({ event, handler })` subscribes to `<app>.<event>` (at-least-once); `onHook({ hook, handler })` answers platform or app hooks (`reach`, `renamed`, `google-account.scopes`, `soft-delete.moved`); `webhook({ name, handler })` handles inbound HTTP webhooks.
-- **Untrusted apps**: run on servers only, in their own OS process and V8 isolate behind the wall. Every `APPS.call`, `FETCH`, `AI`, or `NOTIFY` call must be covered by `permissions`.
+## Callers, schedules, events and hooks
 
-## Screens (Solid 2.0 file routes as MCP Apps)
+Every call carries `ctx.subject` and `ctx.caller` (a person, a sharing link, or housekeeping); nothing hides in
+process state. `byLink: true` lets a sharing link's holder call a function.
 
-Each file in `client/routes/` is both a screen route (SolidStart conventions: `index.tsx`, `[id].tsx`, `channels/[channel].tsx`) and an MCP Apps tool. Export `description` (required), optional `args` (route `[param]`s are automatically required string args), and a default Solid 2.0 component.
+`schedule({ cron })`, `onEvent({ event })`, `onHook({ hook })` and `webhook({ name })` run on servers. One without
+`permissions` runs once for each subject with data, as that subject. One with `permissions` is housekeeping: it runs
+once, with no subject, and the network's owners see what it may reach.
 
-- **Reads**: call exposed queries inside an async `createMemo`. The runtime keeps it live and fine-grained.
-- **Writes**: wrap exposed mutations in Solid's `action()` with `createOptimisticStore` for instant UI updates and automatic rollback on failure.
+An untrusted app runs on servers only, in its own process, and reaches only what its functions' `permissions` declare.
+
+## Screens
+
+Each file in `client/routes/` is a SolidStart file route and an MCP Apps tool. It exports `description`, `args` for
+its `[param]`s and inputs, and its component. It draws with the UI library (`ui`), reads with an async `createMemo`
+(or an optimistic store over the query), and writes with Solid's `action`, a generator:
 
 ```tsx
 // client/routes/[name].tsx
-import { createMemo, createOptimisticStore } from "solid-js";
-import { action, type RouteProps } from "one";
+import { action, createOptimisticStore, refresh } from "solid-js";
+import type { RouteSectionProps } from "one";
 import { Button, Screen, Text } from "ui";
 import { count, greet } from "../../server/index.ts";
 
-export const description = "Show and increment someone's greeting count";
-export const args = {
-  type: "object",
-  properties: { name: { type: "string", description: "Who to show" } },
-  required: ["name"],
-} as const;
+export const description = "Someone's greetings, and a button to greet them";
+export const args = { type: "object", properties: { name: { type: "string" } }, required: ["name"] } as const;
 
-export default function GreetingScreen(props: RouteProps<typeof args>) {
-  const [state, setState] = createOptimisticStore(async () => count({ name: props.params.name }), {
-    name: props.params.name,
-    count: 0,
-  });
-  const live = createMemo(() => count({ name: props.params.name }));
-
-  const sayHello = action(async () => {
-    setState((draft) => { draft.count += 1; });
+export default function Greeting(props: RouteSectionProps<typeof args>) {
+  const [shown, setShown] = createOptimisticStore(() => count({ name: props.params.name }), { name: props.params.name, count: 0 });
+  const sayHello = action(async function* () {
+    setShown((s) => { s.count += 1; }); // the guess, until the action settles
     await greet({ name: props.params.name });
+    yield;
+    refresh(shown);
   });
-
   return (
     <Screen heading={props.params.name}>
-      <Text>{`Greeted ${state.count} times (live: ${live()?.count ?? state.count})`}</Text>
-      <Button loading={sayHello.pending()} onPress={() => sayHello()}>Greet</Button>
+      <Text>{`Greeted ${shown.count} times`}</Text>
+      <Button onPress={() => sayHello()}>Greet</Button>
     </Screen>
   );
 }
 ```
 
-## Multi-database writes
+A list beside its item is a layout route: `client/routes/receipts.tsx` draws the list and `props.children`, where
+`client/routes/receipts/[id].tsx` goes.
 
-When a mutation writes to two databases or calls another app's mutation after writing its own `env.DB`, make the second write idempotent so retries never double-apply:
-
-```ts
-await env.DB.transaction((sql) => { sql.exec("update claims set status = 'sending' where id = ?", args.id); });
-await env.APPS.call("gmail", "send", { to: [finance], subject, body }, { idempotencyKey: `claim-send:${args.id}` });
-```
-
-## Checking before deploy
+## The deploy check
 
 ```sh
-bun core/runtime/check/check.ts <app-dir>           # trusted app
-bun core/runtime/check/check.ts <app-dir> --untrusted
+bun core/runtime/check/check.ts <app-dir> [--untrusted]
 ```
 
-This runs all lint rules (descriptions, screen exposure, placement bindings, untrusted permissions, idempotent second writes, no mutable module state) and strict `tsgo` (`typescript@7.0.2`).
+Strict tsgo against these types and the UI library's, and the few rules types can't say
+(`core/runtime/check/README.md`).

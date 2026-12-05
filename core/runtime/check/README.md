@@ -1,13 +1,14 @@
-# Deploy checks (`core/runtime/check`)
+# Deploy check (`core/runtime/check`)
 
-Every app deploy runs `bun core/runtime/check/check.ts <app-dir> [--untrusted]`, which runs the AST lint rules and strict `tsgo` (`typescript@7.0.2`) with `tsconfig.app.json`.
+A deploy runs `bun core/runtime/check/check.ts <app-dir> [--untrusted]` (after `bun install` here and in `core/ui`).
 
-| # | Rule | Checked by | What it enforces |
-|---|---|---|---|
-| 1 | `exposed-needs-description` | Type + Lint | Every `query`/`mutation` without `internal: true`, and every route file in `client/routes/**/*.tsx`, must have a non-empty `description`. |
-| 2 | `screen-calls-exposed` | Lint | Anything a `client/` file imports from `server/` must be an exposed `query` or `mutation` (`internal: true` and raw helpers are refused). |
-| 3 | `placement-bindings` | Type + Lint | `placement: "device"` refuses server-only bindings (`AI`, `NOTIFY`, `EVENTS`, `HOOKS`, `TABLE`, `PROGRAM`, `CONTAINERS`, `BUCKET`, `SECRETS`, `DEVICES`, `WEBHOOKS`, `TELEMETRY`); `placement: "server"` refuses device-only bindings (`VISION`, `DEVICE`). |
-| 4 | `untrusted-permissions` | Lint | With `--untrusted`: server placement only, no privileged host bindings (`PROGRAM`, `CONTAINERS`, `BUCKET`, `SECRETS`, `DEVICES`, `TABLE`, `TELEMETRY`), and every `env.APPS.call`, `env.FETCH`, `env.AI`, and `env.NOTIFY` call must match a declared entry in `permissions`. |
-| 5 | `idempotent-second-write` | Lint | Any handler writing to two or more databases/stores (`env.DB`, `env.APPS.call`, `env.BLOBS`, `env.BUCKET`, `env.ACTORS`) must make the second and later writes idempotent (`env.DB.idempotent`, `{ idempotencyKey }`, `{ ifNoneMatch: "*" }`, or `idempotent: true` on the mutation). |
-| 6 | `runtime-subset` | Lint | In `server/`: no Node/Deno imports or globals (`node:*`, `fs`, `net`, `child_process`, `Deno`, `process`, `require`), and no mutable module-level state (`let`/`var`, unfrozen literals, `/g`/`/y` regexes). |
-| 7 | `strict-tsgo` | Type (`tsgo`) | `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride`, `noImplicitReturns`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `isolatedModules`, `noEmit`. |
+Strict `tsgo` (`tsconfig.app.json`, with `one` and the UI library's page types) checks what the types say: an exposed
+query or mutation has a `description`, a `placement: "device"` function uses no server binding, and server code has
+the Web APIs of a Worker and no Node or Deno API. The rules in `check.ts` are what types can't say:
+
+| Rule | What it refuses |
+|---|---|
+| `module-state` | A top-level `let` or `var` in `server/`: state every call in an isolate shares. |
+| `route-description` | A file in `client/routes/` without `export const description`: each route is an MCP Apps tool. |
+| `screen-calls-exposed` | A screen importing from `server/` anything but an exposed query or mutation. |
+| `untrusted-permissions` | With `--untrusted`: device placement, `env.PROGRAM` or `env.DEVICES`, or an `env.AI`, `env.NOTIFY`, `env.APPS.call` or `env.FETCH` its `permissions` don't cover. |

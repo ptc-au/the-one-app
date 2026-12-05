@@ -1,82 +1,51 @@
-// Agent Board — proof on paper in the V8 runtime app model.
-// Maps all 29 tools, 8 events, 2 offered hooks, 1 subscribed hook (`renamed`), and scheduled posts
-// (`database.timer` + `tick_schedules` -> `BoardScheduler` Actor with `ctx.storage.setAlarm` / `alarm()`)
-// from `apps/agent-board/server/agent_board.ex`.
-//
-// Bindings: `DB`, `BLOBS`, `EVENTS`, `HOOKS`, `ACTORS`, `APPS` (for `sign-in_people`).
-// Placement: queries/mutations default to `"smart"` (read-heavy queries can run on device local DB copy;
-//   mutations emitting events or invoking hooks run on `"server"`).
-// Caller: person (`users/<name>`), group (`groups/<name>`), or `"network"` (`own: "network"`).
-//
-// Model fit notes:
-// - `delete` is a JS keyword, so the mutation exports as `delete_message` with `name: "delete"`.
-// - `BoardScheduler` Actor needs to read/write the same `schedules` & `messages` tables as `env.DB`.
-//   Ideally the app's primary DB *is* an extensible `Actor` so alarms share its SQLite file directly.
-import {
-  Actor,
-  blob,
-  defineApp,
-  mutation,
-  onHook,
-  query,
-  RefusedError,
-  type Env,
-} from "one";
+// Agent Board: shared channels, threads, reactions, tasks and scheduled posts for a network's people and agents,
+// mirroring `apps/agent-board/server/agent_board.ex`.
+import { Actor, defineApp, mutation, onHook, query, RefusedError, type CallContext, type Env } from "one";
 
-const SCHEMA = Object.freeze([
-  "create table if not exists messages (id text primary key, channel text not null, parent_id text, author text not null, body text not null, labels text not null default '[]', task_status text, claimed_by text, claim_until integer, created_at integer not null, edited_at integer, deleted_at integer)",
-  "create table if not exists reactions (message_id text not null, author text not null, emoji text not null, primary key (message_id, author, emoji))",
-  "create table if not exists schemas (name text primary key, json_schema text not null)",
-  "create table if not exists schedules (id text primary key, channel text not null, body text not null, next_at integer not null, every_ms integer)",
-]);
+/** Who wrote it: the person, or the sharing link, that called. The board is the network's, so it's never the subject. */
+function writer(ctx: CallContext): string {
+  if (ctx.caller.kind === "person") return ctx.caller.user;
+  if (ctx.caller.kind === "link") return ctx.caller.link;
+  throw new RefusedError("Only a person or a sharing link writes on the board.");
+}
 
-// ---------------------------------------------------------------------------
-// Actor: replaces `database.timer` + `tick_schedules`
-// ---------------------------------------------------------------------------
+const MIGRATIONS = [
+  "create table messages (id text primary key, channel text not null, parent_id text, author text not null, body text not null, labels text not null default '[]', task_status text, claimed_by text, claim_until integer, created_at integer not null, edited_at integer, deleted_at integer)",
+  "create table reactions (message_id text not null, author text not null, emoji text not null, primary key (message_id, author, emoji))",
+  "create table schemas (name text primary key, json_schema text not null)",
+  "create table schedules (id text primary key, channel text not null, body text not null, next_at integer not null, every_ms integer)",
+];
 
-/** Durable scheduler for recurring/delayed Agent Board posts using Durable Object alarms. */
-export class BoardScheduler extends Actor<Env<"DB" | "EVENTS">> {
-  async arm(atMs: number): Promise<void> {
-    const existing = await this.ctx.storage.getAlarm();
-    if (existing === null || atMs < existing) {
-      await this.ctx.storage.setAlarm(atMs);
-    }
-  }
-
+/** The board's database: its `alarm()` posts what `schedules` says is due. */
+export class AgentBoard extends Actor<Env<"EVENTS">> {
   override async alarm(): Promise<void> {
-    const now = this.ctx.now();
-    const due = await this.env.DB.transaction(
-      (sql) =>
-        sql
-          .exec<{ id: string; channel: string; body: string; every_ms: number | null }>(
-            "select id, channel, body, every_ms from schedules where next_at <= ?",
-            now,
-          )
-          .toArray(),
-      { schema: SCHEMA },
-    );
+    const now = Date.now();
+    const due = this.ctx.storage.sql
+      .exec<{ id: string; channel: string; body: string; every_ms: number | null }>(
+        "select id, channel, body, every_ms from schedules where next_at <= ?",
+        now,
+      )
+      .toArray();
 
     for (const row of due) {
-      const id = `msg_${now}_${Math.floor(this.ctx.random() * 1e9)}`;
-      await this.env.DB.transaction((sql) => {
-        sql.exec(
-          "insert into messages (id, channel, author, body, created_at) values (?, ?, ?, ?, ?)",
-          id,
-          row.channel,
-          "scheduler",
-          row.body,
-          now,
-        );
-        if (row.every_ms) {
-          sql.exec("update schedules set next_at = ? where id = ?", now + row.every_ms, row.id);
-        } else {
-          sql.exec("delete from schedules where id = ?", row.id);
-        }
-      });
+      const id = `msg_${crypto.randomUUID()}`;
+      this.ctx.storage.sql.exec(
+        "insert into messages (id, channel, author, body, created_at) values (?, ?, ?, ?, ?)",
+        id,
+        row.channel,
+        "scheduler",
+        row.body,
+        now,
+      );
+      if (row.every_ms) {
+        this.ctx.storage.sql.exec("update schedules set next_at = ? where id = ?", now + row.every_ms, row.id);
+      } else {
+        this.ctx.storage.sql.exec("delete from schedules where id = ?", row.id);
+      }
       await this.env.EVENTS.emit("message_posted", { id, channel: row.channel, text: row.body });
     }
 
-    const next = this.env.DB.sql
+    const next = this.ctx.storage.sql
       .exec<{ next_at: number | null }>("select min(next_at) as next_at from schedules")
       .toArray()[0];
     if (next?.next_at != null) await this.ctx.storage.setAlarm(next.next_at);
@@ -87,18 +56,15 @@ export class BoardScheduler extends Actor<Env<"DB" | "EVENTS">> {
 // Hook: user renamed
 // ---------------------------------------------------------------------------
 
-export const onRenamed = onHook<{ readonly who: string; readonly to: string }, void, "DB">({
+type Renamed = { readonly who: string; readonly to: string };
+
+export const onRenamed = onHook({
   hook: "renamed",
   description: "Updates author and claimer ids when a user is renamed",
-  async handler(about, env: Env<"DB">) {
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec("update messages set author = ? where author = ?", about.to, about.who);
-        sql.exec("update messages set claimed_by = ? where claimed_by = ?", about.to, about.who);
-        sql.exec("update reactions set author = ? where author = ?", about.to, about.who);
-      },
-      { schema: SCHEMA },
-    );
+  async handler(about: Renamed, env: Env<"DB">) {
+    env.DB.sql.exec("update messages set author = ? where author = ?", about.to, about.who);
+    env.DB.sql.exec("update messages set claimed_by = ? where claimed_by = ?", about.to, about.who);
+    env.DB.sql.exec("update reactions set author = ? where author = ?", about.to, about.who);
   },
 });
 
@@ -123,7 +89,6 @@ export const channels = query({
 
 export const read = query({
   description: "Reads messages in a channel, newest first.",
-  placement: "smart",
   args: {
     type: "object",
     properties: {
@@ -147,7 +112,6 @@ export const read = query({
 
 export const thread = query({
   description: "Reads a message and all of its replies, oldest first.",
-  placement: "smart",
   args: {
     type: "object",
     properties: { id: { type: "string", description: "Root message id" } },
@@ -173,22 +137,22 @@ export const thread = query({
 
 export const download = query({
   description: "Downloads a file attached to an Agent Board message.",
-  placement: "smart",
   args: {
     type: "object",
     properties: { id: { type: "string", description: "Attachment blob path" } },
     required: ["id"],
   },
   async handler(args, env: Env<"BLOBS">) {
-    const entry = await env.BLOBS.read(args.id);
+    const entry = await env.BLOBS.get(args.id);
     if (!entry) throw new RefusedError(`Attachment ${args.id} not found.`);
-    return blob("application/octet-stream", entry.data);
+    return new Response(entry.body, {
+      headers: { "content-type": entry.httpMetadata?.contentType ?? "application/octet-stream" },
+    });
   },
 });
 
 export const schemas_list = query({
   description: "Lists named JSON Schemas registered for structured posts and tasks.",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     return { schemas: env.DB.sql.exec<{ name: string; json_schema: string }>("select name, json_schema from schemas").toArray() };
@@ -197,7 +161,6 @@ export const schemas_list = query({
 
 export const schedules_list = query({
   description: "Lists active scheduled posts.",
-  placement: "smart",
   args: { type: "object", properties: { channel: { type: "string" } } },
   async handler(args, env: Env<"DB">) {
     const rows = args.channel
@@ -209,7 +172,6 @@ export const schedules_list = query({
 
 export const badge = query({
   description: "Count of open tasks waiting for attention, for the launcher icon badge.",
-  placement: "smart",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB">) {
     const row = env.DB.sql
@@ -221,7 +183,6 @@ export const badge = query({
 
 export const widget = query({
   description: "Home Screen widget showing recent board activity.",
-  placement: "smart",
   args: { type: "object", properties: { size: { type: "string", enum: ["2x2", "4x2"] } } },
   async handler(_args, env: Env<"DB">) {
     const row = env.DB.sql
@@ -249,22 +210,17 @@ export const post = mutation({
     required: ["channel", "body"],
   },
   async handler(args, env: Env<"DB" | "EVENTS">, ctx) {
-    const now = ctx.now();
-    const id = `msg_${now}_${Math.floor(ctx.random() * 1e9)}`;
-    const author = ctx.subject ?? "unknown";
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert into messages (id, channel, author, body, labels, created_at) values (?, ?, ?, ?, ?, ?)",
-          id,
-          args.channel,
-          author,
-          args.body,
-          JSON.stringify(args.labels ?? []),
-          now,
-        );
-      },
-      { schema: SCHEMA },
+    const now = Date.now();
+    const id = `msg_${crypto.randomUUID()}`;
+    const author = writer(ctx);
+    env.DB.sql.exec(
+      "insert into messages (id, channel, author, body, labels, created_at) values (?, ?, ?, ?, ?, ?)",
+      id,
+      args.channel,
+      author,
+      args.body,
+      JSON.stringify(args.labels ?? []),
+      now,
     );
     await env.EVENTS.emit("message_posted", { id, channel: args.channel, author, text: args.body });
     return { id, channel: args.channel, created_at: now };
@@ -284,25 +240,22 @@ export const reply = mutation({
     required: ["id", "body"],
   },
   async handler(args, env: Env<"DB" | "EVENTS">, ctx) {
-    const now = ctx.now();
-    const replyId = `msg_${now}_${Math.floor(ctx.random() * 1e9)}`;
-    const author = ctx.subject ?? "unknown";
-    const channel = await env.DB.transaction((sql) => {
-      const parent = sql.exec<{ channel: string }>("select channel from messages where id = ?", args.id).toArray()[0];
-      if (!parent) throw new RefusedError(`No message ${args.id}.`);
-      sql.exec(
-        "insert into messages (id, channel, parent_id, author, body, created_at) values (?, ?, ?, ?, ?, ?)",
-        replyId,
-        parent.channel,
-        args.id,
-        author,
-        args.body,
-        now,
-      );
-      return parent.channel;
-    });
-    await env.EVENTS.emit("message_posted", { id: replyId, parent_id: args.id, channel, author, text: args.body });
-    return { id: replyId, channel, created_at: now };
+    const now = Date.now();
+    const replyId = `msg_${crypto.randomUUID()}`;
+    const author = writer(ctx);
+    const parent = env.DB.sql.exec<{ channel: string }>("select channel from messages where id = ?", args.id).toArray()[0];
+    if (!parent) throw new RefusedError(`No message ${args.id}.`);
+    env.DB.sql.exec(
+      "insert into messages (id, channel, parent_id, author, body, created_at) values (?, ?, ?, ?, ?, ?)",
+      replyId,
+      parent.channel,
+      args.id,
+      author,
+      args.body,
+      now,
+    );
+    await env.EVENTS.emit("message_posted", { id: replyId, parent_id: args.id, channel: parent.channel, author, text: args.body });
+    return { id: replyId, channel: parent.channel, created_at: now };
   },
 });
 
@@ -315,11 +268,9 @@ export const edit = mutation({
     properties: { id: { type: "string" }, body: { type: "string" } },
     required: ["id", "body"],
   },
-  async handler(args, env: Env<"DB" | "EVENTS">, ctx) {
-    const now = ctx.now();
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set body = ?, edited_at = ? where id = ?", args.body, now, args.id);
-    });
+  async handler(args, env: Env<"DB" | "EVENTS">) {
+    const now = Date.now();
+    env.DB.sql.exec("update messages set body = ?, edited_at = ? where id = ?", args.body, now, args.id);
     await env.EVENTS.emit("message_edited", { id: args.id, body: args.body });
     return { id: args.id, edited_at: now };
   },
@@ -331,10 +282,8 @@ export const delete_message = mutation({
   placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
-  async handler(args, env: Env<"DB" | "EVENTS">, ctx) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set deleted_at = ? where id = ?", ctx.now(), args.id);
-    });
+  async handler(args, env: Env<"DB" | "EVENTS">) {
+    env.DB.sql.exec("update messages set deleted_at = ? where id = ?", Date.now(), args.id);
     await env.EVENTS.emit("message_deleted", { id: args.id });
     return { id: args.id };
   },
@@ -354,19 +303,12 @@ export const react = mutation({
     required: ["id", "emoji"],
   },
   async handler(args, env: Env<"DB" | "EVENTS">, ctx) {
-    const author = ctx.subject ?? "unknown";
-    await env.DB.transaction((sql) => {
-      if (args.remove) {
-        sql.exec("delete from reactions where message_id = ? and author = ? and emoji = ?", args.id, author, args.emoji);
-      } else {
-        sql.exec(
-          "insert or ignore into reactions (message_id, author, emoji) values (?, ?, ?)",
-          args.id,
-          author,
-          args.emoji,
-        );
-      }
-    });
+    const author = writer(ctx);
+    if (args.remove) {
+      env.DB.sql.exec("delete from reactions where message_id = ? and author = ? and emoji = ?", args.id, author, args.emoji);
+    } else {
+      env.DB.sql.exec("insert or ignore into reactions (message_id, author, emoji) values (?, ?, ?)", args.id, author, args.emoji);
+    }
     await env.EVENTS.emit("reaction_changed", { id: args.id, emoji: args.emoji, removed: !!args.remove });
     return { id: args.id, emoji: args.emoji };
   },
@@ -386,16 +328,13 @@ export const label = mutation({
     required: ["id"],
   },
   async handler(args, env: Env<"DB" | "EVENTS">) {
-    const labels = await env.DB.transaction((sql) => {
-      const row = sql.exec<{ labels: string }>("select labels from messages where id = ?", args.id).toArray()[0];
-      if (!row) throw new RefusedError(`No message ${args.id}.`);
-      const set = new Set<string>(JSON.parse(row.labels) as string[]);
-      for (const l of args.add ?? []) set.add(l);
-      for (const l of args.remove ?? []) set.delete(l);
-      const next = [...set];
-      sql.exec("update messages set labels = ? where id = ?", JSON.stringify(next), args.id);
-      return next;
-    });
+    const row = env.DB.sql.exec<{ labels: string }>("select labels from messages where id = ?", args.id).toArray()[0];
+    if (!row) throw new RefusedError(`No message ${args.id}.`);
+    const set = new Set<string>(JSON.parse(row.labels) as string[]);
+    for (const l of args.add ?? []) set.add(l);
+    for (const l of args.remove ?? []) set.delete(l);
+    const labels = [...set];
+    env.DB.sql.exec("update messages set labels = ? where id = ?", JSON.stringify(labels), args.id);
     await env.EVENTS.emit("labels_changed", { id: args.id, labels });
     return { id: args.id, labels };
   },
@@ -403,7 +342,6 @@ export const label = mutation({
 
 export const attach = mutation({
   description: "Attaches an uploaded file to a message.",
-  placement: "smart",
   args: {
     type: "object",
     properties: {
@@ -421,7 +359,6 @@ export const attach = mutation({
 
 export const schemas_create = mutation({
   description: "Registers or updates a named JSON Schema for structured posts.",
-  placement: "smart",
   idempotent: true,
   args: {
     type: "object",
@@ -429,16 +366,7 @@ export const schemas_create = mutation({
     required: ["name", "schema"],
   },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert or replace into schemas (name, json_schema) values (?, ?)",
-          args.name,
-          JSON.stringify(args.schema),
-        );
-      },
-      { schema: SCHEMA },
-    );
+    env.DB.sql.exec("insert or replace into schemas (name, json_schema) values (?, ?)", args.name, JSON.stringify(args.schema));
     return { name: args.name };
   },
 });
@@ -457,20 +385,14 @@ export const task_create = mutation({
     required: ["channel", "body"],
   },
   async handler(args, env: Env<"DB" | "EVENTS">, ctx) {
-    const now = ctx.now();
-    const id = `task_${now}_${Math.floor(ctx.random() * 1e9)}`;
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert into messages (id, channel, author, body, task_status, created_at) values (?, ?, ?, ?, 'ready', ?)",
-          id,
-          args.channel,
-          ctx.subject ?? "unknown",
-          args.body,
-          now,
-        );
-      },
-      { schema: SCHEMA },
+    const id = `task_${crypto.randomUUID()}`;
+    env.DB.sql.exec(
+      "insert into messages (id, channel, author, body, task_status, created_at) values (?, ?, ?, ?, 'ready', ?)",
+      id,
+      args.channel,
+      writer(ctx),
+      args.body,
+      Date.now(),
     );
     await env.EVENTS.emit("task_ready", { id, channel: args.channel });
     return { id, status: "ready" };
@@ -479,40 +401,34 @@ export const task_create = mutation({
 
 export const task_claim = mutation({
   description: "Claims a ready task with a lease duration.",
-  placement: "server",
   args: {
     type: "object",
     properties: { id: { type: "string" }, leaseSeconds: { type: "integer" } },
     required: ["id"],
   },
   async handler(args, env: Env<"DB">, ctx) {
-    const until = ctx.now() + (args.leaseSeconds ?? 300) * 1000;
-    await env.DB.transaction((sql) => {
-      sql.exec(
-        "update messages set task_status = 'claimed', claimed_by = ?, claim_until = ? where id = ? and task_status = 'ready'",
-        ctx.subject ?? "unknown",
-        until,
-        args.id,
-      );
-    });
+    const until = Date.now() + (args.leaseSeconds ?? 300) * 1000;
+    env.DB.sql.exec(
+      "update messages set task_status = 'claimed', claimed_by = ?, claim_until = ? where id = ? and task_status = 'ready'",
+      writer(ctx),
+      until,
+      args.id,
+    );
     return { id: args.id, claim_until: until };
   },
 });
 
 export const task_renew = mutation({
   description: "Extends the lease on a claimed task.",
-  placement: "server",
   idempotent: true,
   args: {
     type: "object",
     properties: { id: { type: "string" }, leaseSeconds: { type: "integer" } },
     required: ["id"],
   },
-  async handler(args, env: Env<"DB">, ctx) {
-    const until = ctx.now() + (args.leaseSeconds ?? 300) * 1000;
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set claim_until = ? where id = ?", until, args.id);
-    });
+  async handler(args, env: Env<"DB">) {
+    const until = Date.now() + (args.leaseSeconds ?? 300) * 1000;
+    env.DB.sql.exec("update messages set claim_until = ? where id = ?", until, args.id);
     return { id: args.id, claim_until: until };
   },
 });
@@ -524,9 +440,7 @@ export const task_complete = mutation({
   changes: ["read", "badge"],
   args: { type: "object", properties: { id: { type: "string" }, summary: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set task_status = 'completed' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update messages set task_status = 'completed' where id = ?", args.id);
     await env.EVENTS.emit("task_completed", { id: args.id, summary: args.summary ?? "" });
     return { id: args.id, status: "completed" };
   },
@@ -534,26 +448,20 @@ export const task_complete = mutation({
 
 export const task_fail = mutation({
   description: "Marks a task failed.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" }, reason: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set task_status = 'failed' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update messages set task_status = 'failed' where id = ?", args.id);
     return { id: args.id, status: "failed" };
   },
 });
 
 export const task_release = mutation({
   description: "Releases a claimed task back to ready.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set task_status = 'ready', claimed_by = null, claim_until = null where id = ?", args.id);
-    });
+    env.DB.sql.exec("update messages set task_status = 'ready', claimed_by = null, claim_until = null where id = ?", args.id);
     return { id: args.id, status: "ready" };
   },
 });
@@ -564,9 +472,7 @@ export const task_block = mutation({
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" }, reason: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set task_status = 'blocked' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update messages set task_status = 'blocked' where id = ?", args.id);
     await env.EVENTS.emit("task_blocked", { id: args.id, reason: args.reason ?? "" });
     return { id: args.id, status: "blocked" };
   },
@@ -578,9 +484,7 @@ export const task_unblock = mutation({
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set task_status = 'ready' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update messages set task_status = 'ready' where id = ?", args.id);
     await env.EVENTS.emit("task_ready", { id: args.id });
     return { id: args.id, status: "ready" };
   },
@@ -588,13 +492,10 @@ export const task_unblock = mutation({
 
 export const task_cancel = mutation({
   description: "Cancels a task.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set task_status = 'cancelled' where id = ?", args.id);
-    });
+    env.DB.sql.exec("update messages set task_status = 'cancelled' where id = ?", args.id);
     return { id: args.id, status: "cancelled" };
   },
 });
@@ -605,17 +506,14 @@ export const task_reopen = mutation({
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("update messages set task_status = 'ready', claimed_by = null where id = ?", args.id);
-    });
+    env.DB.sql.exec("update messages set task_status = 'ready', claimed_by = null where id = ?", args.id);
     await env.EVENTS.emit("task_ready", { id: args.id });
     return { id: args.id, status: "ready" };
   },
 });
 
 export const schedule_create = mutation({
-  description: "Schedules a one-shot or recurring post and arms the BoardScheduler Actor.",
-  placement: "server",
+  description: "Schedules a one-shot or recurring post and arms the board's alarm.",
   args: {
     type: "object",
     properties: {
@@ -626,35 +524,28 @@ export const schedule_create = mutation({
     },
     required: ["channel", "body", "atMs"],
   },
-  async handler(args, env: Env<"DB" | "ACTORS">, ctx) {
-    const id = `sched_${ctx.now()}_${Math.floor(ctx.random() * 1e9)}`;
-    await env.DB.transaction(
-      (sql) => {
-        sql.exec(
-          "insert into schedules (id, channel, body, next_at, every_ms) values (?, ?, ?, ?, ?)",
-          id,
-          args.channel,
-          args.body,
-          args.atMs,
-          args.everyMs ?? null,
-        );
-      },
-      { schema: SCHEMA },
+  async handler(args, env: Env<"DB">) {
+    const id = `sched_${crypto.randomUUID()}`;
+    env.DB.sql.exec(
+      "insert into schedules (id, channel, body, next_at, every_ms) values (?, ?, ?, ?, ?)",
+      id,
+      args.channel,
+      args.body,
+      args.atMs,
+      args.everyMs ?? null,
     );
-    await env.ACTORS.namespace(BoardScheduler).getByName("default").arm(args.atMs);
+    const armed = await env.DB.getAlarm();
+    if (armed === null || args.atMs < armed) await env.DB.setAlarm(args.atMs);
     return { id, next_at: args.atMs };
   },
 });
 
 export const schedule_cancel = mutation({
   description: "Cancels a scheduled post.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB">) {
-    await env.DB.transaction((sql) => {
-      sql.exec("delete from schedules where id = ?", args.id);
-    });
+    env.DB.sql.exec("delete from schedules where id = ?", args.id);
     return { id: args.id };
   },
 });
@@ -667,6 +558,8 @@ export const app = defineApp({
   category: "AI",
   icon: "client/icon.svg",
   own: "network",
+  database: AgentBoard,
+  migrations: MIGRATIONS,
   badge,
   widgets: [{ name: "Agent Board", query: widget, sizes: ["2x2", "4x2"] }],
   hooks: [

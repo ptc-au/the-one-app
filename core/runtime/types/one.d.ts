@@ -1,20 +1,10 @@
-// The One App V8 runtime app model (`core/runtime`).
-// Every bit of I/O goes through `env` or `ctx`, recorded by the runtime so replay and the model checker control
-// time, randomness, and every external answer.
+// The app model of One Core's V8 runtime (`core/runtime`): what an app's `server/` and `client/routes/` import as "one".
+// Its words are its ecosystems': Convex's `query`, `mutation` and `args`; a Durable Object's `ctx.storage.sql`,
+// `alarm()` and `env` bindings; Workers' `Request`, `Response` and streams; MCP's tools, progress and elicitation.
+// Every bit of I/O goes through `env` or `ctx`, or the Web APIs the runtime records (`Date.now()`, `crypto`, timers),
+// so replay and the model checker control time, randomness and every answer.
 
-// ---------------------------------------------------------------------------
-// Plain data & JSON Schema (MCP inputSchema / outputSchema with TS inference)
-// ---------------------------------------------------------------------------
-
-/** Data that crosses the wire or persists in state: structured-cloneable plain values, no functions or classes. */
-export type Plain =
-  | null
-  | boolean
-  | number
-  | bigint
-  | string
-  | readonly Plain[]
-  | { readonly [key: string]: Plain | undefined };
+// JSON Schema, as MCP's `inputSchema`, with the TypeScript type it describes inferred.
 
 export type JsonValue =
   | null
@@ -127,29 +117,19 @@ export type InferSchema<S extends JsonSchema> =
   : S extends { readonly type: "object" } ? Record<string, JsonValue>
   : JsonValue;
 
-// ---------------------------------------------------------------------------
-// Callers, Subjects, Permissions & Placement
-// ---------------------------------------------------------------------------
 
-/** Who the call runs for. Explicit on every call; nothing hidden in process state. */
-export type Subject =
-  | `users/${string}`
-  | `groups/${string}`
-  | "network"
-  | `links/${string}`;
+// Callers and placement.
 
-/** Who initiated the call. Housekeeping runs with no subject and declared permissions. */
+/** Who a call runs for, as its owner's name says. A sharing link is a subject of its own. */
+export type Subject = `users/${string}` | `groups/${string}` | "network" | `links/${string}`;
+
+/** Who made the call: a person, a sharing link, or housekeeping, which has no subject and declares `permissions`. */
 export type Caller =
   | { readonly kind: "person"; readonly user: `users/${string}`; readonly device?: string }
-  | { readonly kind: "link"; readonly id: `links/${string}`; readonly token: string }
-  | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] }
-  | { readonly kind: "app"; readonly app: string; readonly onBehalfOf: Subject | null };
+  | { readonly kind: "link"; readonly link: `links/${string}` }
+  | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] };
 
-/**
- * Declared permission for untrusted apps and housekeeping tasks.
- * Untrusted apps run in their own OS process/isolate behind the wall and can only reach declared permissions.
- * Housekeeping tasks declare their permissions so network owners can inspect them.
- */
+/** What an untrusted app or a housekeeping function may reach, which a network's owners see before it runs. */
 export type Permission =
   | `app:${string}`
   | `app:${string}:${string}`
@@ -161,17 +141,14 @@ export type Permission =
   | "notify"
   | "ai";
 
-/** Where a function may run. The app chooses; no clever auto-placement. */
+/** Where a function runs: on the person's device, on a server, or `smart` (the default), where its bindings allow. */
 export type Placement = "device" | "server" | "smart";
 
-// ---------------------------------------------------------------------------
-// SQLite / Actor (Cloudflare Durable Object surface)
-// ---------------------------------------------------------------------------
+// The database: an Actor, with a Durable Object's storage API over SQLite.
 
-export type SqlStorageValue = ArrayBuffer | Uint8Array | string | number | null;
+export type SqlStorageValue = ArrayBuffer | string | number | null;
 
-export interface SqlStorageCursor<Row extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>
-  extends Iterable<Row> {
+export interface SqlStorageCursor<Row extends Record<string, SqlStorageValue>> extends Iterable<Row> {
   readonly columnNames: readonly string[];
   readonly rowsRead: number;
   readonly rowsWritten: number;
@@ -181,7 +158,6 @@ export interface SqlStorageCursor<Row extends Record<string, SqlStorageValue> = 
   raw<U extends SqlStorageValue[] = SqlStorageValue[]>(): IterableIterator<U>;
 }
 
-/** Cloudflare Durable Object `SqlStorage` surface over SQLite. Synchronous within a turn. */
 export interface SqlStorage {
   exec<Row extends Record<string, SqlStorageValue> = Record<string, SqlStorageValue>>(
     query: string,
@@ -190,137 +166,98 @@ export interface SqlStorage {
   readonly databaseSize: number;
 }
 
-export interface ActorId {
-  readonly name?: string;
-  toString(): string;
-  equals(other: ActorId): boolean;
-}
-
+/** A Durable Object's `ctx.storage`, SQLite only. A turn's writes up to its first `await` commit together. */
 export interface ActorStorage {
   readonly sql: SqlStorage;
   transactionSync<T>(closure: () => T): T;
-  transaction<T>(closure: () => Promise<T>): Promise<T>;
   getAlarm(): Promise<number | null>;
   setAlarm(scheduledTime: number | Date): Promise<void>;
   deleteAlarm(): Promise<void>;
 }
 
 export interface ActorState {
-  readonly id: ActorId;
+  /** The database's id: the subject whose data it holds. */
+  readonly id: { readonly name: Subject };
   readonly storage: ActorStorage;
   blockConcurrencyWhile<T>(callback: () => Promise<T>): Promise<T>;
   waitUntil(promise: Promise<unknown>): void;
-  /** Recorded epoch milliseconds (as Date.now). */
-  now(): number;
-  /** Recorded epoch nanoseconds as BigInt. */
-  time(): bigint;
-  /** Recorded PRNG in [0, 1). */
-  random(): number;
-  /** Recorded random bytes. */
-  randomBytes(length: number): Uint8Array;
 }
 
 /**
- * Long-lived stateful entity with its own SQLite storage, alarms, and RPC methods.
- * Follows the Cloudflare Durable Object surface. One holder per id (lease managed by the runtime).
+ * An app's database, one for each subject with data, held by one runtime at a time. An app extends it, as a Durable
+ * Object class, to add `alarm()` and RPC methods over the same SQLite, and names the class in `defineApp({ database })`.
  */
-export declare abstract class Actor<E extends Partial<AllBindings> = Env<never>> {
+export declare abstract class Actor<E = {}> {
   protected readonly ctx: ActorState;
   protected readonly env: E;
   constructor(ctx: ActorState, env: E);
-  /** Fired by the runtime when `ctx.storage.setAlarm(...)` becomes due. */
   alarm?(): void | Promise<void>;
-  /** Optional hook when an actor moves to a new code version between messages. */
-  upgrade?(previousVersion: string): void | Promise<void>;
 }
 
-type ActorMethods<A extends Actor<any>> = {
-  [K in keyof A as K extends "ctx" | "env" | "alarm" | "upgrade"
-    ? never
-    : A[K] extends (...args: any[]) => any
-      ? K
-      : never]: A[K] extends (...args: infer P) => infer R
-    ? (...args: P) => Promise<Awaited<R>>
-    : never;
-};
+/** `env.DB`: the database's storage, and the RPC methods of the app's own `Actor` class if it has one. */
+export type Database<D extends Actor<any> = Actor> = ActorStorage & Omit<D, "alarm">;
 
-export type ActorStub<A extends Actor<any>> = ActorMethods<A> & {
-  readonly id: ActorId;
-  readonly name?: string;
-};
+// Bindings: what `env` holds. A function names the ones it uses (`env: Env<"DB" | "AI">`), and a deploy reads them.
 
-export interface ActorNamespace<A extends Actor<any> = Actor<any>> {
-  idFromName(name: string): ActorId;
-  idFromString(id: string): ActorId;
-  newUniqueId(): ActorId;
-  get(id: ActorId): ActorStub<A>;
-  getByName(name: string): ActorStub<A>;
-}
-
-// ---------------------------------------------------------------------------
-// Bindings (`Env<...>`) — every capability today's 61 apps need
-// ---------------------------------------------------------------------------
-
-/** App's SQLite database (backed by a leased Database Actor). */
-export interface DbBinding {
-  readonly sql: SqlStorage;
-  /** Runs `fn` in an atomic SQLite transaction, applying `schema` migrations once if provided. */
-  transaction<T>(fn: (sql: SqlStorage) => T, options?: { readonly schema?: readonly string[] }): Promise<T>;
-  /** Runs a write with an explicit idempotency key (required for the second write in multi-DB mutations). */
-  idempotent<T>(key: string, fn: (sql: SqlStorage) => T): Promise<T>;
-}
-
-export interface BlobHead {
+/** A blob's metadata, as an R2 object's. */
+export interface BlobObject {
+  readonly key: string;
   readonly size: number;
   readonly etag: string;
+  readonly httpMetadata?: { readonly contentType?: string };
 }
 
-export interface BlobEntry {
-  readonly data: Uint8Array;
-  readonly etag: string;
+/**
+ * A blob and its bytes, as an R2 object body's. `body` streams from the host: passing it on to `env.FETCH`, `put` or a
+ * `Response` never brings it into V8; `arrayBuffer()`, `text()` and `json()` do, so keep them to small blobs.
+ */
+export interface BlobObjectBody extends BlobObject {
+  readonly body: ReadableStream<Uint8Array>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): Promise<string>;
+  json<T>(): Promise<T>;
 }
 
-export interface ArtifactHandle {
+/** An artifact's blobs, with an R2 bucket's API. `put` with `onlyIf` answers `null` when the condition fails. */
+export interface Artifact {
   readonly name: string;
-  read(path: string): Promise<BlobEntry | null>;
-  readText(path: string): Promise<{ readonly text: string; readonly etag: string } | null>;
-  write(path: string, data: Uint8Array | string): Promise<"ok" | "exists">;
-  replace(path: string, etag: string, data: Uint8Array | string): Promise<"ok" | "changed">;
-  update(path: string, change: (current: Uint8Array | null) => Uint8Array): Promise<void>;
-  list(prefix?: string): Promise<readonly string[]>;
-  head(path: string): Promise<BlobHead | null>;
-  remove(path: string): Promise<void>;
+  head(key: string): Promise<BlobObject | null>;
+  get(key: string): Promise<BlobObjectBody | null>;
+  put(
+    key: string,
+    value: ReadableStream<Uint8Array> | ArrayBuffer | ArrayBufferView | string | Blob,
+    options?: {
+      readonly onlyIf?: { readonly etagMatches?: string; readonly etagDoesNotMatch?: string };
+      readonly httpMetadata?: { readonly contentType?: string };
+    },
+  ): Promise<BlobObject | null>;
+  delete(keys: string | readonly string[]): Promise<void>;
+  list(options?: { readonly prefix?: string; readonly cursor?: string; readonly limit?: number }): Promise<{
+    readonly objects: readonly BlobObject[];
+    readonly truncated: boolean;
+    readonly cursor?: string;
+  }>;
 }
 
-/** App's own artifact storage plus creating and reaching shared artifacts. */
-export interface BlobsBinding extends ArtifactHandle {
-  /** Creates a new artifact owned by `ctx.subject` under `id` (e.g. `users/alice/made/<app>/<id>`). */
-  make(id: string): Promise<ArtifactHandle>;
-  /** Opens a shared artifact if both the caller and this app hold `relation`. Throws `RefusedError` if denied. */
-  reach(name: string, relation?: "viewer" | "editor" | "owner"): Promise<ArtifactHandle>;
-  /** Checks whether `reach(name, relation)` would succeed without throwing. */
-  reaches(name: string, relation?: "viewer" | "editor" | "owner"): Promise<boolean>;
+/** `env.BLOBS`: the subject's artifact of this app, and the artifacts it may create and open. */
+export interface Blobs extends Artifact {
+  /** Creates an artifact owned by the subject (`<subject>/made/<app>/<id>`). */
+  create(id: string): Promise<Artifact>;
+  /** Opens an artifact the caller and this app both hold `relation` on, or throws `RefusedError`. */
+  open(name: string, relation?: "viewer" | "editor" | "owner"): Promise<Artifact>;
 }
 
-export interface FetchVaultOptions {
-  /** Vault item slug or id; the edge injects the secret/OAuth token without exposing it to the app. */
-  readonly vault?: string;
-  /** Account hint when the Vault item holds multiple accounts (e.g. Google). */
-  readonly account?: string;
-  /** Forward on behalf of the calling app (OAuth on-behalf-of flow). */
-  readonly onBehalfOf?: string;
-  /** Query string parameters appended to the URL. */
-  readonly query?: Readonly<Record<string, string | number | boolean | readonly string[] | undefined>>;
-}
-
-/** Recorded HTTP fetch; with `{ vault }`, the network edge injects secrets so app code never sees them. */
-export type FetchBinding = (
+/**
+ * `env.FETCH`: `fetch`, recorded. With `vault`, the edge adds that Vault item's secret or OAuth token (refreshed with
+ * the scopes apps ask for), so app code never sees it; `account` picks one where the item holds several.
+ */
+export type Fetch = (
   input: string | URL | Request,
-  init?: RequestInit & FetchVaultOptions,
+  init?: RequestInit & { readonly vault?: string; readonly account?: string },
 ) => Promise<Response>;
 
-export interface AiChatMessage {
-  readonly role: "system" | "user" | "assistant" | "tool";
+export interface AiMessage {
+  readonly role: "system" | "user" | "assistant";
   readonly content:
     | string
     | readonly (
@@ -329,25 +266,21 @@ export interface AiChatMessage {
       )[];
 }
 
-export interface AiChatRequest {
-  readonly messages: readonly AiChatMessage[];
-  readonly responseFormat?: { readonly type: "json_object" | "json_schema"; readonly json_schema?: JsonObject };
-  readonly temperature?: number;
-  readonly maxTokens?: number;
+/** `env.AI`: Workers AI's `run`, through the network's AI Gateway, for `<provider>/<model>`. */
+export interface Ai {
+  run(
+    model: `${string}/${string}`,
+    inputs: {
+      readonly messages: readonly AiMessage[];
+      readonly response_format?: { readonly type: "json_object" } | { readonly type: "json_schema"; readonly json_schema: JsonObject };
+      readonly temperature?: number;
+      readonly max_tokens?: number;
+    },
+  ): Promise<{ readonly response: string; readonly usage?: { readonly prompt_tokens: number; readonly completion_tokens: number } }>;
 }
 
-export interface AiChatResponse {
-  readonly content: string;
-  readonly usage?: { readonly promptTokens: number; readonly completionTokens: number };
-}
-
-/** AI Gateway binding (`<provider>/<model>`), billed to the network's or person's Vault key. */
-export interface AiBinding {
-  chat(model: `${string}/${string}`, request: AiChatRequest): Promise<AiChatResponse>;
-}
-
-/** Push and in-app notifications (`notifications` app / wake). */
-export interface NotifyBinding {
+/** `env.NOTIFY`: tells a person something when they aren't looking. */
+export interface Notify {
   send(notification: {
     readonly title: string;
     readonly body?: string;
@@ -355,32 +288,22 @@ export interface NotifyBinding {
     readonly url?: string;
     readonly tag?: string;
   }): Promise<void>;
-  wake(deviceKey: string): Promise<{ readonly woken: boolean }>;
 }
 
-/** Durable event emission (`<app>.<event>`), stored for MCP Events and `onEvent` subscribers. */
-export interface EventsBinding {
+/** `env.EVENTS`: emits one of the app's declared events (`<app>.<event>`), kept for subscribers and MCP. */
+export interface Events {
   emit(event: string, payload: JsonObject): Promise<void>;
 }
 
-/** Invoke offered hooks (`collect`, `validate`, `mutate`). */
-export interface HooksBinding {
+/** `env.HOOKS`: calls the hooks this app offers, answered by every app that subscribes with `onHook`. */
+export interface Hooks {
   collect<T extends JsonValue = JsonValue>(hook: string, about: JsonObject): Promise<Readonly<Record<string, T>>>;
   validate(hook: string, about: JsonObject): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }>;
   mutate<T extends JsonObject = JsonObject>(hook: string, about: T): Promise<T>;
 }
 
-export interface AppCallOptions {
-  readonly subject?: Subject;
-  readonly onBehalfOf?: string;
-  /** Required when a mutation writes to two databases / external apps so retries are safe. */
-  readonly idempotencyKey?: string;
-}
-
-export interface InstalledAppInfo {
+export interface InstalledApp {
   readonly name: string;
-  readonly app: string;
-  readonly for: Subject;
   readonly title: string;
   readonly subtitle?: string;
   readonly category: AppCategory;
@@ -388,256 +311,108 @@ export interface InstalledAppInfo {
   readonly trusted: boolean;
 }
 
-/** Call other apps' exposed queries and mutations, and inspect installed/deployed apps. */
-export interface AppsBinding {
-  call<T = JsonValue>(app: string, fn: string, args?: JsonObject, options?: AppCallOptions): Promise<T>;
-  list(): Promise<readonly InstalledAppInfo[]>;
-  deployed(): Promise<readonly InstalledAppInfo[]>;
+/** `env.APPS`: calls another app's query or mutation as the same subject, and lists the apps installed for it. */
+export interface Apps {
+  call<T = JsonValue>(app: string, tool: string, args?: JsonObject, options?: { readonly idempotencyKey?: string }): Promise<T>;
+  list(): Promise<readonly InstalledApp[]>;
 }
 
-/** Fast host-side concurrent key-value table shared across threads/isolates (replaces ETS / persistent_term). */
-export interface TableBinding {
-  get<T extends Plain = Plain>(table: string, key: string): T | null;
-  put(table: string, key: string, value: Plain): void;
-  delete(table: string, key: string): void;
+/** `env.ASSETS`: the files deployed with the app (templates, fonts), as Workers' static assets. */
+export interface Assets {
+  fetch(input: string | URL | Request): Promise<Response>;
 }
 
-/** Load a compiled Wasm module bundled with the app (V8 on servers, wasmtime Pulley on iOS). */
-export interface WasmBinding {
-  load(path: string): Promise<WebAssembly.Module>;
-}
-
-/** Read static assets deployed with the app (templates, spreadsheets, fonts). */
-export interface FilesBinding {
-  read(path: string): Promise<Uint8Array>;
-  text(path: string): Promise<string>;
-}
-
-export interface ProgramResult {
-  readonly status: number;
-  readonly stdout: Uint8Array;
-  readonly stderr: Uint8Array;
-}
-
-export interface RunningProgram {
-  readonly pid: number;
-  readonly stdout: ReadableStream<Uint8Array>;
-  readonly stderr: ReadableStream<Uint8Array>;
-  write(chunk: Uint8Array | string): Promise<void>;
-  closeStdin(): Promise<void>;
-  wait(): Promise<number>;
-  kill(): Promise<void>;
-}
-
-/** Run OS programs in their own process group, with a machine-local scratch folder. Server-only. */
-export interface ProgramBinding {
-  run(
+/** `env.PROGRAM`: runs a program on the server in its own process group, as Deno's `Deno.Command`. */
+export interface Program {
+  output(
     command: string,
-    args?: readonly string[],
-    options?: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>>; readonly stdin?: Uint8Array | string; readonly timeoutMs?: number },
-  ): Promise<ProgramResult>;
+    options?: {
+      readonly args?: readonly string[];
+      readonly cwd?: string;
+      readonly env?: Readonly<Record<string, string>>;
+      readonly stdin?: ReadableStream<Uint8Array> | string;
+      readonly signal?: AbortSignal;
+    },
+  ): Promise<{ readonly code: number; readonly stdout: ReadableStream<Uint8Array>; readonly stderr: ReadableStream<Uint8Array> }>;
   spawn(
     command: string,
-    args?: readonly string[],
-    options?: { readonly cwd?: string; readonly env?: Readonly<Record<string, string>> },
-  ): Promise<RunningProgram>;
-  /** Machine-local persistent folder for this app (survives updates, removed on uninstall). */
-  folder(subpath?: string): string;
+    options?: { readonly args?: readonly string[]; readonly cwd?: string; readonly env?: Readonly<Record<string, string>> },
+  ): Promise<{
+    readonly pid: number;
+    readonly stdin: WritableStream<Uint8Array>;
+    readonly stdout: ReadableStream<Uint8Array>;
+    readonly stderr: ReadableStream<Uint8Array>;
+    readonly status: Promise<{ readonly code: number }>;
+    kill(signal?: "SIGTERM" | "SIGKILL"): void;
+  }>;
+  /** This app's folder on this machine, kept across updates and removed with the app. */
+  readonly folder: string;
 }
 
-/** On-demand container images built from a `Dockerfile` in the app (Podman / Cloudflare Containers). Server-only. */
-export interface ContainersBinding {
-  start(dir: string): Promise<{ readonly url: string }>;
-  stop(dir: string): Promise<void>;
+/** `env.DEVICES`: the subject's devices, and calling this app's `placement: "device"` functions on one of them. */
+export interface Devices {
+  list(): Promise<readonly { readonly id: string; readonly name: string; readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web"; readonly online: boolean }[]>;
+  call<T = JsonValue>(device: string, tool: string, args?: JsonObject): Promise<T>;
 }
 
-/** Direct S3/R2 network bucket access (for database logs, backups, soft-delete). Server-only. */
-export interface BucketBinding {
-  read(key: string): Promise<BlobEntry | null>;
-  write(key: string, data: Uint8Array, options?: { readonly ifNoneMatch?: "*" }): Promise<"ok" | "exists">;
-  list(prefix: string): Promise<readonly string[]>;
-  remove(key: string): Promise<void>;
-  size(key: string): Promise<number | null>;
+/** `env.WEBHOOKS`: an address outside services post to, answered by this app's `webhook` of that name. */
+export interface Webhooks {
+  create(name: string): Promise<{ readonly url: string }>;
+  delete(name: string): Promise<void>;
 }
 
-/** Server environment secrets declared in the app manifest (`$ONE_HOME/server/env`). Server-only. */
-export interface SecretsBinding {
-  get(name: string): string | undefined;
-  require(name: string): string;
+export interface Bindings<D extends Actor<any> = Actor> {
+  // Anywhere.
+  readonly DB: Database<D>;
+  readonly BLOBS: Blobs;
+  readonly FETCH: Fetch;
+  readonly APPS: Apps;
+  readonly ASSETS: Assets;
+  // Servers only.
+  readonly AI: Ai;
+  readonly NOTIFY: Notify;
+  readonly EVENTS: Events;
+  readonly HOOKS: Hooks;
+  readonly PROGRAM: Program;
+  readonly DEVICES: Devices;
+  readonly WEBHOOKS: Webhooks;
 }
 
-export interface DeviceInfo {
-  readonly key: string;
-  readonly name: string;
-  readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web";
-  readonly online: boolean;
-}
+export type BindingName = keyof Bindings;
+export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS";
+export type AllowedBindings<P extends Placement> = P extends "device" ? Exclude<BindingName, ServerBinding> : BindingName;
 
-export interface DeviceMcpBuild {
-  readonly url: string;
-  readonly sha256: string;
-  readonly program: string;
-}
+/** The bindings a function uses, by name: `Env<"DB" | "AI">`, or `Env<"DB", Board>` for the app's own `Actor`. */
+export type Env<K extends BindingName = never, D extends Actor<any> = Actor> = { readonly [P in K]: Bindings<D>[P] };
 
-/** Reach a person's own devices (and their local OS-permission MCP helpers). Server-only. */
-export interface DevicesBinding {
-  list(): Promise<readonly DeviceInfo[]>;
-  ask<T = JsonValue>(deviceKey: string, capability: string, method: string, args?: JsonObject): Promise<T>;
-  mcp<T = JsonValue>(deviceKey: string, server: DeviceMcpBuild, tool: string, args?: JsonObject): Promise<T>;
-}
-
-/** Mint inbound edge webhook URLs (`/webhooks/<owner>/<app>/<token>`). Server-only. */
-export interface WebhooksBinding {
-  create(name: string): Promise<{ readonly url: string; readonly token: string }>;
-  revoke(name: string): Promise<void>;
-}
-
-/** Structured telemetry to GreptimeDB. Server-only. */
-export interface TelemetryBinding {
-  record(table: string, fields: JsonObject, tags?: Readonly<Record<string, string>>): Promise<void>;
-  sql<Row extends JsonObject = JsonObject>(query: string): Promise<readonly Row[]>;
-}
-
-export interface DetectedTextBox {
-  readonly text: string;
-  readonly confidence: number;
-  readonly box: { readonly x: number; readonly y: number; readonly width: number; readonly height: number };
-}
-
-/** On-device Vision / OCR / document & barcode scanning. Device-only. */
-export interface VisionBinding {
-  canDetectText(): boolean;
-  detectText(image: Uint8Array | Blob): Promise<readonly DetectedTextBox[]>;
-  scanDocuments(): Promise<readonly Blob[]>;
-  scanCode(): Promise<string | null>;
-}
-
-/** Device-local capabilities (file picker, image resize, passkeys, clipboard, share, haptics). Device-only. */
-export interface DeviceBinding {
-  pickFiles(options?: { readonly accept?: string; readonly multiple?: boolean }): Promise<readonly Blob[]>;
-  resizeImage(image: Blob | Uint8Array, options: { readonly maxWidthOrHeight: number; readonly quality?: number }): Promise<Blob>;
-  copy(text: string): Promise<void>;
-  share(text: string): Promise<"shared" | "copied" | undefined>;
-  haptic(kind: "light" | "medium" | "heavy" | "success" | "warning" | "error"): void;
-  play(src: string): Promise<void>;
-}
-
-/** Named Actor namespaces bound to the app. */
-export interface ActorsBinding {
-  namespace<A extends Actor<any>>(actor: abstract new (ctx: ActorState, env: any) => A): ActorNamespace<A>;
-}
-
-/** All platform bindings by name. */
-export interface AllBindings {
-  // Available on both device and server
-  readonly DB: DbBinding;
-  readonly BLOBS: BlobsBinding;
-  readonly FETCH: FetchBinding;
-  readonly APPS: AppsBinding;
-  readonly WASM: WasmBinding;
-  readonly FILES: FilesBinding;
-  readonly ACTORS: ActorsBinding;
-
-  // Server-only bindings (refused on `placement: "device"`)
-  readonly AI: AiBinding;
-  readonly NOTIFY: NotifyBinding;
-  readonly EVENTS: EventsBinding;
-  readonly HOOKS: HooksBinding;
-  readonly TABLE: TableBinding;
-  readonly PROGRAM: ProgramBinding;
-  readonly CONTAINERS: ContainersBinding;
-  readonly BUCKET: BucketBinding;
-  readonly SECRETS: SecretsBinding;
-  readonly DEVICES: DevicesBinding;
-  readonly WEBHOOKS: WebhooksBinding;
-  readonly TELEMETRY: TelemetryBinding;
-
-  // Device-only bindings (refused on `placement: "server"`)
-  readonly VISION: VisionBinding;
-  readonly DEVICE: DeviceBinding;
-}
-
-export type BindingName = keyof AllBindings;
-
-export type SharedBinding = "DB" | "BLOBS" | "FETCH" | "APPS" | "WASM" | "FILES" | "ACTORS";
-
-export type ServerOnlyBinding =
-  | "AI"
-  | "NOTIFY"
-  | "EVENTS"
-  | "HOOKS"
-  | "TABLE"
-  | "PROGRAM"
-  | "CONTAINERS"
-  | "BUCKET"
-  | "SECRETS"
-  | "DEVICES"
-  | "WEBHOOKS"
-  | "TELEMETRY";
-
-export type DeviceOnlyBinding = "VISION" | "DEVICE";
-
-export type AllowedBindings<P extends Placement> =
-  P extends "device" ? SharedBinding | DeviceOnlyBinding
-  : P extends "server" ? SharedBinding | ServerOnlyBinding
-  : SharedBinding | ServerOnlyBinding;
-
-/**
- * Picks bindings by name: `Env<"DB" | "AI">`.
- * Deploy reads the requested bindings from the handler's `env` type and refuses disallowed combinations.
- */
-export type Env<K extends BindingName = never> = { readonly [P in K]: AllBindings[P] };
-
-// ---------------------------------------------------------------------------
-// Call context, errors & special return values (files/blobs)
-// ---------------------------------------------------------------------------
-
-export interface AskResult<S extends ObjectSchema = EmptyObjectSchema> {
-  readonly action: "accept" | "decline" | "cancel";
-  readonly content?: InferSchema<S>;
-}
+// A call's context and errors.
 
 export interface CallContext {
-  /** Who this call runs for. `null` for housekeeping tasks. */
+  /** Who this call runs for; `null` for housekeeping. */
   readonly subject: Subject | null;
-  /** Who initiated this call (person, sharing link, housekeeping, or another app). */
   readonly caller: Caller;
-  /** Aborted if the call is cancelled or exceeds its deadline. */
+  /** Aborts when the call is cancelled or runs out of time. */
   readonly signal: AbortSignal;
-  /** Recorded epoch milliseconds (as Date.now). */
-  now(): number;
-  /** Recorded epoch nanoseconds as BigInt. */
-  time(): bigint;
-  /** Recorded PRNG in [0, 1). */
-  random(): number;
-  /** Recorded random bytes. */
-  randomBytes(length: number): Uint8Array;
-  /** Recorded cancellable sleep. */
-  sleep(ms: number): Promise<void>;
-  /** Reports progress on a long-running MCP Task (`statusMessage`). */
-  stage(message: string): void;
-  /** Pauses for user input via MCP elicitation (`input_required`). */
-  ask<const S extends ObjectSchema = EmptyObjectSchema>(
+  /** MCP progress: what a long call is doing now. */
+  progress(message: string): void;
+  /** MCP elicitation: asks the person for what `requestedSchema` describes, and waits for their answer. */
+  elicit<const S extends ObjectSchema = EmptyObjectSchema>(
     message: string,
     requestedSchema?: S,
-  ): Promise<AskResult<S>>;
-  /** Tells live clients to re-run queries (all of this app's, or only the named ones). */
+  ): Promise<{ readonly action: "accept" | "decline" | "cancel"; readonly content?: InferSchema<S> }>;
+  /** Tells clients to ask the app's queries again (only those named), where no write to `env.DB` says so. */
   changed(queries?: readonly string[]): void;
-  /** Schedules post-response work tied to this invocation (recorded). */
+  /** Work that finishes after the answer, as Workers' `ctx.waitUntil`. */
   waitUntil(promise: Promise<unknown>): void;
-  /** Whether the caller owns `ctx.subject`. */
-  owns(): Promise<boolean>;
-  /** Whether the caller is a member of `groupOrNetwork`. */
-  isMember(groupOrNetwork: `groups/${string}` | "network"): Promise<boolean>;
 }
 
-/** Refusal due to bad input or caller state (not counted as a server error in telemetry). */
+/** A refusal for what the caller asked or may do, which isn't a server error. */
 export declare class RefusedError extends Error {
   readonly name: "RefusedError";
   constructor(message: string);
 }
 
-/** Structured AIP-193 error where retrying may help (e.g. a sleeping device). */
+/** An AIP-193 error a caller may retry, such as a device that's asleep. */
 export declare class StatusError extends Error {
   readonly name: "StatusError";
   readonly code: "unavailable" | "deadline_exceeded" | "resource_exhausted" | "failed_precondition" | "permission_denied";
@@ -645,215 +420,127 @@ export declare class StatusError extends Error {
   constructor(options: { readonly code: StatusError["code"]; readonly reason: string; readonly message: string });
 }
 
-/** Return value for a tool that answers with inline binary bytes (e.g. an attachment or thumbnail). */
-export interface BlobResponse {
-  readonly kind: "blob";
-  readonly mimeType: string;
-  readonly data: Uint8Array;
-}
+// `query` and `mutation`: every exported one is an MCP tool, unless `internal`.
 
-/** Return value for a tool that answers with a short-lived download link to an immutable artifact blob. */
-export interface FileResponse {
-  readonly kind: "file";
-  readonly mimeType: string;
-  readonly artifact: string;
-  readonly path: string;
-}
-
-export declare function blob(mimeType: string, data: Uint8Array): BlobResponse;
-export declare function file(mimeType: string, artifact: string, path: string): FileResponse;
-
-// ---------------------------------------------------------------------------
-// `query` and `mutation`
-// ---------------------------------------------------------------------------
-
-type ExposureFields =
+type Exposure =
   | { readonly internal?: false; readonly description: string }
   | { readonly internal: true; readonly description?: string };
 
-export type QueryDefinition<
-  Args extends ObjectSchema,
-  Result,
-  P extends Placement,
-  B extends AllowedBindings<P>,
-> = ExposureFields & {
-  /** Optional MCP tool name override (defaults to the exported identifier; useful for JS keywords like `delete`). */
-  readonly name?: string;
-  readonly args: Args;
-  readonly returns?: JsonSchema;
-  readonly placement?: P;
-  readonly permissions?: readonly Permission[];
-  readonly byLink?: boolean;
-  readonly maxAge?: number;
-  readonly background?: boolean;
-  readonly noStore?: boolean;
-  readonly taskSupport?: "optional" | "required";
-  readonly handler: (args: InferSchema<Args>, env: Env<B>, ctx: CallContext) => Result | Promise<Result>;
-};
-
-export type MutationDefinition<
-  Args extends ObjectSchema,
-  Result,
-  P extends Placement,
-  B extends AllowedBindings<P>,
-> = ExposureFields & {
-  /** Optional MCP tool name override (defaults to the exported identifier; useful for JS keywords like `delete`). */
-  readonly name?: string;
-  readonly args: Args;
-  readonly returns?: JsonSchema;
-  readonly placement?: P;
-  readonly permissions?: readonly Permission[];
-  readonly byLink?: boolean;
-  readonly idempotent?: boolean;
-  /** Which query names to invalidate on clients; `[]` notifies nobody; omitted invalidates all. */
-  readonly changes?: readonly string[];
-  readonly taskSupport?: "optional" | "required";
-  readonly handler: (args: InferSchema<Args>, env: Env<B>, ctx: CallContext) => Result | Promise<Result>;
-};
-
-/** Callable handle returned by `query(...)`. Screens import and call it inside async `createMemo`. */
-export interface QueryHandle<
-  Args extends ObjectSchema,
-  Result,
-  P extends Placement = "smart",
-  B extends BindingName = never,
-> {
-  readonly kind: "query";
-  readonly placement: P;
-  readonly internal: boolean;
-  readonly description?: string;
-  readonly args: Args;
-  readonly _bindings?: B;
-  (args: InferSchema<Args>, options?: { readonly subject?: Subject }): Promise<Awaited<Result>>;
-}
-
-/** Callable handle returned by `mutation(...)`. Screens import and call it inside Solid `action()`. */
-export interface MutationHandle<
-  Args extends ObjectSchema,
-  Result,
-  P extends Placement = "smart",
-  B extends BindingName = never,
-> {
-  readonly kind: "mutation";
-  readonly placement: P;
-  readonly internal: boolean;
-  readonly description?: string;
-  readonly args: Args;
-  readonly _bindings?: B;
-  (args: InferSchema<Args>, options?: { readonly subject?: Subject; readonly idempotencyKey?: string }): Promise<Awaited<Result>>;
-}
-
 /**
- * Declares a read-only query. Exposed as an MCP tool by default (`description` required unless `internal: true`).
- * Clients cache and live-refresh query results.
+ * What a query or mutation's handler is given and answers. A handler that answers bytes (a file, a picture) returns a
+ * `Response`, whose body streams from the host when it came from `env.BLOBS`, `env.FETCH` or `env.ASSETS`.
  */
+type Definition<Args extends ObjectSchema, Result, P extends Placement, B extends AllowedBindings<P>, D extends Actor<any>> =
+  Exposure & {
+    /** The tool's name where its export's can't be it, such as `delete`. */
+    readonly name?: string;
+    readonly args: Args;
+    readonly returns?: ObjectSchema;
+    readonly placement?: P;
+    /** What an untrusted app's function reaches. */
+    readonly permissions?: readonly Permission[];
+    /** Whether a sharing link's holder may call it. */
+    readonly byLink?: boolean;
+    readonly taskSupport?: "optional" | "required";
+    readonly handler: (args: InferSchema<Args>, env: Env<B, D>, ctx: CallContext) => Result | Promise<Result>;
+  };
+
+export type QueryDefinition<Args extends ObjectSchema, Result, P extends Placement, B extends AllowedBindings<P>, D extends Actor<any>> =
+  Definition<Args, Result, P, B, D> & {
+    /** Seconds a client takes its answer as fresh, as HTTP's `Cache-Control: max-age`, where time changes it. */
+    readonly maxAge?: number;
+    /** A call nobody waits on (a device's own refresh), which doesn't keep a sleeping server awake. */
+    readonly background?: boolean;
+    /** An answer a device mustn't keep, such as what an encrypted item holds. */
+    readonly noStore?: boolean;
+  };
+
+export type MutationDefinition<Args extends ObjectSchema, Result, P extends Placement, B extends AllowedBindings<P>, D extends Actor<any>> =
+  Definition<Args, Result, P, B, D> & {
+    /** Asked again, it does what it did: MCP's `idempotentHint`. */
+    readonly idempotent?: boolean;
+    /** The queries whose answers it may change, as TanStack Query's `invalidateQueries`; all of them if left out. */
+    readonly changes?: readonly string[];
+  };
+
+/** What `query` and `mutation` give: a screen calls it as a function. */
+export interface QueryHandle<Args extends ObjectSchema, Result> {
+  readonly kind: "query";
+  (args: InferSchema<Args>): Promise<Awaited<Result>>;
+}
+
+export interface MutationHandle<Args extends ObjectSchema, Result> {
+  readonly kind: "mutation";
+  (args: InferSchema<Args>): Promise<Awaited<Result>>;
+}
+
+/** A query only reads. Clients keep its answers and ask again when a mutation or `ctx.changed` says they changed. */
 export declare function query<
   const Args extends ObjectSchema = EmptyObjectSchema,
   Result = unknown,
   const P extends Placement = "smart",
   const B extends AllowedBindings<P> = never,
->(definition: QueryDefinition<Args, Result, P, B>): QueryHandle<Args, Result, P, B>;
+  D extends Actor<any> = Actor,
+>(definition: QueryDefinition<Args, Result, P, B, D>): QueryHandle<Args, Result>;
 
-/**
- * Declares a state-changing mutation. Exposed as an MCP tool by default (`description` required unless `internal: true`).
- */
+/** A mutation changes something. */
 export declare function mutation<
   const Args extends ObjectSchema = EmptyObjectSchema,
   Result = unknown,
   const P extends Placement = "smart",
   const B extends AllowedBindings<P> = never,
->(definition: MutationDefinition<Args, Result, P, B>): MutationHandle<Args, Result, P, B>;
+  D extends Actor<any> = Actor,
+>(definition: MutationDefinition<Args, Result, P, B, D>): MutationHandle<Args, Result>;
 
-// ---------------------------------------------------------------------------
-// Triggers: housekeeping schedules, events, hooks, and webhooks
-// ---------------------------------------------------------------------------
+// Schedules, events, hooks and webhooks. They run on servers.
+//
+// One with `permissions` is housekeeping: it runs once, with no subject, and its permissions are listed to the
+// network's owners. One without runs once for each subject with data, as that subject (for an app whose data is the
+// network's, once, as the network).
 
-export interface ScheduleHandle<B extends BindingName = never> {
-  readonly kind: "schedule";
-  readonly every: number | string;
-  readonly description: string;
-  readonly permissions: readonly Permission[];
-  readonly _bindings?: B;
-}
-
-/**
- * Housekeeping schedule: runs with `ctx.subject === null` and `ctx.caller.kind === "housekeeping"`.
- * Declared `permissions` are shown to network owners.
- */
-export declare function schedule<const B extends AllowedBindings<"server"> = never>(definition: {
-  /** Interval in seconds (e.g. `3600` = on the hour UTC) or a 5-field cron expression. */
-  readonly every: number | string;
-  readonly description: string;
-  readonly permissions: readonly Permission[];
-  readonly handler: (env: Env<B>, ctx: CallContext) => void | Promise<void>;
-}): ScheduleHandle<B>;
-
-export interface EventTriggerHandle<B extends BindingName = never> {
-  readonly kind: "event";
-  readonly event: `${string}.${string}`;
-  readonly _bindings?: B;
-}
-
-/** Subscribes to an app event (`<app>.<event>`), delivered at least once. */
-export declare function onEvent<
-  Payload extends JsonObject = JsonObject,
-  const B extends AllowedBindings<"server"> = never,
->(definition: {
-  readonly event: `${string}.${string}`;
+interface TriggerOptions {
   readonly description?: string;
   readonly permissions?: readonly Permission[];
-  readonly handler: (payload: Payload, env: Env<B>, ctx: CallContext) => void | Promise<void>;
-}): EventTriggerHandle<B>;
-
-export interface HookTriggerHandle<B extends BindingName = never> {
-  readonly kind: "hook";
-  readonly hook: string;
-  readonly _bindings?: B;
 }
 
-/** Hooks into a platform or app hook (e.g. `"reach"`, `"renamed"`, `"google-account.scopes"`). */
-export declare function onHook<
-  About extends JsonObject = JsonObject,
-  Result = unknown,
-  const B extends AllowedBindings<"server"> = never,
->(definition: {
-  readonly hook: string;
-  readonly description?: string;
-  readonly permissions?: readonly Permission[];
-  readonly handler: (about: About, env: Env<B>, ctx: CallContext) => Result | Promise<Result>;
-}): HookTriggerHandle<B>;
-
-export interface WebhookRequest {
-  readonly name: string;
-  readonly method: string;
-  readonly path: string;
-  readonly query: string;
-  readonly headers: Readonly<Record<string, string>>;
-  readonly body: Uint8Array;
+export interface Trigger {
+  readonly kind: "schedule" | "event" | "hook" | "webhook";
 }
 
-export interface WebhookResponse {
-  readonly status?: number;
-  readonly headers?: Readonly<Record<string, string>>;
-  readonly body?: string | Uint8Array;
-}
+/** Runs on a schedule, as a Workers Cron Trigger: `cron` is a 5-field cron expression, in UTC. */
+export declare function schedule<const B extends BindingName = never, D extends Actor<any> = Actor>(
+  definition: TriggerOptions & {
+    readonly cron: string;
+    readonly description: string;
+    readonly handler: (env: Env<B, D>, ctx: CallContext) => void | Promise<void>;
+  },
+): Trigger;
 
-export interface WebhookHandle<B extends BindingName = never> {
-  readonly kind: "webhook";
-  readonly name: string;
-  readonly _bindings?: B;
-}
+/** Runs for each `<app>.<event>` it subscribes to, at least once. */
+export declare function onEvent<Payload extends JsonObject = JsonObject, const B extends BindingName = never, D extends Actor<any> = Actor>(
+  definition: TriggerOptions & {
+    readonly event: `${string}.${string}`;
+    readonly handler: (payload: Payload, env: Env<B, D>, ctx: CallContext) => void | Promise<void>;
+  },
+): Trigger;
 
-/** Inbound HTTP webhook handler at `/webhooks/<owner>/<app>/<token>`. */
-export declare function webhook<const B extends AllowedBindings<"server"> = never>(definition: {
-  readonly name: string;
-  readonly description?: string;
-  readonly handler: (request: WebhookRequest, env: Env<B>, ctx: CallContext) => WebhookResponse | Promise<WebhookResponse>;
-}): WebhookHandle<B>;
+/** Answers a platform or app hook (`"renamed"`, `"google-account.scopes"`). */
+export declare function onHook<About extends JsonObject = JsonObject, Result = unknown, const B extends BindingName = never, D extends Actor<any> = Actor>(
+  definition: TriggerOptions & {
+    readonly hook: string;
+    readonly handler: (about: About, env: Env<B, D>, ctx: CallContext) => Result | Promise<Result>;
+  },
+): Trigger;
 
-// ---------------------------------------------------------------------------
-// App manifest & declarations (events, hooks, widgets, settings)
-// ---------------------------------------------------------------------------
+/** Answers what an outside service posts to the address `env.WEBHOOKS.create(name)` gave, as a Workers `fetch` handler. */
+export declare function webhook<const B extends BindingName = never, D extends Actor<any> = Actor>(
+  definition: TriggerOptions & {
+    readonly name: string;
+    readonly handler: (request: Request, env: Env<B, D>, ctx: CallContext) => Response | Promise<Response>;
+  },
+): Trigger;
+
+// The app.
 
 export type AppCategory =
   | "Connectors"
@@ -866,15 +553,14 @@ export type AppCategory =
   | "Utilities"
   | "Admin";
 
-export interface EventDeclaration<
-  Filter extends ObjectSchema = EmptyObjectSchema,
-  Payload extends ObjectSchema = EmptyObjectSchema,
-> {
+export interface EventDeclaration {
   readonly name: string;
   readonly description: string;
-  readonly filter?: Filter;
-  readonly payload: Payload;
+  /** What a subscriber filters by. */
+  readonly filter?: ObjectSchema;
+  readonly payload: ObjectSchema;
   readonly delivery?: readonly ("poll" | "webhook")[];
+  /** The payload's field that says where it happened, and who did it, for a notification. */
   readonly place?: string;
   readonly author?: string;
 }
@@ -883,13 +569,8 @@ export interface HookDeclaration {
   readonly name: string;
   readonly kind: "collect" | "validate" | "mutate";
   readonly description: string;
+  /** Whether an untrusted app may answer it too. */
   readonly untrusted?: boolean;
-}
-
-export interface WidgetDeclaration {
-  readonly name: string;
-  readonly query: QueryHandle<any, any, any, any>;
-  readonly sizes: readonly ("2x2" | "4x2" | "4x4")[];
 }
 
 export interface AppManifest {
@@ -899,52 +580,30 @@ export interface AppManifest {
   readonly about: string;
   readonly category: AppCategory;
   readonly icon: string;
+  /** Whose data it keeps: each subject's (the default), or the network's, in one database. */
   readonly own?: "subject" | "network";
+  /** Its database's schema, applied in order, once each (SQLite's `user_version` counts them). */
+  readonly migrations?: readonly string[];
+  /** Its own `Actor` class, for `alarm()` and RPC methods over its database. */
+  readonly database?: abstract new (ctx: ActorState, env: any) => Actor<any>;
   readonly sensitive?: boolean;
+  /** The apps it needs, and what for. */
   readonly requires?: Readonly<Record<string, string>>;
-  readonly secrets?: Readonly<Record<string, string>>;
-  readonly events?: readonly EventDeclaration<any, any>[];
+  readonly events?: readonly EventDeclaration[];
   readonly hooks?: readonly HookDeclaration[];
-  readonly widgets?: readonly WidgetDeclaration[];
-  readonly badge?: QueryHandle<any, { readonly count: number }, any, any>;
+  readonly widgets?: readonly { readonly name: string; readonly query: QueryHandle<any, any>; readonly sizes: readonly ("2x2" | "4x2" | "4x4")[] }[];
+  readonly badge?: QueryHandle<any, { readonly count: number }>;
   readonly menuBarExtra?: { readonly icon: string; readonly route: string };
 }
 
 export declare function defineApp(manifest: AppManifest): AppManifest;
 
-// ---------------------------------------------------------------------------
-// Screens: Solid 2.0 file routes (`client/routes/[param].tsx`) as MCP Apps tools
-// ---------------------------------------------------------------------------
+// Screens: SolidStart file routes in `client/routes/`, each an MCP Apps tool. A route exports `description`, `args`
+// for its `[param]`s and inputs, and its component as default. A layout route (`receipts.tsx` beside `receipts/`)
+// draws `props.children` where the child route goes. Navigation, scanning and the rest are the UI library's (`ui`).
 
-/** Props handed to a Solid 2.0 route component (`client/routes/[param].tsx`). */
-export interface RouteProps<Args extends ObjectSchema = EmptyObjectSchema> {
-  /** Route path `[param]`s and query args, validated against the route's `args` schema. */
+/** What a route's component is given, as SolidStart's `RouteSectionProps`. */
+export interface RouteSectionProps<Args extends ObjectSchema = EmptyObjectSchema> {
   readonly params: InferSchema<Args>;
-  /** Navigates to another route of this app (pushes onto Back history unless `replace: true`). */
-  readonly navigate: (path: string, options?: { readonly replace?: boolean }) => void;
+  readonly children?: unknown;
 }
-
-/**
- * Contract every `client/routes/**\/*.tsx` file satisfies to be exported as an MCP Apps tool.
- * Route `[param]` segments map 1:1 to required string args; `args` adds descriptions and query params.
- */
-export interface ScreenRouteModule<Args extends ObjectSchema = EmptyObjectSchema> {
-  readonly description: string;
-  readonly args?: Args;
-  readonly default: (props: RouteProps<Args>) => unknown;
-}
-
-/**
- * Solid `action()` wrapper for screen mutations with optimistic stores.
- * Runs `fn` (which updates an optimistic store and awaits an exposed `mutation`), surfacing errors via toast
- * and rolling back the optimistic store if the mutation fails.
- */
-export interface ActionHandle<TArgs extends readonly unknown[], TResult> {
-  (...args: TArgs): Promise<TResult>;
-  readonly pending: () => boolean;
-  readonly error: () => Error | undefined;
-}
-
-export declare function action<TArgs extends readonly unknown[], TResult>(
-  fn: (...args: TArgs) => Promise<TResult>,
-): ActionHandle<TArgs, TResult>;

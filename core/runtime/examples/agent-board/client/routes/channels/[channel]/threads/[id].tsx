@@ -1,6 +1,5 @@
-// Screen route `/channels/[channel]/threads/[id]` — thread view with optimistic reply.
-import { createOptimisticStore, createSignal } from "solid-js";
-import { action, type RouteProps } from "one";
+import { action, createOptimisticStore, createSignal, refresh } from "solid-js";
+import type { RouteSectionProps } from "one";
 import { Button, Input, List, Row, Screen, Text } from "ui";
 import { reply, thread } from "../../../../../server/index.ts";
 
@@ -14,18 +13,20 @@ export const args = {
   required: ["channel", "id"],
 } as const;
 
-export default function ThreadScreen(props: RouteProps<typeof args>) {
+export default function ThreadScreen(props: RouteSectionProps<typeof args>) {
   const [text, setText] = createSignal("");
   const [data, setData] = createOptimisticStore(
     () => thread({ id: props.params.id }),
     { root: { id: props.params.id, channel: props.params.channel, author: "", body: "", created_at: 0 }, replies: [] },
   );
 
-  const sendReply = action(async (body: string) => {
+  const sendReply = action(async function* (body: string) {
     setData((state) => {
-      state.replies = [...state.replies, { id: "pending", author: "you", body, created_at: Date.now() }];
+      state.replies = [...state.replies, { id: `msg_${crypto.randomUUID()}`, author: "you", body, created_at: Date.now() }];
     });
     await reply({ id: props.params.id, body });
+    yield;
+    refresh(data);
     setText("");
   });
 
@@ -36,7 +37,7 @@ export default function ThreadScreen(props: RouteProps<typeof args>) {
         {(r) => <Row heading={r().author} text={r().body} />}
       </List>
       <Input value={text()} placeholder="Reply…" onChangeText={setText} />
-      <Button loading={sendReply.pending()} onPress={() => sendReply(text())}>Reply</Button>
+      <Button onPress={() => void sendReply(text())}>Reply</Button>
     </Screen>
   );
 }
