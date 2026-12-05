@@ -21,9 +21,10 @@ fn housekeeping() -> Principal {
 }
 
 impl Server {
-    /// Whether any app validates `reach`.
+    /// Whether any app of the network's validates `reach`, which is asked for the network: one a person deployed for
+    /// themselves has no say in it.
     fn decides(&self) -> bool {
-        self.apps.read().unwrap().values().any(|a| hooks(a, "reach"))
+        self.apps.read().unwrap().values().any(|a| a.owner == "network" && a.untrusted.is_none() && hooks(a, "reach"))
     }
 
     /// Whether `who` is `relation` of `artifact`, as the apps that validate `reach` say: `Err` says why not.

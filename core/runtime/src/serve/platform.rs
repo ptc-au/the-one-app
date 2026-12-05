@@ -202,7 +202,17 @@ impl Server {
         about: Value,
         who: &Principal,
     ) -> Result<(Value, Vec<(String, String)>), String> {
-        let apps: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
+        // A moment is hooked into by the apps that run for whoever it's for, the network's among them, and by nobody
+        // else's: what one person deploys has no say in another's (`OneCore.Hooks`). An untrusted app is asked
+        // nothing, as One Core's sandbox hooks it into nothing it could answer.
+        let all: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
+        let mut viewer = self.viewer(who.subject.as_deref());
+        let mut apps = vec![];
+        for app in all {
+            if app.untrusted.is_none() && Box::pin(viewer.sees(&app)).await.is_some() {
+                apps.push(app);
+            }
+        }
         let mut collected = serde_json::Map::new();
         let mut about = about;
         let mut unheard: Vec<(String, String)> = vec![];
