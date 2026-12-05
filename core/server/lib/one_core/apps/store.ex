@@ -113,7 +113,7 @@ defmodule OneCore.Apps.Store do
 
   @doc """
   What the app `artifact`'s listing says of its live build: its `generation`, `code`, `before`, `from`, `trusted` and
-  `ui`. Empty if there's no such app.
+  `ui`, and `failed` where it couldn't be built against that library. Empty if there's no such app.
   """
   def about(artifact) do
     with {:ok, listed, _tag} <- Bucket.read(listing(artifact)), %{} = version <- Listings.decoded(listed), do: version, else: (_ -> %{})
@@ -314,6 +314,19 @@ defmodule OneCore.Apps.Store do
   def built(artifact) do
     with {:ok, listed, tag} <- Bucket.read(listing(artifact)), %{} = version <- Listings.decoded(listed) do
       Bucket.replace(listing(artifact), JSON.encode!(written(version, %{"ui" => Entrypoint.library().code})), tag)
+    else
+      _ -> :absent
+    end
+  end
+
+  @doc """
+  Says that the app `artifact`'s live build couldn't be built again against this server's UI library, and why, in its
+  listing (`failed`), as `built/1` says it could: so no server tries it again until its owner deploys it or the library
+  changes, and where its owner sees their apps it says why it isn't current. `:ok`, or not where its listing changed.
+  """
+  def failed(artifact, why) do
+    with {:ok, listed, tag} <- Bucket.read(listing(artifact)), %{} = version <- Listings.decoded(listed) do
+      Bucket.replace(listing(artifact), JSON.encode!(written(version, %{"failed" => %{"ui" => Entrypoint.library().code, "why" => why}})), tag)
     else
       _ -> :absent
     end

@@ -449,7 +449,8 @@ defmodule OneCore.Apps.Deploy do
             repo: Store.repo(about["from"]),
             identity: about["from"] && Store.identity(about["from"], Path.basename(artifact)),
             from: about["from"],
-            ui: about["ui"]
+            ui: about["ui"],
+            failed: about["failed"]
           })
   end
 
@@ -540,8 +541,9 @@ defmodule OneCore.Apps.Deploy do
     code = Entrypoint.library().code
     deployed = if newest?(), do: deployed(), else: []
     stale =
-      for %{app: artifact, trusted: trusted, ui: ui} <- deployed,
+      for %{app: artifact, trusted: trusted, ui: ui} = app <- deployed,
           ui != code,
+          app[:failed]["ui"] != code,
           whose = Store.whose(artifact),
           Apps.runs?(trusted),
           do: {whose, artifact}
@@ -555,16 +557,20 @@ defmodule OneCore.Apps.Deploy do
       name = Path.basename(artifact)
 
       with %{"code" => hash} = about <- Store.about(artifact),
-           true <- about["ui"] != code and newest?() do
+           true <- about["ui"] != code and about["failed"]["ui"] != code and newest?() do
         files = Store.source(artifact, hash)
 
         if unchanged?(artifact, hash, name, files, Store.trusted?(about)) do
           Store.built(artifact)
         else
 
+          # Said once, for this build of the library: the listing keeps it, so the next try is for the next build.
           with {:error, why} <- rebuilt(whose, name, files),
                true <- Store.about(artifact)["ui"] != code,
-               do: Logger.error("#{artifact}'s app wasn't built again against this server's UI library: #{why}")
+               :ok <- Store.failed(artifact, why) do
+            forget([artifact])
+            Logger.error("#{artifact}'s app wasn't built again against this server's UI library: #{why}")
+          end
         end
       end
     end)
