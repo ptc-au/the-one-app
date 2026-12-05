@@ -29,8 +29,8 @@ export class Repos extends Actor {
 export type Locks = Pick<Repos, "take" | "unlock">;
 
 /**
- * Runs `work` in the repo `name`'s turn, and gives its answer. A database takes one message at a time, so a message
- * can't wait in it for another to give the turn back: whoever waits asks again, outside it.
+ * Runs `work` in the repo `name`'s turn, and gives its answer. Each `take` is a message of its own, which answers at once,
+ * so whoever waits asks again, outside the database.
  */
 export async function inTurn<T>(locks: Locks, name: string, work: () => Promise<T>): Promise<T> {
   let token: string | null;
