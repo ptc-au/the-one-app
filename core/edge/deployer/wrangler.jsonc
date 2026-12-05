@@ -8,8 +8,8 @@
   "observability": { "enabled": true },
   // What it runs in the Container (`run.js`), as text it's started with.
   "rules": [{ "type": "Text", "globs": ["**/*run.js"], "fallthrough": true }],
-  // Bun's own image, as it's published, which the deploy installs Wrangler into: `deploy.js` needs nothing else. 2 vCPU
-  // and 6 GiB, as the deploy unpacks the core's release for the fallback server's image, a few hundred MB. Two instances,
+  // Bun's own image, as it's published, which the deploy installs Wrangler into: `deploy.js` needs nothing else. Its size
+  // is the one `deployer.ts` starts it with (`INSTANCE`), which this type only stands in for. Two instances,
   // as a deploy starting right after the one before (`deployer.ts` stops its Container first) needs one while that
   // one's still stopping, which the limit counts (`container-max-instances` in `checks/assumptions.ts`).
   "containers": [{ "class_name": "EdgeDeploy", "image": "docker.io/oven/bun:1.4.4", "max_instances": 2, "instance_type": "standard-2" }],
