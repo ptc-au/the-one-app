@@ -55,7 +55,8 @@ for path in ${INPUT_HASH_EXCLUDE:-}; do excluded+=(":(exclude)$path"); done
       echo "${package/"$root/"/}"
       [[ $package == *"($root/"* ]] || continue
       dir=${package#*"($root/"} && dir=${dir%%)*}
-      grep -F "$root/$dir " <<<"$editions" | cut -d' ' -f2
+      # A path dependency outside the workspace (`third_party/`) has no edition listed: its Cargo.toml is among its files.
+      { grep -F "$root/$dir " <<<"$editions" || true; } | cut -d' ' -f2
       # A folder in it with a package.json of its own is JS (the renderer's checks), which Cargo builds nothing from.
       git ls-files -co --exclude-standard -z -- "$dir" $(git ls-files -co --exclude-standard -- "$dir/*/package.json" |
         sed 's|/package.json$||; s|^|:(exclude)|') "${excluded[@]}" | xargs -0r sha256sum
