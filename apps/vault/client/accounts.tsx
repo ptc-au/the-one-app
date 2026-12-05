@@ -194,6 +194,7 @@ async function holding(id: string) {
     const { requests } = await call("vault_list", {}, { subject: owner.value }).then(JSON.parse, () => ({ requests: [] as Request[] }))
     if (requests.some((request: Request) => request.id === id && request.state === "waiting")) return owner.value
   }
+  return undefined
 }
 
 /// Does something that changes the Vault, and says what the server said if it wouldn't. → whether it did.
