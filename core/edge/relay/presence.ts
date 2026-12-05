@@ -23,7 +23,7 @@ import type { Input, Reported } from "../updater/rules.ts";
 import { active, holder, type Active } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
 import { unserved, type Request, type Tunnel } from "../fallback/decide.ts";
-import { outage, type Outage } from "./outage.ts";
+import { failing, outage, type Outage } from "./outage.ts";
 
 declare global {
   interface Env {
@@ -130,7 +130,7 @@ export class Presence extends DurableObject<Env> {
     if (status && (was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status)) await this.seen(true);
     await this.moved(key, true);
     if (update) await this.updated({ reported: { key, ...update } });
-    if (await this.ctx.storage.get<Outage>("outage")) await this.look();
+    if ((await this.ctx.storage.get<Outage>("outage")) || (await this.ctx.storage.get<Outage>("failing"))) await this.look();
     const relay = await this.relay(key);
     if (relay === key && devices) await this.connected(devices);
     const now_active = await this.active(key);
@@ -343,8 +343,19 @@ export class Presence extends DurableObject<Env> {
     if (kept) await storage.put("outage", kept);
     else if (was) await storage.delete("outage");
     if (send) await this.alerted(send, (kept ?? was)!.since, now);
+    const failed = (await storage.get<Outage>("failing")) ?? null;
+    const next = failing(failed, { now, failed: (await storage.get<number>("failed at")) ?? null });
+    if (next.kept) await storage.put("failing", next.kept);
+    else if (failed) await storage.delete("failing");
+    if (next.send) await this.alerted(next.send, (next.kept ?? failed)!.since, now);
     await this.deliver();
-    if (kept || ((await storage.get<Delivery[]>("outbox")) ?? []).length) await this.wake(now + SILENT / 3);
+    if (kept || next.kept || ((await storage.get<Delivery[]>("outbox")) ?? []).length) await this.wake(now + SILENT / 3);
+  }
+
+  /** An isolate of the edge's Worker failed most of its requests lately (`edge.ts`), now. */
+  async failed() {
+    await this.ctx.storage.put("failed at", Date.now());
+    await this.look();
   }
 
   /** Its alarm, by `at` or sooner. */
@@ -354,23 +365,29 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Has the alert for there being no server sent to each subscription as the network's servers send theirs (`OneCore.Events`
+   * Has the alert `network down` sent to each subscription as the network's servers send theirs (`OneCore.Events`
    * does: `greptimedb.alert_firing`, then `greptimedb.alert_resolved`, with the same data), since `since`, so whoever
-   * is subscribed to those hears it with no change.
+   * is subscribed to those hears it with no change. Its label `cause` says which of the two it is.
    */
-  async alerted(name: "no_server" | "no_server_resolved", since: number, now: number) {
+  async alerted(name: "no_server" | "no_server_resolved" | "edge_failing" | "edge_failing_resolved", since: number, now: number) {
     const { storage } = this.ctx;
     const [subscriptions, network, outbox] = await Promise.all([storage.get<Subscription[]>("subscriptions"), storage.get<string>("network"), storage.get<Delivery[]>("outbox")]);
     const minutes = Math.round((now - since) / 60_000);
-    const firing = name === "no_server";
-    const rule = "edge no server";
-    const description = firing
-      ? `No server has answered the network's requests for ${minutes} min, and its fallback server hasn't taken over.`
-      : `A server answers the network's requests again, after ${minutes} min with none.`;
-    const data = { network: network ?? null, rule, labels: {}, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: ${description}` };
+    const firing = !name.endsWith("_resolved");
+    const rule = "network down";
+    const cause = name.startsWith("no_server") ? "no server" : "edge failing";
+    const description =
+      cause === "no server"
+        ? firing
+          ? `No server has answered the network's requests for ${minutes} min, and its fallback server hasn't taken over.`
+          : `A server answers the network's requests again, after ${minutes} min with none.`
+        : firing
+          ? `The edge's Worker has failed most of its requests for ${minutes} min.`
+          : `The edge's Worker answers its requests again, after ${minutes} min failing most of them.`;
+    const data = { network: network ?? null, rule, labels: { cause }, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: cause ${cause} (${minutes}). ${description}` };
     const event = firing ? "greptimedb.alert_firing" : "greptimedb.alert_resolved";
     const body = JSON.stringify({ eventId: `evt_${random()}`, name: event, timestamp: new Date(now).toISOString(), data });
-    told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule });
+    told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule, "one.cause": cause });
     const queued = (subscriptions ?? []).map((subscription) => ({ id: `msg_${random()}`, subscription, body, tries: 0, at: now }));
     await storage.put("outbox", [...(outbox ?? []), ...queued]);
   }

@@ -10,6 +10,8 @@ import presigner from "./presigner/presigner.ts";
 import relay from "./relay/relay.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
 import { followCore } from "./updater/core.ts";
+import { tallied, type Tally } from "./relay/outage.ts";
+import { here } from "./relay/common.ts";
 
 export { Network, Own, Changes } from "./presigner/presigner.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
@@ -56,17 +58,39 @@ function unchanged(answer: Response): Response {
   return page;
 }
 
+/** What this isolate has counted of its requests, which tells the network's `Presence` where most fail (`relay/outage.ts`). */
+let counted: Tally = { from: 0, ok: 0, failed: 0, reported: 0 };
+
 export default {
   async fetch(request, env, ctx) {
-    const first = new URL(request.url).pathname.split("/")[1];
-    const piece = PATHS[first as keyof typeof PATHS];
-    if (piece) return unchanged(await page(request, env, PIECES[piece as keyof typeof PIECES].fetch(request, env, ctx)));
-    const part = env.PARTS[first];
-    if (part) return unchanged(await page(request, env, (env[part as keyof Env] as unknown as Fetcher).fetch(request)));
-    return unchanged(await web.fetch(request, env));
+    // The network's servers can't say the edge is failing where they're down, nor where the Worker throws before it
+    // reaches them: the edge says it, once an isolate fails most of its requests.
+    const failed = (outcome: boolean) => {
+      const { kept, report } = tallied(counted, Date.now(), outcome);
+      counted = kept;
+      if (report) ctx.waitUntil(here(env.PRESENCE, (presence) => presence.failed()).catch(() => {}));
+    };
+    try {
+      const answer = await handle(request, env, ctx);
+      // No server to answer (530, 502, 503) is the network's alert for that (`origin.ts`), not the Worker failing.
+      failed(answer.status >= 500 && ![502, 503, 530].includes(answer.status));
+      return answer;
+    } catch (error) {
+      failed(true);
+      throw error;
+    }
   },
   // Every few minutes, what the core has released, which the network's servers take (`updater/core.ts`).
   scheduled(_controller, env, ctx) {
     ctx.waitUntil(followCore(env));
   },
 } satisfies ExportedHandler<Env>;
+
+async function handle(request: Request<unknown, IncomingRequestCfProperties>, env: Env, ctx: ExecutionContext): Promise<Response> {
+  const first = new URL(request.url).pathname.split("/")[1];
+  const piece = PATHS[first as keyof typeof PATHS];
+  if (piece) return unchanged(await page(request, env, PIECES[piece as keyof typeof PIECES].fetch(request, env, ctx)));
+  const part = env.PARTS[first];
+  if (part) return unchanged(await page(request, env, (env[part as keyof Env] as unknown as Fetcher).fetch(request)));
+  return unchanged(await web.fetch(request, env));
+}
