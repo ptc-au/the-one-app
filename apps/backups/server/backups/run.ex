@@ -826,7 +826,7 @@ defmodule Backups.Run do
 
     # A list sent by a backup cut short before it was recorded goes too.
     names = MapSet.new(kept, & &1["name"])
-    for {"backups/" <> name, _modified} <- Destination.list(opened, "backups/"), name not in names, do: Destination.remove(opened, "backups/" <> name)
+    Destination.remove(opened, for({"backups/" <> name = list, _modified} <- Destination.list(opened, "backups/"), name not in names, do: list))
 
     OneCore.Call.stage(call, "Pruning: removing what no backup holds")
     holds = "select 1 from backups where backups.at >= held.first and (held.last is null or backups.at <= held.last)"
@@ -838,7 +838,7 @@ defmodule Backups.Run do
       end)
 
     for page <- Enum.chunk_every(unheld, @forgotten) do
-      for %{"object" => object} <- page, do: Destination.remove(opened, "objects/" <> object)
+      Destination.remove(opened, for(%{"object" => object} <- page, do: "objects/" <> object))
       transaction(call, fn db -> for %{"object" => object} <- page, do: query(db, "delete from objects where object = ?", [object]) end)
     end
 
@@ -868,7 +868,7 @@ defmodule Backups.Run do
       |> Enum.reduce(0, fn page, orphans ->
         recorded = transaction(call, &for(row <- query(&1, "select object from objects where object in (#{marks(page)})", page), into: MapSet.new(), do: row["object"]))
         orphaned = Enum.reject(page, &MapSet.member?(recorded, &1))
-        for object <- orphaned, do: Destination.remove(opened, "objects/" <> object)
+        Destination.remove(opened, for(object <- orphaned, do: "objects/" <> object))
         orphans + length(orphaned)
       end)
 
@@ -1000,7 +1000,7 @@ defmodule Backups.Run do
 
         # What isn't there as it was sent goes, and so does what's kept of it here, so the next backup sends it
         # again.
-        for object <- wrong, do: Destination.remove(opened, "objects/" <> object)
+        Destination.remove(opened, for(object <- wrong, do: "objects/" <> object))
 
         transaction(call, fn db ->
           for object <- wrong,

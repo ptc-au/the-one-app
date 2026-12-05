@@ -31,7 +31,7 @@ defmodule Backups.Destination do
   def put_file(%{folder: folder}, name, path), do: write(folder, name, File.read!(path))
   def get(%{folder: folder}, name), do: with({:ok, data} <- File.read(Path.join(folder, name)), do: data, else: (_ -> nil))
   def get_file(%{folder: folder}, name, path), do: if(File.cp(Path.join(folder, name), path) == :ok, do: :ok)
-  def remove(%{folder: folder}, name), do: File.rm(Path.join(folder, name)) && :ok
+  def remove(%{folder: folder}, names), do: for(name <- names, do: File.rm(Path.join(folder, name))) && :ok
 
   def digest(%{folder: folder}, name) do
     file = Path.join(folder, name)

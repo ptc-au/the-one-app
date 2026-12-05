@@ -35,12 +35,15 @@ export interface Storage {
   readonly where: string;
   put(name: string, body: ReadableStream<Uint8Array> | ArrayBuffer | Uint8Array | string, size?: number): Promise<void>;
   get(name: string): Promise<Response | null>;
-  remove(name: string): Promise<void>;
+  /** Removes the objects named, a request for each 1,000 (S3's most). One that isn't there is no failure. */
+  remove(names: readonly string[]): Promise<void>;
   /** The names starting with `prefix`, in order, each with when it was last written, a page at a time. */
   list(prefix: string): AsyncIterable<{ name: string; modified: number }>;
 }
 
 const xml = new XMLParser({ isArray: (name) => name === "Contents" });
+const DELETES = 1000;
+const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
 /** The network's storage, its keys read from the server's environment. */
 export function storage(env: Env<"ENVIRONMENT" | "FETCH">): Storage {
@@ -78,8 +81,18 @@ export function storage(env: Env<"ENVIRONMENT" | "FETCH">): Storage {
       await ok(answer, name);
       return answer;
     },
-    async remove(name) {
-      await ok(await s3(name, "DELETE"), name);
+    async remove(names) {
+      for (let at = 0; at < names.length; at += DELETES) {
+        const some = names.slice(at, at + DELETES);
+        const body = `<Delete><Quiet>true</Quiet>${some.map((name) => `<Object><Key>${escape(folder + name)}</Key></Object>`).join("")}</Delete>`;
+        // S3 wants the body's checksum, which R2 takes as it does: https://developers.cloudflare.com/r2/api/s3/api/
+        const checksum = btoa(String.fromCharCode(...sha256(new TextEncoder().encode(body))));
+        const answer = await s3("", "POST", { body, headers: { "x-amz-checksum-sha256": checksum, "content-type": "application/xml" } }, "?delete");
+        await ok(answer, `${some.length} objects`);
+        // A 200 can still hold a key that wasn't removed.
+        const failed = [xml.parse(await answer.text()).DeleteResult?.Error ?? []].flat();
+        if (failed.length) throw new Error(`the storage didn't remove ${failed.length} of ${some.length} objects: ${failed[0].Key} ${failed[0].Code}`);
+      }
     },
     async *list(prefix) {
       for (let next: string | undefined; ; ) {

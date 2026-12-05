@@ -1,0 +1,2 @@
+# Environment assumptions for apps/backups/v8 (its checks keep to these and nothing more)
+# - The storage's DeleteObjects removes up to 1,000 keys in one request, one that isn't there is no failure, and a key it couldn't remove is in the answer's `Error`s: https://developers.cloudflare.com/r2/api/s3/api/ and https://docs.aws.amazon.com/AmazonS3/latest/API/API_DeleteObjects.html

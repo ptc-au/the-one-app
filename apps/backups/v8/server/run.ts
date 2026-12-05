@@ -360,14 +360,16 @@ export class Run {
     const backups = this.sql.exec<{ name: string; at: number }>("select name, at from backups order by at desc").toArray();
     const kept = new Set(retained(backups, Date.now()).map((one) => one.name));
     const gone = backups.filter((one) => !kept.has(one.name));
-    for await (const one of opened.list("backups/")) if (!kept.has(one.name.slice("backups/".length))) await opened.remove(one.name);
+    const lists: string[] = [];
+    for await (const one of opened.list("backups/")) if (!kept.has(one.name.slice("backups/".length))) lists.push(one.name);
+    await opened.remove(lists);
     this.reach.progress("Pruning: removing what no backup holds");
     const holds = "select 1 from backups where backups.at >= held.first and (held.last is null or backups.at <= held.last)";
     for (const one of gone) this.sql.exec("delete from backups where name = ?", one.name);
     const unheld = this.sql.exec<{ object: string }>(`select object from objects where not exists (select 1 from held where held.object = objects.object and exists (${holds}))`).toArray().map((row) => row.object);
     for (let at = 0; at < unheld.length; at += FORGOTTEN) {
       const some = unheld.slice(at, at + FORGOTTEN);
-      await pool(some, UPLOADS, (object) => opened.remove(`objects/${object}`));
+      await opened.remove(some.map((object) => `objects/${object}`));
       for (const object of some) this.sql.exec("delete from objects where object = ?", object);
     }
     this.sql.exec(`delete from held where not exists (${holds})`);
@@ -384,7 +386,7 @@ export class Run {
     const sweep = async () => {
       const recorded = new Set(this.sql.exec<{ object: string }>("select object from objects where object in (select value from json_each(?))", marks(page)).toArray().map((row) => row.object));
       const orphaned = page.filter((object) => !recorded.has(object));
-      await pool(orphaned, UPLOADS, (object) => opened.remove(`objects/${object}`));
+      await opened.remove(orphaned.map((object) => `objects/${object}`));
       orphans += orphaned.length;
       page.length = 0;
     };
@@ -481,7 +483,7 @@ export async function check(reach: Pick<Reach, "sql" | "progress">, opened: Stor
   if (listedOk && !keys.length) return { backup: backup.name, objects: held.length, bytes, took };
   const notAsSent =
     (listedOk ? "" : " Its list of blobs isn't as it was sent.") + (keys.length ? ` Not as sent: ${keys.slice(0, 10).join(", ")}${keys.length > 10 ? " and more" : ""}.` : "");
-  for (const object of wrong) await opened.remove(`objects/${object}`);
+  await opened.remove([...wrong].map((object) => `objects/${object}`));
   for (const object of wrong) sql.exec("delete from objects where object = ?", object);
   sql.exec("insert or replace into problem (id, at, kind, text) values (1, ?, 'check', ?)", first, `${notAsSent.trim()} The next backup sends it again.`);
   throw new Error(`${STORAGE}: read back backup ${backup.name}, ${held.length} objects, ${size(bytes)}, in ${seconds(took)}.${notAsSent}`);

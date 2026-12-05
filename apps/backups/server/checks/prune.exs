@@ -39,9 +39,13 @@ defmodule Backups.Destination do
     if File.cp(Path.join(folder, name), path) == :ok, do: :ok
   end
 
-  def remove(%{folder: folder}, name) do
-    Explore.step("storage remove #{Path.dirname(name)}/", {:write, {:storage, Path.dirname(name)}})
-    File.rm(Path.join(folder, name)) && :ok
+  def remove(%{folder: folder}, names) do
+    for name <- names do
+      Explore.step("storage remove #{Path.dirname(name)}/", {:write, {:storage, Path.dirname(name)}})
+      File.rm(Path.join(folder, name))
+    end
+
+    :ok
   end
 
   def list(%{folder: folder}, prefix) do

@@ -101,7 +101,30 @@ defmodule Backups.Destination do
 
   defp received(_file, {:data, data}, {request, response}), do: {:cont, {request, %{response | body: response.body <> data}}}
 
-  def remove(opened, name), do: s3(opened, :delete, name) |> ok(name)
+  @doc """
+  Removes the objects `names`, a request for each 1,000 (S3's most for DeleteObjects, which R2 takes:
+  https://developers.cloudflare.com/r2/api/s3/api/). One that isn't there is no failure; one the storage couldn't
+  remove, which it says in a 200, is.
+  """
+  def remove(opened, names) do
+    for some <- Enum.chunk_every(names, 1000) do
+      keys = Enum.map_join(some, fn name -> "<Object><Key>#{xml_escape(folder(opened) <> name)}</Key></Object>" end)
+      body = "<Delete><Quiet>true</Quiet>#{keys}</Delete>"
+      checksum = :crypto.hash(:sha256, body) |> Base.encode64()
+      answer = s3(opened, :post, nil, params: [{"delete", ""}], body: body, headers: [{"x-amz-checksum-sha256", checksum}, {"content-type", "application/xml"}])
+      ok(answer, "#{length(some)} objects")
+      {result, _} = :xmerl_scan.string(:binary.bin_to_list(answer.body))
+
+      case texts(result, ~c"//*[local-name()='Error']/*[local-name()='Key']") do
+        [] -> :ok
+        failed -> raise "the storage didn't remove #{length(failed)} of #{length(some)} objects, as #{hd(failed)}"
+      end
+    end
+
+    :ok
+  end
+
+  defp xml_escape(text), do: text |> String.replace("&", "&amp;") |> String.replace("<", "&lt;") |> String.replace(">", "&gt;")
 
   @doc """
   The names starting with `prefix`, in order, each with when it was last written, in milliseconds: `{name, modified}`.

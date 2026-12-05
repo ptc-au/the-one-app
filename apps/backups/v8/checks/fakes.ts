@@ -33,8 +33,11 @@ export class Store implements Storage {
     }, true, { reads: [name] });
   }
 
-  async remove(name: string) {
-    await ask(`storage remove ${label(name)}`, () => void this.objects.delete(name), false, { writes: [name] });
+  async remove(names: readonly string[]) {
+    for (let at = 0; at < names.length; at += 1000) {
+      const some = names.slice(at, at + 1000);
+      await ask(`storage remove ${some.length} ${label(some[0])}`, () => void some.forEach((name) => this.objects.delete(name)), false, { writes: some });
+    }
   }
 
   async *list(prefix: string) {
