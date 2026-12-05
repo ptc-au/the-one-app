@@ -74,8 +74,10 @@ impl Server {
                 json!({ "status": status, "body": body })
             }
             "secrets.seal" => {
-                // Each field given as its value, as one sealed already (`from` another item of its owner's, as a
-                // sign-in's tokens move), or as a key made at the edge.
+                // Each field given as its value, as its person's device sealed it to the edge (`typed`, which no
+                // server opens; `secret: false` where their device signed that it isn't one, which comes back as it
+                // is), as one sealed already (`from` another item of its owner's, as a sign-in's tokens move), or as a
+                // key made at the edge.
                 let fields: serde_json::Map<String, Value> = args["fields"]
                     .as_object()
                     .into_iter()
@@ -84,6 +86,7 @@ impl Server {
                         let given = match given {
                             Value::String(value) => json!({ "value": value }),
                             given if given["random"] == 32 => json!({ "random": 32 }),
+                            given if given["typed"].is_string() => json!({ "typed": given["typed"], "secret": given["secret"] }),
                             given if given["from"].is_string() => json!({ "sealed": given["sealed"], "artifact": given["from"] }),
                             given => json!({ "sealed": given["sealed"] }),
                         };

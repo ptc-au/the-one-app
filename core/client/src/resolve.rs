@@ -3,7 +3,8 @@
 //! MCP) gets them filled in the same way. One Core fills in `device` and `device-name`, this device's key and its
 //! name, where none is given. Every other format is filled in by the native code of an app the program ships
 //! with, an `InputResolver` it hands `Client::open`. It also fills in `edge`: what was given, encrypted to the
-//! network's edge, which the server the call goes to passes on and can neither read nor change.
+//! network's edge, which the server the call goes to passes on and can neither read nor change; for an object input
+//! whose `additionalProperties` are of that format, each of its values.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -52,6 +53,11 @@ pub(crate) struct Listed {
 /// The methods that only read, besides a tool that says it does.
 pub(crate) const READS: [&str; 3] = ["tools/list", "resources/list", "resources/read"];
 
+/// Whether an input is an object whose every value is encrypted to the network's edge, as a Vault request's secrets are.
+fn sealed_each(input: &Value) -> bool {
+    input["additionalProperties"]["format"] == "edge"
+}
+
 /// What a client knows of the tools a server listed, as it fills in their inputs of the `formats` it does, in their
 /// order.
 pub(crate) fn listed(listed: &Value, formats: &[&str]) -> Listed {
@@ -60,7 +66,7 @@ pub(crate) fn listed(listed: &Value, formats: &[&str]) -> Listed {
         let inputs = tool["inputSchema"]["properties"].as_object()?;
         let mut fills: Vec<(String, Value)> = inputs
             .iter()
-            .filter(|(_, input)| formats.iter().any(|format| input["format"] == *format))
+            .filter(|(_, input)| formats.iter().any(|format| input["format"] == *format) || sealed_each(input))
             .map(|(name, input)| (name.clone(), input.clone()))
             .collect();
         fills.sort_by_key(|(_, input)| formats.iter().position(|format| input["format"] == *format));
@@ -165,6 +171,14 @@ impl Client {
         }
         let inputs = request["params"]["arguments"].as_object_mut().expect("it was made one");
         for (name, says) in fills {
+            if sealed_each(says) {
+                for value in inputs.get_mut(name).and_then(Value::as_object_mut).into_iter().flat_map(|given| given.values_mut()) {
+                    if let Some(typed) = value.as_str() {
+                        *value = self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?.into();
+                    }
+                }
+                continue;
+            }
             let format = says["format"].as_str().unwrap_or_default();
             let typed = inputs.get(name).and_then(Value::as_str);
             let filled = match (format, typed) {

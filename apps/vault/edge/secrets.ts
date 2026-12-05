@@ -293,18 +293,25 @@ async function open(server: string, asked: { artifact: string; field: string; se
  * person typed it (`typed`, opened only for the call that carried it), or as it was sealed already (`sealed`), for
  * other websites now, or from another item of the same owner's, as a sign-in's tokens are for the item they're kept in.
  */
-async function seal(server: string, asked: { artifact: string; fields: Record<string, Given & { typed?: string; random?: number }>; hosts: string[]; signed?: unknown }) {
+async function seal(server: string, asked: { artifact: string; fields: Record<string, Given & { typed?: string; secret?: false; random?: number }>; hosts: string[]; signed?: unknown }) {
   const artifact = asked.artifact;
   const whose = owner(artifact);
   if (!whose) throw new Refused("That isn't a Vault item.");
-  const sealed: Record<string, Awaited<ReturnType<typeof kept>>> = {};
+  const sealed: Record<string, Awaited<ReturnType<typeof kept>> | { value: string }> = {};
   for (const [field, given] of Object.entries(asked.fields ?? {})) {
     let value: string;
     if (typeof given?.value === "string") value = given.value;
     else if (typeof given?.typed === "string") {
       const typed = await env.WHO.typedOpened(given.typed, asked.signed, whose);
-      if (!typed) throw new Refused(`${field} wasn't sealed to this edge on a device.`);
+      if (!typed) throw new Refused(NOT_TYPED);
       if (typed.unproven) said("one.vault.unproven", { "one.artifact": artifact, "one.field": field, "one.server": server, "one.problem": typed.unproven });
+      // A field its person said isn't secret, as their device signed it (`vault_set`'s `secret: false`), is given back
+      // as it is, to keep where it's shown; never one the server alone says isn't.
+      if (given.secret === false) {
+        if (typed.unproven || !notSecret(asked.signed, given.typed)) throw new Refused(`${field} is a secret, so it's kept sealed.`);
+        sealed[field] = { value: typed.value };
+        continue;
+      }
       value = typed.value;
     } else if (typeof given?.sealed === "string") value = (await opened(server, artifact, { [field]: given }, asked.signed, true)).values[field];
     // A key made here, which no server ever holds, as an app's `Vault.encrypt/5` is: its bytes, in base64.
@@ -313,6 +320,20 @@ async function seal(server: string, asked: { artifact: string; fields: Record<st
     sealed[field] = await kept(artifact, field, value, asked.hosts ?? []);
   }
   return { sealed };
+}
+
+/** What a server says when a value it was given to keep wasn't sealed to this edge on its person's device. */
+const NOT_TYPED =
+  "That wasn't encrypted on a device for this server, so it isn't kept.\n\nA secret is typed on a device of yours, or given there to `one`'s own tool, never in code mode. An assistant in code mode or anywhere else asks its person for it with `vault_request`, which has them type it on their device.";
+
+/** Whether what a device signed keeps `typed` as a value its person said isn't secret: `vault_set`'s `value` with `secret: false`. */
+function notSecret(signed: unknown, typed: string) {
+  try {
+    const { arguments: args } = JSON.parse((signed as { payload: string }).payload) as { arguments: Record<string, unknown> };
+    return args.value === typed && args.secret === false;
+  } catch {
+    return false;
+  }
 }
 
 /** An AES-256-GCM key, from an item's field: 32 bytes, in base64, as `seal` makes one with `{random: 32}`. */

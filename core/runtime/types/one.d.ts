@@ -813,12 +813,18 @@ export interface KeptSecret {
  */
 export interface Secrets {
   /**
-   * Seals `fields` for the item `item` and its sites: a value given, one sealed already (for another of its sites, or for
-   * the item `from`, as a sign-in's tokens move), or `{ random: 32 }`, an AES-256 key made where it's sealed.
+   * A value its person's device sealed to the edge (an input of `format: "edge"`) that it signed as not secret
+   * (`secret: false` beside it in the call), given back as it is, to keep where it's shown. One it didn't is refused.
+   */
+  seal(item: string, fields: Readonly<Record<string, { readonly typed: string; readonly secret: false }>>, hosts: readonly string[]): Promise<Readonly<Record<string, { readonly value: string }>>>;
+  /**
+   * Seals `fields` for the item `item` and its sites: a value given, one its person's device sealed to the edge as they
+   * typed it (`typed`, an input of `format: "edge"`, which no server opens), one sealed already (for another of its
+   * sites, or for the item `from`, as a sign-in's tokens move), or `{ random: 32 }`, an AES-256 key made where it's sealed.
    */
   seal(
     item: string,
-    fields: Readonly<Record<string, string | { readonly sealed: string; readonly from?: string } | { readonly random: 32 }>>,
+    fields: Readonly<Record<string, string | { readonly typed: string } | { readonly sealed: string; readonly from?: string } | { readonly random: 32 }>>,
     hosts: readonly string[],
   ): Promise<Readonly<Record<string, SealedSecret>>>;
   /** A secret, kept or given as its value, sealed to the device `to` for `handle`, which alone opens it (`env.DEVICE.open`): base64. */

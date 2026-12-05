@@ -378,14 +378,13 @@ export const badge = query({
 export const set = mutation({
   description:
     "Keeps a key, token or password someone pasted (or any field) in an item, making the item if there's none by\nthat name. Nobody reads a secret back, not you either. When the person has the value, use `request`\ninstead: never ask them to paste it into the chat. A secret is kept only as a plain tool on a device, which\nencrypts it: in code mode, or over the web, use `request` for one they pasted too. `hosts` are added to a\nnew item's; adding sites to one that's there is its person's, in the Vault, or by allowing a `request`.\nGiving the value it has already changes nothing. Replacing one it has keeps the earlier value for 30 days,\nwhich its person is told, and brings back from the Vault.\n",
-  // A device seals the value before anything leaves it.
-  placement: "device",
   args: {
     type: "object",
     properties: {
       item,
       field: { type: "string", description: "The field's name, like token or password" },
-      value: { type: "string", description: "The field's value. Your device encrypts it before it's sent" },
+      // The device seals it to the network's edge before it leaves, so the server passes on what it can't open.
+      value: { type: "string", format: "edge", description: "The field's value. Your device encrypts it before it's sent" },
       secret: { type: "boolean", description: "Never shown again. True if left out: say false for a username" },
       hosts,
       if_unmodified_since: {
@@ -402,16 +401,16 @@ export const set = mutation({
     const given = args.hosts ?? [];
     const there = find(env.DB, args.item);
     newHosts(ctx, there, given);
-    if (there && (await holds(there, args.field, args.value, secret, given))) return { item: args.item, field: args.field };
-    // Only a field that's there is replaced: one the item lacks is added whenever the item changed.
-    if (there && args.if_unmodified_since !== undefined && field(there, args.field) && there.changed > args.if_unmodified_since)
-      refuse(`${args.item} was changed in the Vault after ${args.if_unmodified_since}, so ${args.field} isn't replaced.`);
-    if (there && field(there, args.field) && !(await holds(there, args.field, args.value, secret, []))) await replaced(env, ctx, there, args.field, "replaced");
     const id = there?.id ?? random(9);
     const made = password(given);
     const more = there ? await resealed(env, there, artifact(ctx, id), given) : { hosts: made.hosts, fields: [] };
-    const fields = await sealed(env, artifact(ctx, id), more.hosts, [[args.field, args.value, secret]]);
-    write(env.DB, id, args.item, made, { fields: [...more.fields, ...fields], hosts: more.hosts });
+    const [kept] = await sealed(env, artifact(ctx, id), more.hosts, [[args.field, { typed: args.value }, secret]]);
+    if (there && holds(there, kept, given)) return { item: args.item, field: args.field };
+    // Only a field that's there is replaced: one the item lacks is added whenever the item changed.
+    if (there && args.if_unmodified_since !== undefined && field(there, args.field) && there.changed > args.if_unmodified_since)
+      refuse(`${args.item} was changed in the Vault after ${args.if_unmodified_since}, so ${args.field} isn't replaced.`);
+    if (there && field(there, args.field) && !holds(there, kept, [])) await replaced(env, ctx, there, args.field, "replaced");
+    write(env.DB, id, args.item, made, { fields: [...more.fields, kept], hosts: more.hosts });
     await madeArtifact(env, ctx, id);
     return { item: args.item, field: args.field };
   },
@@ -673,14 +672,18 @@ export const request = mutation({
 export const answer = mutation({
   description:
     "Answers a request, as its person does on their own device: with one of their items, with new values, or by\ndeclining. Allowing it switches the item on for whoever asked, and lets its secrets go to `hosts` too. Only\nits person answers, in the Vault on their device, never an agent.\n",
-  // New values are sealed on the device they're typed on, before anything leaves it.
-  placement: "device",
   args: {
     type: "object",
     properties: {
       id: { type: "string", description: "The request's id" },
       item: { type: "string", description: "One of their items to use for it" },
-      values: { type: "string", description: "New values, as JSON by field name. The device encrypts them" },
+      values: { type: "object", additionalProperties: { type: "string" }, description: "New values of the fields that aren't secret, by field name" },
+      // Each sealed to the network's edge on the device before it leaves, so the server passes on what it can't open.
+      secrets: {
+        type: "object",
+        additionalProperties: { type: "string", format: "edge" },
+        description: "New values of the secret fields, by field name. The device encrypts them",
+      },
       decline: { type: "boolean", description: "True declines it" },
     },
     required: ["id"],
@@ -716,10 +719,11 @@ export const answer = mutation({
       ({ id, name } = there);
       fields = resealedFor.fields;
       more = resealedFor.hosts;
-    } else if (args.values !== undefined) {
-      const values = JSON.parse(args.values) as Record<string, string>;
+    } else if (args.values !== undefined || args.secrets !== undefined) {
+      const values = (args.values ?? {}) as Record<string, string>;
+      const secrets = (args.secrets ?? {}) as Record<string, string>;
       const wanted = JSON.parse(asked.fields) as { name: string; secret: boolean }[];
-      const missing = wanted.filter((w) => !values[w.name]).map((w) => w.name);
+      const missing = wanted.filter((w) => !(w.secret ? secrets : values)[w.name]).map((w) => w.name);
       if (missing.length > 0) refuse(`It needs ${missing.join(", ")} too.`);
       // New values make a new item, named as the request is, or beside one of that name: never into one that's there.
       name = asked.title;
@@ -728,7 +732,7 @@ export const answer = mutation({
       const type = asked.type === null ? null : (JSON.parse(asked.type) as { app: string; name: string });
       made = type ? { kind: "app_item" as const, type, app: type.app, hosts: hostsAsked, access: [type.app] } : password(hostsAsked);
       more = made.hosts;
-      fields = await sealed(env, artifact(ctx, id), more, wanted.map((w) => [w.name, values[w.name] ?? "", w.secret] as const));
+      fields = await sealed(env, artifact(ctx, id), more, wanted.map((w) => [w.name, w.secret ? { typed: secrets[w.name] } : values[w.name], w.secret] as const));
     } else return refuse("Answer with one of your items, with values, or by declining.");
     // Allowed with an item, in one turn: access for whichever app asked, or agents if none did, and its sites too.
     if (!waiting()) refuse("That request isn't waiting any more.");
@@ -884,7 +888,7 @@ export const sign_in = mutation({
     required: ["service"],
   },
   returns: { type: "object", properties: { url: { type: "string", description: "The link its person opens in their browser" } }, required: ["url"] },
-  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "NETWORK" | "HOOKS">, ctx) => {
+  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "NETWORK" | "HOOKS" | "BLOBS">, ctx) => {
     const caller = forApp(ctx, "sign_in");
     const s = signIn.service(args.service as JsonObject);
     const apps = args.apps ?? [(await env.APPS.list()).find((a) => a.name === caller)?.title ?? caller];
@@ -1124,7 +1128,7 @@ export const oauth_callback = mutation({
     },
     required: ["service", "status", "began", "apps"],
   },
-  handler: (args, env: Env<"DB" | "SECRETS" | "APPS" | "NETWORK" | "HOOKS">, ctx) => signIn.callback(env, ctx, args),
+  handler: (args, env: Env<"DB" | "SECRETS" | "APPS" | "NETWORK" | "HOOKS" | "BLOBS">, ctx) => signIn.callback(env, ctx, args),
 });
 
 // What an app's own code calls, which acts for it alone: the module functions of the Elixir Vault.

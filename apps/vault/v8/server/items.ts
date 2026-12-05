@@ -6,6 +6,8 @@
 import { RefusedError, StatusError, type ActorStorage, type CallContext, type Env, type InstalledApp, type JsonObject, type SealedSecret, type Subject } from "one";
 
 export type Db = ActorStorage;
+/** A field's value: as it is, or as its person's device sealed it to the edge (an input of `format: "edge"`). */
+export type Given = string | { readonly typed: string };
 export type Kind = "password" | "account" | "app_item";
 export const KINDS: readonly Kind[] = ["password", "account", "app_item"];
 
@@ -323,20 +325,30 @@ export function write(
   return byId(db, id) ?? refuse(`There's no item named ${name} in the Vault.`);
 }
 
-/** Fields as they're kept: each secret one sealed by `env.SECRETS` for the item and its sites, all in one ask. */
+/**
+ * Fields as they're kept: each secret one sealed by `env.SECRETS` for the item and its sites, all in one ask. A value is
+ * given as it is, or as its person's device sealed it to the edge (`typed`), which no server opens: one that isn't
+ * secret comes back from the edge as it is, where their device signed that it isn't.
+ */
 export async function sealed(
   env: Env<"SECRETS">,
   item: string,
   hosts: readonly string[],
-  fields: readonly (readonly [name: string, value: string, secret: boolean])[],
+  fields: readonly (readonly [name: string, value: Given, secret: boolean])[],
 ): Promise<Field[]> {
   const secret = Object.fromEntries(fields.filter(([, , s]) => s).map(([name, value]) => [fieldName(name), value]));
-  const kept: Readonly<Record<string, SealedSecret>> = Object.keys(secret).length === 0 ? {} : await env.SECRETS.seal(item, secret, hosts);
+  const typed = Object.fromEntries(
+    fields.flatMap(([name, value, s]) => (s || typeof value === "string" ? [] : [[fieldName(name), { typed: value.typed, secret: false as const }]])),
+  );
+  const [kept, shown] = await Promise.all([
+    Object.keys(secret).length === 0 ? {} : env.SECRETS.seal(item, secret, hosts),
+    Object.keys(typed).length === 0 ? {} : env.SECRETS.seal(item, typed, hosts),
+  ]);
   return fields.map(([name, value, isSecret]) => {
-    const k = kept[name];
+    const k = (kept as Readonly<Record<string, SealedSecret>>)[name];
     return isSecret && k
       ? { name, secret: true, value: null, sealed: k.sealed, length: k.length, sha256: k.sha256 }
-      : { name: fieldName(name), secret: false, value, sealed: null, length: null, sha256: null };
+      : { name: fieldName(name), secret: false, value: typeof value === "string" ? value : (shown as Readonly<Record<string, { value: string }>>)[name].value, sealed: null, length: null, sha256: null };
   });
 }
 
@@ -359,10 +371,11 @@ export async function resealed(env: Env<"SECRETS">, item: Item, artifactName: st
 
 export const field = (item: Item, name: string) => item.fields.find((f) => f.name === name);
 
-export async function holds(item: Item, name: string, value: string, secret: boolean, hosts: readonly string[]): Promise<boolean> {
-  const kept = field(item, name);
-  if (!kept || kept.secret !== secret || sitesOf(hosts).some((h) => !item.hosts.includes(h))) return false;
-  return kept.secret ? kept.sha256 === (await sha256(value)) && kept.length === [...value].length : kept.value === value;
+/** Whether `item` keeps `made` as it is, and sends its secrets to all of `hosts` already. */
+export function holds(item: Item, made: Field, hosts: readonly string[]): boolean {
+  const kept = field(item, made.name);
+  if (!kept || kept.secret !== made.secret || sitesOf(hosts).some((h) => !item.hosts.includes(h))) return false;
+  return kept.secret ? kept.sha256 === made.sha256 && kept.length === made.length : kept.value === made.value;
 }
 
 /** The item types of the apps whoever this runs for has (`vault.types`). One that doesn't say what one must is left out. */
