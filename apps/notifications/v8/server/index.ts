@@ -42,7 +42,6 @@ export const app = defineApp({
     "create index devices_by_user on devices (user)",
     "create index devices_by_device on devices (device)",
   ],
-  hooks: [{ name: "wake", kind: "collect", description: "Wakes a phone whose app a server is about to ask something." }],
   settings: [{ in: "settings", name: "Notifications", component: "settings", icon: "client/icon.svg", group: "general", order: 1 }],
 });
 
@@ -116,19 +115,23 @@ async function told(env: Env<"APPS">, ctx: CallContext, notified: User[]) {
     (s): s is User => typeof s === "string" && s.startsWith("users/"),
   );
   let known: User[];
-  if (ctx.subject?.startsWith("groups/")) known = [...own, ...(await members(env, ctx.subject))];
+  const together = (members: readonly string[]) => members.filter((u): u is User => u.startsWith("users/"));
+  if (ctx.subject?.startsWith("groups/")) known = [...own, ...together(await members(env, ctx.subject))];
   else if (own.length === 0) known = [];
   else if (await ctx.owns("network")) return;
   else {
     known = [...own];
     const { groups } = await env.APPS.call<{ groups: { members: User[] }[] }>("permissions", "groups", {});
-    for (const group of groups) known.push(...group.members);
+    for (const group of groups) known.push(...together(group.members));
   }
   const others = notified.filter((u) => !known.includes(u));
   if (others.length) {
     throw new RefusedError(`You can notify only yourself and people you share a group with, not ${others.join(", ")}.`);
   }
 }
+
+/** Now in ISO 8601, to the second, as Elixir's `DateTime.utc_now(:second)` says it. */
+const now = () => new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace(".000", "");
 
 function forget(env: Env<"DB">, tokens: readonly string[]) {
   for (const token of tokens) env.DB.sql.exec("delete from devices where token = ?", token);
@@ -188,7 +191,7 @@ export const send = mutation({
     const recipients = await users(env, to);
     await told(env, ctx, recipients);
 
-    const at = new Date(Math.floor(Date.now() / 1000) * 1000).toISOString().replace(".000", "");
+    const at = now();
     const quiet = new Set(
       app && !critical
         ? env.DB.sql.exec<{ user: string }>("select user from quiet where app = ?", app).toArray().map((r) => r.user)
@@ -406,7 +409,7 @@ export const register = mutation({
     if (args.x_wing !== undefined && xWing === null) throw new RefusedError("That X-Wing key isn't one its notification key signed.");
     env.DB.sql.exec(
       "insert or replace into devices (token, user, via, name, at, key, device, x_wing) values (?, ?, ?, ?, ?, ?, ?, ?)",
-      args.token, user, args.via, args.name, new Date().toISOString(), args.key, args.device, xWing,
+      args.token, user, args.via, args.name, now(), args.key, args.device, xWing,
     );
     return { device: args.name };
   },
