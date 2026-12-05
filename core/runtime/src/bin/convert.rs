@@ -131,6 +131,8 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let _ = fs::remove_dir_all(&databases);
     fs::create_dir_all(work.join("elixir"))?;
     fs::create_dir_all(work.join("built"))?;
+    // Every database is a plain SQLite file here as it's converted, an encrypted one too: none is left once it's done.
+    let scratch = Scratch(vec![databases.clone(), work.join("elixir"), work.join("built"), work.join("back.sqlite")]);
     let runtime: Arc<dyn BucketStore> = Arc::new(Prefixed(s3.clone(), RUNTIME.into()));
     let host = ActorHost::new("cutover", &databases, runtime.clone());
     let (mut written, mut failed, mut encrypted, mut handled) = (vec![], 0, vec![], BTreeSet::new());
@@ -210,15 +212,14 @@ fn cmd_network(args: &[String]) -> Result<()> {
                     (k.starts_with(&prefix) && !k[prefix.len()..].starts_with("log/") && !k[prefix.len()..].starts_with("snapshot/"))
                         || k.starts_with(&made)
                 };
+                // What an encrypted app made is encrypted with its artifact's keys, all but each artifact's `keys/`
+                // (`Encryption.Codec`): one that doesn't open stops it, rather than leave out what it holds.
+                let sealed = |k: &str| matches!(codec, Codec::Encrypted { .. }) && k.starts_with(&made) && !k.contains("/keys/");
                 keys.iter()
                     .filter(theirs)
                     .map(|k| {
                         let raw = s3.read(k)?.map(|b| b.0).unwrap_or_default();
-                        let body = if matches!(codec, Codec::Encrypted { .. }) && !k.contains("/keys/") && raw.first() == Some(&1) {
-                            codec.open(k, &raw).unwrap_or(raw)
-                        } else {
-                            raw
-                        };
+                        let body = if sealed(k) { codec.open(k, &raw).with_context(|| format!("{k} doesn't open with its keys"))? } else { raw };
                         Ok((k.clone(), body))
                     })
                     .collect()
@@ -307,10 +308,22 @@ fn cmd_network(args: &[String]) -> Result<()> {
         started.elapsed()
     );
     encrypted.iter().for_each(|prefix| println!("  encrypted: {prefix}"));
+    drop(scratch);
     if failed > 0 || !encrypted.is_empty() {
         std::process::exit(1);
     }
     Ok(())
+}
+
+/// Files and folders removed however `convert network` ends, as they hold what databases hold, decrypted.
+struct Scratch(Vec<PathBuf>);
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = fs::remove_dir_all(path).or_else(|_| fs::remove_file(path));
+        }
+    }
 }
 
 /// Where the runtime keeps its databases in the network's bucket, beside One Core's.
