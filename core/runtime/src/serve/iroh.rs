@@ -319,7 +319,7 @@ impl Server {
         who: &Principal,
         timeout: Duration,
     ) -> Result<Value, String> {
-        let message = json!({
+        let mut message = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
                 "name": tool,
@@ -327,6 +327,11 @@ impl Server {
                 "_meta": { "timeout": timeout.as_millis() as u64 },
             },
         });
+        // What its person's device signed for the call this is for, which the device checks it against
+        // (`client::signed`), as One Core's `Server.signed/1` adds it.
+        if who.caller["client"]["signed"].is_object() {
+            message["params"]["_meta"]["one/signed"] = who.caller["client"]["signed"].clone();
+        }
         // A device that can't be reached is woken by the apps that can (the hook `wake`, as Notifications does by a push)
         // and asked again once it watches, as One Core's `Server.ask_device/3` does.
         let mut asked = self.ask_device(device, who, &message, timeout).await;
