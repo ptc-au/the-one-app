@@ -1,0 +1,7 @@
+{
+  "name": "git-repos",
+  "private": true,
+  "dependencies": {
+    "marked": "18.1.2"
+  }
+}
