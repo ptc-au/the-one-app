@@ -423,6 +423,7 @@ export const save_from_browser = mutation({
       item,
       fields: {
         type: "object",
+        minProperties: 1,
         description:
           'What each field is taken from, by its name: {"client_secret": {"target": "e12"}}, or with `download`, {"client_id": {"json": "web.client_id", "secret": false}, "client_secret": {"json": "web.client_secret"}}',
         additionalProperties: {
@@ -464,7 +465,6 @@ export const save_from_browser = mutation({
   handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "BLOBS">, ctx) => {
     forPerson(ctx, "save_from_browser");
     const asked = args.fields as Readonly<Record<string, { target?: string; json?: string; secret?: boolean }>>;
-    if (Object.keys(asked).length === 0) refuse("Say what to take, as `fields`.");
     const secret = Object.fromEntries(Object.entries(asked).map(([name, about]) => [fieldName(name), about.secret ?? true]));
     const there = find(env.DB, args.item);
     if (there && there.added === null) refuse(`${there.name} is in the Vault already, made by its person. Save to a new item, or ask them, with request.`);
