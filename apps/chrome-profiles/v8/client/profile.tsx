@@ -2,8 +2,7 @@
 // its browser drawn here, which you click and type on as you would Chrome, then save. `Summary` is its row's line in
 // the Vault's list.
 import { createEffect, createProjection, createSignal, refresh, Show } from "solid-js"
-import { Button, call, changed, confirm, Field, Input, leave, List, LiveScreen, navigate, Problem, Row, Screen, Section, Sheet, since, Spinner, Status, Steps, styles, Text, toast, tokens, View } from "ui"
-import { discard, list, remove, rename, save, update } from "../server/index.ts"
+import { Button, call, changed, confirm, Field, Input, List, LiveScreen, Problem, Row, Screen, Section, Sheet, since, Spinner, Status, Steps, styles, Text, toast, tokens, View } from "ui"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel },
@@ -17,10 +16,15 @@ interface Profile {
   updating?: { session: string; until: number; state: State; stage?: string; why?: string; window?: string }
 }
 
-/** What the Vault gives the component, or the route: the profile by its name, and who it's for. */
+/** What the Vault gives the component: the profile by its name, who it's for, the sheet of its own that's open (`sheet`, `rename`; a screen of the Vault, which `sheeted` goes to), filled in with `name` (`rename`'s), and what to do once it's renamed or gone. */
 interface Props {
   item: string
   subject?: string
+  sheet?: string
+  name?: string
+  sheeted?: (sheet?: string) => void
+  open?: (item: string) => void
+  close?: () => void
 }
 
 /** An update's state, as the server keeps it (chrome_profiles.ex's `@steps`). */
@@ -34,7 +38,7 @@ const time = (at: number) => {
 }
 /// The profile, as `chrome-profiles_list` answers it now, asked again whenever something changed.
 function useProfile(props: Props) {
-  const profilesAnswer = createProjection(async (): Promise<{ profiles: Profile[] }> => (await list({})) as { profiles: Profile[] })
+  const profilesAnswer = createProjection(() => call("chrome-profiles_list", {}, { subject: props.subject }).then((text): { profiles: Profile[] } => JSON.parse(text)))
   const profiles = () => profilesAnswer.profiles
   changed(() => refresh(profilesAnswer))
   return () => profiles().find((p) => p.profile === props.item)
@@ -56,11 +60,11 @@ export function Summary(props: Props) {
 type Finish = { busy: () => "save" | "discard" | undefined; finish: (tool: "save" | "discard") => Promise<void> }
 
 /// Saves or discards the profile's update, saying which is under way.
-function useFinish(profile: () => string): Finish {
+function useFinish(profile: () => string, subject?: string): Finish {
   const [busy, setBusy] = createSignal<"save" | "discard">()
   const finish = async (tool: "save" | "discard") => {
     setBusy(tool)
-    await (tool === "save" ? save : discard)({ profile: profile() })
+    await call(`chrome-profiles_${tool}`, { profile: profile() }, { subject })
       .then(() => toast(tool === "save" ? `Saved ${profile()}` : `Closed ${profile()} without saving`))
       // A save that fails says so on the update itself, with Try Again.
       .catch(tool === "save" ? () => {} : toast)
@@ -86,11 +90,12 @@ function Save(props: { profile: Profile; finish: Finish }) {
 function Updating(props: { profile: Profile; subject?: string; finish: Finish }) {
   const p = () => props.profile
   const u = () => p().updating!
+  const subject = { subject: props.subject }
   const { busy, finish } = props.finish
-  const again = () => update({ profile: p().profile }).catch(toast)
+  const again = () => call("chrome-profiles_update", { profile: p().profile }, subject).catch(toast)
   const session = u().session
   // One function for as long as it's ready, so the list asked again doesn't connect to it again.
-  const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, { subject: props.subject })
+  const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
   return (
     <Section heading="Updating">
       {/* A window on its person's own computer is used there, so this says where. */}
@@ -134,36 +139,36 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish })
 /// Opens the profile's browser for its person to update.
 function Update(props: { profile: string; subject?: string }) {
   const [busy, setBusy] = createSignal(false)
-  const open = async () => {
+  const update = async () => {
     setBusy(true)
-    await update({ profile: props.profile }).catch(toast)
+    await call("chrome-profiles_update", { profile: props.profile }, { subject: props.subject }).catch(toast)
     setBusy(false)
   }
   return (
     <View style={look.buttons}>
-      <Button loading={busy()} onPress={open}>Update Profile</Button>
+      <Button loading={busy()} onPress={update}>Update Profile</Button>
     </View>
   )
 }
 
 /// A new name for the profile.
-function Rename(props: Props & { sheet?: string; sheeted: (sheet?: string) => void }) {
+function Rename(props: Props) {
   const [busy, setBusy] = createSignal(false)
-  const [typed, setTyped] = createSignal(props.item)
+  const [typed, setTyped] = createSignal(props.name ?? props.item)
   // Opened again, it starts from the name it's given, or has, not from what was typed and left.
   const asking = () => props.sheet === "rename"
-  createEffect(asking, (now) => void (now && setTyped(props.item)))
+  createEffect(asking, (now) => void (now && setTyped(props.name ?? props.item)))
   const send = async () => {
     const name = typed().trim()
     if (!name) return
     setBusy(true)
-    await rename({ profile: props.item, name })
-      .then(() => (props.sheeted(), navigate(`/${encodeURIComponent(name)}`, {}, { replace: true })))
+    await call("chrome-profiles_rename", { profile: props.item, name }, { subject: props.subject })
+      .then(() => (props.sheeted?.(), props.open?.(name)))
       .catch(toast)
     setBusy(false)
   }
   return (
-    <Sheet heading="Rename Profile" open={asking()} onClose={() => props.sheeted()}>
+    <Sheet heading="Rename Profile" open={asking()} onClose={() => props.sheeted?.()}>
       <Field label="Name">
         <Input required autoFocus value={typed()} onChangeText={setTyped} onSubmitEditing={send} />
       </Field>
@@ -175,15 +180,14 @@ function Rename(props: Props & { sheet?: string; sheeted: (sheet?: string) => vo
 /// The profile: updating it.
 export default function ChromeProfile(props: Props) {
   const profile = useProfile(props)
-  const finish = useFinish(() => props.item)
-  const [sheet, sheeted] = createSignal<string>()
+  const finish = useFinish(() => props.item, props.subject)
   // Deleting says so at once, on its row, until it's gone.
   const [deleting, setDeleting] = createSignal(false)
-  const deleteProfile = async () => {
+  const remove = async () => {
     const yes = await confirm({ heading: `Delete ${props.item}?`, text: "It's in Recently Deleted for 30 days, then gone, with everything signed in on it.", action: "Delete", destructive: true })
     if (!yes) return
     setDeleting(true)
-    await remove({ profile: props.item }).then(() => leave()).catch(toast)
+    await call("chrome-profiles_remove", { profile: props.item }, { subject: props.subject }).then(() => props.close?.()).catch(toast)
     setDeleting(false)
   }
   return (
@@ -195,15 +199,15 @@ export default function ChromeProfile(props: Props) {
               <Updating profile={p()} subject={props.subject} finish={finish} />
             </Show>
             <List>
-              <Row heading="Rename…" onPress={() => sheeted("rename")} />
+              <Row heading="Rename…" onPress={() => props.sheeted?.("rename")} />
             </List>
             <List>
-              <Row heading={deleting() ? "Deleting…" : "Delete Profile…"} destructive end={deleting() ? <Spinner /> : undefined} onPress={deleting() ? undefined : deleteProfile} />
+              <Row heading={deleting() ? "Deleting…" : "Delete Profile…"} destructive end={deleting() ? <Spinner /> : undefined} onPress={deleting() ? undefined : remove} />
             </List>
           </>
         )}
       </Show>
-      <Rename {...props} sheet={sheet()} sheeted={sheeted} />
+      <Rename {...props} />
     </Screen>
   )
 }
