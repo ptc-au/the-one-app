@@ -117,6 +117,7 @@ impl Server {
     /// need it, directly or through another.
     async fn apps_listed(&self, name: Option<&str>, who: &Principal) -> Value {
         let seen = self.seen(who.subject.as_deref()).await;
+        let not_running = self.listed.lock().await;
         let apps = self.apps.read().unwrap();
         let requires = |app: &super::Served| -> Map<String, Value> {
             app.described["app"]["requires"].as_object().cloned().unwrap_or_default()
@@ -157,7 +158,22 @@ impl Server {
                 })
             })
             .collect();
-        json!({ "for": who.subject.as_deref().and_then(owner), "apps": listed })
+        // What's deployed and this server couldn't run, which a person is told as `waiting_for_server`, with why.
+        let own = who.subject.as_deref().and_then(owner);
+        let stopped = not_running.iter().filter(|(app, _)| !apps.contains_key(app.as_str())).filter_map(|(app, seen)| {
+            let owner = seen.key.strip_prefix("network/deployed/")?.rsplit_once('/')?.0;
+            let whose = if owner == "network" { "network" } else { own.as_deref().filter(|own| *own == owner)? };
+            let why = seen.why.as_deref()?;
+            (name.is_none_or(|n| n == app)).then(|| {
+                json!({
+                    "name": app, "for": whose, "app": format!("{owner}/apps/{app}"), "commit": seen.from["commit"],
+                    "trusted": null, "requires": {}, "from": seen.from, "required_by": [],
+                    "platform": { "state": "waiting_for_server", "why": format!("{app} doesn't run on this server: {}", why) },
+                })
+            })
+        });
+        let listed: Vec<Value> = listed.into_iter().chain(stopped).collect();
+        json!({ "for": own, "apps": listed })
     }
 }
 

@@ -17,11 +17,19 @@ pub const EVERY: u64 = 30;
 const PREFIX: &str = "network/deployed/";
 
 /// What an app was last loaded from: its listing and the build it names. One that couldn't be built, or has no
-/// `v8/` and so isn't the runtime's to serve, isn't tried again until its listing names another build.
+/// `v8/` and so isn't the runtime's to serve, isn't tried again until its listing names another build, and says
+/// `why` it doesn't run, which `apps` shows.
 pub struct Seen {
     pub key: String,
     pub code: String,
-    pub loaded: bool,
+    pub from: Value,
+    pub why: Option<String>,
+}
+
+impl Seen {
+    pub fn loaded(&self) -> bool {
+        self.why.is_none()
+    }
 }
 
 /// A listing One Core wrote.
@@ -37,6 +45,10 @@ pub struct Listing {
 }
 
 impl Listing {
+    fn seen(&self, why: Option<String>) -> Seen {
+        Seen { key: self.key.clone(), code: self.code.clone(), from: self.from.clone(), why }
+    }
+
     /// A network's app runs for everyone, a group's for its members and a user's for them: where two list the same
     /// name, the broadest is the one served.
     fn rank(&self) -> u8 {
@@ -68,7 +80,7 @@ impl Server {
         let read = tokio::task::spawn_blocking(move || read(&*bucket)).await??;
         let wanted = wanted(read);
         for name in seen.keys().filter(|name| !wanted.contains_key(*name)).cloned().collect::<Vec<_>>() {
-            if seen.remove(&name).is_some_and(|gone| gone.loaded) {
+            if seen.remove(&name).is_some_and(|gone| gone.loaded()) {
                 self.unload(&name);
             }
         }
@@ -83,19 +95,19 @@ impl Server {
                 Ok(root) => unpacked.push((listing, root)),
                 Err(e) => {
                     eprintln!("{} deployed as {} wasn't loaded: {e:#}", listing.name, listing.code);
-                    seen.insert(listing.name, Seen { key: listing.key, code: listing.code, loaded: false });
+                    seen.insert(listing.name.clone(), listing.seen(Some(format!("{e:#}"))));
                 }
             }
         }
         for (listing, root) in unpacked {
-            let loaded = match self.load_listed(&listing, root).await {
-                Ok(loaded) => loaded,
+            let why = match self.load_listed(&listing, root).await {
+                Ok(()) => None,
                 Err(e) => {
                     eprintln!("{} deployed as {} wasn't loaded: {e:#}", listing.name, listing.code);
-                    false
+                    Some(format!("{e:#}"))
                 }
             };
-            seen.insert(listing.name, Seen { key: listing.key, code: listing.code, loaded });
+            seen.insert(listing.name.clone(), listing.seen(why));
         }
         Ok(())
     }
@@ -107,16 +119,16 @@ impl Server {
         tokio::task::spawn_blocking(move || listing.unpack(&*bucket, &work)).await?
     }
 
-    /// Builds the app `listing` names from its unpacked source and loads it. False where it has no `v8/`.
-    async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<bool> {
+    /// Builds the app `listing` names from its unpacked source and loads it. Fails where it has no `v8/`.
+    async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<()> {
         let (tools, images, builds) = (self.config.tools.clone(), self.images(), self.config.work.join("builds"));
         let built = {
             let listing = listing.clone();
             tokio::task::spawn_blocking(move || listing.build(&tools, &root, images.as_deref(), &builds)).await??
         };
-        let Some(built) = built else { return Ok(false) };
+        let built = built.ok_or_else(|| anyhow::anyhow!("it has no v8/server/index.ts, which is what this server runs"))?;
         self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await?;
-        Ok(true)
+        Ok(())
     }
 }
 

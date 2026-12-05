@@ -285,7 +285,7 @@ impl Server {
             Ok(WriteStatus::Ok) => {
                 seen.insert(
                     name.to_string(),
-                    Seen { key: format!("network/deployed/{subject}/{name}"), code, loaded: true },
+                    Seen { key: format!("network/deployed/{subject}/{name}"), code, from: source.from.clone(), why: None },
                 );
                 Ok(())
             }
