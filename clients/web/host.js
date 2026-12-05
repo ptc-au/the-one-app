@@ -191,6 +191,12 @@ async function mcp(method, params = {}) {
     throw new Error(why ?? "Sign in again.")
   }
   const { result, error } = await response.json().catch(() => (response.ok ? Promise.reject(new Error("Not JSON")) : {}))
+  // An answer that isn't a JSON-RPC one (the edge's own 502 or 504) says neither: it's an error, as a result is never undefined.
+  if (result === undefined && !error) {
+    ended(`The server answered ${response.status}`)
+    const status = { code: 14, message: UNANSWERED, details: [{ "@type": "type.googleapis.com/google.rpc.ErrorInfo", reason: "NETWORK_UNREACHABLE", domain: "client", metadata: {} }] }
+    throw Object.assign(new Error(UNANSWERED), { code: -32000, data: status })
+  }
   // The edge answered that the network is asleep, as it does a request in the background that finds no server on (it
   // neither holds nor wakes one for it): this browser reached the edge, so it's online. The next thing its person does wakes it.
   const asleep = response.status === 503 && error?.data?.details?.some((/** @type {{ reason?: string }} */ detail) => detail.reason === "NETWORK_ASLEEP")
