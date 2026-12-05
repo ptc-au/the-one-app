@@ -3,6 +3,7 @@
 //! a client's request to (`POST /server/call`, as `core/edge/mcp/origin.ts` sends it) and at `POST /mcp` for an agent.
 //! Every call carries its caller and subject, which a request says in `_meta`.
 pub mod bindings;
+pub mod builds;
 pub mod daemon;
 pub mod device;
 pub mod encryption;

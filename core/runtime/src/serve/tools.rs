@@ -71,6 +71,18 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
             },
+            "builds" => match self.builds(who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
+            "download" => match self.download(args["target"].as_str().unwrap_or_default()).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
+            "update" => match self.update_now(who).await {
+                Ok(answer) => answer,
+                Err(why) => refused(why),
+            },
             "execute" => match self.execute(args["code"].as_str().unwrap_or_default(), who).await {
                 Ok(text) => mcp::answered(json!({ "text": text })),
                 Err(why) => refused(why),

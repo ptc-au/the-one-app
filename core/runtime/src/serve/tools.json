@@ -849,5 +849,436 @@
     }
    }
   }
+ },
+ {
+  "name": "builds",
+  "description": "Lists the build each of your servers runs, with what its machine is called, whether it's `connected` now (and if\nnot, when it was `last_seen`, its update as it last said it under `last_said`), and whether it's ready: active\n(`server_membership`) and running (`server_daemon_status`), or why not; and the build each of your devices\nlast said it is, and the latest for each kind of machine, so it says whether everything is on the same build; and whether its apps are `synced` with what's\ndeployed or `syncing`, under `apps`.\nA build is the version of the commit it was built from, Semantic Versioning's, with its commit's count and\nhash as build metadata: 0.15.2+2974.febd37350abc. Servers, the edge and clients talk where the protocols they\nspeak overlap, whatever their versions (`protocol`, from `oldest` to `newest`): `why` says what's on one that\ndoesn't. With `server`, that server answers, saying its own.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "server": {
+     "type": "string",
+     "description": "The server's key. The server that answers, if left out"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "server",
+    "build",
+    "edge",
+    "latest",
+    "servers",
+    "devices",
+    "apps"
+   ],
+   "properties": {
+    "active": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "The network's active server, the one that runs its work, as the edge last said: its `key` (null for none) and `epoch`, which goes up each time it moves; null where the edge hasn't said"
+    },
+    "waiting": {
+     "type": "array",
+     "description": "The apps deployed for you whose version doesn't run on the server that answered, waiting_for_server, and why",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "state": {
+        "type": "string"
+       },
+       "why": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "protocol": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "The protocols it speaks with the network's other parts (`OneCore.Protocol`), from `oldest` to `newest`, or null for none this server knows",
+     "properties": {
+      "oldest": {
+       "type": "integer"
+      },
+      "newest": {
+       "type": "integer"
+      }
+     }
+    },
+    "build": {
+     "type": "string",
+     "description": "Its build: <version>+<count>.<commit>"
+    },
+    "server": {
+     "type": "string",
+     "description": "The key of the server that answered"
+    },
+    "apps": {
+     "type": "string",
+     "enum": [
+      "synced",
+      "syncing"
+     ],
+     "description": "Whether what runs on it is what's deployed for everyone it runs apps for, or it's syncing them"
+    },
+    "network": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "The network's update, as its updater says, if its edge has one: `network_update_status` (up_to_date, preparing or restarting), the `build` it takes every server to, how many are `done` `of` those taking part, the servers that `went_back` from it and why, which the rest go on without, the servers `skipped` as asleep or gone (not one stopped on purpose), the newest build of each name (`latest`) and what servers take of each (`serving`, which an app's `one` that changed nothing a server runs leaves behind), those connected and `behind` its build, and when each step was reached, in ms after the build was published (`timings`)"
+    },
+    "latest": {
+     "type": "object",
+     "description": "The latest build of each kind of machine, by its name: server-runtime/linux-x86_64"
+    },
+    "edge": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "The build the network's edge is, if it says"
+    },
+    "devices": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "device"
+      ],
+      "properties": {
+       "connected": {
+        "type": "boolean",
+        "description": "Whether it's connected to the network's edge now"
+       },
+       "protocol": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "description": "The protocols it speaks with the network's other parts (`OneCore.Protocol`), from `oldest` to `newest`, or null for none this server knows",
+        "properties": {
+         "oldest": {
+          "type": "integer"
+         },
+         "newest": {
+          "type": "integer"
+         }
+        }
+       },
+       "device": {
+        "type": "string",
+        "description": "The device's key"
+       },
+       "build": {
+        "type": "string"
+       },
+       "last_seen": {
+        "type": "integer",
+        "description": "When it was last connected, in milliseconds since 1970"
+       }
+      }
+     }
+    },
+    "servers": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "server",
+       "name"
+      ],
+      "properties": {
+       "connected": {
+        "type": "boolean",
+        "description": "Whether it has said what it is at the edge within 45 s. A machine asleep, suspended or offline doesn't, and the edge can't tell which"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "What its machine is called"
+       },
+       "runtime": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The server-runtime build it runs on"
+       },
+       "protocol": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "description": "The protocols it speaks with the network's other parts (`OneCore.Protocol`), from `oldest` to `newest`, or null for none this server knows",
+        "properties": {
+         "oldest": {
+          "type": "integer"
+         },
+         "newest": {
+          "type": "integer"
+         }
+        }
+       },
+       "build": {
+        "type": "string"
+       },
+       "server": {
+        "type": "string",
+        "description": "Its key"
+       },
+       "why": {
+        "type": "string",
+        "description": "Why it doesn't talk with the server that answered or the edge: they speak no protocol in common"
+       },
+       "last_seen": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "description": "When it was last connected, in milliseconds since 1970, if it isn't now"
+       },
+       "last_said": {
+        "type": "object",
+        "description": "Where it isn't connected: its `server_update_status`, `server_update_stage` and `went_back` as it last said them, `at` the time it was last seen. They're no longer what it's doing, so they're not given beside the rest"
+       },
+       "server_daemon_status": {
+        "type": "string",
+        "enum": [
+         "starting",
+         "running",
+         "stopping",
+         "stopped"
+        ],
+        "description": "Its program, which its machine keeps running: starting until it answers by its key"
+       },
+       "server_membership": {
+        "type": "string",
+        "enum": [
+         "inactive",
+         "joining",
+         "active",
+         "leaving"
+        ],
+        "description": "Whether it's one of the network's servers: joining until it answers by its key, and leaving while it drains"
+       },
+       "server_ready": {
+        "type": "boolean",
+        "description": "Whether it's sent calls: it's active and running, and not aside"
+       },
+       "server_ready_reason": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "enum": [
+         "joining",
+         "starting",
+         "draining",
+         "aside",
+         "stopped",
+         null
+        ],
+        "description": "Why it isn't ready"
+       },
+       "server_update_stage": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "enum": [
+         "checking",
+         "starting",
+         null
+        ],
+        "description": "Where downloading is once it's downloaded, checking the build starts, and where verifying is, starting it in the server's place"
+       },
+       "server_update_status": {
+        "type": "string",
+        "enum": [
+         "up_to_date",
+         "downloading",
+         "checked",
+         "verifying"
+        ],
+        "description": "Where an update of it is: up_to_date, downloading the latest build and program while it answers on and checking the build starts, checked and waiting for the network's update to say go, or verifying them, by starting both in its place, kept once the build says it's running at the edge, and otherwise gone back from"
+       },
+       "went_back": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "Why its last update didn't take, until one does"
+       }
+      }
+     }
+    },
+    "edge_protocol": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "The protocols the network's edge speaks, if it's reached"
+    }
+   }
+  }
+ },
+ {
+  "name": "download",
+  "description": "Gives the latest builds for a kind of machine, each with its SHA-256, the platform's signature and a link that\ndownloads it within a minute: `server` for a server installed there, and `one` for the program.\n`one serve on` and `one update` take them, checking each against its signature and SHA-256 before they run it.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "target"
+   ],
+   "properties": {
+    "target": {
+     "type": "string",
+     "description": "The kind of machine: linux-x86_64, linux-aarch64, macos-aarch64, windows-x86_64"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "description": "Each of the latest builds there is for that kind of machine",
+   "properties": {
+    "server": {
+     "type": "object",
+     "required": [
+      "build",
+      "sha256",
+      "size",
+      "link"
+     ],
+     "properties": {
+      "size": {
+       "type": "integer"
+      },
+      "link": {
+       "type": "object",
+       "required": [
+        "method",
+        "url"
+       ],
+       "properties": {
+        "url": {
+         "type": "string"
+        },
+        "headers": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "method": {
+         "type": "string"
+        }
+       }
+      },
+      "signature": {
+       "type": "string",
+       "description": "The platform's Ed25519 signature of `<name> <build> <sha256>`, in base64"
+      },
+      "build": {
+       "type": "string"
+      },
+      "sha256": {
+       "type": "string"
+      }
+     }
+    },
+    "one": {
+     "type": "object",
+     "required": [
+      "build",
+      "sha256",
+      "size",
+      "link"
+     ],
+     "properties": {
+      "size": {
+       "type": "integer"
+      },
+      "link": {
+       "type": "object",
+       "required": [
+        "method",
+        "url"
+       ],
+       "properties": {
+        "url": {
+         "type": "string"
+        },
+        "headers": {
+         "type": "object",
+         "additionalProperties": {
+          "type": "string"
+         }
+        },
+        "method": {
+         "type": "string"
+        }
+       }
+      },
+      "signature": {
+       "type": "string",
+       "description": "The platform's Ed25519 signature of `<name> <build> <sha256>`, in base64"
+      },
+      "build": {
+       "type": "string"
+      },
+      "sha256": {
+       "type": "string"
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "update",
+  "description": "Software Update's Update Now: has the network's update (`builds`' `network`) take every server to the latest build\nreleased now, those that went back from it too, and a server that waits for others to prepare it goes now. It answers once the network is up to date, saying any server that went back from it and why. Servers take each build published by themselves, so it's needed only for those.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "network"
+   ],
+   "properties": {
+    "network": {
+     "type": [
+      "object",
+      "null"
+     ],
+     "description": "The network's update, as `builds` says it"
+    }
+   }
+  }
  }
 ]

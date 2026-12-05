@@ -55,7 +55,11 @@ export function generate(b: Builder) {
     b.add(as, "remove_server", { key: "a".repeat(64) });
     b.add(as, "upload", { app: "gmail" });
     b.add(as, "upload", { app: "nothing" });
+    b.add(as, "download", { target: "linux-x86_64" });
+    b.add(as, "download", { target: "nothing" });
   }
+  // Only an owner updates the network; an owner's Update Now waits on the network, so it's no corpus call.
+  b.add("alice", "update");
   b.add("owner", "apps", { name: 1 });
   b.add("owner", "execute", { code: 1 });
   b.add("owner", "execute", {});
