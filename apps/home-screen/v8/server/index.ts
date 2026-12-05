@@ -342,7 +342,8 @@ export const pages = query({
       const firstEp = (a.entrypoints ?? []).find((ep) => ep.category !== "launcher");
       const opens = firstEp ? entryOf(a, firstEp) : null;
       for (const w of a.widgets ?? []) {
-        widgets.push({ ...w, widget: `${a.name}/${w.tool}`, opens });
+        // Its id names the app and the tool as the app wrote it (`notes/glance`), as pages keep it; `tool` is the MCP name.
+        widgets.push({ ...w, widget: `${a.name}/${w.tool.slice(a.name.length + 1)}`, opens });
       }
     }
 
