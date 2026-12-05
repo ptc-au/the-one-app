@@ -99,24 +99,27 @@ const config = (/** @type {string} */ name, file = "wrangler.jsonc") => `workers
  * the tag and `VERSION` it was deployed with, or `null` where Cloudflare says there's no such Worker (code 10007). A
  * request that failed any other way (a rate limit, a timeout) says nothing of it, so it ends the deploy: taken for "no
  * edge yet" it deployed the edge without its bindings to a live one, and every call that needed the relay threw
- * (PTC, 30 Nov 23:55, ~190 errors).
+ * (PTC, 30 Nov 23:55, ~190 errors). Asked of the API, as Wrangler's `deployments status` and `versions view` are those
+ * two calls, each a process that took 1.6 s of the deployer's one CPU (5 Dec: ~50 of them in a deploy).
  */
 async function live(/** @type {string} */ name) {
-  const status = await $`${process.execPath} x wrangler deployments status --name ${name} --json`.cwd(here).quiet().nothrow();
-  if (status.exitCode !== 0) {
-    if (status.stderr.toString().includes("[code: 10007]")) return null;
-    throw new Error(`Cloudflare didn't say what ${name} runs, so nothing was deployed: ${status.stderr.toString().replace(/\x1b\[[0-9;]*m/g, "").trim().split("\n")[0]}`);
+  const scripts = `/accounts/${zone.account.id}/workers/scripts/${name}`;
+  try {
+    const active = (await cloudflare(`${scripts}/deployments`)).deployments?.[0]?.versions?.[0];
+    if (!active) return null;
+    const viewed = await cloudflare(`${scripts}/versions/${active.version_id}`);
+    const bound = viewed.resources?.bindings?.find((/** @type {{name: string}} */ binding) => binding.name === "VERSION");
+    return { version: active.version_id, percentage: active.percentage, tag: viewed.annotations?.["workers/tag"], build: bound?.text };
+  } catch (error) {
+    if (error.message.includes('"code":10007')) return null;
+    throw error;
   }
-  const active = JSON.parse(status.text()).versions?.[0];
-  if (!active) return null;
-  const viewed = JSON.parse((await $`${process.execPath} x wrangler versions view ${active.version_id} --name ${name} --json`.cwd(here).quiet()).text());
-  const bound = viewed.resources?.bindings?.find((/** @type {{name: string}} */ binding) => binding.name === "VERSION");
-  return { version: active.version_id, percentage: active.percentage, tag: viewed.annotations?.["workers/tag"], build: bound?.text };
 }
 
 /** Asks Cloudflare's API at `path`, as `init` says, with the network's token, and gives its `result`, or throws why not. */
 async function cloudflare(/** @type {string} */ path, /** @type {RequestInit} */ init = {}) {
-  const answer = await fetch(`https://api.cloudflare.com/client/v4${path}`, { ...init, headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`, "content-type": "application/json" } });
+  // On a connection of its own, as Cloudflare has closed the one Bun kept from before Wrangler's minutes (3 Dec).
+  const answer = await fetch(`https://api.cloudflare.com/client/v4${path}`, { ...init, keepalive: false, headers: { authorization: `Bearer ${process.env.CLOUDFLARE_API_TOKEN}`, "content-type": "application/json" } });
   const said = await answer.json().catch(() => ({}));
   if (!answer.ok || !said.success) throw new Error(`Cloudflare refused ${init.method ?? "GET"} ${path} (${answer.status}): ${JSON.stringify(said.errors ?? said)}, so nothing was deployed`);
   return said.result;
@@ -237,6 +240,8 @@ for (const worker of built.workers) {
   if (kind === "edge") await deploy(name, "deployed.jsonc");
   else if (kind === "deployer") continue;
   else if (kind === "fallback") await fallback(worker).catch(unfinishing("The fallback server isn't deployed"));
+  // A part that's live as this build's tag, all of it, is as deployed: Wrangler would upload the same again.
+  else if (before[name]?.tag === tag && before[name].percentage === 100) console.log(`${name} is as deployed (${tag})`);
   else await deploy(name, "wrangler.jsonc", "--tag", tag);
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, just after it's
   // deployed, since Wrangler makes a database a part names on its first deploy, and refuses migrations for one that
