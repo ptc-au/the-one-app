@@ -10,9 +10,7 @@
 //!   (`system`). This program only ends, non-zero where it failed. A server runs on Linux only.
 //! - `server_update_status` (`ServerUpdateStatus`), while it's active: up to date, downloading the latest server
 //!   build and `one` together and checking the build starts (`prepare`), checked, verifying the pair once it's told
-//!   to go (`go`), which is starting both in the server's place, or, where the build's code is the one running's and
-//!   `one` stays, the server taking it in place (`switch`), and up to date again,
-//!   kept or gone back. Its network's updater (`core/edge/updater/updater.ts`) decides when, one server at a time.
+//!   to go (`go`), which is starting both in the server's place, and up to date again, kept or gone back. Its network's updater (`core/edge/updater/updater.ts`) decides when, one server at a time.
 //!   A build is started only by the `one` the record pairs it with.
 //!
 //! ```text
@@ -72,7 +70,7 @@ use tokio::process::{Child, Command};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
-use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Switch, Told};
+use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Told};
 use client::{Client, target};
 
 /// The public half of the key the platform signs each build it publishes with, BUILD_SIGNING_KEY in `tooling/release`
@@ -183,19 +181,15 @@ mod daemon;
 mod here;
 mod membership;
 #[cfg(unix)]
-mod prefetch;
 mod record;
 #[cfg(target_os = "linux")]
 mod relay;
-mod runs;
-mod switch;
 mod update;
 
 pub use builds::*;
 pub use daemon::*;
 pub use membership::*;
 use record::*;
-use runs::Runs;
 pub use update::*;
 
 /// What's the server's own of how the system keeps it running (`client::system`): on Linux, where systemd waits for it to

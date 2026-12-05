@@ -60,18 +60,6 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://docs.rs/iroh/1.4.1/iroh/struct.Endpoint.html#method.network_change",
         rules_out: "nothing: a server told its relay's tunnel registered (`Told::RelayRegistered`) that doesn't connect then connects on iroh's own retry, only later, and a device doesn't wait on it (`Client::first` asks through the edge where no server is ready)",
     },
-    Assumption {
-        id: "bucket-strong",
-        says: "S3 (and R2) give strong read-after-write consistency: a read after a write that succeeded sees it, and a list after it lists it.",
-        doc: "https://aws.amazon.com/s3/consistency/",
-        rules_out: "a server starting after a switch missing what another said it's starting (`servers/<key>/runs`), or `network/server` as it was before the flip",
-    },
-    Assumption {
-        id: "seen-within",
-        says: "No doc: a server that passed its switch check says it's starting at its network's edge within a minute (`SEEN_WITHIN`), as `one serve run` gives a start that long (`START`) and the server reports first as it starts.",
-        doc: "",
-        rules_out: "a server passing its check and serving unseen after what it said it's starting has gone stale, beside one of the other kind (`checks/switch.rs`)",
-    },
 ];
 
 // Not assumed, so the code is right without it:

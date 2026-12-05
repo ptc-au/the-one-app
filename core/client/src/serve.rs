@@ -78,11 +78,6 @@ pub struct Status {
 pub enum Told {
     /// Say the latest builds for this kind of machine (`Said::Latest`, `Said::NoLatest`).
     Latest { latest: String },
-    /// The first line on its input where it's started with `ONE_PREFETCH`: the asks of the presigner its last start
-    /// made, which the program is asking again as it starts it (`OneCore.Bucket.Prefetch`), each told once next.
-    Prefetching { prefetching: Vec<String> },
-    /// What the presigner answered one of them, told as it answers.
-    Prefetched { prefetched: Prefetched },
     /// What it is now.
     Status(Status),
     /// Take over from the build it was started beside on standby, which has stopped (`Said::Standby`): always `true`.
@@ -95,10 +90,6 @@ pub enum Told {
     /// address from now (`Said::Relay`): always `true`. The server's endpoint, which tried the relay before that and
     /// waits to try again, connects to it now.
     RelayRegistered { relay_registered: bool },
-    /// Take a build in place of the one it runs, as one whose code is the same, told only to a server that said it
-    /// takes one so (`Said::Running`'s `switches`): it says it's on it once the network's edge has it
-    /// (`Said::Reported`).
-    Switch { switch: Switch },
 }
 
 /// What the program needs to run the network's relay for its server (`Said::Relay`): the token the server shows its
@@ -111,24 +102,12 @@ pub struct RelayRun {
     pub cloudflared: String,
 }
 
-/// A build a server takes in place (`Told::Switch`): its name, and the folder it's put together in.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct Switch {
-    pub build: String,
-    pub root: String,
-}
-
 /// What the server, or a build being checked, says.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(rename_all = "snake_case")]
 pub enum Said {
-    /// It has started, and answers by this key. `switches` where it takes a build whose code is its own in place
-    /// (`Told::Switch`), as a server from before it doesn't, and one whose NIF doesn't know it can't say.
-    Running {
-        key: String,
-        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-        switches: bool,
-    },
+    /// It has started, and answers by this key.
+    Running { key: String },
     /// Started on standby (`ONE_SERVER_STANDBY`) beside the build it takes over from, it has loaded what it runs, and
     /// waits to be told to take over (`Told::TakeOver`) once that one has stopped.
     Standby,
@@ -177,21 +156,4 @@ impl std::fmt::Display for Told {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         f.write_str(&serde_json::to_string(self).map_err(|_| std::fmt::Error)?)
     }
-}
-
-/// What the presigner answered an ask the program made for the server as it started it (`Told::Prefetched`): the
-/// ask, a read or a list as the server sends it to `/presigner/read`, and the response, where it's what the bucket
-/// said of the blob (200 or 404), or none where it's anything else, which the server then asks itself.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct Prefetched {
-    pub ask: String,
-    pub response: Option<PrefetchedResponse>,
-}
-
-/// A response, with its body in base64, as a line of JSON holds only text.
-#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-pub struct PrefetchedResponse {
-    pub status: u16,
-    pub headers: std::collections::BTreeMap<String, String>,
-    pub body: String,
 }

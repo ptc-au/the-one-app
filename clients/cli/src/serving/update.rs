@@ -228,12 +228,11 @@ pub(super) async fn prepare(
     said: &mut UnboundedReceiver<Heard>,
     program: &Path,
     reports: &Reports,
-    runs: Runs,
 ) -> Result<()> {
     *record = here.save(server, Record::prepare).await?;
     let prepared = async {
         let builds = own(&reports.client, program, latest_builds(server, said).await?).await?;
-        prepared(&reports.client, here, record, server, program, &builds, runs).await
+        prepared(&reports.client, here, record, server, program, &builds).await
     }
     .await;
     if let Err(error) = prepared {
@@ -255,7 +254,6 @@ pub(super) async fn prepared(
     server: &mut Child,
     program: &Path,
     builds: &Map<String, Value>,
-    runs: Runs,
 ) -> Result<()> {
     let mut next = None;
     *record = here.save(server, |record| next = record.latest(builds)).await?;
@@ -263,7 +261,7 @@ pub(super) async fn prepared(
         println!("This device is on the latest builds already.");
         return Ok(());
     };
-    take(client, here, record, program, builds, runs).await?;
+    take(client, here, record, program, builds).await?;
     let current = record.current.as_ref().context("a build it's on")?;
     let taking = if next.build == current.build { format!("{} {}", client::command(), next.program) } else { next.build.clone() };
     println!("Prepared {taking}");
@@ -283,17 +281,11 @@ pub(super) async fn prepared(
 ///
 /// Where the `one` changes with it, the system starts both in the server's place: a program that ends to run a newer
 /// one ends what it started.
-///
-/// Where neither the `one` nor the code changes, as in a release of the UI library, the edge or the core's apps alone,
-/// the server running takes it in place, and nothing starts (`switch`).
 pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, launch: &Launch, reports: &Reports) -> Result<()> {
     let mut going = None;
     *record = here.change(|record| going = record.go(now()))?;
     let Some(next) = going else { return Ok(()) };
     let current = record.current.clone().context("a build it's on")?;
-    if next.program == current.program && server.switches && here.same_code(&server.booted, &next.build)? {
-        return switch(here, record, server, launch, reports, &next).await;
-    }
     if next.program != current.program {
         println!("Taking {} with one {} by restarting", next.build, next.program);
         stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
@@ -363,35 +355,6 @@ pub(super) async fn go(here: &Here, record: &mut Record, server: &mut Server, la
     }
 }
 
-/// Takes `next`, whose code is the build's the server running was started on (`Here::same_code`), in place: the
-/// server goes on as it is, nothing stopping and nothing asked of it lost, and serves `next`'s UI library and edge and
-/// takes the network's core apps to it (`OneCore.Release.switch/2`). It's on it once it says so at the network's edge,
-/// within `START`. One that doesn't is started again on it, as where the `one` changes with it.
-async fn switch(here: &Here, record: &mut Record, server: &mut Server, launch: &Launch, reports: &Reports, next: &Pair) -> Result<()> {
-    let began = Instant::now();
-    let root = here.build(&next.build).to_string_lossy().into_owned();
-    // It says the update is under way, as one that takes it beside does, and then that it's on it.
-    tell(&mut server.child, &record.told(ServerDaemonStatus::Running)).await;
-    tell(&mut server.child, &Told::Switch { switch: Switch { build: next.build.clone(), root } }).await;
-    let switched = within("say it's on it at the network's edge", async {
-        while let Some(heard) = server.said.recv().await {
-            if matches!(heard.said, Some(Said::Reported { ref build }) if *build == next.build) {
-                return Ok(());
-            }
-        }
-        bail!("it stopped before it was on it")
-    })
-    .await;
-    if let Err(why) = switched {
-        println!("It didn't take {} in place, so it's started on it: {why:#}", next.build);
-        stop(&mut server.child, &record.told(ServerDaemonStatus::Stopping)).await?;
-        return Err(launch.again().await);
-    }
-    println!("Took {} in place in {} ms", next.build, began.elapsed().as_millis());
-    (*record, _) = taken(here, reports, server, next, true).await?;
-    Ok(())
-}
-
 /// The latest builds for this kind of machine, by what they are (`server-code`, `one`), each with a link to it, as the
 /// server reads them for it: so taking a build asks no other server, which may be restarting in the same release. A
 /// network's own app's `one` is its network's own (`own`), which its Software Update says.
@@ -412,11 +375,11 @@ pub(super) async fn latest_builds(server: &mut Child, said: &mut UnboundedReceiv
 
 /// Takes the latest server build and `one` among the network's `builds`, which `record` names as `next`: the build put
 /// together and checked, and the program replacing this one, the one before kept to go back to.
-pub(super) async fn take(client: &Client, here: &Here, record: &Record, program: &Path, builds: &Map<String, Value>, runs: Runs) -> Result<()> {
+pub(super) async fn take(client: &Client, here: &Here, record: &Record, program: &Path, builds: &Map<String, Value>) -> Result<()> {
     let current = record.current.as_ref().context("a build it's on")?;
     let next = record.next.as_ref().context("a pair it takes")?;
     if next.build != current.build {
-        here.take(builds, &record.told(ServerDaemonStatus::Running), Some(&current.build), runs).await?;
+        here.take(builds, &record.told(ServerDaemonStatus::Running), Some(&current.build)).await?;
     }
     if next.program != current.program {
         // Both are kept beside the one in place, which they're put in place of only as the pair they're in is taken:

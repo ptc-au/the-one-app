@@ -500,11 +500,6 @@ pub(super) fn put(new: &Path, program: &Path) -> Result<()> {
     Ok(fs::rename(new, program)?)
 }
 
-/// What starts a build of the server: its release's script, a batch file on Windows.
-pub(super) fn release(build: &Path) -> PathBuf {
-    build.join(if cfg!(windows) { "bin/one_core.bat" } else { "bin/one_core" })
-}
-
 /// A program this one starts, which has no window of its own: on Windows a console program started by one with no
 /// console, as a server's is, would open one.
 pub(super) fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {

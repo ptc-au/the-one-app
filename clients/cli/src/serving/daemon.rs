@@ -1,7 +1,6 @@
 //! `one serve run`: the program the system keeps running, which starts the server and watches it.
 
 use super::*;
-use super::runs::Runs;
 
 /// Runs this device's server, as the system runs it: starts the build the record says, within `START`, keeps or goes
 /// back from a pair being verified, and takes the latest builds when the server's asked. It ends when the server
@@ -72,7 +71,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     if record.pair().is_some_and(|pair| !here.build(&pair.build).exists()) {
         let build = match here.newest_build() {
             Some(build) => build,
-            None => here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None, Runs::of(&client.network_server().await?)).await?,
+            None => here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None).await?,
         };
         record = here.change(|record| {
             *record = Record {
@@ -105,9 +104,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     let (relays, mut relay_told) = relay::Relays::new(here, &address)?;
     #[cfg(not(target_os = "linux"))]
     let (_relays, mut relay_told) = tokio::sync::mpsc::unbounded_channel::<Told>();
-    let runs = switch::Asking::new(client, here, &address, &who)?.chosen().await;
     let launch = Launch {
-        runs,
         address,
         who,
         program: program.clone(),
@@ -142,7 +139,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         tokio::select! {
             _ = &mut taking, if !newer => newer = true,
             heard = server.said.recv() => match heard {
-                Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server.child, &mut server.said, &program, reports, launch.runs).await?,
+                Some(Heard { said: Some(Said::Prepare), .. }) => prepare(here, &mut record, &mut server.child, &mut server.said, &program, reports).await?,
                 Some(Heard { said: Some(Said::Go), .. }) => {
                     go(here, &mut record, &mut server, &launch, reports).await?;
                     // The build that took over is told who's connected to the relay, which the one before was.
@@ -194,8 +191,6 @@ fn started_by_system() -> bool {
 /// What every start of a build of this server is started with: the network's address, who it's for, the `one` running
 /// it, and this device's key.
 pub(super) struct Launch {
-    /// Which server it runs, as its network said as this program started (`switch`): a build taken meanwhile runs the same.
-    runs: Runs,
     address: String,
     who: String,
     pub program: PathBuf,
@@ -204,13 +199,11 @@ pub(super) struct Launch {
     relays: relay::Relays,
 }
 
-/// A build of this server, started: the process and what it says, the build it was started on, and whether it takes a
-/// build whose code is its own in place (`Said::Running`'s `switches`).
+/// A build of this server, started: the process and what it says, and the build it was started on.
 pub(super) struct Server {
     pub child: Child,
     pub said: UnboundedReceiver<Heard>,
     pub booted: String,
-    pub switches: bool,
 }
 
 impl Launch {
@@ -226,12 +219,7 @@ impl Launch {
     /// from (`OneCore.Release.take_over/0`).
     pub(super) fn start(&self, here: &Here, pair: &Pair, record: &Record, standby: bool) -> Result<Server> {
         let build = here.build(&pair.build);
-        // The runtime's server ships in the same build as One Core's release.
-        let program = if self.runs == Runs::Elixir { release(&build) } else { build.join("v8/serve") };
-        let mut server = Command::from(command(program));
-        if self.runs == Runs::Elixir {
-            server.args(["eval", "OneCore.Release.serve()"]);
-        }
+        let mut server = Command::from(command(build.join("v8/serve")));
         server
             .env("ONE_BUILD", &pair.build)
             .env("ONE_SERVER_HOME", here.folder.join("home"))
@@ -257,25 +245,13 @@ impl Launch {
         if let Ok(given) = dotenvy::from_path_iter(here.folder.join("env")) {
             server.envs(given.collect::<Result<Vec<_>, _>>().context("its env file isn't one line for each NAME=value")?);
         }
-        // What its last start read of the bucket is asked again as it boots, and told it on its input
-        // (`prefetch`), where it kept what that was: One Core's alone, as the runtime reads its own.
-        #[cfg(unix)]
-        let asks = if self.runs == Runs::Elixir { prefetch::asks(&here.folder.join("home")) } else { vec![] };
-        #[cfg(unix)]
-        if !asks.is_empty() {
-            server.env("ONE_PREFETCH", "1");
-        }
         let mut child = server.spawn().context("it couldn't be run")?;
-        #[cfg(unix)]
-        if !asks.is_empty() {
-            prefetch::start(&mut child, &here.folder.join("home"), &self.address, &self.who, asks)?;
-        }
         let said = listen(
             &mut child,
             #[cfg(target_os = "linux")]
             self.relays.clone(),
         )?;
-        Ok(Server { child, said, booted: pair.build.clone(), switches: false })
+        Ok(Server { child, said, booted: pair.build.clone() })
     }
 }
 
@@ -299,7 +275,7 @@ impl Server {
                 last.push_back(heard.line.clone());
                 match heard.said {
                     Some(Said::Standby) if standby => return Ok(()),
-                    Some(Said::Running { switches, .. }) => (running, self.switches) = (true, switches),
+                    Some(Said::Running { .. }) => running = true,
                     Some(Said::Reported { build }) if build == pair.build => reported = true,
                     Some(Said::Waiting { .. }) => {
                         deadline = Instant::now() + START;
@@ -325,7 +301,7 @@ impl Server {
     }
 }
 
-/// The server is on the build of `pair`, said at the network's edge, as one started on it or one that took it in place:
+/// The server is on the build of `pair`, said at the network's edge, as one started on it or one that took over:
 /// its pair is kept, the build `verifying` says it's verifying or not, and it's told so, and an update reported. Gives
 /// the record as it is then, and why the run before ended, which a start reports (`Reports::started`).
 pub(super) async fn taken(here: &Here, reports: &Reports, server: &mut Server, pair: &Pair, verifying: bool) -> Result<(Record, Option<String>)> {
@@ -424,8 +400,6 @@ pub(super) async fn stopped() {
 /// Tells the server `told`, a line of JSON: what it is, which it says to the network, or to say the latest builds
 /// (`OneCore.Release`). A server that has stopped is told nothing, and needs telling nothing.
 pub(super) async fn tell(server: &mut Child, told: &Told) {
-    #[cfg(unix)]
-    prefetch::told(server).await;
     if let Some(input) = server.stdin.as_mut() {
         let _ = input.write_all(format!("{told}\n").as_bytes()).await;
         let _ = input.flush().await;

@@ -80,7 +80,7 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> 
     here.change(joining(ServerMembershipStage::Downloading))?;
     if record.current.is_none() {
         let builds = released().await?;
-        let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None, Runs::of(&client.network_server().await?)).await?;
+        let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
     }
     here.change(joining(ServerMembershipStage::Installing))?;
@@ -180,8 +180,7 @@ pub async fn first(address: &str, owner: &str) -> Result<String> {
             record.subject = Some("network".to_owned());
         })?;
         let builds = released().await?;
-        // A new network's first server is the runtime's, which sets it up (`core/runtime/src/serve/network.rs`).
-        let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None, Runs::Runtime).await?;
+        let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
         here.change(joining(ServerMembershipStage::Installing))?;
         // Said only to the first start: `serve run` writes the system's registration again without it.

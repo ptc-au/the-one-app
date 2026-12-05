@@ -126,10 +126,6 @@ impl Daemon {
                     })
                 });
             }
-            // What its start read of the bucket is One Core's (`OneCore.Bucket.Prefetch`): the runtime reads its own.
-            Told::Prefetching { .. } | Told::Prefetched { .. } => {}
-            // Never told: it says it doesn't take a build in place (`Said::Running`'s `switches`).
-            Told::Switch { .. } => {}
         }
     }
 

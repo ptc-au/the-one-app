@@ -98,55 +98,8 @@ impl Here {
             .max_by_key(|name| count(name))
     }
 
-    /// Whether the builds `a` and `b` put together here run the same code, so a server running `a` takes `b` in place
-    /// (`Told::Switch`): the same runtime, and One Core's compiled code and its release's files the same but for the
-    /// build's name, which `mix release` writes in them (its `.rel`, boot scripts and `sys.config`). Their UI library
-    /// and edge may differ.
-    pub(super) fn same_code(&self, a: &str, b: &str) -> Result<bool> {
-        let runtime = |build: &str| fs::read(self.build(build).join("runtime")).ok();
-        if runtime(a).is_none() || runtime(a) != runtime(b) {
-            return Ok(false);
-        }
-        // Each file's bytes with the build's name in them as `a`'s.
-        let code = |build: &str| -> Result<Vec<(usize, PathBuf, Vec<u8>)>> {
-            let folder = self.build(build);
-            let lib = fs::read_dir(folder.join("lib"))?
-                .filter_map(|entry| entry.ok())
-                .find(|entry| entry.file_name().to_string_lossy().starts_with("one_core-"))
-                .context("a build has One Core's code")?;
-            let mut files = Vec::new();
-            for (each_root, root) in [lib.path(), folder.join("releases").join(build)].into_iter().enumerate() {
-                let mut folders = vec![root.clone()];
-                while let Some(each) = folders.pop() {
-                    for entry in fs::read_dir(&each)? {
-                        let path = entry?.path();
-                        if path.is_dir() {
-                            folders.push(path);
-                        } else {
-                            let (bytes, mut named, mut at) = (fs::read(&path)?, Vec::new(), 0);
-                            while at < bytes.len() {
-                                if bytes[at..].starts_with(build.as_bytes()) {
-                                    named.extend_from_slice(a.as_bytes());
-                                    at += build.len();
-                                } else {
-                                    named.push(bytes[at]);
-                                    at += 1;
-                                }
-                            }
-                            files.push((each_root, path.strip_prefix(&root)?.to_owned(), named));
-                        }
-                    }
-                }
-            }
-            files.sort();
-            Ok(files)
-        };
-        Ok(code(a)? == code(b)?)
-    }
-
     /// Removes the builds and programs the record names as neither current, previous nor next, nor `booted`, the build
-    /// the server running was started on, which it may have taken another in place of (`Told::Switch`), and the
-    /// runtimes no build kept is put together from. Only as the server starts or takes a build, on current or next.
+    /// the server running was started on, and the runtimes no build kept is put together from. Only as the server starts or takes a build, on current or next.
     pub(super) fn prune(&self, record: &Record, booted: &str) -> Result<()> {
         let pairs = [&record.current, &record.previous, &record.next];
         let named = |name: &str| {
@@ -183,10 +136,10 @@ impl Here {
     }
 
     /// Takes the latest server build among the network's `builds` (`latest`), put together from its runtime and
-    /// its code, and has it say which it is, told what the server is, `told`, which starts its VM and loads its
-    /// NIFs: a build that can't do that here goes, as does one older than the build `on`. Gives its name. One that's
-    /// here already is taken as it is. Only the server the network runs, `runs`, is checked.
-    pub(super) async fn take(&self, builds: &Map<String, Value>, told: &Told, on: Option<&str>, runs: Runs) -> Result<String> {
+    /// its code, and has its server check it and say which it is (`serve --check`), told what the server is, `told`: a
+    /// build that can't do that here goes, as does one older than the build `on`. Gives its name. One that's here
+    /// already is taken as it is.
+    pub(super) async fn take(&self, builds: &Map<String, Value>, told: &Told, on: Option<&str>) -> Result<String> {
         let name = latest(builds)
             .with_context(|| format!("The network has no server for {} yet: `tooling/release` makes one.", target()))?
             .to_owned();
@@ -203,29 +156,9 @@ impl Here {
         let kept = self.runtime(&builds["server-runtime"]).await?;
         linked(&kept, &unpacking).with_context(|| format!("the build {name} couldn't be put together"))?;
         unpack("server-code", &builds["server-code"], &unpacking).await?;
-        // The server the network runs is checked (`network/server`): One Core's release, or the runtime's (`serve --check`).
-        let mut checks = vec![];
-        if runs == Runs::Elixir && release(&unpacking).exists() {
-            let mut check = command(release(&unpacking));
-            check.args(["eval", "OneCore.Release.check()"]).env("ONE_SERVER_STATUS", told.to_string());
-            checks.push(check);
-        }
-        if runs == Runs::Runtime && unpacking.join("v8/serve").exists() {
-            let mut check = command(unpacking.join("v8/serve"));
-            check.arg("--check").env("ONE_SERVER_STATUS", told.to_string()).env("ONE_BUILD", &name);
-            checks.push(check);
-        }
-        ensure!(!checks.is_empty(), "the build {name} has no {} server to run", runs.name());
-        let mut output = None;
-        for check in checks {
-            let done = ran(check, Duration::from_secs(300)).await?;
-            let said = String::from_utf8_lossy(&done.stdout).lines().filter_map(Said::read).any(|said| matches!(said, Said::Checked { build } if build == name));
-            output = Some(done);
-            if !said {
-                break;
-            }
-        }
-        let output = output.expect("a check ran");
+        let mut check = command(unpacking.join("v8/serve"));
+        check.arg("--check").env("ONE_SERVER_STATUS", told.to_string()).env("ONE_BUILD", &name);
+        let output = ran(check, Duration::from_secs(300)).await?;
         let (out, errors) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         let out = out
             .lines()
