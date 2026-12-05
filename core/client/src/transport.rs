@@ -909,7 +909,12 @@ impl Client {
         let servers = network
             .servers(&self.key, &of)
             .await
-            .with_context(|| format!("Couldn't ask {} which servers to reach", network.address))?;
+            // An edge that can't be reached (refused, no DNS, no answer in time) is the network not answering, as a
+            // server not being reached is (`unanswered`), so the client says so (`Connection::Offline`).
+            .map_err(|why| match why.downcast_ref::<reqwest::Error>() {
+                Some(error) if error.is_connect() || error.is_timeout() || error.is_request() => crate::rpc::unanswered().into(),
+                _ => why.context(format!("Couldn't ask {} which servers to reach", network.address)),
+            })?;
         // One that was reached straight before is tried there again, beside the relay.
         let servers: Vec<EndpointAddr> = servers
             .into_iter()

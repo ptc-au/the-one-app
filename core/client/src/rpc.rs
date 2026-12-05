@@ -390,12 +390,6 @@ impl Client {
                 _ => Connection::Online,
             }),
             Err(why) if !unreached(why) && now.connection().answers() => None,
-            // One asked in the background that no server answered wasn't asked of the edge (`held`), which would have
-            // woken the network's sleeping fallback for a call: it says nothing of whether the network answers, unless
-            // the device itself is offline. Taken for offline, every client's check as the fallback went to sleep had
-            // it ask again in the foreground (`reconnecting`), which woke it within seconds (PTC, 5 Dec: all day,
-            // every 6 minutes).
-            Err(_) if said.as_ref().is_some_and(background) && !self.offline() => None,
             Err(_) => now.with(Connection::Offline),
             Ok(response) if !updates(&message) => now.with(left_behind(response).map_or(Connection::Online, Connection::Behind)),
             Ok(_) => now.with(match now.connection() {
