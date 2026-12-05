@@ -222,7 +222,7 @@ defmodule OneCore.Container.Podman do
 
     Task.start(fn ->
       with %{exit: code, stderr: why} when code != 0 <-
-             OneCore.Command.run(["podman", "stop", "--time", "10", name], 60),
+             OneCore.Command.run(["podman", "stop", "--time", "60", name], 90),
            do: Logger.warning("The container #{name} didn't stop: #{String.trim(why)}")
 
       send(keeper, {:stopped, name})

@@ -99,7 +99,7 @@ impl Containers {
                         .collect();
                     for name in idle {
                         up.lock().await.remove(&name);
-                        let _ = podman(&["rm", "--force", "--time", "10", &name], &BTreeMap::new()).await;
+                        let _ = podman(&["rm", "--force", "--time", "60", &name], &BTreeMap::new()).await;
                     }
                 }
             });
@@ -140,7 +140,7 @@ impl Containers {
         if podman(&["image", "exists", &image], &none).await.is_err() {
             podman(&["build", "--quiet", "--tag", &image, &context.to_string_lossy()], &none).await?;
         }
-        let _ = podman(&["rm", "--force", "--time", "10", &name], &none).await;
+        let _ = podman(&["rm", "--force", "--time", "60", &name], &none).await;
         let env =
             BTreeMap::from([("PORT".to_string(), port.to_string())]).into_iter().chain(env).collect::<BTreeMap<_, _>>();
         let label = format!("one.server={}", self.server);
@@ -176,7 +176,7 @@ impl Containers {
     pub async fn stop(&self, app: &str, path: &str) -> Result<(), String> {
         let name = self.name(app, path);
         if self.up.lock().await.remove(&name).is_some() {
-            podman(&["rm", "--force", "--time", "10", &name], &BTreeMap::new()).await?;
+            podman(&["rm", "--force", "--time", "60", &name], &BTreeMap::new()).await?;
         }
         Ok(())
     }
