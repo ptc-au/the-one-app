@@ -4,8 +4,8 @@
 # target (the root Cargo.toml's `[profile.release]`, and `.cargo/config.toml`'s `[target.<triple>]`, `[env]` and
 # `[build]`); and every package the crate builds with, as Cargo resolves it for that target, with its features: one
 # of the workspace's by its files and edition, and one from a registry by its version, which Cargo.lock pins to one
-# checksum. It's the same on every machine. A NIF is named for it (`OneCore.Nif`), and `tooling/nifs` keeps a build
-# by it.
+# checksum. It's the same on every machine. `tooling/programs` keeps a build by it, and
+# `tooling/release` a runtime.
 #
 #     tooling/input-hash <crate's folder> <target triple> [cargo build's options]
 #

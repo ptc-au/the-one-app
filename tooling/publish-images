@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Publishes the container images of this repo's apps (each `server/<folder>/Dockerfile`), as `tooling/publish-nifs`
-# publishes their NIFs, so a network's server takes an app's image as it deploys it rather than building it
-# (`OneCore.Container.Image`), and a network with no server that has Podman, as one whose only server is its Cloudflare
+# Publishes the container images of this repo's apps (each `server/<folder>/Dockerfile`), as `tooling/publish-programs`
+# publishes their programs, so a network's server takes an app's image as it deploys it rather than building it, and a network with no server that has Podman, as one whose only server is its Cloudflare
 # fallback, deploys it too: each folder whose files changed since its image was published is built with Podman, from
 # those files alone, as a server builds it, saved as an OCI archive and uploaded as a file of the GitHub Release
 # `images-<commit>`, named `image-<input hash>.tar`, and the folder's `published.json` names it, with its URL and

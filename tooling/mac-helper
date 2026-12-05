@@ -11,9 +11,8 @@
 # in its folder, as `<CFBundleExecutable>.entitlements`.
 #
 # The build is the app bundle as a .tar.gz, at `server/bin/<name>/macos-aarch64`, which a deploy from this checkout
-# brings. Then, as `tooling/publish-nifs` does for a NIF, it's uploaded as a file of the GitHub Release
-# `nifs-<commit>` and the app's `server/checksums.json` names it, so a server installing or updating the app from git
-# has it (`OneCore.Apps.Precompiled`); that's committed and pushed to main. Run it on Linux, from a commit on main,
+# brings. Then, as `tooling/publish-programs` does for a program, it's uploaded as a file of the GitHub
+# Release `programs-<commit>` and the app's `server/checksums.json` names it, so a device takes it from there; that's committed and pushed to main. Run it on Linux, from a commit on main,
 # once the helper's source or the app's icon changed there:
 #
 #     tooling/mac-helper apps/<app>/server/bin/<name>
@@ -78,7 +77,7 @@ bundle=$(echo "$work"/out/*.app)
 tar -czf "$build" -C "$work/out" "$(basename "$bundle")"
 
 repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
-release=nifs-${commit:0:12}
+release=programs-${commit:0:12}
 file=$name-$hash-macos-aarch64
 gh release view "$release" >/dev/null 2>&1 ||
   gh release create "$release" --target "$commit" --prerelease --title "NIFs at ${commit:0:12}" \

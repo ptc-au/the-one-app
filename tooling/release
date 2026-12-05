@@ -620,7 +620,7 @@ target=${CARGO_TARGET_DIR:-$root/target}
 out=$target/builds/$build
 rm -rf "$out" && mkdir -p "$out"
 # cargo-xwin links its clang-cl again each time it starts, which two at once on a machine fail at, so it builds one
-# thing at a time there, as `tooling/nifs` does too.
+# thing at a time there, as `tooling/programs` does too.
 xwin=(flock -o "${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin.lock" cargo xwin build --target x86_64-pc-windows-msvc)
 # Builds the client `$1`. Windows shows a program by its version resource and icon, as in Windows Firewall's prompt:
 # one's are the One App's. It's named there as its file is, one.exe. The app comes with its installer, made with NSIS,

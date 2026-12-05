@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Builds the programs of this repo's apps (`apps/<name>/server/bin/<crate>`, each a Rust crate) for each kind of machine
+# a server runs on, or the kinds given, each beside its source as `apps/<name>/server/bin/<crate>/<kind>`, which
+# `tooling/publish-programs` publishes:
+#
+#     tooling/programs [kind...]
+#
+# Each kind is built in one place, so every build of a commit is the same bytes: Linux's and Windows' on Linux or a
+# Mac, Linux's with zig for glibc 2.35 or newer (as `tooling/release` builds the runtime) and Windows' with
+# cargo-xwin; a Mac's on a Mac, with its own toolchain and SDK. A build is kept by what it's built from
+# (`tooling/input-hash`), in this machine's cache, outside any worktree, so only a crate that changed is built. A Mac's
+# too: from Linux, it's taken where its app's `server/checksums.json` says it's published, or else built by
+# `tooling/on-mac` (the owner's Mac if it answers, else GitHub's macOS runner, `.github/workflows/programs.yml`), from
+# the same commit, which must be on GitHub, with the same Rust.
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+# The tools it needs besides Rust are the ones `mise.toml` names.
+command -v cargo-zigbuild >/dev/null || exec mise exec -C "$root" -- "$0" "$@"
+cd "$root"
+
+kinds=("$@")
+((${#kinds[@]})) || kinds=(linux-x86_64 linux-aarch64 windows-x86_64 macos-aarch64)
+here=$(uname -s)
+crates=($(dirname apps/*/server/bin/*/Cargo.toml))
+target=${CARGO_TARGET_DIR:-$root/target}
+
+declare -A sums=()
+for kind in "${kinds[@]}"; do
+  wrap=()
+  case $kind in
+    linux-x86_64 | linux-aarch64) triple=${kind#*-}-unknown-linux-gnu build="zigbuild --target $triple.2.35" ;;
+    # One cargo-xwin build on a machine at a time, as `tooling/release` says.
+    windows-x86_64) triple=x86_64-pc-windows-msvc build="xwin build --target $triple"
+      wrap=(flock -o "${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin.lock") ;;
+    macos-aarch64) triple=aarch64-apple-darwin build="build --target $triple" ;;
+    *) echo "No server runs on $kind" >&2 && exit 1 ;;
+  esac
+  cache=${XDG_CACHE_HOME:-$HOME/.cache}/the-one-app/programs
+  mkdir -p "$cache"
+  files=()
+  for crate in "${crates[@]}"; do
+    sums[$crate/$kind]=$(tooling/input-hash "$crate" "$triple") && files+=("$crate/$kind")
+  done
+  changed() { for file in "${files[@]}"; do cp "$cache/${sums[$file]}" "$file" 2>/dev/null || echo "$file"; done; }
+  # A build is renamed into the cache whole, so what another build reads is never half-written.
+  keep() { cp "$1" "$cache/${sums[$1]}.$$" && mv "$cache/${sums[$1]}.$$" "$cache/${sums[$1]}"; }
+
+  if [[ $kind == macos-* && $here == Linux ]]; then
+    # An app's published build, named for what it's built from, checked against the SHA-256 published with it.
+    for file in $(changed); do
+      app=${file#apps/} && app=${app%%/*}
+      read -r url sha256 < <(jq -r --arg path "${file#apps/"$app"/}" '.[$path] // empty | "\(.url) \(.sha256)"' \
+        "apps/$app/server/checksums.json" 2>/dev/null) || continue
+      [[ ${url##*/} == *-"${sums[$file]}"-* ]] && curl -fsSL -o "$cache/${sums[$file]}.new" "$url" || continue
+      if [[ $(sha256sum "$cache/${sums[$file]}.new" | cut -d' ' -f1) == "$sha256" ]]; then
+        mv "$cache/${sums[$file]}.new" "$cache/${sums[$file]}"
+      else
+        rm "$cache/${sums[$file]}.new"
+      fi
+    done
+    mac=($(changed))
+    ((${#mac[@]})) || continue
+    [[ -z $(git status --porcelain) ]] || { echo "Commit what's changed first: GitHub builds the commit." >&2 && exit 1; }
+    echo "Building ${mac[*]} on a Mac" >&2
+    downloaded=$(mktemp -d -p "$target")
+    (tooling/on-mac programs.yml programs.tar "$downloaded" \
+      'export RUSTUP_TOOLCHAIN=$RUST && tooling/programs macos-aarch64 && tar -cf programs.tar $FILES' \
+      -f rust="$(rustc -V | cut -d' ' -f2)" -f files="${mac[*]}" &&
+      tar -xf "$downloaded/programs.tar" && rm -r "$downloaded") &
+    on_github=$!
+    continue
+  fi
+
+  built=($(changed))
+  ((${#built[@]})) || continue
+  # Each kind of machine needs Rust's standard library for it, which a new machine may not have yet.
+  rustup target add "$triple" >/dev/null
+  "${wrap[@]}" cargo $build --release $(printf -- '-p %s ' $(basename -a $(dirname "${built[@]}")))
+  for file in "${built[@]}"; do
+    program=$target/$triple/release/$(basename "$(dirname "$file")")
+    [[ $triple == *windows* ]] && program+=.exe
+    cp "$program" "$file"
+    keep "$file"
+  done
+done
+if [[ -n ${on_github-} ]]; then
+  wait "$on_github" || { echo "${mac[*]} changed since the last build of it, and no Mac built it." >&2 && exit 1; }
+  for file in "${mac[@]}"; do keep "$file"; done
+fi

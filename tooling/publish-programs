@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Publishes the builds of this repo's apps' NIFs and programs, as Elixir's rustler_precompiled publishes a
-# library's, so a server installing or updating one from git has them (`OneCore.Apps.Precompiled`): each build
-# whose inputs changed (`tooling/input-hash`) is built (`tooling/nifs`) and uploaded as a file of the GitHub Release
-# `nifs-<commit>`, named `<crate>-<input hash>-<kind>`, and its app's `server/checksums.json` names it by its path
-# in the app, with its URL and SHA-256. This commits that and pushes it to main, so main pins exactly which builds
-# are trusted. Run it on Linux, from a commit on main, once an app's native code changed there:
+# Publishes the builds of this repo's apps' programs, so an app downloads the one for its machine (`env.ASSETS`'s
+# `server/checksums.json`): each build whose inputs changed (`tooling/input-hash`) is built (`tooling/programs`) and
+# uploaded as a file of the GitHub Release `programs-<commit>`, named `<crate>-<input hash>-<kind>`, and its app's
+# `server/checksums.json` names it by its path in the app, with its URL and SHA-256. This commits that and pushes it to
+# main, so main pins exactly which builds are trusted. Run it on Linux, from a commit on main, once an app's program
+# changed there:
 #
-#     tooling/publish-nifs
+#     tooling/publish-programs
 #
-# A Mac's are built on GitHub's macOS runner, as `tooling/nifs` builds them.
+# A Mac's are built on GitHub's macOS runner, as `tooling/programs` builds them.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -21,12 +21,12 @@ git fetch -q origin main
 commit=$(git rev-parse HEAD)
 git merge-base --is-ancestor "$commit" origin/main || { echo "Push $commit to main first: a Mac's are built from it there." >&2 && exit 1; }
 repo=$(gh repo view --json nameWithOwner -q .nameWithOwner)
-release=nifs-${commit:0:12}
+release=programs-${commit:0:12}
 
 # Each build of each app's crates, by its path, with its name in a Release, and those not published yet.
 declare -A named=() kinds=()
 files=() apps=() unpublished=()
-for crate in $(dirname apps/*/server/nif/*/Cargo.toml apps/*/server/bin/*/Cargo.toml); do
+for crate in $(dirname apps/*/server/bin/*/Cargo.toml); do
   app=${crate#apps/} && app=${app%%/*}
   [[ " ${apps[*]} " == *" $app "* ]] || apps+=("$app")
   for kind in linux-x86_64 linux-aarch64 windows-x86_64 macos-aarch64; do
@@ -35,9 +35,8 @@ for crate in $(dirname apps/*/server/nif/*/Cargo.toml apps/*/server/bin/*/Cargo.
       windows-*) triple=x86_64-pc-windows-msvc ;;
       macos-*) triple=aarch64-apple-darwin ;;
     esac
-    extension= && [[ $crate == */bin/* ]] || extension=.so
-    file=$crate/$kind$extension
-    named[$file]=$(basename "$crate")-$(tooling/input-hash "$crate" "$triple")-$kind$extension
+    file=$crate/$kind
+    named[$file]=$(basename "$crate")-$(tooling/input-hash "$crate" "$triple")-$kind
     files+=("$file")
     url=$(jq -r --arg path "${file#apps/"$app"/}" '.[$path].url // empty' "apps/$app/server/checksums.json" 2>/dev/null || true)
     [[ ${url##*/} == "${named[$file]}" ]] || { unpublished+=("$file") && kinds[$kind]=1; }
@@ -47,10 +46,10 @@ done
 echo "Publishing ${unpublished[*]} to $release" >&2
 
 gh release view "$release" >/dev/null 2>&1 ||
-  gh release create "$release" --target "$commit" --prerelease --title "NIFs at ${commit:0:12}" \
-    --notes "Builds of apps' NIFs and programs at $commit, which each app's server/checksums.json names."
+  gh release create "$release" --target "$commit" --prerelease --title "Programs at ${commit:0:12}" \
+    --notes "Builds of apps' programs at $commit, which each app's server/checksums.json names."
 
-tooling/nifs "${!kinds[@]}"
+tooling/programs "${!kinds[@]}"
 
 # Each is uploaded under its name in the Release, from a folder of its own.
 upload=$(mktemp -d)
@@ -78,6 +77,6 @@ done
 
 git add apps/*/server/checksums.json
 for app in "${apps[@]}"; do [[ ! -f apps/$app/v8/server/checksums.json ]] || git add "apps/$app/v8/server/checksums.json"; done
-git commit -qm "chore: publish the builds of apps' NIFs and programs at ${commit:0:12}, in the Release $release"
+git commit -qm "chore: publish the builds of apps' programs at ${commit:0:12}, in the Release $release"
 git fetch -q && git rebase -q origin/main && git push -q origin HEAD:main
 echo "Published to https://github.com/$repo/releases/tag/$release, and pushed $(git rev-parse --short HEAD)."

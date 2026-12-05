@@ -33,7 +33,7 @@ exec {lock}>"$kept.lock"
 if ! kept; then
   flock "$lock"
   if ! kept; then
-    # One cargo-xwin build on a machine at a time, as `tooling/nifs` says.
+    # One cargo-xwin build on a machine at a time, as `tooling/release` says.
     case $target in
       *-windows-msvc) cargo=(flock -o "${XDG_CACHE_HOME:-$HOME/.cache}/cargo-xwin.lock" cargo xwin build) ;;
       *) cargo=(cargo build) ;;
