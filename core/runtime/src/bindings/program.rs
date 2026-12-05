@@ -125,6 +125,11 @@ impl Programs {
         self.0.lock().unwrap().remove(&(app.to_string(), name.to_string()));
     }
 
+    /// Stops every program of `app`.
+    pub fn stop_all(&self, app: &str) {
+        self.0.lock().unwrap().retain(|(of, _), _| of != app);
+    }
+
     fn running(&self, app: &str, name: &str) -> Result<Arc<Running>, String> {
         self.0.lock().unwrap().get(&(app.to_string(), name.to_string())).cloned().ok_or_else(|| format!("No program {name} was started"))
     }

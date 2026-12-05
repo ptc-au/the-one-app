@@ -233,6 +233,10 @@ impl Server {
         let client = apps::page(&self.config.repo, page, &self.config.work.join("builds"))?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
         let commit = built.commit;
+        // Programs the app kept running end with the version that started them: one that doesn't use PROGRAM can't stop them.
+        if !built.bindings.values().flatten().any(|b| b == "PROGRAM") {
+            self.held.programs.stop_all(&built.app);
+        }
         let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client, commit, from };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())
