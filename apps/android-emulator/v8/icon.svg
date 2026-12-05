@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#74ee95"></stop><stop offset="0.55" stop-color="#30c962"></stop><stop offset="1" stop-color="#11a044"></stop></linearGradient>
+<radialGradient id="hl" cx=".5" cy="-.05" r=".85"><stop offset="0" stop-color="#fff" stop-opacity=".38"></stop><stop offset=".55" stop-color="#fff" stop-opacity=".06"></stop><stop offset="1" stop-color="#fff" stop-opacity="0"></stop></radialGradient>
+<linearGradient id="lo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"></stop><stop offset="0.6" stop-color="#000" stop-opacity="0"></stop><stop offset="1" stop-color="#000" stop-opacity="0.14"></stop></linearGradient>
+
+<linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"></stop><stop offset="1" stop-color="#def6e6"></stop></linearGradient>
+<filter id="sh" x="-30%" y="-30%" width="160%" height="170%" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="2.6" stdDeviation="2.6" flood-color="#0b682c" flood-opacity=".55"></feDropShadow><feDropShadow dx="0" dy=".7" stdDeviation=".5" flood-color="#0b682c" flood-opacity=".35"></feDropShadow></filter>
+</defs>
+<path d="M0 0H100V100H0Z" fill="url(#bg)"></path><g><path d="M0 0H100V100H0Z" fill="url(#hl)"></path><path d="M0 0H100V100H0Z" fill="url(#lo)"></path>
+<g filter="url(#sh)"><g transform="translate(50 50) scale(0.928) translate(-50 -55.75)"><path d="M30 50a20 20 0 0 1 40 0z" fill="url(#w)"></path><path d="M38.5 33.5 33 24.5M61.5 33.5 67 24.5" stroke="url(#w)" stroke-width="3.2" stroke-linecap="round"></path><circle cx="41.5" cy="42.5" r="2.6" fill="#0f8a3c"></circle><circle cx="58.5" cy="42.5" r="2.6" fill="#0f8a3c"></circle><path d="M30 54h40v20a5 5 0 0 1-5 5H35a5 5 0 0 1-5-5z" fill="url(#w)"></path><rect x="19.5" y="54" width="8" height="21" rx="4" fill="url(#w)"></rect><rect x="72.5" y="54" width="8" height="21" rx="4" fill="url(#w)"></rect><rect x="37" y="73" width="8" height="14" rx="4" fill="url(#w)"></rect><rect x="55" y="73" width="8" height="14" rx="4" fill="url(#w)"></rect></g></g>
+</g></svg>
