@@ -1,5 +1,5 @@
 // Backups: when the network was last backed up and how big the backups are, or what's wrong; how often they're made and
-// which are kept; its backups, Restore and Check. Backups are the network's, so every call is for the network.
+// which are kept; its backups, Restore and Check. Backups are the network's, and its owners see and change them as themselves.
 import { createProjection, createSignal, Match, refresh, Show, Switch } from "solid-js"
 import { Button, call, changed, date, Errored, Field, Input, List, Loading, plural, Problem, RadioGroup, Row, Screen, Section, Select, Sheet, since, size, Spinner, Status, styles, Text, toast, tokens } from "ui"
 import { check as checkNow, now as backUpNow, restore as restoreBlobs, schedule_ as setSchedule, status as fetchStatus } from "../server/index.ts"
