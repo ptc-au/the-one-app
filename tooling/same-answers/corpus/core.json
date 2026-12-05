@@ -381,6 +381,20 @@
    }
   },
   {
+   "as": "owner",
+   "tool": "download",
+   "args": {
+    "target": "linux-x86_64"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "download",
+   "args": {
+    "target": "nothing"
+   }
+  },
+  {
    "as": "alice",
    "tool": "apps",
    "args": {}
@@ -759,6 +773,25 @@
    }
   },
   {
+   "as": "alice",
+   "tool": "download",
+   "args": {
+    "target": "linux-x86_64"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "download",
+   "args": {
+    "target": "nothing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "update",
+   "args": {}
+  },
+  {
    "as": "owner",
    "tool": "apps",
    "args": {
@@ -819,7 +852,7 @@
    "args": {
     "name": "agent-board.message_posted",
     "cursor": {
-     "$from": 108,
+     "$from": 113,
      "path": "structuredContent.cursor"
     }
    }
@@ -840,7 +873,7 @@
    "args": {
     "name": "agent-board.message_posted",
     "cursor": {
-     "$from": 108,
+     "$from": 113,
      "path": "structuredContent.cursor"
     },
     "maxEvents": 1
@@ -852,7 +885,7 @@
    "args": {
     "name": "agent-board.message_posted",
     "cursor": {
-     "$from": 108,
+     "$from": 113,
      "path": "structuredContent.cursor"
     },
     "arguments": {
@@ -873,7 +906,7 @@
    "tool": "events_read",
    "args": {
     "id": {
-     "$from": 110,
+     "$from": 115,
      "path": "structuredContent.events.0.eventId"
     }
    }
@@ -897,7 +930,7 @@
    "tool": "events_read",
    "args": {
     "id": {
-     "$from": 110,
+     "$from": 115,
      "path": "structuredContent.events.0.eventId"
     }
    }
@@ -1145,7 +1178,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 140,
+     "$from": 145,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -1166,7 +1199,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 140,
+     "$from": 145,
      "path": "structuredContent.taskId"
     }
    }
@@ -1176,7 +1209,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 140,
+     "$from": 145,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -1193,7 +1226,7 @@
    "tool": "tasks/get",
    "args": {
     "taskId": {
-     "$from": 140,
+     "$from": 145,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -1210,7 +1243,7 @@
    "tool": "tasks/cancel",
    "args": {
     "taskId": {
-     "$from": 140,
+     "$from": 145,
      "path": "structuredContent.taskId"
     },
     "_meta": {
@@ -1227,7 +1260,7 @@
    "tool": "tasks/update",
    "args": {
     "taskId": {
-     "$from": 140,
+     "$from": 145,
      "path": "structuredContent.taskId"
     },
     "inputResponses": {},
@@ -1380,7 +1413,7 @@
     "name": "outsider",
     "from": {
      "source": "/home/drevan/.cache/same-answers/outside-repo",
-     "commit": "a941057ce0011ef93edfb27d21488538592a23fd"
+     "commit": "fee0542d191cbbb09914546832af373c3e70d60a"
     }
    }
   },
