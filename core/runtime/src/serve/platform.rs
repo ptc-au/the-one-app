@@ -92,7 +92,7 @@ impl Server {
                     return Err(refused(format!("A query only reads, so it calls no mutation: {app}_{tool} is one.")));
                 }
                 // The app called is told which app called it, for the person (`Caller`'s `app`).
-                let mut who = who.clone();
+                let mut who = self.for_subject(&who, args["subject"].as_str()).await?;
                 if who.caller["kind"] == "person" {
                     who.caller["app"] = json!(call.app);
                 }
@@ -112,6 +112,7 @@ impl Server {
                     a.described["app"]["hooks"].as_array().into_iter().flatten().any(|h| h["name"] == named)
                 });
                 let hook = if offers { format!("{}.{named}", call.app) } else { named.to_string() };
+                let who = self.for_subject(&who, args["subject"].as_str()).await?;
                 plain(self.hook(call.what.trim_start_matches("hooks."), &hook, args["about"].clone(), &who).await?)
             }
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
@@ -125,11 +126,23 @@ impl Server {
                 let device = args["device"].as_str().unwrap_or_default();
                 plain(self.device_call(device, &tool, args["args"].clone(), &who, DEVICE_WAITS).await?)
             }
-            what if what.starts_with("blobs.") => self.blobs(&call, &who).await,
+            what if what.starts_with("blobs.") || what.starts_with("artifacts.") => self.blobs(&call, &who).await,
             what if super::bindings::answers(what) => self.bindings(&call, &who).await,
             what if super::security::answers(what) => self.security(&call, &who).await,
             what => Err(format!("this server has no {what}")),
         }
+    }
+
+    /// Whoever a call of another app's (`APPS.call`, `HOOKS`) runs for where the app names `subject`: a call running
+    /// for the network, a network app's record of someone's thing, runs it for anyone; anyone else only for what
+    /// they're a member of (`reach`).
+    pub(super) async fn for_subject(&self, who: &Principal, subject: Option<&str>) -> Result<Principal, String> {
+        let Some(subject) = subject.filter(|s| Some(*s) != who.subject.as_deref()) else { return Ok(who.clone()) };
+        if who.subject.as_deref() != Some("network") {
+            let asking = who.actor.as_deref().or(who.subject.as_deref()).unwrap_or("network");
+            self.reaches(asking, "member", subject).await.map_err(|why| refused(format!("This call can't run for {subject}: {why}")))?;
+        }
+        Ok(Principal { subject: Some(subject.to_string()), ..who.clone() })
     }
 
     /// `ctx.owns(subject)`: whether whoever called is `subject`, or one of the network's owners asking for it.
@@ -423,6 +436,10 @@ impl Server {
         if key.contains("..") || key.starts_with('/') {
             return Err(refused(format!("{key} isn't a blob's name")));
         }
+        // `env.ARTIFACTS`: every artifact's blobs, by their paths `<artifact>/<key>`.
+        if call.what.starts_with("artifacts.") {
+            return Ok(format!("blobs/{key}"));
+        }
         let base = if artifact.is_empty() {
             let network = self.served(&call.app).is_some_and(|app| app.described["app"]["own"] == "network");
             let owner = if network { "network" } else { call.subject.as_deref().unwrap_or("network") };
@@ -433,30 +450,51 @@ impl Server {
         Ok(format!("blobs/{base}/{key}"))
     }
 
-    /// `env.BLOBS`: an artifact's blobs, as an R2 bucket's, in the network's bucket.
+    /// `env.BLOBS`: an artifact's blobs, as an R2 bucket's, in the network's bucket; and `env.ARTIFACTS`, every one's.
     async fn blobs(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = call.args.clone();
         let artifact = args["artifact"].as_str().unwrap_or_default().to_string();
         let bucket = self.config.bucket.clone();
         let prefix = self.config.prefix.clone();
-        let what = call.what.clone();
+        let what = call.what.split_once('.').map_or("", |(_, op)| op).to_string();
         match what.as_str() {
-            "blobs.create" => {
+            "create" => {
                 let id = args["id"].as_str().unwrap_or_default();
                 let subject = call.subject.as_deref().unwrap_or("network");
                 return Ok((json!({ "name": format!("{subject}/made/{}/{id}", call.app) }), None));
             }
-            "blobs.open" => return self.blobs_open(call, who).await,
-            "blobs.list" => {
+            "open" => return self.blobs_open(call, who).await,
+            "list" => {
+                // A page of them, as R2's `list`: after `startAfter` or `cursor`, at most `limit`, and with `delimiter`
+                // the keys' prefixes up to it, as folders.
                 let base = self.blob_key(call, &artifact, "")?;
-                let starting = format!("{base}{}", args["prefix"].as_str().unwrap_or_default());
-                let full = format!("{prefix}{starting}");
+                let within = args["prefix"].as_str().unwrap_or_default().to_string();
+                let full = format!("{prefix}{base}{within}");
                 let keys = tokio::task::spawn_blocking(move || bucket.list(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
                 let skip = prefix.len() + base.len();
-                let objects: Vec<Value> = keys.iter().map(|k| json!({ "key": &k[skip..] })).collect();
-                return Ok((json!({ "objects": objects, "truncated": false, "delimitedPrefixes": [] }), None));
+                let after = args["cursor"].as_str().or(args["startAfter"].as_str()).unwrap_or_default().to_string();
+                let limit = args["limit"].as_u64().map_or(1000, |l| l.clamp(1, 1000)) as usize;
+                let delimiter = args["delimiter"].as_str().filter(|d| !d.is_empty());
+                let (mut objects, mut folders, mut last) = (vec![], std::collections::BTreeSet::new(), None);
+                let mut keys = keys.iter().map(|k| &k[skip..]).filter(|k| *k > after.as_str()).peekable();
+                while objects.len() + folders.len() < limit {
+                    let Some(key) = keys.next() else { break };
+                    last = Some(key.to_string());
+                    match delimiter.and_then(|d| key[within.len()..].find(d).map(|at| &key[..within.len() + at + d.len()])) {
+                        Some(folder) => {
+                            folders.insert(folder.to_string());
+                        }
+                        None => objects.push(json!({ "key": key })),
+                    }
+                }
+                let truncated = keys.peek().is_some();
+                let mut page = json!({ "objects": objects, "truncated": truncated, "delimitedPrefixes": folders });
+                if truncated {
+                    page["cursor"] = json!(last);
+                }
+                return Ok((page, None));
             }
-            "blobs.delete" => {
+            "delete" => {
                 let keys: Vec<String> = args["keys"]
                     .as_array()
                     .into_iter()
@@ -475,17 +513,17 @@ impl Server {
         let key = args["key"].as_str().unwrap_or_default().to_string();
         let full = format!("{prefix}{}", self.blob_key(call, &artifact, &key)?);
         match what.as_str() {
-            "blobs.head" | "blobs.get" => {
+            "head" | "get" => {
                 let read = tokio::task::spawn_blocking(move || bucket.read(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
                 Ok(match read {
                     None => (Value::Null, None),
                     Some((bytes, etag)) => {
                         let meta = json!({ "key": key, "size": bytes.len(), "etag": etag.trim_matches('"') });
-                        (meta, (what == "blobs.get").then(|| bytes.into()))
+                        (meta, (what == "get").then(|| bytes.into()))
                     }
                 })
             }
-            "blobs.put" => {
+            "put" => {
                 let body = call.body.clone().unwrap_or_default();
                 let size = body.len();
                 // S3's and R2's etag of a blob put in one request: its MD5.
@@ -509,7 +547,7 @@ impl Server {
                 }
                 Ok((json!({ "key": key, "size": size, "etag": etag, "httpMetadata": args["httpMetadata"] }), None))
             }
-            "blobs.link" => {
+            "link" => {
                 let mut get = bucket.bucket.get_object(Some(&bucket.credentials), &full);
                 let filename = args["filename"]
                     .as_str()

@@ -255,18 +255,33 @@ function blobObject(r) {
 }
 
 /** An artifact's blobs, with an R2 bucket's API. */
-function artifact(name) {
+function artifact(name, of = "blobs") {
   return Object.freeze({
     name,
-    head: async (key) => blobObject(await platform("blobs.head", { artifact: name, key })),
-    get: async (key) => blobObject(await platform("blobs.get", { artifact: name, key })),
+    head: async (key) => blobObject(await platform(`${of}.head`, { artifact: name, key })),
+    get: async (key) => blobObject(await platform(`${of}.get`, { artifact: name, key })),
     async put(key, value, options = {}) {
       const body = await blob(value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : value);
-      return blobObject(await platform("blobs.put", { artifact: name, key, blob: body.id, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata }));
+      return blobObject(await platform(`${of}.put`, { artifact: name, key, blob: body.id, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata }));
     },
-    delete: async (keys) => void (await platform("blobs.delete", { artifact: name, keys: Array.isArray(keys) ? keys : [keys] })),
-    list: (options = {}) => platform("blobs.list", { artifact: name, ...options }),
-    link: (key, options = {}) => platform("blobs.link", { artifact: name, key, ...options }),
+    delete: async (keys) => void (await platform(`${of}.delete`, { artifact: name, keys: Array.isArray(keys) ? keys : [keys] })),
+    list: (options = {}) => platform(`${of}.list`, { artifact: name, ...options }),
+    link: (key, options = {}) => platform(`${of}.link`, { artifact: name, key, ...options }),
+  });
+}
+
+/** `env.ARTIFACTS`: every artifact's blobs by their paths (`<artifact>/<key>`), as `env.BLOBS` gives one's. */
+function artifacts() {
+  const { head, get, put, delete: remove, list } = artifact("", "artifacts");
+  return Object.freeze({
+    head,
+    get,
+    put,
+    delete: remove,
+    list: async (options) =>
+      typeof options === "string" ? (await list({ prefix: options })).objects.map((o) => o.key) : list(options),
+    move: (from, to) => platform("artifacts.move", { from, to }),
+    remade: Object.freeze([]),
   });
 }
 
@@ -411,14 +426,15 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
       open: async (name, relation = "viewer") => artifact((await platform("blobs.open", { name, relation })).name),
     }),
     APPS: Object.freeze({
-      call: async (app, tool, args = {}, options = {}) => answered(await platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey, reading })),
+      call: async (app, tool, args = {}, options = {}) =>
+        answered(await platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey, subject: options.subject, reading })),
       list: (options = {}) => platform("apps.list", options),
       deployed: () => platform("apps.deployed"),
       skills: () => platform("apps.skills"),
       readSkill: (uri) => platform("apps.readSkill", { uri }),
     }),
     HOOKS: Object.freeze({
-      collect: (hook, about) => platform("hooks.collect", { hook, about }),
+      collect: (hook, about, options = {}) => platform("hooks.collect", { hook, about, subject: options.subject }),
       validate: (hook, about) => platform("hooks.validate", { hook, about }),
       mutate: (hook, about) => platform("hooks.mutate", { hook, about }),
     }),
@@ -465,10 +481,7 @@ function serverBindings(app) {
       trace: (options) => platform("runtime.trace", options),
       wall: (server) => platform("runtime.wall", { server }),
     }),
-    ARTIFACTS: Object.freeze({
-      list: (prefix) => platform("artifacts.list", { prefix }),
-      move: (from, to) => platform("artifacts.move", { from, to }),
-    }),
+    ARTIFACTS: artifacts(),
     ENVIRONMENT: Object.freeze({
       get(name) {
         if (!Object.hasOwn(declared, name)) throw new RefusedError(`${name} isn't in the app's environment: its manifest lists what it reads`);

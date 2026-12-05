@@ -28,7 +28,7 @@ pub fn answers(what: &str) -> bool {
     ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit"].contains(&what)
         || ["network.active", "network.firstOwner", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
-        || ["artifacts.list", "artifacts.move"].contains(&what)
+        || what == "artifacts.move"
 }
 
 fn refused(why: impl Into<String>) -> String {
@@ -55,12 +55,6 @@ impl Server {
             "network.setOwner" => {
                 self.set_owner(text("change"), text("owner"), who).await?;
                 Value::Null
-            }
-            "artifacts.list" => {
-                let full = format!("{}blobs/{}", self.config.prefix, text("prefix"));
-                let (bucket, skip) = (self.config.bucket.clone(), self.config.prefix.len() + "blobs/".len());
-                let keys = tokio::task::spawn_blocking(move || bucket.list(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-                json!(keys.iter().map(|k| &k[skip..]).collect::<Vec<_>>())
             }
             "artifacts.move" => {
                 let at = format!("{}blobs/", self.config.prefix);
@@ -182,7 +176,8 @@ impl Server {
             }
             // An app's event, `<app>.<event>`, to the apps that subscribe to it here (`onEvent`).
             "events.emit" => {
-                self.emitted(&call.app, text("event"), &args["payload"], who).await?;
+                let who = self.for_subject(who, args["subject"].as_str()).await?;
+                self.emitted(&call.app, text("event"), &args["payload"], &who).await?;
                 Value::Null
             }
             "webhooks.create" => self.webhook(&call.app, text("name"), who).await?,
