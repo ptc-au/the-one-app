@@ -13,8 +13,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// How often the bucket's alarm markers are looked at, for the databases this server doesn't hold yet. Each look is a
-/// listing, which a bucket bills.
+/// How often the bucket's alarm markers are looked at, for the databases this server doesn't hold yet, by the
+/// network's active server alone. Each look is a listing, which a bucket bills.
 const MARKERS_EVERY: u64 = 60;
 
 /// How long after an `alarm()` that threw it's tried again, as a Durable Object's is
@@ -28,6 +28,11 @@ fn now() -> i64 {
 }
 
 impl Server {
+    /// Whether this is the network's active server, which runs its work, or the edge hasn't said which is.
+    fn is_active(&self) -> bool {
+        self.active.lock().unwrap().as_ref().and_then(|(key, _)| key.as_ref()).is_none_or(|key| *key == self.config.key)
+    }
+
     /// Starts the timer, each second until the server stops.
     pub fn start_timer(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
@@ -45,7 +50,7 @@ impl Server {
                         me.ring(id, now);
                     }
                 }
-                if ticks % MARKERS_EVERY == 0 {
+                if ticks % MARKERS_EVERY == 0 && me.is_active() {
                     let actors = me.actors.clone();
                     if let Ok(Ok(marked)) = tokio::task::spawn_blocking(move || actors.marked(now)).await {
                         for id in marked {
