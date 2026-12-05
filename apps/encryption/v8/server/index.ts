@@ -240,13 +240,12 @@ export const key = query({
  * the public key that signed it, as the device that chose them gave them: a device checks it before it encrypts to
  * them (`device.rs`). It's known from then on, so the passkey that first makes its owner's key hands its keys too.
  */
-export const unlocked_on = mutation({
+export const unlocked_on = query({
   internal: true,
   args: { type: "object", properties: { artifact: { type: "string" } }, required: ["artifact"] },
   async handler(args, env: Look, ctx) {
     const subject = subjectOf(ctx);
     if (ownerOf(args.artifact) !== subject) throw new RefusedError(`${args.artifact} isn't ${subject}'s`);
-    env.DB.sql.exec("insert into encrypted (artifact) values (?) on conflict do nothing", args.artifact);
     const [found, { holders, names }] = await Promise.all([reach(env, args.artifact, "viewer").then(chosen), machines(env)]);
     const signed = found ? { signature: found.chosen.signature, signer: found.chosen.signer } : {};
     return {
@@ -302,6 +301,7 @@ async function choose(env: Env<"DB" | "BLOBS">, ctx: CallContext, given: Record<
   const name = named(env, subjectOf(ctx), artifact);
   await owner(ctx, name);
   await keep(await reach(env, name, "owner"), given as unknown as Choice);
+  env.DB.sql.exec("insert into encrypted (artifact) values (?) on conflict do nothing", name);
   return { artifact: name, servers: Object.keys(slots) };
 }
 
