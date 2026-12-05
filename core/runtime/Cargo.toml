@@ -57,6 +57,7 @@ tar = "0.4"
 opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace", "logs", "metrics"] }
 prost = "0.14"
 md5 = { package = "md-5", version = "0.11" }
+mime_guess = "2"
 
 # Stopping a command's whole process group once it runs out of time (`env.SHELL`).
 [target.'cfg(unix)'.dependencies]

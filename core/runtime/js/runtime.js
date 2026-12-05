@@ -420,6 +420,14 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
   const db = storage(reading);
   const env = {
     FETCH: fetch,
+    ASSETS: Object.freeze({
+      // The files deployed with the app, by their paths in its `v8/` folder, as Workers' static assets.
+      async fetch(input) {
+        const url = new URL(input instanceof Request ? input.url : String(input), "https://assets.invalid/");
+        const r = await platform("assets.fetch", { path: decodeURIComponent(url.pathname) });
+        return new Response(r.blob === undefined ? null : new HostBlob(r.blob), { status: r.status, headers: r.headers });
+      },
+    }),
     // An app whose data is the network's (`own: "network"`) has one database, its methods' too.
     DB: cls === undefined ? db : new Proxy(database(app, cls, ns.app?.own === "network" ? "network" : subject), { get: (rpc, k) => (k in db ? db[k] : rpc[k]) }),
     BLOBS: Object.freeze({

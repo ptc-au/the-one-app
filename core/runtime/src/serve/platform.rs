@@ -114,6 +114,7 @@ impl Server {
                 let who = self.for_subject(&who, args["subject"].as_str()).await?;
                 plain(self.hook(call.what.trim_start_matches("hooks."), &hook, args["about"].clone(), &who).await?)
             }
+            "assets.fetch" => self.asset(&call),
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()).await)),
             "devices.list" => plain(self.devices_list(&who, args["user"].as_str()).await?),
             "devices.call" => {
@@ -586,4 +587,23 @@ fn answered_hooks(app: &Served) -> Vec<Value> {
 /// What someone may not reach, as One Core says it (`OneCore.Call.refuse/1`): a screen draws it as no access.
 fn no_access(why: String) -> String {
     status("permission_denied", "NO_ACCESS", &format!("You don't have access to this.\n\n{why}"))
+}
+
+impl Server {
+    /// `env.ASSETS.fetch`: one of the files deployed with the app, by its path in its `v8/` folder, as Workers' static
+    /// assets: its bytes and type, or a 404.
+    fn asset(&self, call: &PlatformCall) -> PlatformAnswer {
+        let path = call.args["path"].as_str().unwrap_or_default().trim_start_matches('/');
+        let folder = self.served(&call.app).map(|s| s.folder.join("v8")).ok_or("the app isn't here")?;
+        let found = (!path.is_empty() && !path.split('/').any(|p| p == ".." || p.is_empty()))
+            .then(|| std::fs::read(folder.join(path)).ok())
+            .flatten();
+        Ok(match found {
+            Some(bytes) => {
+                let kind = mime_guess::from_path(path).first_or_octet_stream().to_string();
+                (json!({ "status": 200, "headers": { "content-type": kind } }), Some(bytes.into()))
+            }
+            None => (json!({ "status": 404, "headers": {} }), None),
+        })
+    }
 }
