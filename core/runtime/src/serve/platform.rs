@@ -119,9 +119,9 @@ impl Server {
             }
             "apps.deployed" => plain(Value::Array(self.deployed())),
             "apps.skills" => plain(Value::Array(self.skills(&self.seen(who.subject.as_deref()).await))),
-            "apps.readSkill" => plain(
-                self.read_skill(args["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await),
-            ),
+            "apps.readSkill" => {
+                plain(self.read_skill(args["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await))
+            }
             "hooks.collect" | "hooks.validate" | "hooks.mutate" => {
                 // A hook the app offers is `<app>.<hook>`; one it doesn't is the platform's own (`reach`, `renamed`).
                 let named = args["hook"].as_str().unwrap_or_default();
@@ -181,9 +181,7 @@ impl Server {
         if let Some(served) = self.served(app) {
             // An app reaches only the apps that run for whoever its call is for, as a person does.
             if self.viewer(who.subject.as_deref()).sees(&served).await.is_none() {
-                return Err(
-                    json!({ "name": "RefusedError", "message": format!("There's no tool {app}_{tool}.") }).to_string()
-                );
+                return Err(json!({ "name": "RefusedError", "message": format!("There's no tool {app}_{tool}.") }).to_string());
             }
             return self.call(&served, tool, args, who, true).await;
         }

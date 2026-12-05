@@ -12,6 +12,7 @@ pub mod events;
 pub mod execute;
 pub mod iroh;
 pub mod listed;
+pub mod visible;
 pub mod network;
 pub mod platform;
 pub mod presence;
@@ -19,15 +20,14 @@ pub mod reach;
 pub mod renames;
 pub mod resources;
 pub mod search;
+pub mod switch;
 pub mod security;
 pub mod servers;
 pub mod skills;
-pub mod switch;
 pub mod tasks;
 pub mod timer;
 pub mod tools;
 pub mod tunnel;
-pub mod visible;
 
 use crate::apps::{self, Built, Route};
 use crate::codemode;
@@ -390,7 +390,8 @@ impl Server {
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
                 .await?
         } else {
-            let (task, answer) = self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
+            let (task, answer) =
+                self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
             // Whoever asked going away, or a script that stops, drops this call: its task is killed with it.
             let mut running = KillOnDrop(Some((&self.node, task)));
             let answer = answer.await;
@@ -515,15 +516,11 @@ impl Server {
                     tasks::required(&id)
                 }
             }
-            "resources/list" => {
-                mcp::reply(&id, json!({ "resources": self.resources(&self.seen(who.subject.as_deref()).await) }))
-            }
-            "resources/read" => {
-                match self.read(params["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await) {
-                    Some(contents) => mcp::reply(&id, json!({ "contents": [contents] })),
-                    None => mcp::error(&id, -32002, "There's no such resource."),
-                }
-            }
+            "resources/list" => mcp::reply(&id, json!({ "resources": self.resources(&self.seen(who.subject.as_deref()).await) })),
+            "resources/read" => match self.read(params["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await) {
+                Some(contents) => mcp::reply(&id, json!({ "contents": [contents] })),
+                None => mcp::error(&id, -32002, "There's no such resource."),
+            },
             _ => mcp::error(&id, -32601, &format!("This server has no method {method}")),
         })
     }

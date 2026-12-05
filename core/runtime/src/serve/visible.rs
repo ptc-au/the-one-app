@@ -27,7 +27,12 @@ pub struct Viewer<'a> {
 
 impl Server {
     pub fn viewer(&self, subject: Option<&str>) -> Viewer<'_> {
-        Viewer { server: self, own: subject.and_then(owner), link: subject.is_some_and(super::is_link), groups: None }
+        Viewer {
+            server: self,
+            own: subject.and_then(owner),
+            link: subject.is_some_and(super::is_link),
+            groups: None,
+        }
     }
 
     /// The apps that run for `subject`, by name.

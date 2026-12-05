@@ -83,8 +83,7 @@ impl Server {
             super::bindings::moved(&*bucket, &format!("{from}/"), &format!("{to}/")).map_err(refused)?;
             super::bindings::moved(&*databases, &format!("{from}/"), &format!("{to}/")).map_err(refused)?;
             for app in folders(&*databases, "alarms/")? {
-                super::bindings::moved(&*databases, &format!("{app}{from}/"), &format!("{app}{to}/"))
-                    .map_err(refused)?;
+                super::bindings::moved(&*databases, &format!("{app}{from}/"), &format!("{app}{to}/")).map_err(refused)?;
             }
             if bucket.read("network/owner").map_err(|e| e.to_string())?.is_some_and(|(o, _)| o == from.as_bytes()) {
                 bucket.write("network/owner", to.as_bytes()).map_err(|e| e.to_string())?;

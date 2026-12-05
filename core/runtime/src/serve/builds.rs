@@ -13,8 +13,7 @@ const TARGETS: [&str; 4] = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "w
 const UPDATE_NOW: Duration = Duration::from_secs(600);
 
 /// What the edge says of a server, and what a server said of its update, which isn't what it's doing once it's quiet.
-const PRESENCE: [&str; 6] =
-    ["connected", "server_membership", "server_daemon_status", "server_ready", "server_ready_reason", "last_seen"];
+const PRESENCE: [&str; 6] = ["connected", "server_membership", "server_daemon_status", "server_ready", "server_ready_reason", "last_seen"];
 const UPDATE: [&str; 3] = ["server_update_status", "server_update_stage", "went_back"];
 
 impl Server {
@@ -25,12 +24,7 @@ impl Server {
 
     /// Asks the network's edge `path`, signed as this server, with `body` (a POST) or none (a GET), and gives its
     /// status, its `one-version` header and what it answered.
-    async fn edge_request(
-        &self,
-        path: &str,
-        query: &[(&str, String)],
-        body: Option<String>,
-    ) -> Result<(u16, Option<String>, Value), String> {
+    async fn edge_request(&self, path: &str, query: &[(&str, String)], body: Option<String>) -> Result<(u16, Option<String>, Value), String> {
         let address = self.config.address.clone().ok_or("This server has no edge address")?;
         let key = client::key(&self.config.work.join("key")).map_err(|e| e.to_string())?;
         let network = client::Network { address: address.clone(), token: presence::token("network") };
@@ -51,21 +45,12 @@ impl Server {
     }
 
     fn read_json(&self, blob: &str) -> Value {
-        self.config
-            .bucket
-            .read(blob)
-            .ok()
-            .flatten()
-            .and_then(|(b, _)| serde_json::from_slice(&b).ok())
-            .unwrap_or(Value::Null)
+        self.config.bucket.read(blob).ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
     }
 
     /// `download`: the latest builds for the kind of machine `target`, each with its link (`OneCore.Builds.download/1`).
     pub async fn download(&self, target: &str) -> Result<Value, String> {
-        daemon::released(target)
-            .await
-            .map(Value::Object)
-            .map_err(|e| format!("The core's builds for {target} couldn't be read: {e:#}"))
+        daemon::released(target).await.map(Value::Object).map_err(|e| format!("The core's builds for {target} couldn't be read: {e:#}"))
     }
 
     /// `builds`: which build each of the network's servers and each of whoever asks' devices runs, as each said and the
@@ -77,19 +62,13 @@ impl Server {
         let (keys, devices) = {
             let bucket = bucket.clone();
             tokio::task::spawn_blocking(move || {
-                let keys: Vec<String> = bucket
-                    .read("network/servers")
-                    .ok()
-                    .flatten()
-                    .and_then(|(b, _)| serde_json::from_slice(&b).ok())
-                    .unwrap_or_default();
+                let keys: Vec<String> = bucket.read("network/servers").ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok()).unwrap_or_default();
                 (keys, bucket.list(&devices_at).unwrap_or_default())
             })
             .await
             .map_err(|e| e.to_string())?
         };
-        let named: Vec<String> =
-            devices.iter().filter_map(|d| d.rsplit('/').next().map(String::from)).chain(keys.iter().cloned()).collect();
+        let named: Vec<String> = devices.iter().filter_map(|d| d.rsplit('/').next().map(String::from)).chain(keys.iter().cloned()).collect();
         let asked = [("keys", named.join(","))];
         let (edge, update, latest) = tokio::join!(
             self.edge_request("/presence", &asked, None),
@@ -149,8 +128,7 @@ impl Server {
                     .iter()
                     .filter(|s| s["installed"] == true && s["connected"] == true)
                     .filter(|s| {
-                        let status: client::serve::Status =
-                            serde_json::from_value((*s).clone()).unwrap_or_else(|_| empty_status());
+                        let status: client::serve::Status = serde_json::from_value((*s).clone()).unwrap_or_else(|_| empty_status());
                         let target = presence::target(&network, &status);
                         !(s["build"].as_str().map(String::from) == target.build)
                     })
@@ -181,14 +159,11 @@ impl Server {
     /// `update`: Software Update's Update Now: tells the network's updater to take every server to the latest build,
     /// and answers once the network's update says it's up to date, or after `UPDATE_NOW` (`OneCore.Release.update_now/0`).
     pub async fn update_now(&self, who: &Principal) -> Result<Value, String> {
-        if who.subject.as_deref() != Some("network")
-            && !self.config.owners.iter().any(|o| Some(o) == who.actor.as_ref())
-        {
+        if who.subject.as_deref() != Some("network") && !self.config.owners.iter().any(|o| Some(o) == who.actor.as_ref()) {
             return Err("Only the network's owners update it".into());
         }
         let mut told = self.network_update.subscribe();
-        let (status, _, mut network) =
-            self.edge_request("/relay/update", &[], Some(json!({ "now": true }).to_string())).await?;
+        let (status, _, mut network) = self.edge_request("/relay/update", &[], Some(json!({ "now": true }).to_string())).await?;
         if status != 200 {
             return Err(format!("The network's updater wasn't told: the edge said {status}: {network}"));
         }
@@ -235,16 +210,10 @@ pub fn software_update(update: &Value) -> String {
         _ => format!("Updating… {} of {}", update["done"], update["of"]),
     }];
     for went in update["went_back"].as_array().into_iter().flatten() {
-        said.push(format!(
-            "{} didn't update: {}",
-            went["name"].as_str().unwrap_or_default(),
-            went["why"].as_str().unwrap_or_default()
-        ));
+        said.push(format!("{} didn't update: {}", went["name"].as_str().unwrap_or_default(), went["why"].as_str().unwrap_or_default()));
     }
     match (update["edge_update"]["status"].as_str(), update["edge_update"]["why"].as_str()) {
-        (Some("needs_setup"), Some(why)) => {
-            said.push(format!("The network's address needs setting up to update itself: {why}"))
-        }
+        (Some("needs_setup"), Some(why)) => said.push(format!("The network's address needs setting up to update itself: {why}")),
         (Some("failed"), Some(why)) => said.push(format!("The network's address didn't update: {why}")),
         _ => {}
     }
@@ -253,13 +222,7 @@ pub fn software_update(update: &Value) -> String {
 
 /// How many builds a version's metadata counts (`OneCore.Builds.count/1`): `0.51.20+7124.abc` is 7124, and none is 0.
 fn count(build: &Value) -> u64 {
-    let digits: String = build
-        .as_str()
-        .and_then(|b| b.split_once('+'))
-        .map_or("", |(_, m)| m)
-        .chars()
-        .take_while(char::is_ascii_digit)
-        .collect();
+    let digits: String = build.as_str().and_then(|b| b.split_once('+')).map_or("", |(_, m)| m).chars().take_while(char::is_ascii_digit).collect();
     digits.parse().unwrap_or(0)
 }
 
@@ -269,16 +232,12 @@ impl Server {
     /// (`OneCore.Builds.seen/3`, `OneCore.Mcp`). Kept once it's answered: a device waits a few seconds for its token.
     pub async fn token_for(&self, who: &Principal, meta: &Value, build: &Value) -> Result<Value, String> {
         let user = who.actor.clone().filter(|a| a.starts_with("users/") && !a.contains("/links/"));
-        let device = meta["device"]
-            .as_str()
-            .filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
+        let device = meta["device"].as_str().filter(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)));
         let (Some(user), Some(device)) = (user, device) else {
             return Err("A token is for a user's device, by its key".into());
         };
         let secret = self.secret()?;
-        let until =
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
-                + 3_600_000;
+        let until = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64) + 3_600_000;
         let list = "network/";
         let signed = hex::encode(secret.sign(format!("one/token/1\n{device}\n{list}\n{until}").as_bytes()).to_bytes());
         let claims = json!({ "list": list, "by": self.config.key, "until": until, "signature": signed });

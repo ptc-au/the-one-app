@@ -59,9 +59,7 @@ pub fn read(name: &str, text: &str) -> Result<Value, String> {
         ));
     }
     // Agent Skills names have no dots, but Solid's skills are named for its version (`solid-2.0`).
-    let segments_ok = name
-        .split(['-', '.'])
-        .all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    let segments_ok = name.split(['-', '.']).all(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
     if !(segments_ok && name.len() <= 64) {
         return Err(format!(
             "A skill's name is at most 64 lowercase letters, digits and single hyphens or dots, which {name} isn't. An app by that name has no SKILL.md."
@@ -108,11 +106,7 @@ fn in_folder(folder: &Path, root: &str, prefix: &str, app: Option<&str>) -> Vec<
     }
     let mut found = vec![];
     for at in ats {
-        let name = if at.is_empty() {
-            root.to_string()
-        } else {
-            at.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_string()
-        };
+        let name = if at.is_empty() { root.to_string() } else { at.trim_end_matches('/').rsplit('/').next().unwrap_or_default().to_string() };
         let Ok(text) = std::fs::read_to_string(folder.join(format!("{at}SKILL.md"))) else { continue };
         let Ok(frontmatter) = read(&name, &text) else { continue };
         let others = files
@@ -124,10 +118,7 @@ fn in_folder(folder: &Path, root: &str, prefix: &str, app: Option<&str>) -> Vec<
                 Some((f[at.len()..].to_string(), digest(&bytes), bytes.len()))
             })
             .collect();
-        let path = std::iter::once(prefix.to_string())
-            .chain(at.split('/').filter(|s| !s.is_empty()).map(String::from))
-            .collect::<Vec<_>>()
-            .join("/");
+        let path = std::iter::once(prefix.to_string()).chain(at.split('/').filter(|s| !s.is_empty()).map(String::from)).collect::<Vec<_>>().join("/");
         found.push(Skill {
             path,
             app: app.map(String::from),
@@ -162,9 +153,11 @@ impl Skill {
     fn file(&self, file: &str) -> Option<String> {
         match &self.from {
             From::Text(text) => (file == "SKILL.md").then(|| text.to_string()),
-            From::Folder(folder) => (file == "SKILL.md" || self.files.iter().any(|(f, ..)| f == file))
-                .then(|| std::fs::read_to_string(folder.join(format!("{}{file}", self.at))).ok())
-                .flatten(),
+            From::Folder(folder) => {
+                (file == "SKILL.md" || self.files.iter().any(|(f, ..)| f == file))
+                    .then(|| std::fs::read_to_string(folder.join(format!("{}{file}", self.at))).ok())
+                    .flatten()
+            }
         }
     }
 }

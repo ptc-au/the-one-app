@@ -87,10 +87,7 @@ impl Tunnel {
             (Relay::None, true) => match daemon.filter(|d| d.relays && !self.local) {
                 Some(daemon) => match program(&self.home).await {
                     Ok(cloudflared) => {
-                        daemon.relay(Some(RelayRun {
-                            token: network.token.clone(),
-                            cloudflared: cloudflared.display().to_string(),
-                        }));
+                        daemon.relay(Some(RelayRun { token: network.token.clone(), cloudflared: cloudflared.display().to_string() }));
                         *relay = Relay::Program;
                     }
                     Err(e) => eprintln!("Couldn't fetch cloudflared for the network's relay: {e:#}"),
@@ -175,8 +172,7 @@ async fn program(home: &Path) -> Result<PathBuf> {
     let pin: serde_json::Value = serde_json::from_str(PIN)?;
     let version = pin["version"].as_str().context("a pinned version")?;
     let build = &pin["builds"][std::env::consts::ARCH];
-    let (name, sha256) =
-        (build["file"].as_str().context("a build for this machine")?, build["sha256"].as_str().unwrap_or_default());
+    let (name, sha256) = (build["file"].as_str().context("a build for this machine")?, build["sha256"].as_str().unwrap_or_default());
     let path = home.join("cloudflared").join(version);
     if !path.exists() {
         let url = format!("https://github.com/cloudflare/cloudflared/releases/download/{version}/{name}");

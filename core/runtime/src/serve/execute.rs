@@ -7,12 +7,12 @@
 use super::{Principal, Server, search};
 use crate::codemode::run::{Action, Event, Run};
 use crate::codemode::runner::{Runner, Said};
-use futures::future::{AbortHandle, Abortable, BoxFuture, FutureExt};
-use futures::stream::{FuturesUnordered, StreamExt};
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use futures::stream::{FuturesUnordered, StreamExt};
+use futures::future::{AbortHandle, Abortable, BoxFuture, FutureExt};
 
 impl Server {
     /// Runs `code` with the tools whoever asks has, as them: what it returned or what went wrong, with what it logged.
@@ -36,10 +36,7 @@ impl Server {
             .collect();
         let script = json!({ "code": code, "tools": listed, "namespaces": namespaces }).to_string();
         let tools = self.config.tools.clone();
-        let bundle = tokio::task::spawn_blocking(move || crate::codemode::bundle(&tools))
-            .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| format!("{e:#}"))?;
+        let bundle = tokio::task::spawn_blocking(move || crate::codemode::bundle(&tools)).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
 
         let (tell, mut said) = mpsc::unbounded_channel();
         let runner = Runner::start(bundle, script, tell);

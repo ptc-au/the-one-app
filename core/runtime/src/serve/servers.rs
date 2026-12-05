@@ -41,8 +41,7 @@ impl Server {
     /// What the server `key` answers `message` over iroh within `WITHIN`, where it answers at all.
     async fn asked(&self, key: &str, address: &::iroh::EndpointAddr, message: &Value) -> Option<Value> {
         let reached = self.reach(key, address).await.ok()?;
-        let answer =
-            tokio::time::timeout(WITHIN, reached.ask(message.to_string().as_bytes(), |_| {})).await.ok()?.ok()?;
+        let answer = tokio::time::timeout(WITHIN, reached.ask(message.to_string().as_bytes(), |_| {})).await.ok()?.ok()?;
         serde_json::from_slice(&answer).ok()
     }
 

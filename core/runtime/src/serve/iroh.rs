@@ -53,11 +53,7 @@ impl Server {
     pub async fn listen(self: &Arc<Self>, port: u16) -> anyhow::Result<EndpointAddr> {
         let key = client::key(&self.config.work.join("key"))?;
         // Reached through the relay at the network's address too, as One Core's servers are, where it has one.
-        let network = self
-            .config
-            .address
-            .clone()
-            .map(|address| client::Network { address, token: super::presence::token("network") });
+        let network = self.config.address.clone().map(|address| client::Network { address, token: super::presence::token("network") });
         let endpoint = client::endpoint(key, network.as_ref(), port).await?;
         let address = client::address(&endpoint, network.as_ref())?;
         let _ = self.endpoint.set(endpoint.clone());

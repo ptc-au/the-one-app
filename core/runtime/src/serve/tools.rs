@@ -39,13 +39,7 @@ pub(super) fn owner(who: &str) -> Option<String> {
 
 impl Server {
     /// Calls one of One Core's tools for `who`, or says it isn't one with `None`.
-    pub(super) async fn core_call(
-        self: &Arc<Self>,
-        name: &str,
-        args: &Value,
-        who: &Principal,
-        mode: &str,
-    ) -> Option<Value> {
+    pub(super) async fn core_call(self: &Arc<Self>, name: &str, args: &Value, who: &Principal, mode: &str) -> Option<Value> {
         let tool = TOOLS.iter().find(|t| t["name"] == name)?;
         if let Err(why) = mcp::check(&tool["inputSchema"], args) {
             return Some(mcp::invalid(&why));
@@ -56,9 +50,7 @@ impl Server {
             "search" => {
                 let limit = args["limit"].as_u64().unwrap_or(8) as usize;
                 let seen = self.seen(who.subject.as_deref()).await;
-                mcp::answered(
-                    json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode, &seen) }),
-                )
+                mcp::answered(json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode, &seen) }))
             }
             "deploy" => match self.deploy_tool(args["name"].as_str().unwrap_or_default(), args, who).await {
                 Ok(answer) => mcp::answered(answer),
@@ -68,12 +60,10 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),
             },
-            "open" => {
-                match self.open(args["name"].as_str().unwrap_or_default(), args["denied"].as_array(), who).await {
-                    Ok(answer) => mcp::answered(answer),
-                    Err(why) => refused(why),
-                }
-            }
+            "open" => match self.open(args["name"].as_str().unwrap_or_default(), args["denied"].as_array(), who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
             "services" => match self.services().await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
@@ -223,11 +213,7 @@ impl Server {
         let mut result = mcp::answered(json!({ "calls": made }));
         // What isn't text of an answer, as a picture is, stays MCP's content, for whoever called to see.
         for (_, answer) in &answers {
-            for part in answer
-                .iter()
-                .flat_map(|r| r["content"].as_array().into_iter().flatten())
-                .filter(|p| p["type"] != "text")
-            {
+            for part in answer.iter().flat_map(|r| r["content"].as_array().into_iter().flatten()).filter(|p| p["type"] != "text") {
                 result["content"].as_array_mut().unwrap().push(part.clone());
             }
         }
@@ -284,8 +270,7 @@ impl Server {
         let data = |app: &str| format!("{subject}/own/{app}/");
         let (bucket, prefix) = (self.config.bucket.clone(), data(name));
         let made: Vec<String> = closure.keys().filter(|r| self.served(r).is_some()).map(|r| data(r)).collect();
-        let denied_now: Vec<String> =
-            denied.into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
+        let denied_now: Vec<String> = denied.into_iter().flatten().filter_map(|d| d.as_str().map(String::from)).collect();
         let (before, listed) = {
             let (bucket, prefix, denied_now, made) = (bucket.clone(), prefix.clone(), denied_now.clone(), made.clone());
             tokio::task::spawn_blocking(move || -> Result<(bool, Vec<String>), String> {
@@ -316,10 +301,7 @@ impl Server {
             .into_iter()
             .filter(|(by, part)| closure.contains_key(*by) && part["tool"].is_string())
             .map(|(by, part)| {
-                let title = self
-                    .served(by)
-                    .and_then(|a| a.described["app"]["title"].as_str().map(String::from))
-                    .unwrap_or(by.clone());
+                let title = self.served(by).and_then(|a| a.described["app"]["title"].as_str().map(String::from)).unwrap_or(by.clone());
                 json!({
                     "name": by, "title": title, "why": closure[by],
                     "tool": format!("{by}_{}", part["tool"].as_str().unwrap_or_default()),
@@ -328,10 +310,7 @@ impl Server {
             })
             .collect();
         let all_denied: Vec<&String> = listed.iter().chain(&denied_now).collect();
-        let asks: Vec<&Value> = permissions
-            .iter()
-            .filter(|p| !all_denied.iter().any(|d| *d == p["name"].as_str().unwrap_or_default()))
-            .collect();
+        let asks: Vec<&Value> = permissions.iter().filter(|p| !all_denied.iter().any(|d| *d == p["name"].as_str().unwrap_or_default())).collect();
         if !before {
             let (bucket, at) = (bucket.clone(), format!("{prefix}opened"));
             tokio::task::spawn_blocking(move || {
@@ -386,10 +365,7 @@ impl Server {
         if tool == "install_service" {
             Err(format!("network/apps/{name} has no services"))
         } else {
-            Err(format!(
-                "{} of network/apps/{name} isn't installed on this server",
-                args["service"].as_str().unwrap_or_default()
-            ))
+            Err(format!("{} of network/apps/{name} isn't installed on this server", args["service"].as_str().unwrap_or_default()))
         }
     }
 
@@ -430,8 +406,7 @@ impl Server {
                 .update("network/servers", &|was| {
                     let listed: Vec<String> = was.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
                     if listed.len() == 1 && listed[0] == key {
-                        *refused.lock().unwrap() =
-                            Some("The network keeps a server. Add another before this one goes.".to_string());
+                        *refused.lock().unwrap() = Some("The network keeps a server. Add another before this one goes.".to_string());
                         return was.unwrap_or_default().to_vec();
                     }
                     let left: Vec<&String> = listed.iter().filter(|k| **k != key).collect();

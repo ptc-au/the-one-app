@@ -285,12 +285,7 @@ impl Server {
             Ok(WriteStatus::Ok) => {
                 seen.insert(
                     name.to_string(),
-                    Seen {
-                        key: format!("network/deployed/{subject}/{name}"),
-                        code,
-                        from: source.from.clone(),
-                        why: None,
-                    },
+                    Seen { key: format!("network/deployed/{subject}/{name}"), code, from: source.from.clone(), why: None },
                 );
                 Ok(())
             }
@@ -319,12 +314,8 @@ impl Server {
             .iter()
             .map(|e| json!({ "name": e["name"], "icon": icon, "category": e["category"] }))
             .collect();
-        let widgets: Vec<Value> = m["widgets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|w| json!({ "name": w.get("name").unwrap_or(&m["title"]), "sizes": w["sizes"] }))
-            .collect();
+        let widgets: Vec<Value> =
+            m["widgets"].as_array().into_iter().flatten().map(|w| json!({ "name": w.get("name").unwrap_or(&m["title"]), "sizes": w["sizes"] })).collect();
         json!({
             "name": name,
             "commit": app.commit.rsplit_once('.').map_or(app.commit.as_str(), |(c, _)| c),
@@ -379,11 +370,7 @@ fn fork(
         let Ok(listing) = serde_json::from_slice::<Value>(&blob) else { continue };
         let theirs = &listing["from"];
         let shared = theirs["path"].is_null() || theirs["path"] == path;
-        if theirs["commit"].is_string()
-            && theirs["fork"].is_null()
-            && repo_of(theirs).is_some_and(|t| Some(&t) != repo.as_ref())
-            && shared
-        {
+        if theirs["commit"].is_string() && theirs["fork"].is_null() && repo_of(theirs).is_some_and(|t| Some(&t) != repo.as_ref()) && shared {
             apps.push((format!("{owner}/apps/{name}"), theirs.clone()));
         }
     }
