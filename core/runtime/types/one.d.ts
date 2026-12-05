@@ -436,6 +436,78 @@ export interface Network {
   servers(): Promise<readonly { readonly key: string; readonly device?: string | null }[]>;
 }
 
+/**
+ * `env.INSPECTOR` (device only): this device's native app windows, as the renderer's inspector protocol serves them
+ * (`clients/app/renderer/src/inspect.rs`). `call` is that protocol's op of the same name, its arguments as they are:
+ * what the window answers, and the pictures it took (base64 PNGs, `snap` and each frame of `profile`), or a
+ * `RefusedError` for what it couldn't do (nothing matches, what to tap isn't said). A device with no native window
+ * answers `windows` with none.
+ */
+export interface Inspector {
+  call(op: string, args?: JsonObject): Promise<{ readonly result: JsonObject; readonly pictures: readonly string[] }>;
+}
+
+/**
+ * `env.SHELL` (device only): runs a command line as the person the One App runs as, in their session, as their own
+ * shell would: `sh -c`, or `cmd.exe /c` on Windows. It reads no input and gets none of the One App's own
+ * environment. Gives its exit code (-1 if it was stopped after `timeout` seconds, 60 unless given, its process
+ * group, or on Windows its tree, with it) and the last 64 KB of what it printed, with how many earlier bytes were cut.
+ * What it starts in the background and detaches from carries on after it.
+ */
+export interface Shell {
+  run(
+    command: string,
+    options?: { readonly dir?: string; readonly timeout?: number; readonly env?: Readonly<Record<string, string>> },
+  ): Promise<{ readonly exit: number; readonly stdout: string; readonly stderr: string }>;
+}
+
+/** What is at a path on a device. A folder's `files` and `bytes` count what's in it. */
+export interface DeviceFile {
+  /** Its path in full, `~` and relative paths resolved. */
+  readonly path: string;
+  readonly kind: "file" | "folder";
+  readonly name: string;
+  readonly mode: number | null;
+  readonly files: number;
+  readonly bytes: number;
+}
+
+/**
+ * `env.FILES` (device only): the files of the person the One App runs as. A path is as a person gives it: `~` is
+ * their home folder, a relative path is from it. What can't be done is a `RefusedError` in a person's words ("There's
+ * no file or folder x on this device.").
+ */
+export interface Files {
+  /** What's at `path`, and its bytes: a file's, or a folder's as a gzipped tar of what's in it, with modes and links. */
+  read(path: string): Promise<DeviceFile & { readonly body: ReadableStream<Uint8Array> }>;
+  /**
+   * Writes `body`, as `read` gave it, at `path`, where nothing reads half of it. A file goes inside `path` if that's
+   * an existing folder or ends in `/`, keeping its `name`; a folder goes inside an existing one too, unless
+   * `trailingSlash` says the source's path ended in `/`. Gives where it went.
+   */
+  write(
+    path: string,
+    body: ReadableStream<Uint8Array>,
+    options: { readonly kind: "file" | "folder"; readonly name: string; readonly mode?: number | null; readonly trailingSlash?: boolean },
+  ): Promise<{ readonly path: string }>;
+  /** Copies a file or folder on this device, keeping modes, by the same rules as `write` for where it goes. */
+  copy(from: string, to: string): Promise<DeviceFile & { readonly from: string; readonly to: string }>;
+  /** Adds `text` to the end of the file at `path`, made with its folders if it isn't there. */
+  append(path: string, text: string): Promise<void>;
+  /** This app's folder on this device, kept across updates and removed with the app. */
+  readonly folder: string;
+}
+
+/** `env.DEVICE` (device only): the device this runs on. */
+export interface ThisDevice {
+  readonly name: string;
+  readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web";
+  /** The key (X-Wing) the Vault seals a secret to this device with, which only this device opens. */
+  readonly sealingKey: string;
+  /** Opens a secret the Vault sealed to this device for `handle`. */
+  open(sealed: string, handle: string): Promise<string>;
+}
+
 export interface Bindings<D extends Actor<any> = Actor> {
   // Anywhere.
   readonly DB: Database<D>;
@@ -452,11 +524,20 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly DEVICES: Devices;
   readonly WEBHOOKS: Webhooks;
   readonly NETWORK: Network;
+  // Devices only.
+  readonly INSPECTOR: Inspector;
+  readonly SHELL: Shell;
+  readonly FILES: Files;
+  readonly DEVICE: ThisDevice;
 }
 
 export type BindingName = keyof Bindings;
 export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK";
-export type AllowedBindings<P extends Placement> = P extends "device" ? Exclude<BindingName, ServerBinding> : BindingName;
+export type DeviceBinding = "INSPECTOR" | "SHELL" | "FILES" | "DEVICE";
+export type AllowedBindings<P extends Placement> =
+  P extends "device" ? Exclude<BindingName, ServerBinding>
+  : P extends "server" ? Exclude<BindingName, DeviceBinding>
+  : BindingName;
 
 /** The bindings a function uses, by name: `Env<"DB" | "AI">`, or `Env<"DB", Board>` for the app's own `Actor`. */
 export type Env<K extends BindingName = never, D extends Actor<any> = Actor> = { readonly [P in K]: Bindings<D>[P] };
@@ -496,6 +577,13 @@ export declare class StatusError extends Error {
   readonly code: "unavailable" | "deadline_exceeded" | "resource_exhausted" | "failed_precondition" | "permission_denied";
   readonly reason: string;
   constructor(options: { readonly code: StatusError["code"]; readonly reason: string; readonly message: string });
+}
+
+/** A tool's answer with pictures after it, as MCP's content: `structuredContent`, then an image block for each. */
+export declare class ToolResult<T extends JsonObject = JsonObject> {
+  readonly structuredContent: T;
+  readonly images: readonly { readonly data: string; readonly mimeType: string }[];
+  constructor(structuredContent: T, images: readonly { readonly data: string; readonly mimeType: string }[]);
 }
 
 // `query` and `mutation`: every exported one is an MCP tool, unless `internal`.
