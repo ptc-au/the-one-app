@@ -5,6 +5,7 @@
 //!   with transparent fallback for raw `"SQLite format 3\0"` during migration).
 //! - Folder link tokens: URL-safe base64 JSON (`{ folder, key, mode, until }`).
 //! - Runtime-neutral hashes (survey row 3): RFC 8785 Canonical JSON (JCS) + SHA-256.
+use crate::database::lease::Entry;
 use anyhow::{Context, Result, bail};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,24 @@ mod serde_pages {
     pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<(u32, Vec<u8>)>, D::Error> {
         let items: Vec<(u32, ByteBuf)> = Vec::deserialize(d)?;
         Ok(items.into_iter().map(|(n, b)| (n, b.into_vec())).collect())
+    }
+}
+
+/// What one write changed: the database file's size in pages, and the pages it wrote by their numbers.
+pub type Pages = (u32, Vec<(u32, Vec<u8>)>);
+
+impl From<Entry<Pages>> for LogEntry {
+    fn from(entry: Entry<Pages>) -> Self {
+        match entry.write {
+            Some((size, pages)) => Self { v: LOG_FORMAT_VERSION, server: entry.server, size: Some(size), pages },
+            None => Self::lease(entry.server),
+        }
+    }
+}
+
+impl From<LogEntry> for Entry<Pages> {
+    fn from(entry: LogEntry) -> Self {
+        Self { server: entry.server, write: entry.size.map(|size| (size, entry.pages)) }
     }
 }
 

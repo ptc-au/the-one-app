@@ -1,20 +1,15 @@
-//! Durable Object–style `Actor` host over a lease-held SQLite database (`ctx.storage.sql`, `alarm()`).
-//!
-//! Each Actor instance has a single lease holder across the network's servers (`DatabaseStorage`).
-//! Alarms set via `ctx.storage.set_alarm` persist in SQLite + bucket alarm markers, survive restarts,
-//! and fire on the holder once per due time.
-use crate::database::bucket::{BlobCodec, BucketStore, PlainCodec};
-use crate::database::lease::ReadConsistency;
-use crate::database::router::DatabaseId;
-use crate::database::storage::{DatabaseStorage, SqlTx, StorageError};
-use crate::database::timers::{DueItem, ScheduledJob};
+//! The Actors this server holds, each a database with SQLite storage (`ctx.storage.sql`, `setAlarm`, `alarm()`),
+//! held by one server of the network at a time (`database::lease`). A call for one another server holds is
+//! answered `HeldBy` that server, for the caller to pass on; where that server doesn't answer, `take_over`.
+use crate::database::bucket::{BlobCodec, BucketStore};
+use crate::database::lease::Seen;
+use crate::database::storage::{DatabaseStorage, Held, Place, SqlTx, StorageError};
 use anyhow::Result;
-use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-/// Unique identifier for an Actor instance (maps 1:1 to a database lease prefix).
+/// An Actor instance: an app's, for one id (a subject's data, or a name the app gives).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ActorId {
     pub app: String,
@@ -25,155 +20,120 @@ impl ActorId {
     pub fn new(app: impl Into<String>, key: impl Into<String>) -> Self {
         Self { app: app.into(), key: key.into() }
     }
-
-    pub fn database_id(&self) -> DatabaseId {
-        DatabaseId {
-            prefix: format!("{}/own/{}/", self.key.trim_end_matches('/'), self.app),
-            alarm_prefix: format!("{}/alarms/{}/", self.key.trim_end_matches('/'), self.app),
-        }
-    }
 }
 
-/// The `ctx.storage` interface handed to an Actor's `query`, `mutation`, and `alarm` handlers.
-pub struct ActorStorage<'a, 'b> {
-    tx: &'a mut SqlTx<'b>,
-}
-
-impl<'a, 'b> ActorStorage<'a, 'b> {
-    /// `ctx.storage.sql.exec(sql, params)`.
-    pub fn sql_exec(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>> {
-        self.tx.exec(sql, params)
-    }
-
-    /// `ctx.storage.setAlarm(scheduledTime)`.
-    pub fn set_alarm(&mut self, scheduled_time: i64) -> Result<()> {
-        self.tx.set_alarm(scheduled_time)
-    }
-
-    /// `ctx.storage.getAlarm()`.
-    pub fn get_alarm(&mut self) -> Result<Option<i64>> {
-        self.tx.get_alarm()
-    }
-
-    /// `ctx.storage.deleteAlarm()`.
-    pub fn delete_alarm(&mut self) -> Result<()> {
-        self.tx.delete_alarm()
-    }
-
-    /// Named/repeating timer inside the transaction.
-    pub fn set_timer(&mut self, tool: &str, inputs: &Value, at: Option<i64>, every: Option<i64>) -> Result<()> {
-        self.tx.set_timer(tool, inputs, at, every)
-    }
-}
-
-/// Context passed to an Actor call (`ctx`).
-pub struct ActorContext<'a, 'b> {
-    pub id: &'a ActorId,
-    pub storage: ActorStorage<'a, 'b>,
-}
-
-/// Hosts live Actors on this server, backed by `DatabaseStorage` leases and alarms.
+/// The Actors on this server: for each, who holds it as this server last read its log (`None`: not read yet).
 pub struct ActorHost {
     pub server: String,
     pub data_dir: PathBuf,
     pub bucket: Arc<dyn BucketStore>,
-    actors: Mutex<HashMap<ActorId, DatabaseStorage>>,
+    slots: Mutex<HashMap<ActorId, Arc<Mutex<Option<Held>>>>>,
 }
 
 impl ActorHost {
     pub fn new(server: impl Into<String>, data_dir: impl Into<PathBuf>, bucket: Arc<dyn BucketStore>) -> Self {
-        Self {
-            server: server.into(),
-            data_dir: data_dir.into(),
-            bucket,
-            actors: Mutex::new(HashMap::new()),
+        Self { server: server.into(), data_dir: data_dir.into(), bucket, slots: Mutex::default() }
+    }
+
+    fn place(&self, id: &ActorId) -> Place {
+        let key = id.key.trim_end_matches('/');
+        Place {
+            server: self.server.clone(),
+            prefix: format!("{key}/own/{}/", id.app),
+            alarm_prefix: format!("{key}/alarms/{}/", id.app),
+            folder: self.data_dir.join(format!("{}_{}", key.replace('/', "_"), id.app)),
+            bucket: Arc::clone(&self.bucket),
         }
     }
 
-    fn ensure_open(&self, id: &ActorId, codec: &Arc<dyn BlobCodec>) -> std::result::Result<(), StorageError> {
-        let mut map = self.actors.lock().unwrap();
-        if map.contains_key(id) {
-            return Ok(());
+    fn slot(&self, id: &ActorId) -> Arc<Mutex<Option<Held>>> {
+        Arc::clone(self.slots.lock().unwrap().entry(id.clone()).or_default())
+    }
+
+    /// Runs `work` on `id`'s database where this server holds it, opening it (and taking its lease where it's
+    /// free) first. One that's lost the lease, or must be opened under other keys, is closed.
+    fn holding<R>(
+        &self,
+        id: &ActorId,
+        codec: &Arc<dyn BlobCodec>,
+        work: impl FnOnce(&mut DatabaseStorage) -> std::result::Result<R, StorageError>,
+    ) -> std::result::Result<R, StorageError> {
+        let slot = self.slot(id);
+        let mut slot = slot.lock().unwrap();
+        if slot.is_none() {
+            *slot = Some(DatabaseStorage::open(self.place(id), Arc::clone(codec), true)?);
         }
-        let db = id.database_id();
-        let folder = self.data_dir.join(format!("{}_{}", id.key.replace('/', "_"), id.app));
-        let storage = DatabaseStorage::open(
-            self.server.clone(),
-            db.prefix,
-            db.alarm_prefix,
-            folder,
-            Arc::clone(&self.bucket),
-            Arc::clone(codec),
-            true,
-        )?;
-        map.insert(id.clone(), storage);
+        let storage = match slot.as_mut().expect("opened") {
+            Held::Here(storage) => storage,
+            Held::By { holder, .. } => return Err(StorageError::HeldBy(holder.clone())),
+        };
+        let done = work(storage);
+        if matches!(done, Err(StorageError::HeldBy(_) | StorageError::CodecChanged | StorageError::Ambiguous)) {
+            *slot = None;
+        }
+        done
+    }
+
+    /// Runs `handler` on `id`'s database in one transaction. Gives what it returned and the log's entry it's
+    /// answered as of, which the caller says it has `seen` in its next call.
+    pub fn call<T>(
+        &self,
+        id: &ActorId,
+        codec: &Arc<dyn BlobCodec>,
+        schema: &[&str],
+        seen: Seen,
+        handler: impl FnMut(&mut SqlTx<'_>) -> Result<T>,
+    ) -> std::result::Result<(T, u64), StorageError> {
+        self.holding(id, codec, |storage| storage.transaction(codec, schema, seen, handler))
+    }
+
+    /// Takes `id`'s lease from the server holding it, which didn't run a call passed to it, unless that server is
+    /// still `connected` to others (so it's this one that's cut off).
+    pub fn take_over(&self, id: &ActorId, codec: &Arc<dyn BlobCodec>, connected: bool) -> std::result::Result<(), StorageError> {
+        let slot = self.slot(id);
+        let mut slot = slot.lock().unwrap();
+        if let Some(Held::By { holder, number }) = slot.take() {
+            *slot = Some(DatabaseStorage::take_over(self.place(id), Arc::clone(codec), holder, number, connected)?);
+        }
         Ok(())
     }
 
-    /// Runs a handler (`query` or `mutation`) against `id` inside a logged SQLite transaction.
-    pub fn call<T, F>(
-        &self,
-        id: &ActorId,
-        codec: Option<Arc<dyn BlobCodec>>,
-        schema: &[&str],
-        consistency: ReadConsistency,
-        mut handler: F,
-    ) -> std::result::Result<(T, u64), StorageError>
-    where
-        F: FnMut(&mut ActorContext<'_, '_>) -> Result<T>,
-    {
-        let codec: Arc<dyn BlobCodec> = codec.unwrap_or_else(|| Arc::new(PlainCodec));
-        self.ensure_open(id, &codec)?;
-        let mut map = self.actors.lock().unwrap();
-        let storage = map.get_mut(id).unwrap();
-        let res = storage.transaction(&codec, schema, consistency, |tx| {
-            // Re-borrow `tx` for `ActorContext`.
-            let mut ctx = ActorContext { id, storage: ActorStorage { tx } };
-            handler(&mut ctx)
-        });
-        if matches!(res, Err(StorageError::HeldBy(_) | StorageError::CodecChanged)) {
-            map.remove(id);
-        }
-        res
-    }
-
-    /// Checks and fires due alarms and scheduled jobs on the holder at `now`,
-    /// atomically marking each as fired in the database before invoking `on_alarm`, then reconciling bucket markers.
-    pub fn tick_alarms<F>(
-        &self,
-        id: &ActorId,
-        codec: Option<Arc<dyn BlobCodec>>,
-        jobs: &[ScheduledJob],
-        now: i64,
-        mut on_alarm: F,
-    ) -> std::result::Result<Vec<DueItem>, StorageError>
-    where
-        F: FnMut(&DueItem) -> Result<()>,
-    {
-        let codec: Arc<dyn BlobCodec> = codec.unwrap_or_else(|| Arc::new(PlainCodec));
-        self.ensure_open(id, &codec)?;
-        let due = {
-            let mut map = self.actors.lock().unwrap();
-            let storage = map.get_mut(id).unwrap();
-            storage.take_due_alarms(&codec, jobs, now)?
-        };
-        for item in &due {
-            on_alarm(item)?;
-        }
-        {
-            let mut map = self.actors.lock().unwrap();
-            if let Some(storage) = map.get_mut(id) {
-                storage.reconcile_alarms(&codec)?;
+    /// Looks at the log of each database this server holds, as it does now and then, so one whose lease another
+    /// server took stops answering reads from its copy.
+    pub fn renew(&self) {
+        let slots: Vec<_> = self.slots.lock().unwrap().values().cloned().collect();
+        for slot in slots {
+            let mut slot = slot.lock().unwrap();
+            if let Some(Held::Here(storage)) = &mut *slot
+                && let Err(StorageError::HeldBy(_)) = storage.renew()
+            {
+                *slot = None;
             }
         }
-        Ok(due)
     }
 
-    /// Cleanly closes and hands on all actors held by this host (keeping local copies for fast restart).
-    pub fn shutdown(&self, keep_copies: bool) {
-        let mut map = self.actors.lock().unwrap();
-        for (_, mut storage) in map.drain() {
-            let _ = storage.hand_on(keep_copies);
+    /// Clears `id`'s alarm where it's due by `now` and runs `alarm` with its time: once, on this server, as the
+    /// log fences it. Then leaves a marker in the bucket for the next one.
+    pub fn alarm(
+        &self,
+        id: &ActorId,
+        codec: &Arc<dyn BlobCodec>,
+        now: i64,
+        alarm: impl FnOnce(i64) -> Result<()>,
+    ) -> std::result::Result<(), StorageError> {
+        if let Some(at) = self.holding(id, codec, |storage| storage.take_due_alarm(now))? {
+            alarm(at)?;
+        }
+        self.holding(id, codec, DatabaseStorage::reconcile_alarms)
+    }
+
+    /// Stops holding every database, keeping each copy: handing each lease on, unless this server's next build
+    /// takes over by the same key (`returning`).
+    pub fn stop(&self, returning: bool) {
+        for (_, slot) in self.slots.lock().unwrap().drain() {
+            if let Some(Held::Here(storage)) = slot.lock().unwrap().take() {
+                storage.stop(returning);
+            }
         }
     }
 }

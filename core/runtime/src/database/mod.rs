@@ -1,9 +1,7 @@
-//! A database as an Actor with SQLite storage, bucket-backed log and snapshots, cross-server lease,
-//! Durable Object alarms, and holder routing.
+//! A database: an Actor's SQLite storage, its log and snapshots in the bucket, and the lease that has one server
+//! hold it at a time.
 pub mod bucket;
 pub mod format;
 pub mod lease;
-pub mod placement;
-pub mod router;
 pub mod storage;
 pub mod timers;
