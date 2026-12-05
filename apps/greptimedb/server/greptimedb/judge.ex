@@ -43,18 +43,24 @@ defmodule GreptimeDB.Judge do
       {"backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"}
   ]
 
-  # What a candidate is when it isn't worth sending. `release_burst` and `release` count only for one that began just
-  # after a release and has stopped rising (`GreptimeDB.Alerts.release_of/3`), and never for a kind that has lasted
-  # across two or more builds: that isn't what one release caused.
-  @release_noise [:release_burst, :release]
+  # What a candidate is when it isn't worth sending. `release_burst`, `server_restart` and `release` count only for one that began just
+  # after a release and has stopped rising (`GreptimeDB.Alerts.release_of/3`). `:release` never counts for a kind that has
+  # lasted across two or more builds: that isn't what one release caused. `:server_restart` is told, in the candidate's text,
+  # what each build and server restart was and when its value last rose, so a run of builds one after another is judged as
+  # one burst, and a server that didn't come back, or a value that kept rising after every server was ready, isn't.
+  @release_noise [:release_burst, :server_restart, :release]
   @noise [
     release_burst:
       {"a release's burst",
        "Is this a request that failed in transit: a call cut off, a connection closed, a response that was empty or couldn't be read, a timeout, or something that stopped while it ran a call? A server restarting or the edge being replaced does that for a few minutes, and it stops by itself. Not: a person's call failing in an app, a wrong answer, anything that keeps going, or data, backups or storage failing.",
        "A burst a release causes", "Not what a release causes"},
+    server_restart:
+      {"servers restarting for builds",
+       "Is this a failure to reach a server (the edge answering 5xx such as 502, 503 or 530, a timeout, a call cut off) caused by the network's servers restarting for builds? Yes where the text shows servers restarted for builds around when it began or while it ran, every update that began restarting finished, and its value last rose no more than 5 minutes after the last server was ready. Builds taken one after another, each restarting a server, make one long burst. No where it is an error in code or data rather than a failure to reach a server, no server restarted, an update that began restarting did not finish, a server stopped and did not come back, its value kept rising long after every server was ready, or it is tens of thousands of failures.",
+       "The servers were restarting for builds", "Not what restarting servers cause"},
     release:
       {"a build or release",
-       "Does the text only note that a build, deploy or release happened? Not: something failing to build, deploy or start.",
+       "Does the candidate's own label and detail only note that a build, deploy or release happened? Not: something failing to build, deploy or start.",
        "It only notes a build, deploy or release", "It says something failed, or names none"},
     outside_limit:
       {"an outside service's limit", "Is this an outside service's quota or rate limit?", "An outside limit",
@@ -64,7 +70,9 @@ defmodule GreptimeDB.Judge do
        "Is this about an app or feature on one person's own device being set up, signed out, or misconfigured?",
        "One person's own setup", "Not one person's setup"},
     test_calls:
-      {"an agent's own test", "Did an agent's own testing, probing or comparing of the network make this error? Yes where the calls that logged it came from a client that is a test or check tool, not a coding assistant or app doing someone's work (a client named like a test, probe or answer-comparison tool), or the error is about test data (an address at example.com, a made-up name like nobody or alice). No where no callers are given and the error reads like a real failure.", "An agent's own test or dry run", "Not a test"},
+      {"an agent's own test",
+       "Did an agent's own testing, probing or comparing of the network make this error? Yes where the calls that logged it came from a client that is a test or check tool, not a coding assistant or app doing someone's work (a client named like a test, probe or answer-comparison tool), or the error is about test data (an address at example.com, a made-up name like nobody or alice). No where no callers are given and the error reads like a real failure.",
+       "An agent's own test or dry run", "Not a test"},
     one_user:
       {"one user, device or call", "Is this limited to one named user, one device, or a single stray call?",
        "Limited to one user, device or call", "Not limited to one"}
@@ -134,7 +142,8 @@ defmodule GreptimeDB.Judge do
 
     noise =
       Enum.find(@noise, fn {name, _} ->
-        (answers["#{name}"] || 0) >= 0.5 and (name not in @release_noise or (release != nil and one_build?))
+        (answers["#{name}"] || 0) >= 0.5 and
+          (name not in @release_noise or (release != nil and (name != :release or one_build?)))
       end)
 
     case {trouble, noise} do
@@ -181,14 +190,25 @@ defmodule GreptimeDB.Judge do
     String.trim("""
     A candidate alert from a One App network's telemetry, found by a rule.
     Rule: #{candidate["rule"]}. #{candidate["description"]}
-    This candidate: #{labels(candidate)}; value #{candidate["value"]}#{if candidate["detail"] not in [nil, ""], do: "; detail: #{candidate["detail"]}"}#{callers(candidate)}
+    This candidate: #{labels(candidate)}; value #{candidate["value"]}#{if candidate["detail"] not in [nil, ""], do: "; detail: #{candidate["detail"]}"}#{callers(candidate)}#{took(candidate)}
     """)
   end
 
   defp callers(%{"callers" => [_ | _] = callers}),
-    do: "\nThe calls that logged it came from: " <> Enum.map_join(callers, "; ", &"client #{&1["client"]} on host #{&1["host"]} (#{&1["calls"]} calls)")
+    do:
+      "\nThe calls that logged it came from: " <>
+        Enum.map_join(callers, "; ", &"client #{&1["client"]} on host #{&1["host"]} (#{&1["calls"]} calls)")
 
   defp callers(_candidate), do: ""
+
+  # What the network's servers did about builds around a candidate (`Rules.took/2`), one line each. Nothing where that is
+  # unknown (`nil`).
+  defp took(%{"took" => took}) when is_list(took),
+    do:
+      "\nWhat the network's servers did about builds, from 30 minutes before it began until now:" <>
+        Enum.map_join(took, &"\n- #{&1}")
+
+  defp took(_candidate), do: ""
 
   defp labels(alert), do: Enum.map_join(alert["labels"] || %{}, "; ", fn {k, v} -> "#{k}: #{v}" end)
 

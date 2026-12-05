@@ -239,6 +239,104 @@ defmodule GreptimeDB.Rules do
       []
   end
 
+  # What the network's own servers did about a build from 30 minutes before a candidate began until now, as lines the
+  # judge reads: each build the edge published (when its servers began restarting, when all were up to date, or why one
+  # went back, from the edge's `network update` spans) and each server start with the build it took (`server start`: its
+  # span ends when the server is ready). Times are minutes from when the candidate began, so a model needn't weigh dates.
+  # `[]` where none happened, and `nil` where the query fails: the judge is then told nothing of it.
+  defp took(nil, _alert), do: nil
+
+  defp took(sql, alert) do
+    seconds = System.system_time(:second) - alert["since"] + 1800
+
+    %{"results" => [%{"rows" => builds} | _]} =
+      sql.("""
+      SELECT "span_attributes.one.update.build" AS build, to_unixtime(min(timestamp)) AS published,
+        to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'restarting')) AS restarting,
+        to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'up_to_date' AND duration_nano > 0)) AS done,
+        max(CAST(span_status_message AS VARCHAR)) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS went_back
+      FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp_end > now() - INTERVAL '#{seconds} seconds'
+      GROUP BY build ORDER BY published
+      """)
+
+    %{"results" => [%{"rows" => starts} | _]} =
+      sql.("""
+      SELECT "resource_attributes.host.name" AS host, "resource_attributes.service.version" AS build, to_unixtime(timestamp) AS began, to_unixtime(timestamp_end) AS ready
+      FROM opentelemetry_traces WHERE span_name = 'server start' AND timestamp > now() - INTERVAL '#{seconds} seconds' ORDER BY timestamp
+      """)
+
+    at = fn t ->
+      case round((number(t) - alert["since"]) / 60) do
+        m when m < 0 -> "#{-m} min before it began"
+        0 -> "as it began"
+        m -> "#{m} min after it began"
+      end
+    end
+
+    rose = alert["rose"] || alert["since"]
+    last_ready = starts |> Enum.map(fn [_, _, _, ready] -> number(ready) end) |> Enum.max(fn -> nil end)
+
+    updates =
+      for [build, published, restarting, done, back] <- builds do
+        Enum.join(
+          [
+            "Build #{build} was published #{at.(published)}",
+            if(restarting,
+              do: "its servers began restarting #{at.(restarting)}",
+              else: "its servers had not begun restarting"
+            ),
+            if(done, do: "every server was up to date #{at.(done)}", else: "the update was not done")
+          ] ++ if(back in [nil, ""], do: [], else: ["a server kept its old build (#{String.slice(back, 0, 100)})"]),
+          "; "
+        )
+      end
+
+    server_starts =
+      for [host, build, began, ready] <- starts,
+          do:
+            "Server #{host} started build #{build} #{at.(began)} and was ready #{round(number(ready) - number(began))} s later"
+
+    nothing = if builds == [] and starts == [], do: ["no build was published and no server restarted"], else: []
+
+    after_ready =
+      case last_ready do
+        nil ->
+          ""
+
+        ready ->
+          ", and #{abs(round((rose - ready) / 60))} min #{if rose >= ready, do: "after", else: "before"} the last server was ready"
+      end
+
+    unfinished = Enum.count(builds, fn [_, _, restarting, done, _] -> restarting != nil and done == nil end)
+
+    slowest =
+      starts |> Enum.map(fn [_, _, began, ready] -> round(number(ready) - number(began)) end) |> Enum.max(fn -> nil end)
+
+    summary =
+      if slowest,
+        do: [
+          "In short: #{length(starts)} server starts, each ready within #{slowest} s, and " <>
+            if(unfinished > 0,
+              do: "#{unfinished} update#{if unfinished > 1, do: "s"} that began restarting did not finish",
+              else: "every update that began restarting finished"
+            )
+        ],
+        else: []
+
+    summary ++
+      updates ++
+      server_starts ++
+      nothing ++ ["Its value last rose #{round((rose - alert["since"]) / 60)} min after it began#{after_ready}"]
+  rescue
+    error ->
+      Logger.warning("What the servers did about builds around a candidate wasn't read: #{Exception.message(error)}")
+      nil
+  catch
+    :exit, why ->
+      Logger.warning("What the servers did about builds around a candidate wasn't read: #{inspect(why)}")
+      nil
+  end
+
   # One rule's evaluation, of what `rows` gives: its alerts moved on, and those that resolved said, in one transaction.
   # Gives each candidate to judge.
   defp evaluated(call, rows, rule, now, releases) do
@@ -289,7 +387,8 @@ defmodule GreptimeDB.Rules do
       Map.merge(Map.take(alert, ["labels", "value", "detail", "since", "rose"]), %{
         "rule" => rule["name"],
         "description" => rule["description"],
-        "callers" => callers(sql, alert)
+        "callers" => callers(sql, alert),
+        "took" => took(sql, alert)
       })
 
     verdict =

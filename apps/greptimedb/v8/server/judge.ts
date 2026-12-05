@@ -45,10 +45,12 @@ const TROUBLE: Record<string, Question> = {
   backups: ["backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"],
 };
 
-// What a candidate is when it isn't worth sending. `release_burst` and `release` count only for one that began just
-// after a release and has stopped rising (`releaseOf`), and never for a kind that has lasted across two or more builds:
-// that isn't what one release caused.
-const RELEASE_NOISE = ["release_burst", "release"];
+// What a candidate is when it isn't worth sending. `release_burst`, `server_restart` and `release` count only for one that began just
+// after a release and has stopped rising (`releaseOf`). `release` never counts for a kind that has lasted across two or
+// more builds: that isn't what one release caused. `server_restart` is told, in the candidate's text, what each build and
+// server restart was and when its value last rose, so a run of builds one after another is judged as one burst, and a
+// server that didn't come back, or a value that kept rising after every server was ready, isn't.
+const RELEASE_NOISE = ["release_burst", "server_restart", "release"];
 const NOISE: Record<string, Question> = {
   release_burst: [
     "a release's burst",
@@ -56,9 +58,15 @@ const NOISE: Record<string, Question> = {
     "A burst a release causes",
     "Not what a release causes",
   ],
+  server_restart: [
+    "servers restarting for builds",
+    "Is this a failure to reach a server (the edge answering 5xx such as 502, 503 or 530, a timeout, a call cut off) caused by the network's servers restarting for builds? Yes where the text shows servers restarted for builds around when it began or while it ran, every update that began restarting finished, and its value last rose no more than 5 minutes after the last server was ready. Builds taken one after another, each restarting a server, make one long burst. No where it is an error in code or data rather than a failure to reach a server, no server restarted, an update that began restarting did not finish, a server stopped and did not come back, its value kept rising long after every server was ready, or it is tens of thousands of failures.",
+    "The servers were restarting for builds",
+    "Not what restarting servers cause",
+  ],
   release: [
     "a build or release",
-    "Does the text only note that a build, deploy or release happened? Not: something failing to build, deploy or start.",
+    "Does the candidate's own label and detail only note that a build, deploy or release happened? Not: something failing to build, deploy or start.",
     "It only notes a build, deploy or release",
     "It says something failed, or names none",
   ],
@@ -90,6 +98,8 @@ export interface Candidate {
   since: number;
   rose?: number;
   callers?: readonly Caller[];
+  /** What the network's servers did about builds from 30 minutes before it began (`rules.ts`); `null` where unknown. */
+  took?: readonly string[] | null;
 }
 
 /** A client and the host it called from, with how many of its calls logged what a candidate is about. */
@@ -156,7 +166,7 @@ export function verdict(
   const trouble = Object.keys(TROUBLE).find((name) => (answers[name] ?? 0) >= 0.5);
   const oneBuild = releases.filter((r) => r >= candidate.since && r <= now).length < 2;
   const noise = Object.keys(NOISE).find(
-    (name) => (answers[name] ?? 0) >= 0.5 && (!RELEASE_NOISE.includes(name) || (release !== null && oneBuild)),
+    (name) => (answers[name] ?? 0) >= 0.5 && (!RELEASE_NOISE.includes(name) || (release !== null && (name !== "release" || oneBuild))),
   );
   if (trouble) {
     const label = TROUBLE[trouble]![0];
@@ -183,7 +193,11 @@ const textOf = (c: Candidate) =>
 Rule: ${c.rule}. ${c.description}
 This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}${
     c.callers?.length ? `\nThe calls that logged it came from: ${c.callers.map((k) => `client ${k.client} on host ${k.host} (${k.calls} calls)`).join("; ")}` : ""
-  }`;
+  }${tookText(c)}`;
+
+// What the network's servers did about builds around a candidate (`took` in `rules.ts`), one line each.
+const tookText = (c: Candidate) =>
+  c.took ? `\nWhat the network's servers did about builds, from 30 minutes before it began until now:${c.took.map((line) => `\n- ${line}`).join("")}` : "";
 
 /**
  * The verdict on `candidate` given what's `firing` and the `model` (null for the default): where each question's

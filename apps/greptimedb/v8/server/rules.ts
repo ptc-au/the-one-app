@@ -289,6 +289,65 @@ GROUP BY client, host ORDER BY calls DESC LIMIT 5`)
   }
 }
 
+/** How long before a candidate began, in seconds, the builds and restarts the judge is told of start. */
+const BEFORE = 1800;
+
+// What the network's own servers did about a build from `BEFORE` seconds before a candidate began until now, as lines
+// the judge reads: each build the edge published (when its servers began restarting, when all were up to date, or why
+// one went back, from the edge's `network update` spans) and each server start with the build it took (`server start`:
+// its span ends when the server is ready). Times are minutes from when the candidate began, so a model needn't weigh
+// dates. Empty where none happened, and `null` where the query fails: the judge is then told nothing of it.
+async function took(sql: Sql, alert: Alert): Promise<string[] | null> {
+  const seconds = now() - alert.since + BEFORE;
+  const at = (t: unknown) => {
+    const m = Math.round(((number(t) ?? 0) - alert.since) / 60);
+    return m < 0 ? `${-m} min before it began` : m === 0 ? "as it began" : `${m} min after it began`;
+  };
+  try {
+    const builds = (
+      await sql(`SELECT "span_attributes.one.update.build" AS build, to_unixtime(min(timestamp)) AS published,
+  to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'restarting')) AS restarting,
+  to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'up_to_date' AND duration_nano > 0)) AS done,
+  max(CAST(span_status_message AS VARCHAR)) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS went_back
+FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp_end > now() - INTERVAL '${seconds} seconds'
+GROUP BY build ORDER BY published`)
+    ).results[0]?.rows ?? [];
+    const starts = (
+      await sql(`SELECT "resource_attributes.host.name" AS host, "resource_attributes.service.version" AS build, to_unixtime(timestamp) AS began, to_unixtime(timestamp_end) AS ready
+FROM opentelemetry_traces WHERE span_name = 'server start' AND timestamp > now() - INTERVAL '${seconds} seconds' ORDER BY timestamp`)
+    ).results[0]?.rows ?? [];
+    const rose = Math.round(((alert.rose ?? alert.since) - alert.since) / 60);
+    const ready = Math.max(...starts.map(([, , , t]) => number(t) ?? 0));
+    const lag = Math.round(((alert.rose ?? alert.since) - ready) / 60);
+    const unfinished = builds.filter(([, , restarting, done]) => restarting !== null && done === null).length;
+    const slowest = Math.max(...starts.map(([, , began, end]) => Math.round((number(end) ?? 0) - (number(began) ?? 0))));
+    return [
+      ...(starts.length
+        ? [
+            `In short: ${starts.length} server starts, each ready within ${slowest} s, and ${
+              unfinished ? `${unfinished} update${unfinished > 1 ? "s" : ""} that began restarting did not finish` : "every update that began restarting finished"
+            }`,
+          ]
+        : []),
+      ...builds.map(([build, published, restarting, done, back]) =>
+        [
+          `Build ${build} was published ${at(published)}`,
+          restarting === null ? "its servers had not begun restarting" : `its servers began restarting ${at(restarting)}`,
+          done === null ? "the update was not done" : `every server was up to date ${at(done)}`,
+          ...(back ? [`a server kept its old build (${String(back).slice(0, 100)})`] : []),
+        ].join("; "),
+      ),
+      ...starts.map(([host, build, began, ready]) => `Server ${host} started build ${build} ${at(began)} and was ready ${Math.round((number(ready) ?? 0) - (number(began) ?? 0))} s later`),
+      ...(builds.length || starts.length ? [] : ["no build was published and no server restarted"]),
+      `Its value last rose ${rose} min after it began${
+        starts.length ? `, and ${Math.abs(lag)} min ${lag >= 0 ? "after" : "before"} the last server was ready` : ""
+      }`,
+    ];
+  } catch {
+    return null;
+  }
+}
+
 // A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the candidate kept.
 async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: RuleRow, key: string, alert: Alert, lately: readonly number[]) {
   const firing: Firing[] = all(db, "select rule, alert from alert_instances")
@@ -306,6 +365,7 @@ async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: Ru
       since: alert.since,
       rose: alert.rose,
       callers: sql ? await callers(sql, alert) : [],
+      took: sql ? await took(sql, alert) : null,
     },
     { firing, releases: lately, now: now() },
     modelOf(db),
