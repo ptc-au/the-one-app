@@ -103,10 +103,13 @@ defmodule OneCore.Apps.Store do
     zip
   end
 
-  @doc "The files of an archive `zip/1` made, by their paths."
+  @doc """
+  The files of an archive, by their paths: `zip/1`'s, or the runtime's, which is `git archive --format=zip`'s, with an
+  entry for each folder (`client/`) that `:zip.extract/2` gives back as a file of that name.
+  """
   def unzip(zip) do
     {:ok, files} = :zip.extract(zip, [:memory])
-    Map.new(files, fn {path, data} -> {List.to_string(path), data} end)
+    for {path, data} <- files, List.last(path) != ?/, into: %{}, do: {List.to_string(path), data}
   end
 
   @doc """
