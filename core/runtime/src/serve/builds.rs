@@ -159,9 +159,7 @@ impl Server {
     /// `update`: Software Update's Update Now: tells the network's updater to take every server to the latest build,
     /// and answers once the network's update says it's up to date, or after `UPDATE_NOW` (`OneCore.Release.update_now/0`).
     pub async fn update_now(&self, who: &Principal) -> Result<Value, String> {
-        if who.subject.as_deref() != Some("network") && !self.config.owners.iter().any(|o| Some(o) == who.actor.as_ref()) {
-            return Err("Only the network's owners update it".into());
-        }
+        self.owns_network(who).await?;
         let mut told = self.network_update.subscribe();
         let (status, _, mut network) = self.edge_request("/relay/update", &[], Some(json!({ "now": true }).to_string())).await?;
         if status != 200 {

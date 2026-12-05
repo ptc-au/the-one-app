@@ -13,10 +13,15 @@ pub fn router(build: &str) -> String {
 /// `outputSchema`, whether it only reads, and its app.
 pub fn listed_tool(app: &str, tool: &Value) -> Value {
     let name = format!("{app}_{}", tool["name"].as_str().or(tool["export"].as_str()).unwrap_or_default());
+    // A tool that names no properties takes none, as One Core lists it.
+    let mut args = tool["args"].clone();
+    if args.is_object() && !args["properties"].is_object() {
+        args["properties"] = json!({});
+    }
     let mut listed = json!({
         "name": name,
         "description": tool["description"],
-        "inputSchema": tool["args"],
+        "inputSchema": args,
         "annotations": { "readOnlyHint": tool["kind"] == "query", "idempotentHint": tool["idempotent"] == true },
         "_meta": { "app": app },
     });

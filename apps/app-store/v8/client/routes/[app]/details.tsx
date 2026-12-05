@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "one";
 import { StoreShell } from "../../store.tsx";
 
+export const tool = "details";
 export const description = "Everything else an app is made of: its tools and whether it's trusted";
 export const args = {
   type: "object",

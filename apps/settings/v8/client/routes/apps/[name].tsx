@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "one";
 import { SettingsShell } from "../../settings.tsx";
 
+export const tool = "app";
 export const description = "One app's page in Settings: owner, trust, notifications, services, and updates";
 export const args = {
   type: "object",

@@ -268,10 +268,10 @@ pub fn signature(secrets: &[&str], id: &str, timestamp: &str, body: &str) -> Str
 }
 
 impl Server {
-    /// The event `name` as the app of that name declares it.
-    fn declared(&self, name: &str) -> Result<(Arc<Served>, Value), Failed> {
+    /// The event `name` as the app of that name declares it, for whoever `subject` is.
+    fn declared(&self, name: &str, subject: &str) -> Result<(Arc<Served>, Value), Failed> {
         let missing =
-            || (NOT_FOUND, format!("There's no event {name} for you. events/list says the events there are."));
+            || (NOT_FOUND, format!("There's no event {name} for {subject}. events/list says the events there are."));
         let (app, event) = name.split_once('.').ok_or_else(missing)?;
         let served = self.served(app).ok_or_else(missing)?;
         let found =
@@ -315,8 +315,8 @@ impl Server {
         who: &Principal,
     ) -> Result<(), String> {
         let name = format!("{app}.{event}");
-        let (_, declared) = self.declared(&name).map_err(|(_, why)| why)?;
         let subject = who.subject.clone().unwrap_or_else(|| "network".into());
+        let (_, declared) = self.declared(&name, &subject).map_err(|(_, why)| why)?;
         let hooks = self.hooking(&name);
         let (caller, data, key) = (who.caller.to_string(), data.clone(), key.map(String::from));
         let (name_kept, app_kept, subject_kept) = (name.clone(), app.to_string(), subject.clone());
@@ -611,8 +611,8 @@ impl Server {
                 )));
             }
         };
-        let (served, _) = self.declared(&name)?;
         let subject = who.subject.clone().unwrap_or_else(|| "network".into());
+        let (served, _) = self.declared(&name, &subject)?;
         let since = now() - age;
         let (head, oldest, rows) = self
             .events_db(&served.name, &subject, who.actor.as_deref(), {
@@ -652,7 +652,7 @@ impl Server {
     /// again is the same one, keeping its place and what its deliveries have been like.
     pub(super) async fn events_subscribe(self: &Arc<Self>, params: &Value, who: &Principal) -> Result<Value, Failed> {
         let name = named(&params["name"])?;
-        let (served, event) = self.declared(&name)?;
+        let (served, event) = self.declared(&name, who.subject.as_deref().unwrap_or("network"))?;
         let delivery = &params["delivery"];
         if delivery["mode"] != "webhook" {
             let mode = if delivery.is_object() { delivery["mode"].clone() } else { delivery.clone() };
@@ -733,8 +733,8 @@ impl Server {
         let name = named(&params["name"])?;
         let url = url_of(&params["delivery"])?;
         let arguments = arguments_of(&params["arguments"])?;
-        let (served, _) = self.declared(&name)?;
         let subject = who.subject.clone().unwrap_or_else(|| "network".into());
+        let (served, _) = self.declared(&name, &subject)?;
         let sub = id(who.actor.as_deref().unwrap_or_default(), &subject, &url, &name, &arguments);
         self.events_db(&served.name, &subject, who.actor.as_deref(), move |tx| {
             tx.exec("delete from events_subscriptions where id = ?", &[json!(sub)], false)?;
@@ -790,7 +790,7 @@ impl Server {
             return Err(gone());
         };
         let name = occurrence["name"].as_str().unwrap_or_default();
-        if self.declared(name).is_err() {
+        if self.declared(name, "").is_err() {
             return Err(gone());
         }
         let meta = &occurrence["_meta"];

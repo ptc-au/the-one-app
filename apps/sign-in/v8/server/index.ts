@@ -1140,7 +1140,7 @@ export const privacy = onHook({
   hook: "privacy.sections",
   handler: async (_about: JsonObject, env: Env<"BLOBS" | "USERS" | "NETWORK">) => {
     const owner = await ownerName(env);
-    const host = new URL(address(env)).host;
+    const host = new URL(address(env)).hostname;
     return [
       { order: 0, text: `${host} is a private network that belongs to ${owner}. Only they and the people they invite use it. It isn't a public service.` },
       { heading: "Who's responsible", order: 1, text: `This network is run by ${owner}, who is responsible for the data kept in it.` },

@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "one";
 import { SettingsShell } from "../../settings.tsx";
 
+export const tool = "section";
 export const description = "One section of Settings' sidebar, by the app that adds it and its component";
 export const args = {
   type: "object",

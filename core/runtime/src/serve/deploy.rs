@@ -160,7 +160,14 @@ impl Server {
         }
         let app = self.listed_app(&subject, name)?;
         self.go_live(&subject, name, latest, trusted, app).await?;
-        Ok(self.deployed_answer(name, trusted))
+        // The app as `apps` lists it, where `deploy` answers with its listing.
+        let app = self.served(name).ok_or_else(|| refused(format!("{name} isn't running")))?;
+        let commit = app.commit.rsplit_once('.').map_or(app.commit.as_str(), |(c, _)| c);
+        Ok(json!({
+            "name": name, "for": subject, "app": format!("{}/apps/{name}", app.owner), "commit": commit, "trusted": trusted,
+            "requires": app.described["app"]["requires"].as_object().cloned().unwrap_or_default(),
+            "platform": { "state": "runs", "why": null },
+        }))
     }
 
     /// Refuses a new app named `name` for `subject` where it's already an app of someone else whoever

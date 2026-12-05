@@ -160,7 +160,8 @@ impl Server {
             .collect();
         // What's deployed and this server couldn't run, which a person is told as `waiting_for_server`, with why.
         let own = who.subject.as_deref().and_then(owner);
-        let stopped = not_running.iter().filter(|(app, _)| !apps.contains_key(app.as_str())).filter_map(|(app, seen)| {
+        // `database` is the platform's, not an app: a network One Core made still has its record deployed.
+        let stopped = not_running.iter().filter(|(app, _)| *app != "database" && !apps.contains_key(app.as_str())).filter_map(|(app, seen)| {
             let owner = seen.key.strip_prefix("network/deployed/")?.rsplit_once('/')?.0;
             let whose = if owner == "network" { "network" } else { own.as_deref().filter(|own| *own == owner)? };
             let why = seen.why.as_deref()?;
@@ -337,7 +338,7 @@ fn opened() -> String {
 
 impl Server {
     /// Whether whoever asked may act for the network as an owner of it, as the apps that validate `reach` say.
-    async fn owns_network(&self, who: &Principal) -> Result<(), String> {
+    pub(super) async fn owns_network(&self, who: &Principal) -> Result<(), String> {
         let actor = who.actor.as_deref().unwrap_or("network");
         self.reaches(actor, "owner", "network").await
     }
