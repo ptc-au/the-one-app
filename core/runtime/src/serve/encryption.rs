@@ -39,6 +39,20 @@ pub fn owner_of(name: &str) -> Option<&str> {
     }
 }
 
+/// The owner and app of what an app keeps for someone: its own artifact (`<owner>/own/<app>`) or one it made
+/// (`<owner>/made/<app>/…`).
+pub fn keeper(artifact: &str) -> Option<(&str, &str)> {
+    let owner = owner_of(artifact)?;
+    let rest = artifact.get(owner.len() + 1..)?;
+    let (kind, rest) = rest.split_once('/')?;
+    let app = rest.split('/').next().filter(|app| !app.is_empty())?;
+    match kind {
+        "own" if rest == app => Some((owner, app)),
+        "made" if rest.len() > app.len() => Some((owner, app)),
+        _ => None,
+    }
+}
+
 fn whom(owner: &str) -> &str {
     if owner == "network" {
         "the network"
@@ -167,21 +181,23 @@ pub fn open_sealed_keys(
     cipher::split(&joined).map_err(|e| format!("{e:#}"))
 }
 
-/// Re-encrypts every blob under `bucket_prefix` (whose AAD name is `<aad_prefix><rel>`) encrypted under an epoch
-/// older than `epoch`, skipping `keys/` and replacing conditionally on the read ETag so concurrent writes aren't
-/// overwritten and removed blobs aren't written back (`Encryption.reencrypted/3`).
+/// Re-encrypts every blob under `bucket_prefix` encrypted under an epoch older than `epoch`, each by its name as it
+/// was sealed (its key less `strip`, and less `blobs/`, where `env.BLOBS` keeps an artifact's), skipping `keys/` and
+/// replacing conditionally on the read ETag so concurrent writes aren't overwritten and removed blobs aren't written
+/// back (`Encryption.reencrypted/3`). One that doesn't open with the artifact's keys stops it, saying which.
 pub fn reencrypt_blobs(
     bucket: &dyn BucketStore,
     bucket_prefix: &str,
-    aad_prefix: &str,
+    strip: &str,
     codec: &Codec,
     epoch: u32,
 ) -> Result<u64, String> {
     let keys = bucket.list(bucket_prefix).map_err(|e| e.to_string())?;
     let mut count = 0u64;
     for full in keys {
-        let Some(rel) = full.strip_prefix(bucket_prefix) else { continue };
-        if rel.starts_with("keys/") {
+        let Some(name) = full.strip_prefix(strip) else { continue };
+        let name = name.strip_prefix("blobs/").unwrap_or(name);
+        if name.contains("/keys/") {
             continue;
         }
         let Some((raw, etag)) = bucket.read(&full).map_err(|e| e.to_string())? else { continue };
@@ -192,9 +208,8 @@ pub fn reencrypt_blobs(
         if was >= epoch {
             continue;
         }
-        let aad = format!("{aad_prefix}{rel}");
-        let Ok(plaintext) = codec.open(&aad, &raw) else { continue };
-        let sealed = codec.seal(&aad, &plaintext).map_err(|e| e.to_string())?;
+        let plaintext = codec.open(name, &raw).map_err(|e| format!("{name} doesn't open with its artifact's keys: {e:#}"))?;
+        let sealed = codec.seal(name, &plaintext).map_err(|e| e.to_string())?;
         if matches!(bucket.write_if_match(&full, &sealed, Some(&etag)).map_err(|e| e.to_string())?, WriteStatus::Ok) {
             count += 1;
         }
@@ -487,46 +502,42 @@ impl Server {
         let bucket = self.config.bucket.clone();
         let prefix = self.config.prefix.clone();
         let owner = owner_of(artifact).unwrap_or_default().to_string();
-        // Find any served app whose encrypted database uses this artifact's keys (e.g. vault -> made/vault/items).
-        let db_prefixes: Vec<(String, String)> = self
-            .apps
-            .read()
-            .unwrap()
-            .values()
-            .filter_map(|served| {
-                let rel = self.encrypted_with(&served.name)?;
-                if format!("{owner}/{rel}") == artifact {
-                    let aad = format!("{owner}/own/{}/", served.name);
-                    Some((format!("{prefix}{aad}"), aad))
-                } else {
-                    None
-                }
+        // What an app keeps for its owner is encrypted with these keys where it names this artifact (`blob_codec`):
+        // its own artifact, what it made and its database. Otherwise, just this artifact's blobs.
+        let apps: Vec<String> = self.apps.read().unwrap().keys().cloned().collect();
+        let mut prefixes: Vec<String> = apps
+            .iter()
+            .filter(|app| self.encrypted_with(app).is_some_and(|rel| format!("{owner}/{rel}") == artifact))
+            .flat_map(|app| {
+                [format!("{prefix}blobs/{owner}/own/{app}/"), format!("{prefix}blobs/{owner}/made/{app}/"), format!("{prefix}{owner}/own/{app}/")]
             })
             .collect();
-        let blob_prefix = format!("{prefix}blobs/{artifact}/");
-        let aad_prefix = format!("{artifact}/");
+        if prefixes.is_empty() {
+            prefixes.push(format!("{prefix}blobs/{artifact}/"));
+        }
         let blobs = tokio::task::spawn_blocking(move || -> Result<u64, String> {
-            let mut total = reencrypt_blobs(&*bucket, &blob_prefix, &aad_prefix, &codec, epoch)?;
-            for (db_bucket_prefix, db_aad_prefix) in db_prefixes {
-                total += reencrypt_blobs(&*bucket, &db_bucket_prefix, &db_aad_prefix, &codec, epoch)?;
-            }
-            Ok(total)
+            prefixes.iter().try_fold(0, |total, under| Ok(total + reencrypt_blobs(&*bucket, under, &prefix, &codec, epoch)?))
         })
         .await
         .map_err(|e| e.to_string())??;
         Ok(json!({ "epoch": epoch, "blobs": blobs }))
     }
 
-    /// The codec for a blob `key` of `artifact`: `Codec::Plain` for `keys/*` or unencrypted artifacts,
-    /// `Codec::Encrypted` when `artifact` has `keys/chosen`.
+    /// The codec for a blob `key` of `artifact`. What an encrypted app keeps for an owner (its own artifact and
+    /// what it made) is encrypted with the keys of the artifact it names, as a Vault item's contents are with its
+    /// items' (`Encryption.Codec`), and refused while those aren't handed; another artifact is with its own, where it
+    /// has `keys/chosen`. Its `keys/` are never encrypted.
     pub(super) async fn blob_codec(&self, artifact: &str, key: &str, who: &Principal) -> Result<Codec, String> {
         if key.starts_with("keys/") {
             return Ok(Codec::Plain);
         }
-        if self.read_chosen(artifact).await.is_none() {
-            return Ok(Codec::Plain);
-        }
-        self.open_encrypted(artifact, who).await.map(|(codec, _)| codec)
+        let named = keeper(artifact).and_then(|(owner, app)| Some(format!("{owner}/{}", self.encrypted_with(app)?)));
+        let opens = match named {
+            Some(named) => named,
+            None if self.read_chosen(artifact).await.is_some() => artifact.to_string(),
+            None => return Ok(Codec::Plain),
+        };
+        self.open_encrypted(&opens, who).await.map(|(codec, _)| codec)
     }
 }
 
