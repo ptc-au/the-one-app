@@ -95,8 +95,7 @@ impl Server {
     }
 
     /// The answer to a message from the run whose key is `from`: what `handle` answers, with what's only asked over
-    /// iroh first: a device saying it's watching and what it is, and a device function asking for what its server
-    /// gives (`one/platform`).
+    /// iroh first: a device saying it's watching and what it is.
     async fn over_iroh(self: &Arc<Self>, from: &iroh::PublicKey, mut message: Value) -> Option<Value> {
         let meta = message["params"]["_meta"].clone();
         let device = device(from, &meta);
@@ -122,7 +121,7 @@ impl Server {
                 Err(why) => super::mcp::error(&id, -32000, &why),
             });
         }
-        if !matches!(method.as_str(), "notifications/one/watch" | "one/platform" | "one/built") {
+        if method != "notifications/one/watch" {
             return self.handle(&message, false).await;
         }
         let who = match self.principal(&message["params"]["_meta"], false) {
@@ -131,42 +130,29 @@ impl Server {
         };
         let user = who.actor.clone().unwrap_or_default();
         let params = &message["params"];
-        let answer = match method.as_str() {
-            "notifications/one/watch" => {
-                let mut devices = self.devices.lock().unwrap();
-                match serde_json::from_value::<EndpointAddr>(params["address"].clone()) {
-                    Ok(address) => {
-                        // What it's called and runs on, which it says as it watches, kept for its runs on the relay.
-                        let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
-                        let (name, os) = (text("name"), text("os"));
-                        self.named.lock().unwrap().insert(device.clone(), (name.clone(), os.clone()));
-                        let reads = params["reads"]
-                            .as_array()
-                            .map(|reads| reads.iter().filter_map(|r| r.as_str().map(String::from)).collect());
-                        devices.insert(device, Watching { user, address, name, os, seen: Instant::now(), reads });
-                        self.watching.notify_waiters();
-                    }
-                    Err(_) => {
-                        devices.remove(&device);
-                    }
-                }
-                json!({})
+        let mut devices = self.devices.lock().unwrap();
+        match serde_json::from_value::<EndpointAddr>(params["address"].clone()) {
+            Ok(address) => {
+                // What it's called and runs on, which it says as it watches, kept for its runs on the relay.
+                let text = |key: &str| params[key].as_str().unwrap_or_default().to_string();
+                let (name, os) = (text("name"), text("os"));
+                self.named.lock().unwrap().insert(device.clone(), (name.clone(), os.clone()));
+                let reads = params["reads"]
+                    .as_array()
+                    .map(|reads| reads.iter().filter_map(|r| r.as_str().map(String::from)).collect());
+                devices.insert(device, Watching { user, address, name, os, seen: Instant::now(), reads });
+                self.watching.notify_waiters();
             }
-            "one/built" => match self.built_for_device(&who, params).await {
-                Ok(answer) => answer,
-                Err(why) => return Some(super::mcp::error(&id, -32000, &why)),
-            },
-            _ => match self.platform_for_device(&who, params).await {
-                Ok(answer) => answer,
-                Err(why) => return Some(super::mcp::error(&id, -32000, &why)),
-            },
-        };
-        Some(super::mcp::reply(&id, answer))
+            Err(_) => {
+                devices.remove(&device);
+            }
+        }
+        Some(super::mcp::reply(&id, json!({})))
     }
 
     /// What a device function asks of its server (`env.BLOBS`, `env.APPS`, ...), as its person's own request: for the
     /// subject they may ask for (`principal`), its bytes in base64 each way.
-    async fn platform_for_device(self: &Arc<Self>, who: &Principal, params: &Value) -> Result<Value, String> {
+    pub(super) async fn platform_for_device(self: &Arc<Self>, who: &Principal, params: &Value) -> Result<Value, String> {
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD;
         let app = params["app"].as_str().unwrap_or_default().to_string();
@@ -190,7 +176,7 @@ impl Server {
     /// The build of an app that runs for `who`, which a device runs its device functions from (`device::OnDevice`), as
     /// the server runs it, named by its code: its server code by path, in base64, its entry and the bindings each
     /// function names. Its page isn't, as a device draws none.
-    async fn built_for_device(&self, who: &Principal, params: &Value) -> Result<Value, String> {
+    pub(super) async fn built_for_device(&self, who: &Principal, params: &Value) -> Result<Value, String> {
         use base64::Engine;
         let app = params["app"].as_str().unwrap_or_default();
         let served = self.served(app).ok_or_else(|| format!("There's no app {app} on this network"))?;

@@ -524,6 +524,16 @@ impl Server {
                 Ok(token) => mcp::reply(&id, token),
                 Err(why) => mcp::error(&id, -32602, &why),
             },
+            // What a device asks of its server, over iroh or the edge alike: the build it runs a device function from,
+            // and what that function asks of the platform.
+            "one/built" => match self.built_for_device(&who, params).await {
+                Ok(built) => mcp::reply(&id, built),
+                Err(why) => mcp::error(&id, -32000, &why),
+            },
+            "one/platform" => match self.platform_for_device(&who, params).await {
+                Ok(answer) => mcp::reply(&id, answer),
+                Err(why) => mcp::error(&id, -32000, &why),
+            },
             "tools/list" => {
                 let seen = self.seen(who.subject.as_deref()).await;
                 mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str(), &seen) }))
