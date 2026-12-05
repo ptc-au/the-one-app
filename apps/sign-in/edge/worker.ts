@@ -280,9 +280,10 @@ export class Who extends WorkerEntrypoint {
     if (!request.headers.has("authorization")) {
       // Through Better Auth's own handler, which answers a session Google alone made as nobody's (`setupOnly`).
       const answer = await auth.handler(new Request(`${url.origin}/sign-in/auth/get-session`, { headers: request.headers }));
-      const signedIn = await answer.json<{ session: { id: string }; user: { name: string } } | null>();
+      // Better Auth's own error (its database was busy, a migration under way) is an object with no session: nobody's, as null is.
+      const signedIn = await answer.json<{ session?: { id: string }; user?: { name: string } } | null>();
       const headers = answer.headers;
-      if (signedIn) {
+      if (signedIn?.session && signedIn.user) {
         return {
           device: await browserDevice(signedIn.session.id),
           who: who(signedIn.user),
