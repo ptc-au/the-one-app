@@ -83,22 +83,30 @@ impl Lifecycle {
     pub async fn run(self: Arc<Self>) {
         let mut stopping = self.daemon.stopping.subscribe();
         let mut updates = self.server.network_update.subscribe();
+        // Said again as it changes, and every `EVERY`; not for the network's update alone, which tells what this
+        // server last said, so saying it again each time made a new one each time, a few a second while it rolled out.
+        // What the update has it do changes what it is, which `changed` says (`OneCore.Release.instructed/1`).
+        let mut say = true;
         loop {
             let stopped = *stopping.borrow();
-            self.look_others().await;
-            self.tunnel.takes(self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
-            if let Err(why) = self.report().await {
-                eprintln!("Couldn't say this server's status at the edge, so it's said again: {why:#}");
+            if say || stopped {
+                self.look_others().await;
+                self.tunnel.takes(self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
+                if let Err(why) = self.report().await {
+                    eprintln!("Couldn't say this server's status at the edge, so it's said again: {why:#}");
+                }
             }
             if stopped {
                 return;
             }
+            say = true;
             tokio::select! {
                 () = self.daemon.changed.notified() => {}
                 () = tokio::time::sleep(EVERY) => {}
                 _ = updates.changed() => {
                     let update = updates.borrow_and_update().clone();
                     self.clone().instructed(update).await;
+                    say = false;
                 }
                 () = self.daemon.relay_registered.notified() => {
                     if let Some(endpoint) = self.server.endpoint.get() {
