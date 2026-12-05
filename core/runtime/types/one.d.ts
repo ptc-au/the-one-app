@@ -500,6 +500,44 @@ export interface Files {
   readonly folder: string;
 }
 
+/**
+ * `env.CHROME` (device only): the Google Chrome on this device, each browser one `session` with a user data dir of its
+ * own in this app's folder, driven over the Chrome DevTools Protocol. A browser nobody uses is stopped after two hours,
+ * its folder kept, and `launch` starts it again from it.
+ */
+export interface Chrome {
+  /** This device's Chrome version, or `null` where Chrome isn't installed. */
+  version(): Promise<string | null>;
+  /**
+   * Starts Chrome for `session`, hidden (`--headless=new`) or, with `headed`, as a window of its own on the person's
+   * screen. A folder that's there is started from as it was; `userData`, a gzipped tar as `quit` packed it, becomes the
+   * folder of one that isn't. Does nothing if it's running.
+   */
+  launch(session: string, options?: { readonly headed?: boolean; readonly userData?: ReadableStream<Uint8Array> }): Promise<void>;
+  /** The browsers with a folder here, running or stopped (after two hours unused, or after `quit`). */
+  list(): Promise<readonly { readonly session: string; readonly running: boolean; readonly created: number; readonly lastUsed: number }[]>;
+  /**
+   * A DevTools Protocol command, `method` with its `params`, to the page `target` (a `Target.getTargets` id) or, by
+   * default, to the first page; `"browser"` is the browser itself (`Target.*`, `Browser.*`). Gives its `result`, or
+   * throws what DevTools said. Each call counts as a use.
+   */
+  send<T = any>(session: string, method: string, params?: JsonObject, options?: { readonly target?: string }): Promise<T>;
+  /**
+   * Quits Chrome as a person would, so it writes everything down, and packs its user data dir without caches, its cookies
+   * as DevTools gives them (session cookies too, which open on any OS), into a gzipped tar. The folder stays, with Chrome
+   * stopped, until `close`.
+   */
+  quit(session: string): Promise<{ readonly size: number }>;
+  /** The gzipped tar `quit` packed. */
+  packed(session: string): Promise<ReadableStream<Uint8Array>>;
+  /** Stops Chrome and removes its folder, for good. */
+  close(session: string): Promise<void>;
+  /** The files the browser downloaded, by name. */
+  downloads(session: string): Promise<readonly string[]>;
+  /** A download's text, and removes it when `remove`. */
+  download(session: string, name: string, options?: { readonly remove?: boolean }): Promise<string>;
+}
+
 /** `env.DEVICE` (device only): the device this runs on. */
 export interface ThisDevice {
   readonly name: string;
@@ -598,6 +636,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly RUNTIME: Runtime;
   // Devices only.
   readonly INSPECTOR: Inspector;
+  readonly CHROME: Chrome;
   readonly SHELL: Shell;
   readonly FILES: Files;
   readonly DEVICE: ThisDevice;
@@ -605,7 +644,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
 
 export type BindingName = keyof Bindings;
 export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME";
-export type DeviceBinding = "INSPECTOR" | "SHELL" | "FILES" | "DEVICE";
+export type DeviceBinding = "INSPECTOR" | "CHROME" | "SHELL" | "FILES" | "DEVICE";
 export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
   : P extends "server" ? Exclude<BindingName, DeviceBinding>
