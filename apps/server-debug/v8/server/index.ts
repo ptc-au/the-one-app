@@ -16,6 +16,7 @@ export const app = defineApp({
   about: "For developers: read an app's debug logs, see what it's running and trace it live on your servers, when it goes wrong and the error doesn't say why.",
   category: "Developer tools",
   icon: "icon.svg",
+  requires: { permissions: "to say who may look into an app" },
 });
 
 const common = {
@@ -43,7 +44,7 @@ const looked = {
 const lines = (description: string) => ({ type: "array", items: { type: "string" }, description }) as const;
 
 // The app `app` as whoever `subject` is finds it, if whoever asked may look into it.
-async function target(args: { readonly app: string; readonly subject?: string }, env: Env<"RUNTIME" | "HOOKS">, ctx: CallContext) {
+async function target(args: { readonly app: string; readonly subject?: string }, env: Env<"RUNTIME" | "APPS">, ctx: CallContext) {
   if (ctx.caller.kind !== "person") throw new RefusedError("Only a person looks into an app");
   const actor = ctx.caller.user;
   const whose = (args.subject ?? actor) as Subject;
@@ -56,7 +57,7 @@ async function target(args: { readonly app: string; readonly subject?: string },
   if (!found) throw new RefusedError(`${whose} has no app named ${args.app}`);
   const editor =
     found.artifact.startsWith(`${actor}/`) ||
-    (await env.HOOKS.validate("reach", { who: actor, relation: "editor", artifact: found.artifact })).ok;
+    (await env.APPS.call<{ may: boolean }>("permissions", "check", { who: actor, relation: "editor", artifact: found.artifact })).may;
   if (!editor) throw new RefusedError(`You aren't an editor of ${args.app} (${found.artifact}): only whoever may deploy it looks into it`);
   if (found.sensitive)
     throw new RefusedError(`${args.app} is sensitive: what it's given and keeps are secrets, so nothing looks into it as it runs`);
@@ -120,7 +121,7 @@ export const processes = query({
       },
     },
   },
-  async handler(args, env: Env<"RUNTIME" | "HOOKS">, ctx) {
+  async handler(args, env: Env<"RUNTIME" | "APPS">, ctx) {
     const t = await target(args, env, ctx);
     const r = await env.RUNTIME.isolates({ app: args.app, subject: t.whose, server: args.server, sort: args.sort ?? "memory", top: args.top ?? 20 });
     return say(args, t, r);
@@ -151,7 +152,7 @@ export const logs = query({
       until: { type: ["string", "null"], description: "When it stops following, in ISO 8601, while it follows" },
     },
   },
-  async handler(args, env: Env<"RUNTIME" | "HOOKS">, ctx) {
+  async handler(args, env: Env<"RUNTIME" | "APPS">, ctx) {
     const t = await target(args, env, ctx);
     const r = await env.RUNTIME.follow({
       app: args.app,
@@ -191,7 +192,7 @@ export const trace = query({
       ended: { type: ["string", "null"], description: "Why the trace ended" },
     },
   },
-  async handler(args, env: Env<"RUNTIME" | "HOOKS">, ctx) {
+  async handler(args, env: Env<"RUNTIME" | "APPS">, ctx) {
     const t = await target(args, env, ctx);
     const r = await env.RUNTIME.trace({
       app: args.app,
