@@ -83,7 +83,7 @@ export function move(was: Item | null, event: Event): { ok: Item } | { error: st
 /** The name of the app an artifact is of: the one that made it, or the app it is. */
 export const appOf = (name: string) => (MADE.exec(name) ?? APP.exec(name) ?? OWN.exec(name))?.[2] ?? null;
 /** Whose an artifact is, by its name. */
-export const ownerOf = (name: string): Subject => (/^(users\/[^/]+|groups\/[^/]+)\//.exec(name)?.[1] ?? "network") as Subject;
+const ownerOf = (name: string): Subject => (/^(users\/[^/]+|groups\/[^/]+)\//.exec(name)?.[1] ?? "network") as Subject;
 /** Where an app's listing among those deployed is, which says its live build: it goes as the app does. */
 const listing = (app: string) => `network/deployed/${app.replace(/\/apps\/[^/]+$/, "")}/${app.split("/").pop()}`;
 /** Where an item's artifact `n` waits while it's deleted. */

@@ -4,8 +4,8 @@
 // (`<owner>/apps/<name>`): it stops running for everyone who could see it, until it's restored. How an item moves is
 // `items.ts`. Whoever owns an item's owner (a person themselves, a group's or the network's owners) deletes, restores and
 // purges it, and every move is told to the apps that hook `moved`, so one that keeps a list of what it made keeps it true.
-import { defineApp, mutation, onHook, query, RefusedError, schedule, type CallContext, type DeployedApp, type Env, type Subject } from "one";
-import { APP, appOf, type Item, Items, MADE, ownerOf, renamedIn, RETENTION, STALE } from "./items.ts";
+import { defineApp, mutation, onHook, query, RefusedError, schedule, type CallContext, type DeployedApp, type Env } from "one";
+import { APP, appOf, type Item, Items, MADE, renamedIn, RETENTION, STALE } from "./items.ts";
 
 export const app = defineApp({
   name: "soft-delete",
@@ -39,22 +39,37 @@ const artifact = { type: "string", description: "An artifact, by its name: users
 const item = { type: "string", description: "A deleted item, by the id `list` gives it" } as const;
 const purgedSchema = { type: "object", properties: { purged: { type: "array", items: artifact, description: "What was purged" } }, required: ["purged"] } as const;
 
-/** Whether the caller owns an item: what's an owner's, as a person is their own and a group's owners own its things. */
-const owns = (ctx: CallContext, item: Item) => ctx.owns(item.owner);
+/**
+ * Whether whoever asked owns `name`, as the apps that validate `reach` say (Permissions' `owner`, which sharing gives
+ * too): the reason they don't, or `null`. A member running a call for a group or the network owns only what they do
+ * themselves.
+ */
+async function owner(env: Bound, ctx: CallContext, name: string) {
+  const who = ctx.caller.kind === "person" ? ctx.caller.user : ctx.caller.kind === "link" ? ctx.caller.link : (ctx.subject ?? "network");
+  const said = await env.HOOKS.validate("reach", { who, relation: "owner", artifact: name });
+  return said.ok ? null : said.reason;
+}
+
+/** Whether the caller owns an item: whoever owns its artifact, and what an app kept for someone is whoever it was kept for. */
+const owns = async (env: Bound, ctx: CallContext, item: Item) =>
+  item.app
+    ? ctx.subject === item.owner
+      ? ctx.owns(item.owner)
+      : (await owner(env, ctx, item.owner)) === null
+    : (await owner(env, ctx, item.artifacts[0]!)) === null;
 
 /** An item, if the caller owns it. */
 async function owned(env: Bound, ctx: CallContext, id: string) {
   const one = items(env).get(id);
-  if (!one || !(await owns(ctx, one))) throw new RefusedError("That isn't in Recently Deleted.\n\n`soft-delete list` lists what is.");
+  if (!one || !(await owns(env, ctx, one))) throw new RefusedError("That isn't in Recently Deleted.\n\n`soft-delete list` lists what is.");
   return one;
 }
 
 /** What's in Recently Deleted for the caller: a group's items for a group, and for anyone else whatever they own. */
 async function shown(env: Bound, ctx: CallContext) {
-  const mine = new Map<Subject, boolean>();
   const all = items(env).all().filter(([, one]) => !ctx.subject?.startsWith("groups/") || one.owner === ctx.subject);
-  for (const [, one] of all) if (!mine.has(one.owner)) mine.set(one.owner, await owns(ctx, one));
-  return all.filter(([, one]) => mine.get(one.owner));
+  const mine = await Promise.all(all.map(([, one]) => owns(env, ctx, one)));
+  return all.filter((_, n) => mine[n]);
 }
 
 /** An app as people read it, by its name, as the Marketplace lists it, whether or not it runs now. */
@@ -79,7 +94,8 @@ export const remove = mutation({
       throw new RefusedError(
         `${name} isn't something an app made, or an app someone deployed, as its name says.\n\nusers/alice/made/git-repos/notes, users/alice/apps/notes`,
       );
-    if (!(await ctx.owns(ownerOf(name)))) throw new RefusedError(`Only ${ownerOf(name)}'s owners delete ${name}.`);
+    const not = await owner(env, ctx, name);
+    if (not !== null) throw new RefusedError(not);
     const these = items(env);
     if (!(await these.taken(name))) throw new RefusedError(`There's nothing at ${name}.\n\n\`soft-delete list\` lists what's deleted.`);
     const caller = ctx.caller;
