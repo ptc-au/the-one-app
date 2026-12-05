@@ -29,14 +29,6 @@ interface Asked {
   started?: boolean;
 }
 
-/**
- * Its Container's size: Cloudflare's most CPU, 4 vCPU, which is billed only as it's used, and 4 GiB of memory, which is
- * billed by the second it's on, whatever's used. A deploy used 2.7 GiB at most, with the page cache, on Cloudflare's
- * `standard-2` (6 GiB), about 6 minutes a deploy (PTC, 5 Dec: 4.6 hours of every 12 deploying, about $8 a month on
- * each network).
- */
-const INSTANCE = { vcpu: 4, memoryMib: 4096, diskMb: 8000 };
-
 /** How often it asks the Container how the deploy's going. */
 const LOOK = 15_000;
 /**
@@ -64,7 +56,6 @@ export class EdgeDeploy extends DurableObject<DeployerEnv> {
       // It returns before the Container is up, and one Cloudflare can't start, or that stops, says so only to `monitor`,
       // which can't be asked of one that isn't running: so it's asked now, and what it says is kept for the next look.
       container.start({
-        instance: INSTANCE,
         entrypoint: ["bun", "-e", run],
         env: { BUILD: asked.build, UNTIL: String(asked.until), ADDRESS: this.env.ADDRESS, RELEASES, RELEASE_KEY, BUCKET: asked.bucket, CLOUDFLARE_API_TOKEN: this.env.CLOUDFLARE_API_TOKEN },
         enableInternet: true,
