@@ -341,6 +341,9 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   if (!live) await api.ask(`/accounts/${account}/workers/scripts/${name}/subdomain`, { method: "POST", body: JSON.stringify({ enabled: false, previews_enabled: false }) });
   if (kind === "edge") await api.ask(`/accounts/${account}/workers/domains`, { method: "PUT", body: JSON.stringify({ hostname: at.hostname, service: name, environment: "production", zone_id: plan.zone.id }) });
   if (containers) await applications(api, account, name, containers);
+  // Its Workflows, as Wrangler makes them once the script that runs them is up: a binding names one, and doesn't make it.
+  for (const { name: workflow, class_name, script_name } of config.workflows ?? [])
+    await api.ask(`/accounts/${account}/workflows/${workflow}`, { method: "PUT", body: JSON.stringify({ class_name, script_name: script_name ?? name }) });
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, once it's deployed.
   for (const database of d1) await migrated(api, account, database, files, folder);
   return { deployed: true, without };
