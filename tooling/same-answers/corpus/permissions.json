@@ -1,0 +1,522 @@
+{
+ "app": "permissions",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "permissions_groups",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_group",
+   "args": {
+    "name": "The Smiths"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_group",
+   "args": {
+    "name": "王家"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_groups",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_members",
+   "args": {
+    "of": "groups/the-smiths"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_share",
+   "args": {
+    "artifact": "groups/the-smiths",
+    "relation": "member",
+    "who": "users/bob"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_groups",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_members",
+   "args": {
+    "of": "groups/the-smiths"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_share",
+   "args": {
+    "artifact": "users/alice/made/notes/1",
+    "relation": "viewer",
+    "who": "users/bob"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_shared",
+   "args": {
+    "artifact": "users/alice/made/notes/1"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_check",
+   "args": {
+    "artifact": "users/alice/made/notes/1"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_check",
+   "args": {
+    "artifact": "users/alice/made/notes/1",
+    "relation": "editor"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_users",
+   "args": {
+    "artifact": "users/alice/made/notes/1",
+    "relation": "viewer"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_share",
+   "args": {
+    "artifact": "users/alice/made/notes/1",
+    "relation": "editor",
+    "who": "users/bob"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_share",
+   "args": {
+    "artifact": "users/owner/made/notes/1",
+    "relation": "viewer",
+    "who": "users/bob"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_unshare",
+   "args": {
+    "artifact": "users/alice/made/notes/1",
+    "relation": "viewer",
+    "who": "users/bob"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_check",
+   "args": {
+    "artifact": "users/alice/made/notes/1"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_link",
+   "args": {
+    "artifact": "users/alice/made/notes/1"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_link",
+   "args": {
+    "artifact": "users/alice/made/notes/1",
+    "relation": "editor"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_users",
+   "args": {
+    "artifact": "network",
+    "relation": "owner"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_members",
+   "args": {
+    "of": "network"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_unshare",
+   "args": {
+    "artifact": "network",
+    "relation": "owner",
+    "who": "users/owner"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_share",
+   "args": {
+    "artifact": "network",
+    "relation": "owner",
+    "who": "users/alice"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_transfer",
+   "args": {
+    "artifact": "users/alice/made/notes/1",
+    "to": "users/bob"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_transfers",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_accept",
+   "args": {
+    "artifact": "users/alice/made/notes/9"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_decline",
+   "args": {
+    "artifact": "users/alice/made/notes/9"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_forget",
+   "args": {
+    "who": "users/bob"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_unshare",
+   "args": {
+    "relation": "editor",
+    "artifact": "charlie kilo india bravo",
+    "who": "delta alpha india mike"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_accept",
+   "args": {
+    "artifact": "kilo foxtrot echo juliet"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_group",
+   "args": {
+    "name": "mike lima november bravo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_group",
+   "args": {
+    "name": "hotel november juliet charlie"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_transfers",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_forget",
+   "args": {
+    "who": "charlie foxtrot bravo foxtrot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_transfer",
+   "args": {
+    "to": "hotel hotel bravo lima",
+    "artifact": "lima delta charlie echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_link",
+   "args": {
+    "relation": {
+     "wrong": true
+    },
+    "artifact": "hotel echo bravo bravo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_transfers",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_accept",
+   "args": {
+    "artifact": "hotel charlie lima delta"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_share",
+   "args": {
+    "relation": "parent",
+    "artifact": "alpha charlie alpha november",
+    "who": "echo kilo mike bravo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_members",
+   "args": {
+    "of": "lima lima delta bravo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_shared",
+   "args": {
+    "artifact": "hotel echo mike echo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_groups",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_unshare",
+   "args": {
+    "relation": {
+     "wrong": true
+    },
+    "artifact": "foxtrot echo charlie delta",
+    "who": "november november charlie echo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_group",
+   "args": {
+    "name": "charlie lima echo mike",
+    "show": false
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_users",
+   "args": {
+    "relation": {
+     "wrong": true
+    },
+    "artifact": "delta hotel kilo lima"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_decline",
+   "args": {
+    "artifact": "alpha echo golf mike"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_shared",
+   "args": {
+    "artifact": "echo india alpha mike"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_link",
+   "args": {
+    "artifact": "bravo alpha lima bravo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_link",
+   "args": {
+    "artifact": "echo hotel mike bravo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_transfer",
+   "args": {
+    "to": "juliet alpha hotel foxtrot",
+    "artifact": "kilo delta bravo november"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_members",
+   "args": {
+    "of": "mike bravo foxtrot india"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_check",
+   "args": {
+    "artifact": "delta november india hotel",
+    "who": "alpha charlie india delta"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_share",
+   "args": {
+    "relation": "deployer",
+    "artifact": "alpha alpha alpha foxtrot",
+    "who": "juliet juliet lima juliet"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_users",
+   "args": {
+    "relation": "viewer",
+    "artifact": "mike mike alpha lima"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_transfer",
+   "args": {
+    "to": "foxtrot bravo bravo juliet",
+    "artifact": "foxtrot alpha hotel hotel"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_shared",
+   "args": {
+    "artifact": "golf kilo alpha foxtrot"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_check",
+   "args": {
+    "artifact": "bravo charlie juliet alpha"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_unshare",
+   "args": {
+    "relation": "owner",
+    "artifact": "mike lima india golf",
+    "who": "india golf charlie charlie"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_members",
+   "args": {
+    "of": "alpha india india charlie"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_accept",
+   "args": {
+    "artifact": "delta alpha golf echo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_transfers",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_users",
+   "args": {
+    "relation": "owner",
+    "artifact": "alpha kilo november charlie"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_forget",
+   "args": {
+    "who": "india india foxtrot india"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_groups",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_check",
+   "args": {
+    "artifact": "delta charlie mike foxtrot"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_decline",
+   "args": {
+    "artifact": "india golf bravo kilo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_decline",
+   "args": {
+    "artifact": "bravo alpha lima kilo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "permissions_groups",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "permissions_share",
+   "args": {
+    "relation": "editor",
+    "artifact": "alpha echo november echo",
+    "who": "foxtrot juliet charlie juliet"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "permissions_forget",
+   "args": {
+    "who": "golf bravo foxtrot mike"
+   }
+  }
+ ]
+}

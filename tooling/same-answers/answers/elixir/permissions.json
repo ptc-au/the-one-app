@@ -1,0 +1,1330 @@
+{
+ "app": "permissions",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "permissions_groups",
+   "answer": {
+    "structuredContent": {
+     "groups": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "permissions_group",
+   "answer": {
+    "structuredContent": {
+     "called": "The Smiths",
+     "group": "groups/the-smiths"
+    },
+    "page": {
+     "page": "permissions/client/forms.html",
+     "tool": "permissions_group",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "alice",
+   "tool": "permissions_group",
+   "answer": {
+    "structuredContent": {
+     "called": "王家",
+     "group": "groups/group-m2pl6i5c"
+    },
+    "page": {
+     "page": "permissions/client/forms.html",
+     "tool": "permissions_group",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 3,
+   "as": "alice",
+   "tool": "permissions_groups",
+   "answer": {
+    "structuredContent": {
+     "groups": [
+      {
+       "called": "王家",
+       "group": "groups/group-m2pl6i5c",
+       "members": [
+        "users/alice"
+       ],
+       "owners": [
+        "users/alice"
+       ]
+      },
+      {
+       "called": "The Smiths",
+       "group": "groups/the-smiths",
+       "members": [
+        "users/alice"
+       ],
+       "owners": [
+        "users/alice"
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "alice",
+   "tool": "permissions_members",
+   "answer": {
+    "structuredContent": {
+     "members": [
+      "users/alice"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "alice",
+   "tool": "permissions_share",
+   "answer": {
+    "structuredContent": {
+     "artifact": "groups/the-smiths",
+     "relation": "member",
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 6,
+   "as": "bob",
+   "tool": "permissions_groups",
+   "answer": {
+    "structuredContent": {
+     "groups": [
+      {
+       "called": "The Smiths",
+       "group": "groups/the-smiths",
+       "members": [
+        "users/alice",
+        "users/bob"
+       ],
+       "owners": [
+        "users/alice"
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 7,
+   "as": "alice",
+   "tool": "permissions_members",
+   "answer": {
+    "structuredContent": {
+     "members": [
+      "users/alice",
+      "users/bob"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "alice",
+   "tool": "permissions_share",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/notes/1",
+     "relation": "viewer",
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "alice",
+   "tool": "permissions_shared",
+   "answer": {
+    "structuredContent": {
+     "tuples": [
+      {
+       "relation": "viewer",
+       "who": "users/bob"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "bob",
+   "tool": "permissions_check",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/notes/1",
+     "may": true,
+     "relation": "viewer",
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "bob",
+   "tool": "permissions_check",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/notes/1",
+     "may": false,
+     "relation": "editor",
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "alice",
+   "tool": "permissions_users",
+   "answer": {
+    "structuredContent": {
+     "users": [
+      "users/bob",
+      "users/owner"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "bob",
+   "tool": "permissions_share",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't an editor of users/alice/made/notes/1.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6f186062c356635d888d83e9f0a28c0c"
+       }
+      ],
+      "message": "users/bob isn't an editor of users/alice/made/notes/1."
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "bob",
+   "tool": "permissions_share",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't an editor of users/owner/made/notes/1.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cef8f997cf9c5db1fce025032e8b3863"
+       }
+      ],
+      "message": "users/bob isn't an editor of users/owner/made/notes/1."
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "alice",
+   "tool": "permissions_unshare",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/notes/1",
+     "relation": "viewer",
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "bob",
+   "tool": "permissions_check",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/notes/1",
+     "may": false,
+     "relation": "viewer",
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "alice",
+   "tool": "permissions_link",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/notes/1",
+     "link": "users/alice/be21wKwCGI6MiGMd3Yn_IqE1p89UWuW2",
+     "relation": "viewer",
+     "who": "users/alice/links/966e0588314ba7817b5cc502b93ecdc6e6b8ae2715e2f932ad6865a95fb3a408"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 18,
+   "as": "alice",
+   "tool": "permissions_link",
+   "answer": {
+    "structuredContent": {
+     "artifact": "users/alice/made/notes/1",
+     "link": "users/alice/Dg5PJnTUxzx7s8iYfrvKNr2H932xXnUx",
+     "relation": "editor",
+     "who": "users/alice/links/2f85113aa9d4a7b2489b5f5f25f5abb8b72d0b9be7bc337bf9bea54cf2c35f3a"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "permissions_users",
+   "answer": {
+    "structuredContent": {
+     "users": [
+      "users/owner"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "permissions_members",
+   "answer": {
+    "structuredContent": {
+     "members": [
+      "users/alice",
+      "users/bob",
+      "users/owner"
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "permissions_unshare",
+   "answer": {
+    "isError": true,
+    "text": "users/owner is the network's first owner, and stays an owner: it's written again each time the network is set up.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4899697cc0309a08a8d06ff01eec4b8b"
+       }
+      ],
+      "message": "users/owner is the network's first owner, and stays an owner: it's written again each time the network is set up."
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "alice",
+   "tool": "permissions_share",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an owner of network.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "75fa75d2321a3fc6ba5be76d477c48f2"
+       }
+      ],
+      "message": "users/alice isn't an owner of network."
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "alice",
+   "tool": "permissions_transfer",
+   "answer": {
+    "isError": true,
+    "text": "notes doesn't say that what it made can be moved to someone else, so users/alice/made/notes/1 stays alice's. An app says so by hooking permissions.transferred.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3592dc4f25bfc73a78797b13a692a9d5"
+       }
+      ],
+      "message": "notes doesn't say that what it made can be moved to someone else, so users/alice/made/notes/1 stays alice's. An app says so by hooking permissions.transferred."
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "bob",
+   "tool": "permissions_transfers",
+   "answer": {
+    "structuredContent": {
+     "transfers": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "bob",
+   "tool": "permissions_accept",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move users/alice/made/notes/9. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e7a49d3c93b1f718428aa019cbd0d9bd"
+       }
+      ],
+      "message": "Nothing is waiting to move users/alice/made/notes/9. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "bob",
+   "tool": "permissions_decline",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move users/alice/made/notes/9. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2e25bf78d9be3708be0e62cd3e3dd84d"
+       }
+      ],
+      "message": "Nothing is waiting to move users/alice/made/notes/9. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "alice",
+   "tool": "permissions_forget",
+   "answer": {
+    "structuredContent": {
+     "tuples": 1,
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "bob",
+   "tool": "permissions_unshare",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't an editor of charlie kilo india bravo.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fc5bad1ca86771ad6090d83bcd44d9ad"
+       }
+      ],
+      "message": "users/bob isn't an editor of charlie kilo india bravo."
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "bob",
+   "tool": "permissions_accept",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move kilo foxtrot echo juliet. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "93ed73ee50e5b6f89d33d72eae1e9e89"
+       }
+      ],
+      "message": "Nothing is waiting to move kilo foxtrot echo juliet. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "permissions_group",
+   "answer": {
+    "structuredContent": {
+     "called": "mike lima november bravo",
+     "group": "groups/mike-lima-november-bravo"
+    },
+    "page": {
+     "page": "permissions/client/forms.html",
+     "tool": "permissions_group",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "bob",
+   "tool": "permissions_group",
+   "answer": {
+    "structuredContent": {
+     "called": "hotel november juliet charlie",
+     "group": "groups/hotel-november-juliet-charlie"
+    },
+    "page": {
+     "page": "permissions/client/forms.html",
+     "tool": "permissions_group",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "bob",
+   "tool": "permissions_transfers",
+   "answer": {
+    "structuredContent": {
+     "transfers": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "alice",
+   "tool": "permissions_forget",
+   "answer": {
+    "isError": true,
+    "text": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b447133297c39e02909135e53f9ecd93"
+       }
+      ],
+      "message": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\"."
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "permissions_transfer",
+   "answer": {
+    "isError": true,
+    "text": "lima delta charlie echo isn't something an app made for someone: users/alice/made/notes/7",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "94ef932ae07b861b0eb0ee538a312108"
+       }
+      ],
+      "message": "lima delta charlie echo isn't something an app made for someone: users/alice/made/notes/7"
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "alice",
+   "tool": "permissions_link",
+   "answer": {
+    "isError": true,
+    "text": "relation is one of viewer, editor.\nrelation is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "51103910d83e5df41554b273410a87e4"
+       }
+      ],
+      "message": "relation is one of viewer, editor.\nrelation is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "alice",
+   "tool": "permissions_transfers",
+   "answer": {
+    "structuredContent": {
+     "transfers": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 37,
+   "as": "bob",
+   "tool": "permissions_accept",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move hotel charlie lima delta. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cbfe20ce77178729acd032d20560519f"
+       }
+      ],
+      "message": "Nothing is waiting to move hotel charlie lima delta. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "bob",
+   "tool": "permissions_share",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't an owner of alpha charlie alpha november.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5a56ce86ce0eb9f96ee5237e8999f8e4"
+       }
+      ],
+      "message": "users/bob isn't an owner of alpha charlie alpha november."
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "alice",
+   "tool": "permissions_members",
+   "answer": {
+    "isError": true,
+    "text": "lima lima delta bravo isn't a group or the network.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5d329f7d8ec627b711b80ba7a48e1d5b"
+       }
+      ],
+      "message": "lima lima delta bravo isn't a group or the network."
+     }
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "bob",
+   "tool": "permissions_shared",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't a viewer of hotel echo mike echo.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fffcaca0a1e475a6109a290090fc659f"
+       }
+      ],
+      "message": "users/bob isn't a viewer of hotel echo mike echo."
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "bob",
+   "tool": "permissions_groups",
+   "answer": {
+    "structuredContent": {
+     "groups": [
+      {
+       "called": "hotel november juliet charlie",
+       "group": "groups/hotel-november-juliet-charlie",
+       "members": [
+        "users/bob"
+       ],
+       "owners": [
+        "users/bob"
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 42,
+   "as": "alice",
+   "tool": "permissions_unshare",
+   "answer": {
+    "isError": true,
+    "text": "relation is one of viewer, editor, owner, deployer, member, parent.\nrelation is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1b62e9b1810882c127d30b502cf5ddd5"
+       }
+      ],
+      "message": "relation is one of viewer, editor, owner, deployer, member, parent.\nrelation is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "bob",
+   "tool": "permissions_group",
+   "answer": {
+    "structuredContent": {
+     "called": "charlie lima echo mike",
+     "group": "groups/charlie-lima-echo-mike"
+    },
+    "page": {
+     "page": "permissions/client/forms.html",
+     "tool": "permissions_group",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "alice",
+   "tool": "permissions_users",
+   "answer": {
+    "isError": true,
+    "text": "relation is one of viewer, editor, owner, deployer.\nrelation is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6e40eef142e9b3ed8a11c7751463d497"
+       }
+      ],
+      "message": "relation is one of viewer, editor, owner, deployer.\nrelation is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 45,
+   "as": "alice",
+   "tool": "permissions_decline",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move alpha echo golf mike. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7a334f7d1efcc6bff511688f84b3d503"
+       }
+      ],
+      "message": "Nothing is waiting to move alpha echo golf mike. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 46,
+   "as": "alice",
+   "tool": "permissions_shared",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't a viewer of echo india alpha mike.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7b8adada6eb2202228db8f5d1600c8c4"
+       }
+      ],
+      "message": "users/alice isn't a viewer of echo india alpha mike."
+     }
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "owner",
+   "tool": "permissions_link",
+   "answer": {
+    "isError": true,
+    "text": "bravo alpha lima bravo has no owner, so no link leads to it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "56a921c54b2f74721ce286f7d838e1ed"
+       }
+      ],
+      "message": "bravo alpha lima bravo has no owner, so no link leads to it."
+     }
+    }
+   }
+  },
+  {
+   "step": 48,
+   "as": "owner",
+   "tool": "permissions_link",
+   "answer": {
+    "isError": true,
+    "text": "echo hotel mike bravo has no owner, so no link leads to it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8f336e09b52c3067b5ddb388b9bb2ea9"
+       }
+      ],
+      "message": "echo hotel mike bravo has no owner, so no link leads to it."
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "owner",
+   "tool": "permissions_transfer",
+   "answer": {
+    "isError": true,
+    "text": "kilo delta bravo november isn't something an app made for someone: users/alice/made/notes/7",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9920adc23436a3ae91ea3b21a4bd887f"
+       }
+      ],
+      "message": "kilo delta bravo november isn't something an app made for someone: users/alice/made/notes/7"
+     }
+    }
+   }
+  },
+  {
+   "step": 50,
+   "as": "alice",
+   "tool": "permissions_members",
+   "answer": {
+    "isError": true,
+    "text": "mike bravo foxtrot india isn't a group or the network.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "da793dd84598907837c68f7ce5df8360"
+       }
+      ],
+      "message": "mike bravo foxtrot india isn't a group or the network."
+     }
+    }
+   }
+  },
+  {
+   "step": 51,
+   "as": "alice",
+   "tool": "permissions_check",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't a viewer of delta november india hotel.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cb5ba100db78e962b9c1be63db4747dc"
+       }
+      ],
+      "message": "users/alice isn't a viewer of delta november india hotel."
+     }
+    }
+   }
+  },
+  {
+   "step": 52,
+   "as": "bob",
+   "tool": "permissions_share",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't an owner of alpha alpha alpha foxtrot.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3b6aaef6bcf0e5dd3e8f1726c626c249"
+       }
+      ],
+      "message": "users/bob isn't an owner of alpha alpha alpha foxtrot."
+     }
+    }
+   }
+  },
+  {
+   "step": 53,
+   "as": "alice",
+   "tool": "permissions_users",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't in mike mike alpha lima, nor sees it, so doesn't see who has it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5c2cabeffcc5a7fdc331a0e263a6d9b1"
+       }
+      ],
+      "message": "users/alice isn't in mike mike alpha lima, nor sees it, so doesn't see who has it."
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "bob",
+   "tool": "permissions_transfer",
+   "answer": {
+    "isError": true,
+    "text": "foxtrot alpha hotel hotel isn't something an app made for someone: users/alice/made/notes/7",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8784c8b023a11a9b8576fe6843de36ca"
+       }
+      ],
+      "message": "foxtrot alpha hotel hotel isn't something an app made for someone: users/alice/made/notes/7"
+     }
+    }
+   }
+  },
+  {
+   "step": 55,
+   "as": "owner",
+   "tool": "permissions_shared",
+   "answer": {
+    "structuredContent": {
+     "tuples": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 56,
+   "as": "bob",
+   "tool": "permissions_check",
+   "answer": {
+    "structuredContent": {
+     "artifact": "bravo charlie juliet alpha",
+     "may": false,
+     "relation": "viewer",
+     "who": "users/bob"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 57,
+   "as": "alice",
+   "tool": "permissions_unshare",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an owner of mike lima india golf.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6ea844c9137e1fda243280f20769ed0f"
+       }
+      ],
+      "message": "users/alice isn't an owner of mike lima india golf."
+     }
+    }
+   }
+  },
+  {
+   "step": 58,
+   "as": "bob",
+   "tool": "permissions_members",
+   "answer": {
+    "isError": true,
+    "text": "alpha india india charlie isn't a group or the network.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ab77d832855d6c0b443844936934afdc"
+       }
+      ],
+      "message": "alpha india india charlie isn't a group or the network."
+     }
+    }
+   }
+  },
+  {
+   "step": 59,
+   "as": "alice",
+   "tool": "permissions_accept",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move delta alpha golf echo. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dcf523a0eb9cd2bef814c69269703deb"
+       }
+      ],
+      "message": "Nothing is waiting to move delta alpha golf echo. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "owner",
+   "tool": "permissions_transfers",
+   "answer": {
+    "structuredContent": {
+     "transfers": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 61,
+   "as": "bob",
+   "tool": "permissions_users",
+   "answer": {
+    "isError": true,
+    "text": "users/bob isn't in alpha kilo november charlie, nor sees it, so doesn't see who has it.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1ea5b248739904ead3bc63b91894dcb9"
+       }
+      ],
+      "message": "users/bob isn't in alpha kilo november charlie, nor sees it, so doesn't see who has it."
+     }
+    }
+   }
+  },
+  {
+   "step": 62,
+   "as": "bob",
+   "tool": "permissions_forget",
+   "answer": {
+    "isError": true,
+    "text": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "107e68eafda0380965388e5b53b1f661"
+       }
+      ],
+      "message": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\"."
+     }
+    }
+   }
+  },
+  {
+   "step": 63,
+   "as": "alice",
+   "tool": "permissions_groups",
+   "answer": {
+    "structuredContent": {
+     "groups": [
+      {
+       "called": "王家",
+       "group": "groups/group-m2pl6i5c",
+       "members": [
+        "users/alice"
+       ],
+       "owners": [
+        "users/alice"
+       ]
+      },
+      {
+       "called": "The Smiths",
+       "group": "groups/the-smiths",
+       "members": [
+        "users/alice"
+       ],
+       "owners": [
+        "users/alice"
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 64,
+   "as": "alice",
+   "tool": "permissions_check",
+   "answer": {
+    "structuredContent": {
+     "artifact": "delta charlie mike foxtrot",
+     "may": false,
+     "relation": "viewer",
+     "who": "users/alice"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 65,
+   "as": "bob",
+   "tool": "permissions_decline",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move india golf bravo kilo. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "94e120a4e21b7f8b678e36d36bcaa159"
+       }
+      ],
+      "message": "Nothing is waiting to move india golf bravo kilo. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 66,
+   "as": "owner",
+   "tool": "permissions_decline",
+   "answer": {
+    "isError": true,
+    "text": "Nothing is waiting to move bravo alpha lima kilo. `transfers` lists what is.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ff83dbea781ae5ff31a4917e9a47c788"
+       }
+      ],
+      "message": "Nothing is waiting to move bravo alpha lima kilo. `transfers` lists what is."
+     }
+    }
+   }
+  },
+  {
+   "step": 67,
+   "as": "owner",
+   "tool": "permissions_groups",
+   "answer": {
+    "structuredContent": {
+     "groups": [
+      {
+       "called": "mike lima november bravo",
+       "group": "groups/mike-lima-november-bravo",
+       "members": [
+        "users/owner"
+       ],
+       "owners": [
+        "users/owner"
+       ]
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 68,
+   "as": "alice",
+   "tool": "permissions_share",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an editor of alpha echo november echo.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8a5407f63aed5a4d750adae2effe7d2f"
+       }
+      ],
+      "message": "users/alice isn't an editor of alpha echo november echo."
+     }
+    }
+   }
+  },
+  {
+   "step": 69,
+   "as": "bob",
+   "tool": "permissions_forget",
+   "answer": {
+    "isError": true,
+    "text": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d2e70554e722957ed9cc9fee2e1232ca"
+       }
+      ],
+      "message": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\"."
+     }
+    }
+   }
+  }
+ ]
+}
