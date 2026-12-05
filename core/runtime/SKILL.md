@@ -210,5 +210,7 @@ bun tooling/explore/explore.ts apps/vault/v8/checks/expire.ts
 (`rt.call`), and `after` rings an alarm (`rt.alarm`) and reads the database (`rt.sql`).
 
 A binding's answer is named by what it is (`apps.call`, `blobs.put`, `secrets.seal`, `fetch`; a timer is `sleep`) and
-handed its arguments and who asked; what it throws, the code hears. The environment's assumptions the checks keep to
+handed its arguments and who asked; what it throws, the code hears. An answer may say what it reads and writes
+(`touches`), so two steps that touch nothing of each other's are run in one order only; one that doesn't touches
+everything. `tooling/explore/bucket.ts` answers `env.ARTIFACTS` so. The environment's assumptions the checks keep to
 are in `checks/assumptions`.

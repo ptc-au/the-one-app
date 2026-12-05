@@ -40,6 +40,8 @@ struct Checker {
     now: Cell<u64>,
     /// splitmix64's state.
     random: Cell<u64>,
+    /// What `env.ENVIRONMENT` has, as the run was reset with.
+    environment: RefCell<serde_json::Map<String, Value>>,
     /// Which command started each task: the model checker's request it belongs to.
     started: RefCell<HashMap<Task, u64>>,
 }
@@ -97,6 +99,10 @@ impl Answers for Checker {
                 let len = args.as_u64().unwrap_or(0) as usize;
                 Got::Bytes((0..len).map(|_| self.random() as u8).collect())
             }
+            "environment" => match self.environment.borrow().get(args.as_str().unwrap_or_default()) {
+                Some(value) => Got::Value(value.clone()),
+                None => Got::Failed(format!("This server's environment has no {args}")),
+            },
             _ => Got::Failed(format!("the model checker gives no {name}")),
         }
     }
@@ -229,6 +235,7 @@ async fn serve() -> anyhow::Result<()> {
                 asked: RefCell::default(),
                 now: Cell::new(0),
                 random: Cell::new(0),
+                environment: RefCell::default(),
                 started: RefCell::default(),
             });
             let actors = |run: u64| {
@@ -242,6 +249,7 @@ async fn serve() -> anyhow::Result<()> {
                 platform: Some(Arc::new(NoServer)),
                 pool: Some(runtime::pool::Pool::start(1, std::time::Duration::from_millis(50))),
                 address: Some("https://one.example".into()),
+                key: Some("explore".into()),
                 ..Options::default()
             })?;
             e.host.borrow_mut().answers = Some(checker.clone());
@@ -331,6 +339,7 @@ async fn serve() -> anyhow::Result<()> {
                     checker.asked.borrow_mut().clear();
                     checker.started.borrow_mut().clear();
                     checker.random.set(r["seed"].as_u64().unwrap_or(0));
+                    *checker.environment.borrow_mut() = r["environment"].as_object().cloned().unwrap_or_default();
                     run += 1;
                     e.host.borrow_mut().actors = Some(actors(run));
                 } else if let Some(c) = cmd.get("call") {

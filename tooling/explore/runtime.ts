@@ -14,13 +14,25 @@ import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { actor, ask, busy, Cut, step } from "./explore.ts";
+import { actor, ask, busy, Cut, step, type Touches } from "./explore.ts";
 
 /** Who a binding's call is for and from, as the server is told. */
 export type Asker = { subject: string | null; caller: Record<string, any> | null };
 
-/** What answers a binding, by its label: what the server would give, or an error it would throw. */
-export type Answers = Record<string, (args: any, asker: Asker) => unknown>;
+type Answer = (args: any, asker: Asker) => unknown;
+
+/**
+ * What answers each binding, by what it is: what the server would give, or an error it would throw. One may say what
+ * its step is called (`label`, a key, so a trace reads) and what it reads and writes (`touches`), so the model checker
+ * runs only one order of two steps that touch nothing of each other's.
+ */
+export type Answers = Record<string, Answer | { answer: Answer; label?: (args: any) => string; touches?: (args: any) => Touches }>;
+
+/** An answer that reads and writes nothing of the world, such as a constant one. */
+export const alone = (answer: Answer) => ({ answer, touches: () => ({}) });
+
+/** What an app's database is called in a step's touches (`Runtime.watched`). */
+export const database = (app: string) => `database ${app}`;
 
 /** The bindings that only read, which the network may lose but never does twice. */
 const READS = /\.(get|head|list|open|collect)$|^(apps\.(list|deployed|skills|readSkill)|network\.(servers|active|firstOwner|edge)|devices\.(list|owner)|users\.firstOwner|assets\.fetch)$/;
@@ -78,6 +90,12 @@ export class Runtime {
   #who = new Map<number, string | undefined>();
   #answers: Answers = {};
   #loaded?: (described: any) => void;
+  /**
+   * Whether another app's answer reads this app's database, as a hook it answers does: then each of its steps writes
+   * it (`database`), as the app may change it before its next step. A statement isn't a step, so otherwise the
+   * model checker doesn't order steps by what they do to the app's own database.
+   */
+  watched = false;
 
   constructor(app: string, archive: string) {
     this.app = app;
@@ -99,14 +117,14 @@ export class Runtime {
     return this.#started;
   }
 
-  /** A new run: no task, no actor's instance, empty databases, randomness from `seed`, and these answers. */
-  async reset(answers: Answers = {}, seed = 0) {
+  /** A new run: no task, no actor's instance, empty databases, these answers and `env.ENVIRONMENT`, and randomness from `seed`. */
+  async reset(answers: Answers = {}, environment: Record<string, string> = {}, seed = 0) {
     await this.#start();
     this.#answers = answers;
     for (const { reject } of this.#waiting.values()) reject(new Error("the run ended"));
     this.#waiting.clear();
     this.#who.clear();
-    this.#send({ reset: { seed } });
+    this.#send({ reset: { seed, environment } });
     return this.#settled();
   }
 
@@ -190,15 +208,20 @@ export class Runtime {
   }
 
   #binding({ id, task, request, name, args, subject, caller }: { id: number; task: number; request: number | null; name: string; args: any } & Asker) {
-    const label = name === "platform" ? args.what : name;
-    const answer = this.#answers[label];
+    const what = name === "platform" ? args.what : name;
+    const given = this.#answers[what];
+    const { answer, label, touches } = typeof given === "function" ? { answer: given, label: undefined, touches: undefined } : (given ?? {});
+    const called = label ? label(args) : what;
+    // A timer touches nothing outside.
+    const outside = touches ? touches(args) : name === "sleep" ? {} : undefined;
+    const touched = outside && this.watched ? { reads: outside.reads, writes: [...(outside.writes ?? []), database(this.app)] } : outside;
     const asked = () =>
       name === "sleep"
-        ? step(label).then(() => null)
-        : ask(label, () => {
-            if (!answer) throw new Error(`the scenario gives no answer for ${label}`);
+        ? step(called, touched).then(() => null)
+        : ask(called, () => {
+            if (!answer) throw new Error(`the scenario gives no answer for ${what}`);
             return answer(args, { subject, caller });
-          }, READS.test(label));
+          }, READS.test(what), touched);
     const who = request === null ? undefined : this.#who.get(request);
     (who === undefined ? asked() : actor.run(who, asked)).then(
       (value) => this.#send({ got: { id, task, got: { Value: value ?? null } } }),

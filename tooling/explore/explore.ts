@@ -38,12 +38,15 @@ export class Unanswered extends Error {}
 
 type Move = "go" | "cut" | "dropped" | "lost" | "late" | "twice";
 
-/** What a step reads and writes, by name (a table, a key): everything, where a step doesn't say. */
+/** What a step reads and writes, by name (a table, a key, or one ending in `*` for every name it starts): everything, where a step doesn't say. */
 export type Touches = { reads?: string[]; writes?: string[] };
 
+const covers = (a: string, b: string) => a.endsWith("*") && b.startsWith(a.slice(0, -1));
+const same = (a: string, b: string) => a === b || covers(a, b) || covers(b, a);
+const meets = (names: string[] | undefined, others: string[] | undefined) => !!names?.some((name) => others?.some((other) => same(name, other)));
+
 /** Whether two steps may end otherwise in one order than in the other: one writes what the other reads or writes. */
-const touch = (a?: Touches, b?: Touches) =>
-  !a || !b || !!a.writes?.some((name) => b.reads?.includes(name) || b.writes?.includes(name)) || !!b.writes?.some((name) => a.reads?.includes(name));
+const touch = (a?: Touches, b?: Touches) => !a || !b || meets(a.writes, b.reads) || meets(a.writes, b.writes) || meets(b.writes, a.reads);
 
 /**
  * A step waiting to go, what it touches, and how it's told what the environment did: an ask (`answer`, `reads`), or the copy
