@@ -188,7 +188,7 @@ async function saveProfile(env: Dependencies, ctx: CallContext, name: string, se
   ctx.progress("Quitting Chrome");
   const { size } = await env.APPS.call<{ size: number }>("chrome", "quit", { session });
   await stage(env, ctx, session, `Saving ${(size / 1_000_000).toFixed(1)} MB to your Vault`);
-  const to = await vault<{ artifact: string; key: string }>(env, "contents_write", { item: ITEM + name, name: "profile" });
+  const to = await vault<{ artifact: string; key: string }>(env, "contents_write", { item: ITEM + name, name: "profile", with: ["chrome"] });
   const sent = await env.APPS.call<{ size: number }>("chrome", "send", { session, artifact: to.artifact, key: to.key });
   await vault(env, "contents_keep", { item: ITEM + name, name: "profile", artifact: to.artifact, key: to.key, size: sent.size });
 }
@@ -476,7 +476,7 @@ export const starting = onHook({
     const note = noteOf(env, session);
     if (!note || !(await profileNames(env)).includes(note.profile)) return about;
     if (note.state === "starting") await step(env, ctx, session, "opening");
-    const contents = await vault<{ artifact: string; key: string } | null>(env, "contents_read", { item: ITEM + note.profile, name: "profile" });
+    const contents = await vault<{ artifact: string; key: string } | null>(env, "contents_read", { item: ITEM + note.profile, name: "profile", with: ["chrome"] });
     return contents ? { ...about, userData: { artifact: contents.artifact, key: contents.key } } : about;
   },
 });
