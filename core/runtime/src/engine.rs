@@ -321,7 +321,7 @@ mod sources {
 }
 
 /// An extension with its JavaScript from the binary, where deno_core would read it from the folder it was built in.
-fn embedded(mut ext: deno_core::Extension) -> deno_core::Extension {
+pub fn embedded(mut ext: deno_core::Extension) -> deno_core::Extension {
     let embed = |files: &mut std::borrow::Cow<'static, [deno_core::ExtensionFileSource]>| {
         let fixed: Vec<_> = files
             .iter()

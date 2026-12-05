@@ -71,6 +71,10 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
             },
+            "execute" => match self.execute(args["code"].as_str().unwrap_or_default(), who, Default::default()).await {
+                Ok(text) => mcp::answered(json!({ "text": text })),
+                Err(why) => refused(why),
+            },
             "call" => self.code_calls(&args["calls"], who).await,
             "skills" => match self.skills_run(args) {
                 Ok(answer) => mcp::answered(answer),

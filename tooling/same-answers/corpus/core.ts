@@ -28,6 +28,20 @@ export function generate(b: Builder) {
     b.add(as, "call", { calls: [{ path: "privacy.sections" }, { path: "tools.nothing.here" }, { path: "tools.apps", input: { name: "gmail" } }] });
     b.add(as, "call", { calls: { path: "tools.nothing.here" } });
     b.add(as, "call", { calls: [] });
+    b.add(as, "execute", { code: "return 1 + 1" });
+    b.add(as, "execute", { code: 'return await tools.apps({ name: "gmail" })' });
+    b.add(as, "execute", { code: 'const a = await tools.privacy.sections({}); console.log("n", a.sections.length); return a.sections.length' });
+    b.add(as, "execute", { code: 'return await Promise.all([tools.apps({}), tools.privacy.sections({}), tools.skills({})])' });
+    b.add(as, "execute", { code: 'return await tools.nothing.here({})' });
+    b.add(as, "execute", { code: 'return await tools.apps({ name: 1 })' });
+    b.add(as, "execute", { code: 'try { await tools.apps({ name: 1 }) } catch (e) { return "caught " + e.message }' });
+    b.add(as, "execute", { code: "throw new Error('boom')" });
+    b.add(as, "execute", { code: "return (" });
+    b.add(as, "execute", { code: "console.log('a'); console.log({ b: 1 }); return null" });
+    b.add(as, "execute", { code: 'return (await search({ query: "privacy sections" }))' });
+    b.add(as, "execute", { code: 'return "x".repeat(70000)' });
+    b.add(as, "execute", { code: "return undefined" });
+    b.add(as, "execute", { code: "" });
     b.add(as, "open", { name: "privacy" });
     b.add(as, "open", { name: "gmail" });
     b.add(as, "open", { name: "google-docs", denied: ["google-account"] });
@@ -43,6 +57,8 @@ export function generate(b: Builder) {
     b.add(as, "upload", { app: "nothing" });
   }
   b.add("owner", "apps", { name: 1 });
+  b.add("owner", "execute", { code: 1 });
+  b.add("owner", "execute", {});
   events(b);
   tasks(b);
   return b.corpus();

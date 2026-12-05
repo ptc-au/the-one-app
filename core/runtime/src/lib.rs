@@ -6,6 +6,7 @@ pub mod actor;
 pub mod apps;
 pub mod bindings;
 pub mod code;
+pub mod codemode;
 pub mod database;
 pub mod device;
 pub mod engine;

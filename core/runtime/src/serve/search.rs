@@ -254,7 +254,7 @@ impl Server {
     }
 
     /// An app's own skill: its path's text and description, if it has one.
-    fn app_skill(&self, app: &super::Served) -> Option<(String, String)> {
+    pub(super) fn app_skill(&self, app: &super::Served) -> Option<(String, String)> {
         let text = std::fs::read_to_string(app.folder.join("SKILL.md")).ok()?;
         let frontmatter = super::skills::read(&app.name, &text).ok()?;
         Some((text, frontmatter["description"].as_str()?.to_string()))

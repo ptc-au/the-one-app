@@ -105,6 +105,38 @@
   }
  },
  {
+  "name": "execute",
+  "description": "Runs a short script that calls tools, and gives back what it returns. It's JavaScript without imports, timers or network: call a tool as `await tools.<app>.<tool>({ ... })`, or One Core's own as `await tools.<tool>({ ... })` (search gives each exact call, and `search({ query })` in the script finds them too), use plain JavaScript between calls, and `return` what you want back; what it logs comes back too. Use it where one call's answer feeds another, or to cut a large answer down; for one call or a few that don't depend on each other, use call. Each call runs as you, as any tool does, so what sends or can't be undone waits for the person's yes, as always. It runs until it's done or cancelled, and gives back up to 60 KB; one that takes long can run as a task. Never put a password, key or token in a script: for one the person pasted or must give, call vault.request, which has them type it on their own device.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "code"
+   ],
+   "properties": {
+    "code": {
+     "type": "string",
+     "description": "The script"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "text"
+   ],
+   "properties": {
+    "text": {
+     "type": "string",
+     "description": "What it returned, or what went wrong, with what it logged"
+    }
+   }
+  }
+ },
+ {
   "name": "call",
   "description": "Calls tools without a script: give one { path, input }, or several in a list, which run at once. Each path is exactly as search gives it, like tools.gmail.search. Answers each in the same order, with ok and its value or its error; a picture comes back as one. Use execute instead where one call's answer feeds another, or to cut a large answer down before it reaches you. Each call runs as you, as any tool does, so what sends or can't be undone waits for the person's yes, as always. Never put a password, key or token in an input: for one the person pasted or must give, call vault.request, which has them type it on their own device.",
   "inputSchema": {

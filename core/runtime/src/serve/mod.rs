@@ -6,6 +6,7 @@ pub mod bindings;
 pub mod device;
 pub mod encryption;
 pub mod events;
+pub mod execute;
 pub mod iroh;
 pub mod listed;
 pub mod network;
