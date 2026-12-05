@@ -225,7 +225,7 @@ impl Server {
     pub async fn start(config: Config, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
         let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
-        let held = bindings::Held::new(&config.key);
+        let held = bindings::Held::new(&config.key, config.bucket.clone());
         let actors = Arc::new(crate::actor::ActorHost::new(config.key.clone(), config.work.join("databases"), bucket));
         let options = crate::engine::Options {
             actors: Some(actors.clone()),

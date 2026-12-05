@@ -3,6 +3,11 @@
 //! `start`, its `EXPOSE` port published on this machine's loopback only, and stopped once nobody has started it for its
 //! idle time. Each is named and labelled for the server that runs it (`one.server`), since another server on the same
 //! machine shares its Podman, and one a server before this one left is removed as this one starts.
+//!
+//! On the network's Cloudflare fallback, which has no Podman, it's a Cloudflare Container of its own instead, asked of
+//! `http://10.0.0.9` (`core/edge/fallback/apps.ts`), from the image the folder's `published.json` names, as the
+//! network's bucket keeps it (`containers/built/<its hash>`, `{"id", "port"}`) and the edge's deploy adds it
+//! (`app-<id>`). Cloudflare stops it once it's idle.
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
@@ -10,6 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 use tokio::sync::Mutex;
+
+use crate::database::bucket::{BucketStore, S3Bucket};
+use crate::serve::switch::fallback;
 
 /// How long a container nobody starts stays up, unless `start` says.
 const IDLE: Duration = Duration::from_secs(600);
@@ -26,6 +34,26 @@ struct Up {
 pub struct Containers {
     server: String,
     up: Arc<Mutex<HashMap<String, Up>>>,
+    /// The network's bucket, at whose root the fallback finds an image, where the edge's deploy takes it from.
+    bucket: Arc<S3Bucket>,
+}
+
+/// Where the fallback server's container reaches the apps' containers (`core/edge/fallback/apps.ts`).
+const CLOUDFLARE: &str = "http://10.0.0.9";
+
+/// Asks the fallback's Worker of the apps' containers `path` with `body`: its answer, or why it didn't.
+async fn cloudflare(path: &str, body: serde_json::Value) -> Result<String, String> {
+    let didnt = |why: String| format!("The app's container didn't {} on Cloudflare: {why}", &path[1..]);
+    let answer = reqwest::Client::new()
+        .post(format!("{CLOUDFLARE}{path}"))
+        .json(&body)
+        .timeout(READY + Duration::from_secs(30))
+        .send()
+        .await
+        .map_err(|e| didnt(e.to_string()))?;
+    let ok = answer.status().is_success();
+    let text = answer.text().await.map_err(|e| didnt(e.to_string()))?;
+    if ok { Ok(text) } else { Err(didnt(text)) }
 }
 
 async fn podman(args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String> {
@@ -77,7 +105,10 @@ fn hashed(folder: &Path) -> std::io::Result<String> {
 impl Containers {
     /// For the server whose key is `server`: removes the containers a server of that key left running before, and
     /// stops each of its own once it's idle.
-    pub fn new(server: &str) -> Self {
+    pub fn new(server: &str, bucket: Arc<S3Bucket>) -> Self {
+        if fallback() {
+            return Self { server: server.into(), up: Arc::default(), bucket };
+        }
         let label = format!("label=one.server={server}");
         let left = std::process::Command::new("podman").args(["ps", "--all", "--quiet", "--filter", &label]).output();
         for id in left.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default().split_whitespace() {
@@ -104,7 +135,7 @@ impl Containers {
                 }
             });
         }
-        Self { server: server.into(), up }
+        Self { server: server.into(), up, bucket }
     }
 
     fn name(&self, app: &str, path: &str) -> String {
@@ -127,6 +158,9 @@ impl Containers {
         let context = folder.join(path);
         if path.split('/').any(|p| p == "..") || !context.join("Dockerfile").is_file() {
             return Err(format!("{path} isn't a folder of {app} with a Dockerfile"));
+        }
+        if fallback() {
+            return self.on_cloudflare(&name, &context, env, memory, idle).await;
         }
         let dockerfile = std::fs::read_to_string(context.join("Dockerfile")).map_err(|e| e.to_string())?;
         let port = exposed(&dockerfile).ok_or_else(|| format!("{path}/Dockerfile says no port (EXPOSE)"))?;
@@ -172,9 +206,51 @@ impl Containers {
         Ok(url)
     }
 
+    /// `start` on the fallback: its address once Cloudflare has it up.
+    async fn on_cloudflare(
+        &self,
+        name: &str,
+        context: &Path,
+        env: BTreeMap<String, String>,
+        memory: Option<u64>,
+        idle: Option<u64>,
+    ) -> Result<String, String> {
+        let published = std::fs::read(context.join("published.json")).map_err(|_| {
+            format!("{} has no published image (published.json), which the fallback runs", context.display())
+        })?;
+        let hash = serde_json::from_slice::<serde_json::Value>(&published).map_err(|e| e.to_string())?["hash"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        let (bucket, key) = (self.bucket.clone(), format!("containers/built/{hash}"));
+        let built = tokio::task::spawn_blocking(move || bucket.read(&key)).await.map_err(|e| e.to_string())?;
+        let (built, _) = built.map_err(|e| e.to_string())?.ok_or_else(|| {
+            format!("The network's bucket has no image built from {} yet, which the fallback runs", context.display())
+        })?;
+        let built: serde_json::Value = serde_json::from_slice(&built).map_err(|e| e.to_string())?;
+        let id = built["id"].as_str().unwrap_or_default();
+        let mut start = serde_json::json!({
+            "name": name,
+            "image": format!("app-{}", &id[..id.len().min(16)]),
+            "port": built["port"],
+            "env": env,
+        });
+        if let Some(m) = memory {
+            start["memory"] = m.into();
+        }
+        if let Some(i) = idle {
+            start["idle"] = i.into();
+        }
+        cloudflare("/start", start).await?;
+        Ok(format!("{CLOUDFLARE}/c/{name}"))
+    }
+
     /// `stop`: the container of the app's folder `path` stopped now, if it runs.
     pub async fn stop(&self, app: &str, path: &str) -> Result<(), String> {
         let name = self.name(app, path);
+        if fallback() {
+            return cloudflare("/stop", serde_json::json!({ "name": name })).await.map(|_| ());
+        }
         if self.up.lock().await.remove(&name).is_some() {
             podman(&["rm", "--force", "--time", "60", &name], &BTreeMap::new()).await?;
         }

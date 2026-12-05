@@ -29,10 +29,10 @@ pub struct Held {
 }
 
 impl Held {
-    pub fn new(key: &str) -> Self {
+    pub fn new(key: &str, bucket: Arc<crate::database::bucket::S3Bucket>) -> Self {
         Self {
             observe: Arc::default(),
-            containers: Containers::new(key),
+            containers: Containers::new(key, bucket),
             programs: Default::default(),
             reach: Default::default(),
             edge: Default::default(),
