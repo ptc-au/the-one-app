@@ -22,13 +22,7 @@ impl ::client::DeviceTools for Inspector {
                 Ok(native) => native,
                 Err(error) => return Ok(refused(&format!("no native window can open here: {error:#}"))),
             };
-            let (listed_to, listed) = tokio::sync::oneshot::channel();
-            native.run(move |windows| drop(listed_to.send(windows.list())));
-            #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-            let mut listed = listed.await.unwrap_or_default();
-            // On a Mac each app's window is in its app shim's process, which is asked too (`shims_windows`).
-            #[cfg(target_os = "macos")]
-            listed.extend(shims_windows().await);
+            let listed = listed(&native).await;
             if tool == "windows" {
                 let windows = json!({"device": ::client::name(), "windows": listed});
                 return Ok(json!({"content": [{"type": "text", "text": windows.to_string()}], "structuredContent": windows}));
@@ -89,6 +83,79 @@ impl ::client::DeviceTools for Inspector {
             })
         })
     }
+}
+
+/// Every native window of this device: its own, and on a Mac each app shim's (`shims_windows`).
+async fn listed(native: &Native) -> Vec<Value> {
+    let (listed_to, listed) = tokio::sync::oneshot::channel();
+    native.run(move |windows| drop(listed_to.send(windows.list())));
+    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
+    let mut listed = listed.await.unwrap_or_default();
+    #[cfg(target_os = "macos")]
+    listed.extend(shims_windows().await);
+    listed
+}
+
+/// This device's native windows as the runtime's Inspector asks them (`env.INSPECTOR`): each request of the inspector
+/// protocol answered by its window, on the native thread, or on a Mac by the app shim it's in.
+impl runtime::native::inspector::Windows for Inspector {
+    fn list(&self) -> std::pin::Pin<Box<dyn Future<Output = Vec<Value>> + Send>> {
+        Box::pin(async {
+            match Native::get() {
+                Ok(native) => listed(&native).await,
+                Err(_) => Vec::new(),
+            }
+        })
+    }
+
+    fn ask(&self, window: u64, request: Value) -> std::pin::Pin<Box<dyn Future<Output = Value> + Send>> {
+        Box::pin(async move {
+            let native = match Native::get() {
+                Ok(native) => native,
+                Err(error) => return json!({"error": format!("no native window can open here: {error:#}")}),
+            };
+            #[cfg(target_os = "macos")]
+            if let Some((to, id)) = shimmed(window) {
+                return shim_reply(&to, id, request).await;
+            }
+            let request = match renderer::inspect::Request::parse(&request.to_string()) {
+                Ok(request) => request,
+                Err(refused) => return refused,
+            };
+            let (answer_to, answer) = tokio::sync::oneshot::channel::<Value>();
+            native.run(move |windows| windows.inspect(window, request, Box::new(move |answered| drop(answer_to.send(answered)))));
+            answer.await.unwrap_or_else(|_| json!({"error": "the window closed"}))
+        })
+    }
+}
+
+/// The protocol's reply to `request` for window `id` of the app shim `to`, which answers as the Inspector's tool does
+/// (`Inspector::call`): its pictures, after what it says, go back where the protocol has them.
+#[cfg(target_os = "macos")]
+async fn shim_reply(to: &UnboundedSender<Value>, id: u64, mut request: Value) -> Value {
+    let tool = request["op"].as_str().unwrap_or_default().to_owned();
+    let arguments = request.as_object_mut().map(std::mem::take).unwrap_or_default();
+    let mut arguments: serde_json::Map<String, Value> = arguments.into_iter().filter(|(k, _)| !["v", "id", "op"].contains(&k.as_str())).collect();
+    arguments.insert("window".into(), json!(id));
+    let answer = match crate::hosts::ask_shim(to, json!({"inspect": {"tool": tool, "arguments": arguments}})).await {
+        Ok(answer) => answer,
+        Err(error) => return json!({"error": error.as_str().unwrap_or("its app didn't answer")}),
+    };
+    if answer["isError"] == true {
+        return json!({"error": answer["content"][0]["text"]});
+    }
+    let mut result = answer["structuredContent"].clone();
+    let mut pictures = answer["content"].as_array().into_iter().flatten().filter(|c| c["type"] == "image").map(|c| c["data"].clone());
+    match tool.as_str() {
+        "snap" => result["png"] = pictures.next().unwrap_or_default(),
+        "profile" | "replay" => {
+            for frame in result["frames"].as_array_mut().into_iter().flatten() {
+                frame["png"] = pictures.next().unwrap_or_default();
+            }
+        }
+        _ => {}
+    }
+    json!({"result": result})
 }
 
 /// A window of an app shim's, as the inspector names it here: its channel's number (`hosts::shims`) above its own id.

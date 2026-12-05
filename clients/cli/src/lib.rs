@@ -122,9 +122,17 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
     // and its meter.
     let servers = Arc::new(encryption_client::Servers::default());
+    // And the apps' functions that run on a device, where its server runs them (`runtime::serve::device`).
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    let device = (service == "server").then(|| runtime::serve::device::OnDevice::new(&client::home()?, 2, None)).transpose()?;
     let tools = if service == "server" {
         #[allow(unused_mut)]
         let mut tools = remote_shell_client::tools();
+        // First, as it's asked only what One Core never asks, and Remote Shell's runner would take its names.
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if let Some(device) = &device {
+            tools.insert(0, device.tools());
+        }
         // Handing its person's keys to the servers waiting for them, as a computer's app does.
         tools.push(servers.clone());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -140,6 +148,10 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     servers.set(&client);
     remote_shell_client::set(&client);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Some(device) = &device {
+        device.opened(client.clone());
+    }
     // A server's machine keeps its person's agent tools' files as its network says, as a computer's app does.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if service == "server" {

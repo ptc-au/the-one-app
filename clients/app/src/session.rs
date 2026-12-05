@@ -276,8 +276,15 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
     #[cfg(mobile)]
     ::client::set_build(env!("ONE_BUILD"));
     let open = || async {
+        // The apps' functions that run on a device, where its server runs them (`runtime::serve::device`), with this
+        // program's windows for the Inspector's.
+        #[cfg(not(mobile))]
+        let device = runtime::serve::device::OnDevice::new(&home, 2, Some(Arc::new(native::Inspector)))?;
         #[allow(unused_mut)]
         let mut tools = computer_use_client::tools();
+        // First, as it's asked only what One Core never asks, and the app's own tools would take its names.
+        #[cfg(not(mobile))]
+        tools.insert(0, device.tools());
         tools.extend(remote_shell_client::tools());
         tools.extend(chrome_client::tools());
         // The MCP servers an app runs on a computer of its person's, as an app's helper for a Mac is.
@@ -299,6 +306,8 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         tools.push(servers.clone());
         let client = Client::open(home, "app", cli::resolvers(), tools).await?;
         servers.set(&client);
+        #[cfg(not(mobile))]
+        device.opened(client.clone());
         remote_shell_client::set(&client);
         // The files its person's agent tools read, kept as their network says.
         #[cfg(any(target_os = "linux", target_os = "macos"))]

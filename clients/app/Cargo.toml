@@ -54,6 +54,7 @@ window = [
   "dep:tao",
   "dep:muda",
   "dep:renderer",
+  "dep:runtime",
   "cli/window",
 ]
 
@@ -104,6 +105,9 @@ chrome_client = { path = "../../apps/chrome/client/native", optional = true }
 
 # A computer's app's event loop, which its native windows open in (`computer`), Tauri's own, at the version Tauri uses.
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+# The apps' functions that run on a device, which a computer's app runs for its servers on the runtime, with its own
+# windows for the Inspector's (`session::open`).
+runtime = { path = "../../core/runtime", optional = true }
 tao = { version = "0.37", optional = true }
 # Opens a web address in the device's own browser, where a passkey works, and a file in the app the device has for its kind.
 open = { version = "5", optional = true }
