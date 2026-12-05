@@ -1,0 +1,41 @@
+{
+ "agent-board": {
+  "agent-board_badge": 2513,
+  "agent-board_mark_read": 5,
+  "agent-board_read": 899,
+  "agent-board_channels": 4490,
+  "agent-board_app_channels": 23,
+  "agent-board_post": 151,
+  "agent-board_delete": 104,
+  "agent-board_widget": 11,
+  "agent-board_schemas_list": 4,
+  "agent-board_thread": 2
+ },
+ "claims": {
+  "claims_submit": 3072,
+  "claims_details": 3146,
+  "claims_draft": 3155,
+  "claims_categories": 127,
+  "claims_add_receipt": 72,
+  "claims_remove_receipt": 52,
+  "claims_update_receipt": 5,
+  "claims_history": 3153,
+  "claims_duplicates": 7900,
+  "claims_strategy_lists": 127,
+  "claims_split_receipt": 1,
+  "claims_receipt": 137,
+  "claims_picture": 1303,
+  "claims_sync": 968,
+  "claims_join_receipts": 2,
+  "claims_claim": 2,
+  "claims_merge_receipts": 10,
+  "claims_widget": 9,
+  "claims_read_receipt": 3
+ },
+ "gmail": {
+  "gmail_read": 1,
+  "gmail_search": 14,
+  "gmail_profile": 3,
+  "gmail_thread": 1
+ }
+}

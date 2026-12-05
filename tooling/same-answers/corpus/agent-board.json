@@ -1,0 +1,4073 @@
+{
+ "app": "agent-board",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "agent-board_schemas_create",
+   "args": {
+    "name": "finding@1",
+    "description": "A finding",
+    "schema": {
+     "type": "object",
+     "properties": {
+      "decision": {
+       "type": "string"
+      },
+      "why": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "decision"
+     ]
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schemas_create",
+   "args": {
+    "name": "finding@1",
+    "schema": {
+     "type": "object"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schemas_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "dev",
+    "body": "india alpha hotel november november delta",
+    "profile": "claude",
+    "labels": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "dev",
+    "body": "kilo foxtrot november golf golf bravo",
+    "profile": "claude",
+    "labels": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "feedback",
+    "body": "delta charlie golf alpha foxtrot kilo",
+    "profile": "claude",
+    "labels": {
+     "kind": "note"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "work/a",
+    "body": "charlie alpha foxtrot india lima echo",
+    "profile": "claude",
+    "labels": {
+     "kind": "note"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "work/b",
+    "body": "juliet hotel kilo charlie kilo golf",
+    "profile": "claude",
+    "labels": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "apps/claims",
+    "body": "november delta kilo charlie echo foxtrot",
+    "profile": "claude",
+    "labels": {
+     "kind": "note"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "dev",
+    "body": "A decision\n```json#finding@1\n{\"decision\": \"use sqlite\", \"why\": \"it is small\"}\n```",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "dev",
+    "body": "A bad block\n```json#finding@1\n{\"why\": \"no decision\"}\n```",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "dev",
+    "body": "A block of no schema\n```json#nothing@1\n{}\n```",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "dev",
+    "body": "",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "kilo india bravo delta alpha",
+    "profile": "reviewer"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "delta november kilo foxtrot echo",
+    "profile": "reviewer"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "mike juliet mike lima november",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "body": "echo mike hotel november juliet",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "body": "november bravo november charlie foxtrot",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "body": "juliet hotel hotel bravo lima",
+    "profile": "worker-1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    },
+    "body": "echo mike echo charlie juliet",
+    "profile": "reviewer"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "body": "bravo alpha echo juliet juliet",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "body": "hotel charlie lima delta november",
+    "profile": "worker-1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "body": "alpha charlie alpha november echo",
+    "profile": "reviewer"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    },
+    "body": "delta mike lima lima delta",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 23,
+     "path": "structuredContent.id"
+    },
+    "body": "a reply to a reply",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "pointing at another",
+    "profile": "claude",
+    "reply_to": {
+     "$from": 23,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_edit",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "edited once",
+    "profile": "claude",
+    "if_revision": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_edit",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "edited on a stale revision",
+    "profile": "claude",
+    "if_revision": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_edit",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "edited twice",
+    "profile": "claude",
+    "if_revision": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "emoji": "👍",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "emoji": "👍",
+    "profile": "fx"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "emoji": "👍",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "emoji": "👍",
+    "profile": "claude",
+    "remove": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "emoji": "🎉",
+    "profile": "claude",
+    "remove": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "set": {
+     "state": "open",
+     "area": "ui"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "set": {
+     "state": "closed"
+    },
+    "if": {
+     "state": "open"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "set": {
+     "state": "again"
+    },
+    "if": {
+     "state": "open"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "unset": [
+     "area"
+    ],
+    "if_unset": [
+     "nothing"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "unset": [
+     "area",
+     "state"
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "dev",
+    "body": "with a picture",
+    "profile": "claude",
+    "file": {
+     "$upload": {
+      "app": "agent-board",
+      "png": 3
+     }
+    },
+    "file_name": "three.png",
+    "mime_type": "image/png"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_attach",
+   "args": {
+    "id": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    },
+    "file": {
+     "$upload": {
+      "app": "agent-board",
+      "png": 4
+     }
+    },
+    "name": "four.png",
+    "profile": "claude",
+    "mime_type": "image/png"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_attach",
+   "args": {
+    "id": {
+     "$from": 6,
+     "path": "structuredContent.id"
+    },
+    "file": "uploads/not-there",
+    "name": "x.png",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_download",
+   "args": {
+    "id": {
+     "$from": 40,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_download",
+   "args": {
+    "id": {
+     "$from": 39,
+     "path": "structuredContent.attachments.0.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "body": "do a thing",
+    "channel": "work/a",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "channel": "work/p",
+    "profile": "claude",
+    "plan": [
+     {
+      "key": "a",
+      "body": "first"
+     },
+     {
+      "key": "b",
+      "body": "second",
+      "needs": [
+       "a"
+      ],
+      "labels": {
+       "part": "b"
+      }
+     },
+     {
+      "key": "c",
+      "body": "third",
+      "needs": [
+       "a"
+      ],
+      "assigned_profile": "worker-1"
+     },
+     {
+      "key": "d",
+      "body": "fourth",
+      "needs": [
+       "b",
+       "c"
+      ]
+     },
+     {
+      "key": "e",
+      "body": "fifth"
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "channel": "work/p",
+    "profile": "claude",
+    "plan": [
+     {
+      "key": "e",
+      "body": "needs itself",
+      "needs": [
+       "e"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "channel": "work/p",
+    "profile": "claude",
+    "plan": [
+     {
+      "key": "x",
+      "body": "x",
+      "needs": [
+       "missing"
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "body": "needs a missing id",
+    "needs": [
+     "msg_000000000000"
+    ],
+    "channel": "work/a"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "body": "foxtrot hotel echo 0",
+    "channel": "work/q",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "body": "mike echo mike 1",
+    "channel": "work/q",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "body": "mike india juliet 2",
+    "channel": "work/q",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "body": "delta foxtrot echo 3",
+    "channel": "work/q",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "ready": true,
+    "channel": "work/p",
+    "lease_seconds": 600
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_renew",
+   "args": {
+    "id": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    },
+    "epoch": {
+     "$from": 53,
+     "path": "structuredContent.epoch"
+    },
+    "token": {
+     "$from": 53,
+     "path": "structuredContent.token"
+    },
+    "lease_seconds": 900
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_renew",
+   "args": {
+    "id": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    },
+    "epoch": 99,
+    "token": {
+     "$from": 53,
+     "path": "structuredContent.token"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_renew",
+   "args": {
+    "id": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    },
+    "epoch": {
+     "$from": 53,
+     "path": "structuredContent.epoch"
+    },
+    "token": "not-the-token"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    },
+    "body": "progress",
+    "profile": "worker-1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_complete",
+   "args": {
+    "id": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    },
+    "result": "it is done",
+    "profile": "worker-1",
+    "epoch": {
+     "$from": 53,
+     "path": "structuredContent.epoch"
+    },
+    "token": {
+     "$from": 53,
+     "path": "structuredContent.token"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_complete",
+   "args": {
+    "id": {
+     "$from": 53,
+     "path": "structuredContent.id"
+    },
+    "result": "twice",
+    "profile": "worker-1",
+    "epoch": {
+     "$from": 53,
+     "path": "structuredContent.epoch"
+    },
+    "token": {
+     "$from": 53,
+     "path": "structuredContent.token"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "ready": true,
+    "channel": "work/p"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_fail",
+   "args": {
+    "id": {
+     "$from": 60,
+     "path": "structuredContent.id"
+    },
+    "reason": "it broke",
+    "profile": "worker-1",
+    "epoch": {
+     "$from": 60,
+     "path": "structuredContent.epoch"
+    },
+    "token": {
+     "$from": 60,
+     "path": "structuredContent.token"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "ready": true,
+    "channel": "work/p"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_release",
+   "args": {
+    "id": {
+     "$from": 62,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-1",
+    "epoch": {
+     "$from": 62,
+     "path": "structuredContent.epoch"
+    },
+    "token": {
+     "$from": 62,
+     "path": "structuredContent.token"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "id": {
+     "$from": 62,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_block",
+   "args": {
+    "id": {
+     "$from": 64,
+     "path": "structuredContent.id"
+    },
+    "question": "which one?",
+    "kind": "question",
+    "profile": "worker-1",
+    "epoch": {
+     "$from": 64,
+     "path": "structuredContent.epoch"
+    },
+    "token": {
+     "$from": 64,
+     "path": "structuredContent.token"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_unblock",
+   "args": {
+    "id": {
+     "$from": 64,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_cancel",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    },
+    "reason": "not needed",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_cancel",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_reopen",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "ready": true,
+    "channel": "work/q",
+    "label": "nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "ready": true,
+    "channel": "nowhere/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "ready": true,
+    "from": "users/alice",
+    "channel": "work/q"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "profile": "worker-1",
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    },
+    "lease_seconds": 600
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 50,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-1",
+    "lease_seconds": 5000
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-2"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "nothing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "dev"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "dev",
+    "limit": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "dev",
+    "limit": 2,
+    "before": {
+     "$from": 81,
+     "path": "structuredContent.next"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "work/p",
+    "state": "ready"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "work/p",
+    "state": "claimed"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "work/p",
+    "state": "waiting"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "work/p",
+    "state": "nonsense"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "feedback",
+    "label": "kind"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "nowhere"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 45,
+     "path": "structuredContent.tasks.1.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": "msg_nothingthere"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_widget",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "target": "dev",
+    "body": "charlie delta november november",
+    "profile": "claude",
+    "in_seconds": 100000
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "target": "dev",
+    "body": "charlie echo bravo alpha",
+    "profile": "claude",
+    "at": {
+     "$in": 90000
+    },
+    "every_seconds": 3600,
+    "times": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "target": "dev",
+    "body": "kilo foxtrot delta charlie",
+    "profile": "claude",
+    "in_seconds": 80000,
+    "every_seconds": 7200,
+    "until": {
+     "$in": 500000
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "target": {
+     "$from": 3,
+     "path": "structuredContent.id"
+    },
+    "body": "to a thread",
+    "in_seconds": 70000,
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "target": "nowhere",
+    "body": "to nothing",
+    "in_seconds": 60000
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "target": "dev",
+    "body": "no time"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedules_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schedule_cancel",
+   "args": {
+    "id": {
+     "$from": 97,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_cancel",
+   "args": {
+    "id": {
+     "$from": 97,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_cancel",
+   "args": {
+    "id": {
+     "$from": 97,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_tick_schedules",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedules_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "if_revision": 7
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "if_revision": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "work/b"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "feedback",
+    "body": "for everyone",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 114,
+     "path": "structuredContent.id"
+    },
+    "body": "a reply",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "alice",
+   "for": "network",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "feedback"
+   }
+  },
+  {
+   "as": "alice",
+   "for": "network",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 114,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "for": "network",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "feedback",
+    "body": "from alice",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "bob",
+   "for": "network",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 114,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_post",
+   "args": {
+    "channel": "notes",
+    "body": "alice's own board",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 122,
+     "path": "structuredContent.id"
+    },
+    "emoji": "👀",
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 122,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "channel": "notes"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_schedule_cancel",
+   "args": {
+    "id": {
+     "$from": 97,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_widget",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_cancel",
+   "args": {
+    "id": {
+     "$from": 97,
+     "path": "structuredContent.id"
+    },
+    "profile": "reviewer"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 39,
+     "path": "structuredContent.id"
+    },
+    "emoji": "👀",
+    "no_sync": false
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 10,
+     "path": "structuredContent.id"
+    },
+    "remove": true,
+    "emoji": "🎉"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schemas_create",
+   "args": {
+    "name": "foxtrot golf foxtrot india",
+    "schema": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_renew",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "token": "wrong-token",
+    "epoch": 4
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_widget",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "failed",
+    "limit": 354,
+    "channel": "feedback"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "label": "november juliet mike kilo",
+    "before": "kilo echo mike lima"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_tick_schedules",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_fail",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "reason": "kilo lima kilo mike"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "label": "foxtrot bravo alpha foxtrot",
+    "limit": 187,
+    "show": false,
+    "channel": "feedback"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_reopen",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 13,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "failed",
+    "limit": 546,
+    "show": true,
+    "channel": "notes"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_attach",
+   "args": {
+    "id": {
+     "$from": 114,
+     "path": "structuredContent.id"
+    },
+    "name": "kilo delta delta echo",
+    "file": "delta juliet alpha delta",
+    "mime_type": "november golf echo juliet"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_create",
+   "args": {
+    "labels": {},
+    "needs": [],
+    "channel": "work/p",
+    "no_sync": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_widget",
+   "args": {
+    "show": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_reopen",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_cancel",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-1",
+    "reason": "hotel kilo november delta"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "limit": 1185
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 21,
+     "path": "structuredContent.id"
+    },
+    "channel": "work/q"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_unblock",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_download",
+   "args": {
+    "id": {
+     "$from": 122,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "limit": 2502,
+    "before": "juliet delta juliet india",
+    "show": true,
+    "channel": "random"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_block",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx",
+    "token": "wrong-token",
+    "question": "juliet hotel mike delta"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_release",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "token": "wrong-token",
+    "epoch": 3
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_reopen",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_widget",
+   "args": {
+    "show": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "done",
+    "limit": 1250,
+    "show": true
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_schemas_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_unblock",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "before": "lima lima golf bravo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_release",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    },
+    "token": "wrong-token",
+    "epoch": 3
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "ready",
+    "channel": "notes"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schemas_create",
+   "args": {
+    "name": "mike echo golf charlie",
+    "schema": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 19,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "set": {},
+    "unset": [
+     "mike golf mike alpha",
+     "echo november lima delta"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "claimed",
+    "before": "hotel bravo delta charlie",
+    "channel": "notes"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_unblock",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schedules_list",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_post",
+   "args": {
+    "profile": "worker-1",
+    "file_name": "juliet alpha november mike",
+    "body": "golf foxtrot alpha kilo",
+    "channel": "dev"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "limit": 2213,
+    "before": "delta charlie alpha alpha"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_schedules_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 15,
+     "path": "structuredContent.id"
+    },
+    "state": "done",
+    "channel": "random"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "until": {
+     "$in": 263458
+    },
+    "times": 704,
+    "target": "work/a",
+    "body": "golf foxtrot kilo foxtrot",
+    "no_sync": false
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_cancel",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_complete",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx",
+    "result": "charlie mike echo india",
+    "token": "wrong-token"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 8,
+     "path": "structuredContent.id"
+    },
+    "emoji": "👀"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_edit",
+   "args": {
+    "id": {
+     "$from": 5,
+     "path": "structuredContent.id"
+    },
+    "body": "juliet golf bravo kilo",
+    "if_revision": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_renew",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    },
+    "token": "wrong-token",
+    "epoch": 4
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_block",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    },
+    "profile": "reviewer",
+    "token": "wrong-token",
+    "question": "bravo mike juliet golf"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_post",
+   "args": {
+    "profile": "fx",
+    "file": "kilo bravo foxtrot mike",
+    "body": "november india juliet lima",
+    "labels": {},
+    "channel": "work/a",
+    "mime_type": "alpha november lima kilo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_complete",
+   "args": {
+    "id": {
+     "$from": 44,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "result": {
+     "wrong": true
+    },
+    "token": "wrong-token",
+    "epoch": 3
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "label": "kilo mike kilo november",
+    "before": "bravo golf alpha mike",
+    "show": true
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_renew",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "token": "wrong-token",
+    "epoch": 1
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_react",
+   "args": {
+    "id": {
+     "$from": 12,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "remove": true,
+    "emoji": "👍",
+    "no_sync": false
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_cancel",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_download",
+   "args": {
+    "id": {
+     "$from": 22,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 18,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx",
+    "unset": [
+     "india echo delta golf"
+    ]
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_renew",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    },
+    "token": "wrong-token",
+    "epoch": 1
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "until": {
+     "$in": 142156
+    },
+    "target": "feedback",
+    "body": "foxtrot echo november lima",
+    "in_seconds": 672
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_attach",
+   "args": {
+    "id": {
+     "$from": 39,
+     "path": "structuredContent.id"
+    },
+    "name": "kilo november charlie bravo",
+    "profile": "fx",
+    "file": "kilo foxtrot echo echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_tick_schedules",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_attach",
+   "args": {
+    "id": {
+     "$from": 21,
+     "path": "structuredContent.id"
+    },
+    "name": "alpha november bravo charlie",
+    "profile": "fx",
+    "file": "foxtrot india foxtrot echo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_unblock",
+   "args": {
+    "id": {
+     "$from": 50,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "blocked"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_fail",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    },
+    "reason": "india mike alpha alpha",
+    "token": "wrong-token",
+    "epoch": 4
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "limit": 1936,
+    "show": true
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_download",
+   "args": {
+    "id": {
+     "$from": 20,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schemas_create",
+   "args": {
+    "name": "charlie hotel delta lima",
+    "schema": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "label": "juliet kilo foxtrot november"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_tick_schedules",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 15,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-1",
+    "if_revision": 1
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "blocked",
+    "limit": 213,
+    "before": "delta delta lima india",
+    "channel": "work/q"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "limit": 1880,
+    "before": "alpha bravo lima juliet",
+    "channel": "feedback"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schemas_list",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_release",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx",
+    "token": "wrong-token",
+    "epoch": 2
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "blocked",
+    "channel": "notes"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "claimed",
+    "limit": 563,
+    "before": "echo november foxtrot hotel",
+    "channel": "work/p"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 7,
+     "path": "structuredContent.id"
+    },
+    "profile": "reviewer",
+    "file": "hotel november november hotel",
+    "file_name": "india alpha juliet mike",
+    "after": "juliet november lima bravo",
+    "body": "lima charlie india kilo",
+    "show": false,
+    "reply_to": "juliet india november alpha"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "label": "foxtrot golf foxtrot hotel",
+    "state": "done",
+    "limit": 2570,
+    "show": true,
+    "channel": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "at": {
+     "$in": 55631
+    },
+    "until": {
+     "$in": 397179
+    },
+    "target": "work/a",
+    "body": "alpha echo bravo kilo",
+    "no_sync": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 14,
+     "path": "structuredContent.id"
+    },
+    "if_revision": 2
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_create",
+   "args": {
+    "body": "alpha mike india charlie",
+    "labels": {},
+    "plan": [],
+    "needs": {
+     "wrong": true
+    },
+    "no_sync": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "show": true,
+    "channel": "work/a"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_fail",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    },
+    "profile": "reviewer",
+    "reason": "golf hotel delta delta"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_complete",
+   "args": {
+    "id": {
+     "$from": 50,
+     "path": "structuredContent.id"
+    },
+    "result": "lima echo juliet foxtrot",
+    "token": "wrong-token",
+    "epoch": 2
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_reopen",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedules_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "label": "hotel delta juliet india",
+    "show": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    },
+    "label": "lima kilo hotel echo",
+    "profile": "claude",
+    "channel": "random",
+    "lease_seconds": 2581
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_fail",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    },
+    "reason": "kilo foxtrot charlie alpha",
+    "token": "wrong-token",
+    "epoch": 4
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schedule_create",
+   "args": {
+    "until": {
+     "$in": 352451
+    },
+    "target": "feedback",
+    "body": "juliet alpha charlie delta",
+    "in_seconds": 2991
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 19,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx",
+    "set": {},
+    "if": {},
+    "unset": [],
+    "if_unset": [
+     "alpha delta kilo delta"
+    ]
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "id": {
+     "$from": 49,
+     "path": "structuredContent.id"
+    },
+    "from": "india mike charlie golf"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_label",
+   "args": {
+    "id": {
+     "$from": 23,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_tick_schedules",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "done",
+    "limit": 1669,
+    "before": "juliet alpha alpha hotel"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "ready",
+    "before": "foxtrot alpha bravo echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "limit": 830,
+    "before": "india charlie golf hotel",
+    "channel": "feedback"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_cancel",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "reviewer",
+    "reason": "kilo delta echo juliet"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_release",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "token": "wrong-token",
+    "epoch": 2
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "file": "mike delta bravo kilo",
+    "file_name": "kilo november mike juliet",
+    "body": "alpha bravo alpha mike",
+    "show": false,
+    "channel": "random",
+    "mime_type": "hotel echo lima foxtrot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "label": "lima alpha delta bravo",
+    "ready": true,
+    "channel": "work/a"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_delete",
+   "args": {
+    "id": {
+     "$from": 14,
+     "path": "structuredContent.id"
+    },
+    "if_revision": 2
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_post",
+   "args": {
+    "file": "kilo golf hotel hotel",
+    "body": "golf charlie echo golf",
+    "channel": "dev"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "file_name": "lima lima hotel bravo",
+    "after": "foxtrot kilo india india",
+    "body": "charlie juliet delta mike",
+    "mime_type": "echo echo charlie delta"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 114,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-1",
+    "body": "november echo lima bravo",
+    "reply_to": "golf juliet charlie delta"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_schemas_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "waiting",
+    "limit": 1118,
+    "channel": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_reply",
+   "args": {
+    "id": {
+     "$from": 15,
+     "path": "structuredContent.id"
+    },
+    "file_name": "india lima juliet foxtrot",
+    "after": "foxtrot hotel delta mike",
+    "body": "india alpha alpha alpha",
+    "show": false,
+    "mime_type": "kilo echo lima delta"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_schedules_list",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_block",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "kind": "bravo hotel juliet india",
+    "question": "juliet lima charlie foxtrot"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "claimed",
+    "limit": {
+     "wrong": true
+    },
+    "show": false
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_schemas_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_thread",
+   "args": {
+    "id": {
+     "$from": 14,
+     "path": "structuredContent.id"
+    },
+    "state": "claimed",
+    "show": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_download",
+   "args": {
+    "id": {
+     "$from": 122,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_task_complete",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-1",
+    "result": "juliet lima november delta",
+    "token": "wrong-token"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_schedule_cancel",
+   "args": {
+    "id": {
+     "$from": 97,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_schemas_create",
+   "args": {
+    "name": "juliet bravo echo kilo",
+    "schema": {}
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_edit",
+   "args": {
+    "id": {
+     "$from": 114,
+     "path": "structuredContent.id"
+    },
+    "body": "juliet delta echo charlie"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_post",
+   "args": {
+    "file": "hotel delta echo lima",
+    "file_name": "india hotel juliet lima",
+    "body": "november lima hotel foxtrot",
+    "show": true,
+    "channel": "notes",
+    "mime_type": "foxtrot india juliet juliet"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_attach",
+   "args": {
+    "id": {
+     "$from": 17,
+     "path": "structuredContent.id"
+    },
+    "name": "mike india delta mike",
+    "profile": "fx",
+    "file": "foxtrot foxtrot golf charlie",
+    "mime_type": "foxtrot india echo foxtrot"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "w"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": ""
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_create",
+   "args": {
+    "profile": "claude",
+    "body": "charlie november kilo juliet",
+    "labels": {},
+    "plan": [
+     {},
+     {}
+    ],
+    "needs": [],
+    "channel": "random",
+    "no_sync": false
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_read",
+   "args": {
+    "label": "lima echo golf india",
+    "limit": 1882,
+    "channel": "dev"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "d"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_task_claim",
+   "args": {
+    "id": {
+     "$from": 51,
+     "path": "structuredContent.id"
+    },
+    "label": "bravo india alpha bravo",
+    "profile": "fx",
+    "channel": "feedback"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_create",
+   "args": {
+    "id": {
+     "$from": 52,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx",
+    "no_sync": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_schedule_cancel",
+   "args": {
+    "id": {
+     "$from": 97,
+     "path": "structuredContent.id"
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_edit",
+   "args": {
+    "id": {
+     "$from": 4,
+     "path": "structuredContent.id"
+    },
+    "profile": "fx",
+    "body": "bravo lima juliet mike",
+    "if_revision": 1
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "agent-board_task_block",
+   "args": {
+    "id": {
+     "$from": 50,
+     "path": "structuredContent.id"
+    },
+    "profile": "claude",
+    "kind": "kilo charlie hotel hotel",
+    "question": "alpha lima golf juliet"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_read",
+   "args": {
+    "state": "claimed"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_edit",
+   "args": {
+    "id": {
+     "$from": 39,
+     "path": "structuredContent.id"
+    },
+    "profile": "worker-1",
+    "body": "lima mike golf november",
+    "if_revision": 2
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "agent-board_badge",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_channels",
+   "args": {
+    "prefix": "work/"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "agent-board_badge",
+   "args": {}
+  }
+ ]
+}

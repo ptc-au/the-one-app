@@ -1,0 +1,37 @@
+// What two builds of an app legitimately answer differently, made the same so a diff shows only what's wrong:
+//  - an id (`msg_` and the like, or a long hex string) is random: it becomes `<id 1>`, `<id 2>` in the order it first
+//    appears in the answers, so the same ids in the same places stay the same and a wrong one is still a difference;
+//  - a time is the clock's: an ISO time becomes `<time>`, as does a number under a key that names a time (`*_at`,
+//    `lease_until`, `expires`) when it's a time in seconds or milliseconds;
+//  - a token or secret an app makes is random: `<secret>`;
+//  - a list an app keeps as a set, not in an order (`needs`, `readied`: Elixir's maps give them in a random id's order), is sorted.
+// Everything else, the order of a list included, has to match.
+const ID = /(?<![A-Za-z0-9_-])(?:[a-z]{2,8}_[A-Za-z0-9_-]{10,}|[0-9a-f]{16,}|uploads\/[0-9a-f]{32})(?![A-Za-z0-9_-])/g;
+const TIME = /\b\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)\b/g;
+const TIME_KEY = /(?:_at|_until|_by|at|until|expires|expiry|deadline|time|timestamp|due)$/i;
+const SECRET_KEY = /^(?:token|secret|password|key)$/i;
+const SETS = new Set(["needs", "readied"]);
+
+export function normalize(value: unknown, ids = new Map<string, number>()): unknown {
+  const id = (text: string) => text.replace(ID, (found) => `<id ${ids.set(found, ids.get(found) ?? ids.size + 1).get(found)}>`);
+  const walk = (inside: unknown, key = ""): unknown => {
+    if (typeof inside === "string") return SECRET_KEY.test(key) ? "<secret>" : id(inside.replace(TIME, "<time>"));
+    if (typeof inside === "number") return TIME_KEY.test(key) && (inside > 1e9 || inside < 0) ? "<time>" : inside;
+    if (Array.isArray(inside)) {
+      const items = inside.map((item) => walk(item, key));
+      return SETS.has(key) ? items.sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))) : items;
+    }
+    if (inside && typeof inside === "object") return Object.fromEntries(Object.entries(inside).map(([name, item]) => [name, walk(item, name)]));
+    return inside;
+  };
+  return walk(value);
+}
+
+// The differences between two answer lists, as `step tool path: was, now`.
+export function differences(was: unknown, now: unknown, path = "", out: string[] = []): string[] {
+  if (JSON.stringify(was) === JSON.stringify(now)) return out;
+  if (was && now && typeof was === "object" && typeof now === "object" && Array.isArray(was) === Array.isArray(now)) {
+    for (const key of new Set([...Object.keys(was), ...Object.keys(now)])) differences((was as any)[key], (now as any)[key], `${path}${path ? "." : ""}${key}`, out);
+  } else out.push(`${path}: ${JSON.stringify(was)?.slice(0, 200)} -> ${JSON.stringify(now)?.slice(0, 200)}`);
+  return out;
+}
