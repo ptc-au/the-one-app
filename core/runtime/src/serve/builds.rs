@@ -44,7 +44,7 @@ impl Server {
         Ok((status, version, response.json().await.unwrap_or(Value::Null)))
     }
 
-    fn read_json(&self, blob: &str) -> Value {
+    pub(super) fn read_json(&self, blob: &str) -> Value {
         self.config.bucket.read(blob).ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok()).unwrap_or(Value::Null)
     }
 

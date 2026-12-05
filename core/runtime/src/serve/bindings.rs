@@ -156,7 +156,11 @@ impl Server {
                     subject: Some("network".into()),
                     caller: json!({ "kind": "housekeeping", "permissions": [] }),
                 };
-                for exported in telemetry::exported(&records, &over, &self.config.key, now, random) {
+                let key = &self.config.key;
+                let name = self.read_json(&format!("servers/{key}/name"));
+                let name = name.as_str().map_or_else(|| key.chars().take(8).collect(), String::from);
+                let server = telemetry::Server { key, name: &name, build: &self.build_name() };
+                for exported in telemetry::exported(&records, &over, &server, now, random) {
                     self.hook("observe", "exported", exported, &housekeeping).await?;
                 }
                 Value::Null

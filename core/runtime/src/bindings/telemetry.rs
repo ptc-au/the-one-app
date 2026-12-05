@@ -49,20 +49,33 @@ fn scope() -> Option<InstrumentationScope> {
     Some(InstrumentationScope { name: "one.runtime".into(), ..Default::default() })
 }
 
+/// Which server says it, as One Core's resource says: its key, its machine's name (the first 8 characters of its key
+/// until it has one) and its build.
+pub struct Server<'a> {
+    pub key: &'a str,
+    pub name: &'a str,
+    pub build: &'a str,
+}
+
 /// The `exported` hook's payloads, one for each signal there's something of: `{ signal, otlp }`, OTLP's protobuf in
 /// base64. `now` is in nanoseconds since 1970, and `random` gives ids for spans that need them.
 pub fn exported(
     records: &[Value],
     over: &Map<String, Value>,
-    server: &str,
+    server: &Server,
     now: u64,
     mut random: impl FnMut(&mut [u8]),
 ) -> Vec<Value> {
     let resource = Some(Resource {
-        attributes: [("service.name", json!("one")), ("one.server", json!(server))]
-            .iter()
-            .filter_map(|(k, v)| attribute(k, v))
-            .collect(),
+        attributes: [
+            ("service.name", json!("one-server")),
+            ("service.version", json!(server.build)),
+            ("one.server", json!(server.key)),
+            ("host.name", json!(server.name)),
+        ]
+        .iter()
+        .filter_map(|(k, v)| attribute(k, v))
+        .collect(),
         ..Default::default()
     });
     let (mut spans, mut points, mut logs) = (vec![], vec![], vec![]);
