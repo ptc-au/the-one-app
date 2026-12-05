@@ -62,9 +62,12 @@ impl Server {
                     });
                 }
                 if ticks % super::servers::EVERY == 0 {
-                    if let Err(e) = me.prune(super::servers::DEAD_AFTER).await {
-                        eprintln!("the network's servers: {e}");
-                    }
+                    let me = me.clone();
+                    tokio::spawn(async move {
+                        if let Err(e) = me.prune(super::servers::DEAD_AFTER).await {
+                            eprintln!("the network's servers: {e}");
+                        }
+                    });
                 }
                 ticks += 1;
                 me.schedules(now, &mut looked);
