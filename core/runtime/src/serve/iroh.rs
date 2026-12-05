@@ -111,9 +111,10 @@ impl Server {
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message["method"].as_str().unwrap_or_default().to_string();
-        if method == "one/runtime" || method == "one/renamed" {
+        if matches!(method.as_str(), "one/runtime" | "one/renamed" | "one/deployed") {
             let answer = match method.as_str() {
                 "one/runtime" => self.runtime_for(&from.to_string(), &message["params"]).await,
+                "one/deployed" => self.deployed_elsewhere(&from.to_string()).await,
                 _ => self.renamed_elsewhere(&from.to_string(), &message["params"]).await,
             };
             return Some(match answer {

@@ -441,7 +441,7 @@ fn owner_and_app(key: &str) -> Option<(String, &str)> {
 /// The apps the bucket lists as deployed (among `names`, if given) whose runtime version keeps a database, each built
 /// as `serve` builds it and loaded for its manifest.
 fn kept(bucket: &S3Bucket, tools: &apps::Tools, names: Option<&[&str]>, work: &Path) -> Result<(Vec<Kept>, Vec<String>)> {
-    let wanted = listed::wanted(listed::read(bucket)?);
+    let wanted = listed::wanted(listed::read(bucket, &mut Default::default())?);
     let listings: Vec<_> = wanted.values().filter(|l| names.is_none_or(|names| names.contains(&l.name.as_str()))).collect();
     let builds = work.join("builds");
     fs::create_dir_all(&builds)?;

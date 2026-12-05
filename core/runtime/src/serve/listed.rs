@@ -7,13 +7,14 @@
 //! A deploy through this server (`deploy`) writes the same, and the app's build beside its source (`build.zip`), so a
 //! server only loads it. An app deployed before builds were kept is built by the first server that loads it, which keeps it.
 use super::Server;
-use crate::database::bucket::BucketStore;
+use crate::database::bucket::{BucketStore, List};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// How often the listings are looked at, in seconds. Each look is one listing of the bucket and a read of each blob.
-pub const EVERY: u64 = 30;
+/// How often the listings are looked at, in seconds, as well as when a server that deployed or renamed says so
+/// (`one/deployed`, `one/renamed`). Each look is one listing of the bucket, and a read of each blob whose etag changed.
+pub const EVERY: u64 = 600;
 
 const PREFIX: &str = "network/deployed/";
 
@@ -77,8 +78,9 @@ impl Server {
     pub async fn listings(self: &Arc<Self>) -> anyhow::Result<()> {
         // One look at a time: the server's start and its timer look at once, and the second finds the first's work done.
         let mut seen = self.listed.lock().await;
-        let bucket = self.config.bucket.clone();
-        let read = tokio::task::spawn_blocking(move || read(&*bucket)).await??;
+        let (bucket, mut known) = (self.config.bucket.clone(), std::mem::take(&mut *self.etags.lock().unwrap()));
+        let (read, known) = tokio::task::spawn_blocking(move || read(&*bucket, &mut known).map(|read| (read, known))).await??;
+        *self.etags.lock().unwrap() = known;
         let wanted = wanted(read);
         for name in seen.keys().filter(|name| !wanted.contains_key(*name)).cloned().collect::<Vec<_>>() {
             if seen.remove(&name).is_some_and(|gone| gone.loaded()) {
@@ -148,16 +150,33 @@ pub fn images(work: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(work.join("apps/images/v8")).filter(|folder| folder.is_dir())
 }
 
-/// Every listing under `network/deployed/`, by key, with what it says (none where it isn't JSON).
-pub fn read(bucket: &(impl BucketStore + ?Sized)) -> anyhow::Result<Vec<(String, Option<Value>)>> {
-    bucket
-        .list(PREFIX)?
-        .into_iter()
-        .map(|key| {
-            let listing = bucket.read(&key)?.and_then(|(blob, _)| serde_json::from_slice(&blob).ok());
-            Ok((key, listing))
-        })
-        .collect()
+/// What was read of each listing, by key: its etag, as the bucket's listing gives it, and what it says.
+pub type Etags = HashMap<String, (String, Option<Value>)>;
+
+/// Every listing under `network/deployed/`, by key, with what it says (none where it isn't JSON). Only those whose
+/// etag isn't what `known` has are read, and `known` is left with what's listed now.
+pub fn read(bucket: &(impl BucketStore + ?Sized), known: &mut Etags) -> anyhow::Result<Vec<(String, Option<Value>)>> {
+    let mut objects = vec![];
+    let mut list = List { prefix: PREFIX.to_string(), ..List::default() };
+    loop {
+        let page = bucket.page(&list)?;
+        objects.extend(page.objects);
+        match page.cursor {
+            Some(cursor) => list.cursor = Some(cursor),
+            None => break,
+        }
+    }
+    let mut now = Etags::new();
+    for object in objects {
+        let kept = known.remove(&object.key).filter(|(etag, _)| *etag == object.etag);
+        let (etag, listing) = match kept {
+            Some(kept) => kept,
+            None => (object.etag, bucket.read(&object.key)?.and_then(|(blob, _)| serde_json::from_slice(&blob).ok())),
+        };
+        now.insert(object.key, (etag, listing));
+    }
+    *known = now;
+    Ok(known.iter().map(|(key, (_, listing))| (key.clone(), listing.clone())).collect())
 }
 
 /// The apps the listings in `read` name, by app name.

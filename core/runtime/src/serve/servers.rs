@@ -89,6 +89,15 @@ impl Server {
         Ok(json!({}))
     }
 
+    /// `one/deployed` from another of the network's servers, `from`: it wrote a listing, which this server reads now.
+    pub(super) async fn deployed_elsewhere(self: &Arc<Self>, from: &str) -> Result<Value, String> {
+        if !self.server_keys().await?.iter().any(|k| k == from) {
+            return Err("Only the network's servers say what was deployed".into());
+        }
+        self.listings().await.map_err(|e| format!("{e:#}"))?;
+        Ok(json!({}))
+    }
+
     /// Takes off the network's list each server, but this one, that hasn't answered for `dead_after`, keeping the last
     /// server as `OneCore.Servers.List.remove/2` does.
     pub async fn prune(&self, dead_after: Duration) -> Result<(), String> {

@@ -291,6 +291,9 @@ impl Server {
                     Seen { key: format!("network/deployed/{subject}/{name}"), code, from: source.from.clone(), why: None },
                 );
                 self.told_apps();
+                // The network's other servers look at the listings now, where they look only every `listed::EVERY`.
+                let me = self.clone();
+                tokio::spawn(async move { me.tell_servers("one/deployed", json!({})).await });
                 Ok(())
             }
             other => {
