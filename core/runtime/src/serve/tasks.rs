@@ -54,9 +54,12 @@ struct Running {
     abort: AbortHandle,
 }
 
-/// The tasks this server runs, by id.
+/// The tasks this server runs, by id, and when it last swept each person's, which it does at most once in `SWEEP`.
 #[derive(Default)]
-pub struct Tasks(Mutex<HashMap<String, Running>>);
+pub struct Tasks(Mutex<HashMap<String, Running>>, Mutex<HashMap<String, std::time::Instant>>);
+
+/// How long a person's tasks go unswept: each sweep lists their tasks in the bucket, and what it removes ended an hour ago.
+const SWEEP: std::time::Duration = std::time::Duration::from_secs(3600);
 
 /// The error a request is refused with when its client doesn't say it takes tasks and it needs one.
 pub fn required(id: &Value) -> Value {
@@ -202,12 +205,22 @@ impl Server {
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())?;
-        let (me, swept) = (self.clone(), subject.clone());
-        self.rt.spawn(async move {
-            if let Err(why) = me.task_sweep(&swept).await {
-                eprintln!("runtime: {swept}'s tasks weren't swept: {why}");
+        let due = {
+            let mut swept = self.held.tasks.1.lock().unwrap();
+            let due = swept.get(&subject).is_none_or(|at| at.elapsed() >= SWEEP);
+            if due {
+                swept.insert(subject.clone(), std::time::Instant::now());
             }
-        });
+            due
+        };
+        if due {
+            let (me, swept) = (self.clone(), subject.clone());
+            self.rt.spawn(async move {
+                if let Err(why) = me.task_sweep(&swept).await {
+                    eprintln!("runtime: {swept}'s tasks weren't swept: {why}");
+                }
+            });
+        }
         let (me, call, owner, run) = (self.clone(), params.clone(), who.clone(), (subject.clone(), name.clone()));
         let runner = self.rt.spawn(async move { me.tools_call(&call, &owner).await });
         self.held
