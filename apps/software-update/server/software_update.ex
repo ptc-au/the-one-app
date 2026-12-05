@@ -122,6 +122,13 @@ defmodule SoftwareUpdate do
         outputs: %{type: "object", properties: %{testflight: testflight}, required: ["testflight"]}
       },
       %{
+        name: "set_oldest_build",
+        description:
+          "Sets the oldest build of a client the network serves, as `one builds` names a build (0.52.86+7447.c5340ea3af3b), or null for any: an older one is refused, at the edge where its call would wake a sleeping server and by a server otherwise, and is told it's too old to update itself and to download the app again from <address>/download. Pick one below every device in use (`one builds` lists each device's)",
+        inputs: %{type: "object", properties: %{build: %{type: ["string", "null"]}}, required: ["build"]},
+        outputs: %{type: "object", properties: %{oldest_build: %{type: ["string", "null"]}}, required: ["oldest_build"]}
+      },
+      %{
         name: "installer",
         read_only: true,
         background: true,
@@ -171,6 +178,14 @@ defmodule SoftwareUpdate do
   end
 
   def call("installers", _inputs, call), do: %{installers: installers(call), testflight: testflight(call)}
+
+  def call("set_oldest_build", %{"build" => build}, call) do
+    if build != nil and not Regex.match?(~r/^\d+\.\d+\.\d+\+\d+/, build),
+      do: raise(Call.Refused, "A build is named as `one builds` names it: 0.52.86+7447.c5340ea3af3b.")
+
+    if build, do: Artifact.update(call.own, "oldest-build", fn _was -> build end), else: Artifact.remove(call.own, "oldest-build")
+    %{oldest_build: build}
+  end
 
   def call("set_testflight_link", %{"link" => link}, call) do
     if link != nil and not String.starts_with?(link, "https://testflight.apple.com/join/"),

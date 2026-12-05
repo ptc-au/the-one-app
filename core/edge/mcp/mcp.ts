@@ -10,6 +10,8 @@
 import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
+import { networkApp } from "../presigner/presigner.ts";
+import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
 import rules from "../../server/priv/rules.md";
@@ -418,6 +420,36 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
   return new Response([204, 304].includes(status) ? null : sent, { status, headers: result?.headers ?? [] });
 }
 
+/** The count of commits in a build's metadata, which only grows on main: `0.32.198+4449.03d2afd33ea1` is 4449. */
+const count = (build: string) => Number(build.split("+")[1]?.split(".")[0] ?? 0);
+
+/** The count of the network's oldest build of a client (`set_oldest_build` in Software Update), 0 for none, as it was read lately. */
+let oldest: { at: number; count: Promise<number> } | undefined;
+const OLDEST_KEPT = 60_000;
+function oldestBuild(env: Env): Promise<number> {
+  if (!oldest || Date.now() - oldest.at > OLDEST_KEPT) {
+    oldest = {
+      at: Date.now(),
+      // A bucket that doesn't answer refuses nobody: the servers check too (`OneCore.Builds.too_old?/1`).
+      count: networkApp(env, "software-update", "oldest-build").then((build) => (build ? count(build) : 0), () => 0),
+    };
+  }
+  return oldest.count;
+}
+
+/**
+ * The refusal of a client built before the network's oldest, which it's answered at the edge, as a server answers it
+ * (`OneCore.Mcp`), so no call of it holds for a sleeping server or wakes one: it's refused as one whose protocol the network
+ * no longer speaks, saying the newest it speaks, which a client that shows that for a protocol behind shows as Update
+ * Required, and one at the newest shows the message.
+ */
+async function tooOld(env: Env, host: string | null | undefined, id: unknown, build: unknown, modern: boolean | undefined) {
+  if (typeof build !== "string" || !(count(build) > 0 && count(build) < (await oldestBuild(env)))) return undefined;
+  const message = `This app is too old to update itself: download it again from ${host ? `https://${host}` : "the network's address"}/download`;
+  const data = { ...status(Code.FAILED_PRECONDITION, "UNSUPPORTED_PROTOCOL_VERSION", message), supported: { oldest: SPEAKS.newest, newest: SPEAKS.newest }, version: env.VERSION };
+  return Response.json({ jsonrpc: "2.0", id: id ?? null, error: { code: -32022, message, data } }, { status: modern ? 400 : 200 });
+}
+
 /** What MCP says of a request in its `_meta`, under its own prefix: its version, and its client and what that can do. */
 const MCP = "io.modelcontextprotocol/";
 const VERSION = `${MCP}protocolVersion`;
@@ -450,6 +482,10 @@ async function forward(
   }
   const meta = call.params?._meta ?? {};
   const modern = headers && (VERSION in meta || (headers.get("mcp-protocol-version") ?? "") >= "2026-07-28");
+  if ("device" in from) {
+    const refused = await tooOld(env, headers?.get("host"), call.id, meta.version, modern);
+    if (refused) return refused;
+  }
   const mismatch = modern && mismatched(headers, call);
   if (mismatch) return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32020, message: `Header mismatch: ${mismatch}`, data: status(Code.INVALID_ARGUMENT, "HEADER_MISMATCH", `Header mismatch: ${mismatch}`) } }, { status: 400 });
   const subject = "device" in from ? meta.subject : undefined;

@@ -152,6 +152,24 @@ defmodule OneCore.Builds do
   end
 
   @doc """
+  The count (`count/1`) of the oldest build of a client the network serves, which its owner sets in Software Update
+  (`set_oldest_build`, its blob `oldest-build`), or 0 for none. Read at most once a minute, as it's asked of every
+  request. The edge reads the same blob, for the calls that never reach a server (`core/edge/mcp/mcp.ts`).
+  """
+  def oldest do
+    OneCore.Cache.fetch(__MODULE__, :oldest, fn ->
+      case Bucket.read("network/own/software-update/oldest-build") do
+        {:ok, build, _tag} -> {:commit, count(build), expire: 60_000}
+        :absent -> {:commit, 0, expire: 60_000}
+      end
+    end)
+  end
+
+  @doc "Whether `build`, which a client says it is (`_meta.version`), is older than the network serves: one that says none isn't."
+  def too_old?(build) when is_binary(build), do: (count = count(build)) > 0 and count < oldest()
+  def too_old?(_build), do: false
+
+  @doc """
   Keeps which build the device whose key is `device`, `by`'s, says it is, the protocol it speaks, its name and the
   `command` that ran it if a terminal did, when that's changed, and the build isn't an older one than it kept. Every
   program that runs as the device says it, as its token renews: an agent's `one mcp` runs for as long as its agent

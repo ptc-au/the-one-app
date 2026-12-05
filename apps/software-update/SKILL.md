@@ -48,6 +48,15 @@ an upload: `one software-update publish_installer --platform mac --name "the PTC
 updates itself: a Mac's from its disk image, and Windows' from its program, `windows-program`, published beside its
 installer with its SHA-256, which the download page doesn't offer.
 
+## The oldest build
+
+`set_oldest_build` sets the oldest build of a client the network serves, as `one builds` names a build, or null for any.
+A client built before it is refused, at the edge where its call would otherwise wake or hold a sleeping server, and by a
+server otherwise (a call over iroh): it's told it's too old to update itself, and to download the app again from
+<address>/download. The calls an update is made of (`builds`, `download`, `update`) are the exception at a server, as for
+any protocol: a client of any build can always update by them. Choose one below every device in use, which `one builds`
+lists with each one's build.
+
 ## The download page
 
 The network's download page is <address>/download, for whoever's signed in to the network: someone who isn't signs in

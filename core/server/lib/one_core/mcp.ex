@@ -385,18 +385,30 @@ defmodule OneCore.Mcp do
   defp talks(_method, params) do
     theirs = Protocol.of(meta(params)["protocol"])
 
-    if Protocol.speaks?(theirs) do
-      :ok
-    else
-      here = Servers.name(Server.key()) || "This server"
-      speaks = "#{here} speaks protocol #{Protocol.name(Protocol.range())}, and what asked #{Protocol.name(theirs)}"
+    cond do
+      not Protocol.speaks?(theirs) ->
+        here = Servers.name(Server.key()) || "This server"
+        speaks = "#{here} speaks protocol #{Protocol.name(Protocol.range())}, and what asked #{Protocol.name(theirs)}"
 
-      why =
-        if Protocol.behind?(theirs),
-          do: "#{speaks}, which is older: they talk once what asked is updated (`one update`)",
-          else: "#{speaks}, which is newer: they talk once #{here} is updated"
+        why =
+          if Protocol.behind?(theirs),
+            do: "#{speaks}, which is older: they talk once what asked is updated (`one update`)",
+            else: "#{speaks}, which is newer: they talk once #{here} is updated"
 
-      {:error, -32022, why, %{supported: Protocol.range(), requested: theirs, version: Builds.build()}}
+        {:error, -32022, why, %{supported: Protocol.range(), requested: theirs, version: Builds.build()}}
+
+      Builds.too_old?(meta(params)["version"]) ->
+        # A client built before the network's oldest (`Builds.oldest/0`) is refused as one whose protocol the network no
+        # longer speaks, saying the newest it speaks: a client that shows that for a protocol behind shows it's too old,
+        # and one at the newest shows the message. The edge refuses the same (`tooOld` in `core/edge/mcp/mcp.ts`).
+        newest = Protocol.range()["newest"]
+        address = Application.get_env(:one_core, :address)
+
+        {:error, -32022, "This app is too old to update itself: download it again from #{address}/download",
+         %{supported: %{oldest: newest, newest: newest}, version: Builds.build()}}
+
+      true ->
+        :ok
     end
   end
 
