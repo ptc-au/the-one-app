@@ -318,7 +318,7 @@ export interface Notify {
 
 /** `env.EVENTS`: emits one of the app's declared events (`<app>.<event>`), kept for subscribers and MCP. */
 export interface Events {
-  emit(event: string, payload: JsonObject): Promise<void>;
+  emit(event: string, payload: JsonObject, options?: { readonly subject?: Subject; readonly idempotencyKey?: string }): Promise<void>;
 }
 
 /** `env.HOOKS`: calls the hooks this app offers, answered by every app that subscribes with `onHook`. */
@@ -405,9 +405,14 @@ export interface AppSkill {
   readonly resources: readonly { readonly uri: string }[];
 }
 
-/** `env.APPS`: calls another app's query or mutation as the same subject, and lists the apps installed for it. */
+/** `env.APPS`: calls another app's query or mutation as the same subject (or `subject` for the app's own cross-subject calls), and lists the apps installed for it. */
 export interface Apps {
-  call<T = JsonValue>(app: string, tool: string, args?: JsonObject, options?: { readonly idempotencyKey?: string }): Promise<T>;
+  call<T = JsonValue>(
+    app: string,
+    tool: string,
+    args?: JsonObject,
+    options?: { readonly idempotencyKey?: string; readonly subject?: Subject },
+  ): Promise<T>;
   list(options?: { readonly subject?: Subject }): Promise<readonly InstalledApp[]>;
   /** Every deployed app visible to the caller across the network, with who each runs for. */
   deployed(): Promise<readonly DeployedApp[]>;
