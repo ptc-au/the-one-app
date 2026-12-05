@@ -147,22 +147,7 @@ impl Server {
             "telemetry.record" => {
                 let records = args["records"].as_array().cloned().unwrap_or_default();
                 let over = args["attributes"].as_object().cloned().unwrap_or_default();
-                let now =
-                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos()
-                        as u64;
-                let random = |b: &mut [u8]| getrandom::fill(b).expect("the OS has randomness");
-                let housekeeping = Principal {
-                    actor: None,
-                    subject: Some("network".into()),
-                    caller: json!({ "kind": "housekeeping", "permissions": [] }),
-                };
-                let key = &self.config.key;
-                let name = self.read_json(&format!("servers/{key}/name"));
-                let name = name.as_str().map_or_else(|| key.chars().take(8).collect(), String::from);
-                let server = telemetry::Server { key, name: &name, build: &self.build_name() };
-                for exported in telemetry::exported(&records, &over, &server, now, random) {
-                    self.hook("observe", "exported", exported, &housekeeping).await?;
-                }
+                self.export(&records, &over).await?;
                 Value::Null
             }
             "push.xWing" => push::x_wing(text("key"), text("signed")),
@@ -264,6 +249,26 @@ impl Server {
 
     fn first_owner(&self) -> &str {
         self.config.owners.first().map_or("network", String::as_str)
+    }
+
+    /// Tells the apps that observe `exported` what `records` make, as `env.TELEMETRY.record` does.
+    pub(super) async fn export(&self, records: &[Value], over: &serde_json::Map<String, Value>) -> Result<(), String> {
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
+        let random = |b: &mut [u8]| getrandom::fill(b).expect("the OS has randomness");
+        let housekeeping = Principal {
+            actor: None,
+            subject: Some("network".into()),
+            caller: json!({ "kind": "housekeeping", "permissions": [] }),
+        };
+        let key = &self.config.key;
+        let name = self.read_json(&format!("servers/{key}/name"));
+        let name = name.as_str().map_or_else(|| key.chars().take(8).collect(), String::from);
+        let server = telemetry::Server { key, name: &name, build: &self.build_name() };
+        for exported in telemetry::exported(records, over, &server, now, random) {
+            self.hook("observe", "exported", exported, &housekeeping).await?;
+        }
+        Ok(())
     }
 
     /// `env.DEVICES.owner`: the person a device belongs to: whose it proved it is as it said it's watching, or, for

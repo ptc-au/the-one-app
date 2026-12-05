@@ -686,7 +686,10 @@ impl Server {
                 mcp::meta(result).insert("noStore".into(), json!(true));
             }
         };
-        match self.call(&app, &tool, args, who, false).await {
+        let began = std::time::Instant::now();
+        let called = self.call(&app, &tool, args, who, false).await;
+        self.spanned(&app.name, &tool, who, &called, began.elapsed());
+        match called {
             Ok(answer) => {
                 if let Some(def) = app.tool(&tool) {
                     self.changed_by(&app.name, def, who);
@@ -727,6 +730,48 @@ impl Server {
                 result
             }
         }
+    }
+
+    /// Records a call as a span, as One Core's `observed` does: the app, the tool, whose call it was (an owner, or
+    /// `link`) and how it ended, never what it was given or answered. A call refused for who asked or what it was
+    /// given is the caller's mistake, not the tool's: its outcome is `refused` and its span isn't an error.
+    fn spanned(
+        self: &Arc<Self>,
+        app: &str,
+        tool: &str,
+        who: &Principal,
+        ended: &Result<Value, String>,
+        took: std::time::Duration,
+    ) {
+        let (outcome, error) = match ended {
+            Ok(_) => ("ok", None),
+            Err(why) => {
+                let name = serde_json::from_str::<Value>(why).ok().and_then(|v| v["name"].as_str().map(String::from));
+                match name.as_deref() {
+                    Some("RefusedError" | "InvalidInput") => ("refused", None),
+                    _ => ("error", Some(why.chars().take(1000).collect::<String>())),
+                }
+            }
+        };
+        let owner =
+            if who.actor.as_deref().is_some_and(is_link) { "link" } else { who.subject.as_deref().unwrap_or("network") };
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis();
+        let mut record = json!({
+            "name": format!("{app} {tool}"),
+            "kind": "server",
+            "took": took.as_secs_f64() * 1000.0,
+            "time": ms as u64,
+            "attributes": { "one.app": app, "one.tool": tool, "one.for": owner, "one.outcome": outcome },
+        });
+        if let Some(error) = error {
+            record["error"] = json!(error);
+        }
+        let me = self.clone();
+        self.rt.spawn(async move {
+            if let Err(why) = me.export(&[record], &Default::default()).await {
+                eprintln!("runtime: a call's span wasn't exported: {why}");
+            }
+        });
     }
 
     /// A screen opened by its tool: where it is, its inputs as its path and query, for the router page to draw it.

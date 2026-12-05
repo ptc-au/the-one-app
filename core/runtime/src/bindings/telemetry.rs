@@ -110,7 +110,11 @@ pub fn exported(
                     (t, vec![])
                 }
             };
-            let kind = if record["kind"] == "client" { span::SpanKind::Client } else { span::SpanKind::Internal };
+            let kind = match record["kind"].as_str() {
+                Some("client") => span::SpanKind::Client,
+                Some("server") => span::SpanKind::Server,
+                _ => span::SpanKind::Internal,
+            };
             spans.push(Span {
                 trace_id,
                 span_id,
