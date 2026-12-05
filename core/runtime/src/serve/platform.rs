@@ -118,8 +118,10 @@ impl Server {
                 plain(Value::Array(self.installed(&seen)))
             }
             "apps.deployed" => plain(Value::Array(self.deployed())),
-            "apps.skills" => plain(Value::Array(self.skills())),
-            "apps.readSkill" => plain(self.read_skill(args["uri"].as_str().unwrap_or_default())),
+            "apps.skills" => plain(Value::Array(self.skills(&self.seen(who.subject.as_deref()).await))),
+            "apps.readSkill" => {
+                plain(self.read_skill(args["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await))
+            }
             "hooks.collect" | "hooks.validate" | "hooks.mutate" => {
                 // A hook the app offers is `<app>.<hook>`; one it doesn't is the platform's own (`reach`, `renamed`).
                 let named = args["hook"].as_str().unwrap_or_default();
@@ -354,12 +356,12 @@ impl Server {
     }
 
     /// `env.APPS.skills()`: each app's skill, `skill://<app>/SKILL.md`, and the files beside it.
-    fn skills(&self) -> Vec<Value> {
+    fn skills(&self, seen: &super::visible::Seen) -> Vec<Value> {
         self.apps
             .read()
             .unwrap()
             .values()
-            .filter(|app| app.folder.join("SKILL.md").is_file())
+            .filter(|app| seen.contains_key(&app.name) && app.folder.join("SKILL.md").is_file())
             .map(|app| {
                 let uri = format!("skill://{}/SKILL.md", app.name);
                 json!({ "uri": uri, "resources": [{ "uri": uri }] })
@@ -367,11 +369,11 @@ impl Server {
             .collect()
     }
 
-    fn read_skill(&self, uri: &str) -> Value {
+    fn read_skill(&self, uri: &str, seen: &super::visible::Seen) -> Value {
         let Some((app, path)) = uri.strip_prefix("skill://").and_then(|r| r.split_once('/')) else {
             return Value::Null;
         };
-        match self.served(app) {
+        match self.served(app).filter(|s| seen.contains_key(&s.name)) {
             Some(served) if !path.contains("..") => {
                 std::fs::read_to_string(served.folder.join(path)).map(Value::String).unwrap_or(Value::Null)
             }

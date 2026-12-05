@@ -557,9 +557,9 @@ impl Server {
     }
 
     /// `events/list`: the events of the apps here, as `events/list` answers them, a hundred at a time.
-    pub(super) fn events_list(&self, params: &Value) -> Result<Value, Failed> {
+    pub(super) fn events_list(&self, params: &Value, seen: &super::visible::Seen) -> Result<Value, Failed> {
         let mut events: Vec<Value> = vec![];
-        for app in self.apps.read().unwrap().values() {
+        for app in self.apps.read().unwrap().values().filter(|a| seen.contains_key(&a.name)) {
             for event in app.described["app"]["events"].as_array().into_iter().flatten() {
                 events.push(json!({
                     "name": format!("{}.{}", app.name, event["name"].as_str().unwrap_or_default()),

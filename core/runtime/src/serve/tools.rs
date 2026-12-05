@@ -97,7 +97,7 @@ impl Server {
                 Err(why) => refused(why),
             },
             "call" => self.code_calls(&args["calls"], who).await,
-            "skills" => match self.skills_run(args) {
+            "skills" => match self.skills_run(args, &self.seen(who.subject.as_deref()).await) {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
             },

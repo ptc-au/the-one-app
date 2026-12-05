@@ -72,8 +72,9 @@ impl Server {
         })
     }
 
-    /// `resources/list`: the UI library's files, then each app's built page and what it loads.
-    pub fn resources(&self) -> Vec<Value> {
+    /// `resources/list`: the UI library's files, then the built page and what it loads of each app that runs for
+    /// whoever asks (`seen`).
+    pub fn resources(&self, seen: &super::visible::Seen) -> Vec<Value> {
         let library = self.library();
         let mut out: Vec<Value> = library
             .files
@@ -81,7 +82,7 @@ impl Server {
             .filter(|(path, _)| path.starts_with("client/") && loaded(path))
             .map(|(path, _)| json!({ "uri": format!("ui://ui/{}/{path}", library.code), "name": path, "mimeType": kind(path) }))
             .collect();
-        for app in self.apps.read().unwrap().values() {
+        for app in self.apps.read().unwrap().values().filter(|a| seen.contains_key(&a.name)) {
             let Some(client) = &app.client else { continue };
             // The app's first screen is what it opens to, as an entrypoint is: under its category, where its route
             // says one, and otherwise its app's.

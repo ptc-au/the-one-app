@@ -498,7 +498,7 @@ impl Server {
             }
             "events/list" | "events/poll" | "events/subscribe" | "events/unsubscribe" => {
                 let done = match method {
-                    "events/list" => self.events_list(params),
+                    "events/list" => self.events_list(params, &self.seen(who.subject.as_deref()).await),
                     "events/poll" => self.events_poll(params, &who).await,
                     "events/subscribe" => self.events_subscribe(params, &who).await,
                     _ => self.events_unsubscribe(params, &who).await,
@@ -516,8 +516,8 @@ impl Server {
                     tasks::required(&id)
                 }
             }
-            "resources/list" => mcp::reply(&id, json!({ "resources": self.resources() })),
-            "resources/read" => match self.read(params["uri"].as_str().unwrap_or_default()) {
+            "resources/list" => mcp::reply(&id, json!({ "resources": self.resources(&self.seen(who.subject.as_deref()).await) })),
+            "resources/read" => match self.read(params["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await) {
                 Some(contents) => mcp::reply(&id, json!({ "contents": [contents] })),
                 None => mcp::error(&id, -32002, "There's no such resource."),
             },
@@ -681,9 +681,11 @@ impl Server {
     }
 
     /// A file of an app's, `ui://<app>/<code>/<path>`, as MCP's `resources/read` gives one.
-    pub fn read(&self, uri: &str) -> Option<Value> {
+    /// What's at `uri`, of the UI library or of an app that runs for whoever asks (`seen`).
+    pub fn read(&self, uri: &str, seen: &visible::Seen) -> Option<Value> {
         if let Some(named) = uri.strip_prefix("ui://icons/") {
-            let apps: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
+            let apps: Vec<Arc<Served>> =
+                self.apps.read().unwrap().values().filter(|a| seen.contains_key(&a.name)).cloned().collect();
             let found = apps.iter().find_map(|app| {
                 let path = app.described["app"]["icon"].as_str()?;
                 (icon(&app.folder, path)?.strip_prefix("ui://icons/")? == named).then(|| app.folder.join(path))
@@ -697,7 +699,7 @@ impl Server {
             let (data, _) = self.library_file(code, path)?;
             return self.contents(uri, &data, path);
         }
-        let served = self.served(app).filter(|s| s.code == code)?;
+        let served = self.served(app).filter(|s| s.code == code && seen.contains_key(&s.name))?;
         if path.contains("..") {
             return None;
         }

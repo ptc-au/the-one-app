@@ -164,21 +164,21 @@ impl Skill {
 
 impl Server {
     /// Every skill there is, One Core's own first, then the UI library's, then each app's in the order of their names.
-    pub fn skills_found(&self) -> Vec<Skill> {
+    pub fn skills_found(&self, seen: &super::visible::Seen) -> Vec<Skill> {
         let mut found = vec![own("building-apps", BUILDING_APPS), own("adding-apps", ADDING_APPS)];
         for skill in in_folder(&self.library().folder, "ui", "ui", None) {
             found.push(skill);
         }
         let apps = self.apps.read().unwrap();
-        for (name, app) in apps.iter() {
+        for (name, app) in apps.iter().filter(|(name, _)| seen.contains_key(*name)) {
             found.extend(in_folder(&app.folder, name, &format!("{name}/{name}"), Some(name)));
         }
         found
     }
 
     /// `skills`: the skills there are, or one app's, or one skill's file. Gives its answer or why it can't.
-    pub fn skills_run(&self, inputs: &Value) -> Result<Value, String> {
-        let found = self.skills_found();
+    pub fn skills_run(&self, inputs: &Value, seen: &super::visible::Seen) -> Result<Value, String> {
+        let found = self.skills_found(seen);
         let (app, name, file) = (inputs["app"].as_str(), inputs["name"].as_str(), inputs["file"].as_str());
         let listed: Vec<&Skill> = found.iter().filter(|s| app.is_none_or(|a| s.app.as_deref() == Some(a))).collect();
         let named: Vec<&Skill> = listed.iter().copied().filter(|s| name.is_none_or(|n| s.name == n)).collect();
