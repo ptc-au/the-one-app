@@ -2,7 +2,7 @@
 // sign-ins, accounts and Chrome profiles. Each is an item (`items.ts`), a row of their Vault's database whose secret
 // fields `env.SECRETS` seals: a person's to their own devices, a group's or the network's to the network's edge. Who
 // may use each is one list on it; what's asked of its person waits in `requests`; a sign-in to an outside service is
-// `sign-in.ts`; and a secret leaves only inside a web request to one of its item's sites (`env.FETCH`), or sealed to
+// `sign-in.ts`; and a secret leaves only inside a web request to one of its item's sites (`env.SECRETS.fetch`), or sealed to
 // the device that runs a command its person's agents run, by a handle. No tool here answers with a secret.
 //
 // Its tools act for its person, or for the app that calls them (its `caller`): `fetch`, `items`, `sign_in`, `state`,
@@ -22,6 +22,7 @@ import {
   fieldName,
   find,
   found,
+  picked,
   holds,
   KINDS,
   keptBy,
@@ -748,6 +749,7 @@ export const fetch = mutation({
       body: { type: "string", description: "The request's body, with {{<field>}} where a value goes" },
       body_base64: { type: "string", description: "Or a body that isn't text, in base64, as it's sent" },
       timeout: { type: "integer", minimum: 1, maximum: 120, description: "How many seconds it may take to answer, up to 120. 15 if left out" },
+      account: { type: "string", description: "Called by an app, with `item` naming the app whose sign-ins it uses: which account, whole or by a part only it has. The first if left out" },
     },
     required: ["item", "url"],
   },
@@ -762,34 +764,35 @@ export const fetch = mutation({
     },
     required: ["status", "headers", "cut"],
   },
-  handler: async (args, env: Env<"DB" | "FETCH" | "APPS" | "HOOKS">, ctx) => {
+  handler: async (args, env: Env<"DB" | "SECRETS" | "APPS" | "HOOKS">, ctx) => {
     const caller = appOf(ctx);
-    const there = may(found(env.DB, args.item), caller === null ? "agents" : { app: caller });
+    const { item: named, account } = picked(env.DB, args.item, args.account, caller);
+    // An app that plugs into the app whose sign-in it is (one of its hooks, as Gmail asks Google Account for its
+    // scopes) uses it as that app would for it, as One Core's Google apps do through Google Account.
+    const plugsIn = account !== null && caller !== null && (await env.APPS.list()).some((a) => a.name === caller && a.hooks.some((h) => h.startsWith(`${args.item}.`)));
+    const there = plugsIn ? named : may(named, caller === null ? "agents" : { app: caller });
     if (!URL.canParse(args.url)) refuse("That isn't a web address.");
-    const body = args.body_base64 !== undefined ? Uint8Array.from(atob(args.body_base64), (c) => c.charCodeAt(0)) : args.body;
-    const signal = AbortSignal.timeout((args.timeout ?? 15) * 1000);
-    let response: Response;
-    try {
-      response = await away(env, ctx, there, () =>
-        env.FETCH(args.url, { method: args.method ?? "GET", headers: (args.headers ?? {}) as Record<string, string>, ...(body !== undefined ? { body } : {}), signal, vault: there.name }),
-      );
-    } catch (why) {
-      // The service says the sign-in ended: only its person signing in again helps.
-      if (why instanceof StatusError && why.reason === "SIGN_IN_ENDED") {
-        await signIn.ended(env, ctx, there);
-        refuse(`${there.name} needs signing in again. Its person does that in Vault, under Accounts.`);
-      }
-      throw why;
-    }
+    // An item of a sign-in goes as its access token, where the request doesn't say how.
+    const headers: Record<string, string> = { ...((args.headers ?? {}) as Record<string, string>) };
+    if (there.oauth !== null && !Object.keys(headers).some((h) => h.toLowerCase() === "authorization")) headers.authorization = "Bearer {{access_token}}";
+    const request = {
+      url: args.url,
+      method: args.method ?? "GET",
+      headers,
+      ...(args.body_base64 !== undefined ? { body_base64: args.body_base64 } : args.body !== undefined ? { body: args.body } : {}),
+      timeout: args.timeout ?? 15,
+    };
+    const got = await away(env, ctx, there, () => signIn.used(env, ctx, there, request), (got) => got.unproven);
+    const response = got.response;
     const bytes = new Uint8Array(await response.arrayBuffer());
     // What an agent reads is cut short, and what an app's code reads is whole.
     const shown = caller === null && bytes.length > MOST ? bytes.slice(0, MOST) : bytes;
     const cut = shown.length < bytes.length ? `${bytes.length - shown.length} more bytes were left out` : null;
-    const headers = Object.fromEntries(response.headers);
+    const said = { ...Object.fromEntries(response.headers), ...(account !== null ? { "one-vault-account": account } : {}) };
     try {
-      return { status: response.status, headers, cut, body: new TextDecoder("utf-8", { fatal: true }).decode(shown) };
+      return { status: response.status, headers: said, cut, body: new TextDecoder("utf-8", { fatal: true }).decode(shown) };
     } catch {
-      return { status: response.status, headers, cut, body_base64: base64(shown) };
+      return { status: response.status, headers: said, cut, body_base64: base64(shown) };
     }
   },
 });

@@ -24,6 +24,8 @@ export interface OAuth {
   readonly client: string;
   readonly expires: number;
   readonly sign_in?: string;
+  /** Who's renewing its tokens, so only they spend its refresh token: a random id, and when they began. */
+  readonly renewing?: { readonly id: string; readonly at: number };
 }
 export interface Field {
   readonly name: string;
@@ -97,7 +99,8 @@ export const artifact = (ctx: CallContext, id: string) => `${whose(ctx)}/made/va
 
 /** The app that makes the call (its `caller`), or `null` for its person themselves, on a screen, in a terminal or by an agent. */
 export function appOf(ctx: CallContext): string | null {
-  return ctx.caller.kind === "person" && ctx.caller.app !== undefined && ctx.caller.app !== "vault" ? ctx.caller.app : null;
+  const app = ctx.caller.kind === "link" ? undefined : ctx.caller.app;
+  return app !== undefined && app !== "vault" ? app : null;
 }
 
 /** Whether the call is its person's own, made on a screen of theirs, where they read what they're doing. */
@@ -191,6 +194,28 @@ export function find(db: Db, name: string): Item | null {
 
 export function found(db: Db, name: string): Item {
   return find(db, name) ?? refuse(`There's no item named ${name} in the Vault.`);
+}
+
+/**
+ * The item `name`, or else, for an app's code, one of the accounts the app `name` signed in to (as Google Account's
+ * are for every Google app): the one `account` names, whole or by a part only it has, or the first where it names none.
+ */
+export function picked(db: Db, name: string, account: string | undefined, app: string | null): { item: Item; account: string | null } {
+  const named = find(db, name);
+  if (named || app === null) return { item: named ?? refuse(`There's no item named ${name} in the Vault.`), account: null };
+  const kept = everything(db).filter((i) => i.app === name && i.oauth !== null);
+  // An account is the item's name after its type's or service's: Google owner@example.com is owner@example.com.
+  const accounts = kept.map((i) => {
+    const prefix = `${i.type?.name ?? i.oauth?.name} `;
+    return { item: i, account: i.name.startsWith(prefix) ? i.name.slice(prefix.length) : i.name };
+  });
+  if (accounts.length === 0)
+    throw new StatusError({ code: "failed_precondition", reason: "NOT_SIGNED_IN", message: `Sign in to an account first: ${name}_sign_in gives the link.` });
+  if (!account) return accounts[0]!;
+  const wanted = account.toLowerCase();
+  const containing = accounts.filter((a) => a.account.toLowerCase().includes(wanted));
+  const one = accounts.find((a) => a.account.toLowerCase() === wanted) ?? (containing.length === 1 ? containing[0] : undefined);
+  return one ?? refuse(`No one account matches "${account}". They are: ${accounts.map((a) => a.account).join(", ")}.`);
 }
 
 export function byId(db: Db, id: string): Item | null {
@@ -390,7 +415,7 @@ export const accounts = (ctx: CallContext, item: string) =>
  * their device signed and no grant of theirs, asks them to allow it, on the item and once in a notification; one
  * that worked while away clears that ask, which nothing else does. A use they asked for says nothing of a grant.
  */
-export async function away<T>(env: Env<"DB" | "APPS">, ctx: CallContext, item: Item, use: () => Promise<T>): Promise<T> {
+export async function away<T>(env: Env<"DB" | "APPS">, ctx: CallContext, item: Item, use: () => Promise<T>, unproven: (used: T) => string | null = () => null): Promise<T> {
   let used: T;
   try {
     used = await use();
@@ -398,6 +423,11 @@ export async function away<T>(env: Env<"DB" | "APPS">, ctx: CallContext, item: I
     if (!(why instanceof StatusError) || why.reason !== "VAULT_AWAY") throw why;
     await askAway(env, ctx, item);
     throw new RefusedError(`${item.name} is used while its person is away only once they allow it, on it in Vault (${why.message}).`);
+  }
+  // One the edge opened for nobody's asking, while it still does (`apps/vault/edge/secrets.ts`), asks too.
+  if (unproven(used) !== null) {
+    await askAway(env, ctx, item);
+    return used;
   }
   const now = byId(env.DB, item.id);
   if (!asked(ctx) && now?.status?.action?.tool === "grant") write(env.DB, item.id, item.name, null, { set: { status: null } });

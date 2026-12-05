@@ -8,11 +8,11 @@
 // It's `started` as its link is given, and kept by its `state` with where it began: an app's screen, an agent, or
 // `one` in a terminal. The service sends its person's browser back, which swaps its code for tokens once (`returned`)
 // and moves it, written once from `started`, so its page shows the same ending however often it's opened. Try Again
-// on one that didn't sign in, waited too long or was opened in another browser starts another as it began. Renewing
-// its tokens is `env.FETCH`'s, where they're used.
+// on one that didn't sign in, waited too long or was opened in another browser starts another as it began. Its tokens
+// are renewed as they're used (`used`), by one call at a time.
 import { getDomain } from "tldts";
 import { RefusedError, type CallContext, type Env, type JsonObject, type KeptSecret, type SealedSecret, type Subject } from "one";
-import { artifact, byId, cli, field, find, keptBy, may, notify, random, refuse, siteOf, sitesOf, types, write, type Db, type Field, type Item } from "./items.ts";
+import { artifact, byId, cli, field, find, keptBy, may, notify, random, refuse, siteOf, sites, sitesOf, types, write, type Db, type Field, type Item } from "./items.ts";
 
 export const STATES = ["started", "ok", "cancelled", "failed"] as const;
 
@@ -362,3 +362,109 @@ export async function ended(env: Env<"DB" | "APPS" | "HOOKS">, ctx: CallContext,
   );
 }
 
+
+/** A request with the item's fields filled in where it says `{{field}}`, which the edge makes. */
+export type Request = { readonly url: string; readonly method: string; readonly headers: Readonly<Record<string, string>>; readonly body?: string; readonly body_base64?: string; readonly timeout: number };
+
+/**
+ * A request made with an item's fields. Its tokens are renewed first if they've ended, or else once if the site says
+ * they have (401), so `SIGN_IN_ENDED` is all a service that ended its sign-in leaves to say.
+ */
+export async function used(env: Env<"DB" | "SECRETS" | "APPS" | "HOOKS">, ctx: CallContext, item: Item, request: Request) {
+  const ending = item.oauth !== null && item.oauth.expires <= now() + 60;
+  const there = ending ? await renewed(env, ctx, item) : item;
+  const got = await env.SECRETS.fetch(artifact(ctx, there.id), given(there), request);
+  if (item.oauth === null || got.response.status !== 401 || ending) return got;
+  const again = await renewed(env, ctx, there);
+  // Another call's renewal holds, and the token this one has is what the site turned down.
+  if (field(again, "access_token")?.sealed === field(there, "access_token")?.sealed) refuse(`${item.name}'s sign-in is being renewed. Try again in a moment.`);
+  return env.SECRETS.fetch(artifact(ctx, there.id), given(again), request);
+}
+
+/** An item's fields as the edge takes them: a secret one sealed, one that isn't as it is. */
+const given = (item: Item) =>
+  Object.fromEntries(
+    item.fields.flatMap((f): [string, { sealed: string } | { value: string }][] => (f.sealed !== null ? [[f.name, { sealed: f.sealed }]] : f.value !== null ? [[f.name, { value: f.value }]] : [])),
+  );
+
+// How long, in seconds, another call's claim on a renewal holds: far longer than a token request takes (15 s), so one
+// whose call was stopped is taken over.
+const RENEWS = 120;
+
+/**
+ * The item with its tokens renewed, unless another call renewed them since `had`. A refresh token is spent once: a
+ * service may give a new one with each renewal and end the old (RFC 6749 6), and one that's sent an old one again ends
+ * the new one too (RFC 9700 4.14.2). So a renewal is claimed in the item first, in one turn, and only its claimer
+ * spends the refresh token. A call that finds another's claim uses the access token it has while that's good, and is
+ * otherwise told to try again in a moment, never to sign in again.
+ */
+async function renewed(env: Env<"DB" | "SECRETS" | "APPS" | "HOOKS">, ctx: CallContext, had: Item): Promise<Item> {
+  if (!field(had, "refresh_token")) refuse(`${had.name} has no way to renew its sign-in. Sign in again.`);
+  const mine = random(9);
+  const token = (i: Item) => field(i, "access_token")?.sealed ?? null;
+  const there = byId(env.DB, had.id) ?? refuse(`There's no item named ${had.name} in the Vault.`);
+  const claim = there.oauth?.renewing;
+  if (token(there) === token(had) && there.oauth && !(claim && claim.at > now() - RENEWS))
+    write(env.DB, had.id, had.name, null, { set: { oauth: { ...there.oauth, renewing: { id: mine, at: now() } } } });
+  const claimed = byId(env.DB, had.id) ?? there;
+  if (token(claimed) !== token(had)) return claimed;
+  if (claimed.oauth?.renewing?.id === mine) return renew(env, ctx, claimed, mine);
+  if ((claimed.oauth?.expires ?? 0) > now()) return claimed;
+  refuse(`${had.name}'s sign-in is being renewed. Try again in a moment.`);
+}
+
+// Spends the refresh token the item holds, claimed for `mine`, and keeps what the service gave for it, unless the
+// item holds another refresh token now, as one signed in again does, whose are the ones to use.
+async function renew(env: Env<"DB" | "SECRETS" | "APPS" | "HOOKS">, ctx: CallContext, item: Item, mine: string): Promise<Item> {
+  const oauth = item.oauth!;
+  const refresh = field(item, "refresh_token")!;
+  const letGo = () => {
+    const there = byId(env.DB, item.id);
+    if (there?.oauth?.renewing?.id === mine) write(env.DB, item.id, item.name, null, { set: { oauth: { ...there.oauth, renewing: undefined } } });
+    return there ?? item;
+  };
+  let answer: Awaited<ReturnType<Env<"SECRETS">["SECRETS"]["token"]>>;
+  try {
+    const c = await renewing(env, ctx, item);
+    answer = await env.SECRETS.token(artifact(ctx, item.id), {
+      url: oauth.token,
+      form: { grant_type: "refresh_token", client_id: c.client_id, ...(c.client_secret ? { client_secret: c.client_secret } : {}) },
+      secret: { refresh_token: { item: artifact(ctx, item.id), field: "refresh_token", sealed: refresh.sealed! }, ...(c.secret ? { client_secret: c.secret } : {}) },
+      hosts: sites(item),
+    });
+  } catch (why) {
+    letGo();
+    throw why;
+  }
+  // The service says the refresh token is no good any more (RFC 6749 5.2): a Google client in testing ends them after
+  // a week, and its person can revoke one. Only the call whose claim still holds says so.
+  if (answer.status !== 200 && answer.error === "invalid_grant") {
+    const there = letGo();
+    if (field(there, "refresh_token")?.sealed !== refresh.sealed) return there;
+    await ended(env, ctx, there);
+    refuse(`${item.name} needs signing in again. Its person does that in Vault, under Accounts.`);
+  }
+  if (answer.status !== 200) {
+    letGo();
+    refuse(`${oauth.name} gave no tokens (${answer.status}${answer.error ? `: ${answer.error}` : ""}). Sign in again.`);
+  }
+  const there = byId(env.DB, item.id) ?? item;
+  if (field(there, "refresh_token")?.sealed !== refresh.sealed) return letGo();
+  const renewal = { name: oauth.name, token: oauth.token, client: oauth.client, expires: now() + (answer.expiresIn ?? 3600), ...(there.oauth?.sign_in ? { sign_in: there.oauth.sign_in } : {}) };
+  const signingIn = there.status?.state === "needs_action" && there.status.action?.tool !== "grant";
+  return write(env.DB, item.id, item.name, null, { fields: tokenFields(answer.sealed ?? {}), set: { oauth: renewal, ...(signingIn ? { status: null } : {}) } });
+}
+
+// The client a renewal's token request is made with: its person's own item of that name, whose client_secret is
+// filled in where it opens, or the network's, which the app that keeps the item gives (`oauth_client`).
+async function renewing(env: Env<"DB" | "APPS">, ctx: CallContext, item: Item): Promise<{ client_id: string; client_secret?: string; secret?: KeptSecret }> {
+  const kept = find(env.DB, item.oauth!.client);
+  if (!kept) {
+    if (item.app === null) refuse(`${item.name} has no way to renew its sign-in. Sign in again.`);
+    const network = await env.APPS.call<{ client_id: string; client_secret?: string }>(item.app, "oauth_client", {});
+    return { client_id: network.client_id, ...(network.client_secret ? { client_secret: network.client_secret } : {}) };
+  }
+  const id = field(kept, "client_id")?.value ?? refuse(`${kept.name} has no client_id. Keep the one ${item.oauth!.name} gave you there.`);
+  const secret = field(kept, "client_secret");
+  return { client_id: id, ...(secret?.sealed ? { secret: { item: artifact(ctx, kept.id), field: "client_secret", sealed: secret.sealed } } : {}) };
+}
