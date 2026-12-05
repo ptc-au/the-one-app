@@ -36,7 +36,7 @@
    "answer": {
     "structuredContent": {
      "called": "王家",
-     "group": "groups/group-m2pl6i5c"
+     "group": "groups/group-f4dckjpm"
     },
     "page": {
      "page": "permissions/client/forms.html",
@@ -54,7 +54,7 @@
      "groups": [
       {
        "called": "王家",
-       "group": "groups/group-m2pl6i5c",
+       "group": "groups/group-f4dckjpm",
        "members": [
         "users/alice"
        ],
@@ -224,7 +224,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6f186062c356635d888d83e9f0a28c0c"
+        "requestId": "b500f432f5fb8178dd75cd745a1b6f83"
        }
       ],
       "message": "users/bob isn't an editor of users/alice/made/notes/1."
@@ -245,7 +245,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "cef8f997cf9c5db1fce025032e8b3863"
+        "requestId": "8cd0874fcce0742af2e378cc6e638dfb"
        }
       ],
       "message": "users/bob isn't an editor of users/owner/made/notes/1."
@@ -287,9 +287,9 @@
    "answer": {
     "structuredContent": {
      "artifact": "users/alice/made/notes/1",
-     "link": "users/alice/be21wKwCGI6MiGMd3Yn_IqE1p89UWuW2",
+     "link": "users/alice/sCUA839wxpSX7aX7qS_r2mjYijMs2o-a",
      "relation": "viewer",
-     "who": "users/alice/links/966e0588314ba7817b5cc502b93ecdc6e6b8ae2715e2f932ad6865a95fb3a408"
+     "who": "users/alice/links/427c295bbcbf25ba1da634a7b12de973f53e6cbe477fff21803477258153b331"
     },
     "page": {}
    }
@@ -301,9 +301,9 @@
    "answer": {
     "structuredContent": {
      "artifact": "users/alice/made/notes/1",
-     "link": "users/alice/Dg5PJnTUxzx7s8iYfrvKNr2H932xXnUx",
+     "link": "users/alice/AEUubo7eOUgxjeXJwnPpp8QiHxANkHWY",
      "relation": "editor",
-     "who": "users/alice/links/2f85113aa9d4a7b2489b5f5f25f5abb8b72d0b9be7bc337bf9bea54cf2c35f3a"
+     "who": "users/alice/links/0eafb188ad6923804594cff66eaa3132cdc3b2b1f2654a6c272829fce232647d"
     },
     "page": {}
    }
@@ -349,7 +349,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4899697cc0309a08a8d06ff01eec4b8b"
+        "requestId": "8baafc406b6d930e080e703e64a23032"
        }
       ],
       "message": "users/owner is the network's first owner, and stays an owner: it's written again each time the network is set up."
@@ -370,7 +370,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "75fa75d2321a3fc6ba5be76d477c48f2"
+        "requestId": "420d8f0e9e3352e59d4809f1d0aea48a"
        }
       ],
       "message": "users/alice isn't an owner of network."
@@ -391,7 +391,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3592dc4f25bfc73a78797b13a692a9d5"
+        "requestId": "04b0cfca770d0a609d51a4053d7c07a9"
        }
       ],
       "message": "notes doesn't say that what it made can be moved to someone else, so users/alice/made/notes/1 stays alice's. An app says so by hooking permissions.transferred."
@@ -423,7 +423,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e7a49d3c93b1f718428aa019cbd0d9bd"
+        "requestId": "1302cce1869515f09785daa988674b57"
        }
       ],
       "message": "Nothing is waiting to move users/alice/made/notes/9. `transfers` lists what is."
@@ -444,7 +444,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "2e25bf78d9be3708be0e62cd3e3dd84d"
+        "requestId": "68e1dded1ea708406aa5fe484b72aa27"
        }
       ],
       "message": "Nothing is waiting to move users/alice/made/notes/9. `transfers` lists what is."
@@ -477,7 +477,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "fc5bad1ca86771ad6090d83bcd44d9ad"
+        "requestId": "d40549367cc84e93329457739b467c46"
        }
       ],
       "message": "users/bob isn't an editor of charlie kilo india bravo."
@@ -498,7 +498,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "93ed73ee50e5b6f89d33d72eae1e9e89"
+        "requestId": "17c27a6a75a10e17de1fa881ec617029"
        }
       ],
       "message": "Nothing is waiting to move kilo foxtrot echo juliet. `transfers` lists what is."
@@ -568,7 +568,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "b447133297c39e02909135e53f9ecd93"
+        "requestId": "1267e3d8572b3b055e1646b5b72f5bb3"
        }
       ],
       "message": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\"."
@@ -589,7 +589,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "94ef932ae07b861b0eb0ee538a312108"
+        "requestId": "b0cefeb1a65992a900907392edcd84d2"
        }
       ],
       "message": "lima delta charlie echo isn't something an app made for someone: users/alice/made/notes/7"
@@ -616,7 +616,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "51103910d83e5df41554b273410a87e4"
+        "requestId": "f151e54b2f09f19d77e701a823b94cd7"
        }
       ],
       "message": "relation is one of viewer, editor.\nrelation is text, not a set of named values."
@@ -648,7 +648,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "cbfe20ce77178729acd032d20560519f"
+        "requestId": "affde4d7bdd3d5ad833c61114f74992f"
        }
       ],
       "message": "Nothing is waiting to move hotel charlie lima delta. `transfers` lists what is."
@@ -669,7 +669,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5a56ce86ce0eb9f96ee5237e8999f8e4"
+        "requestId": "a1a3347dff8e91ad1274cc9874409bea"
        }
       ],
       "message": "users/bob isn't an owner of alpha charlie alpha november."
@@ -690,7 +690,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5d329f7d8ec627b711b80ba7a48e1d5b"
+        "requestId": "a4621ffcd3fc841eb103783fdd8dfe26"
        }
       ],
       "message": "lima lima delta bravo isn't a group or the network."
@@ -711,7 +711,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "fffcaca0a1e475a6109a290090fc659f"
+        "requestId": "8a2011ca4a116e230c2b1de83013ec69"
        }
       ],
       "message": "users/bob isn't a viewer of hotel echo mike echo."
@@ -760,7 +760,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "1b62e9b1810882c127d30b502cf5ddd5"
+        "requestId": "424c2d44d6abbacbb6d2fd28ce9428cf"
        }
       ],
       "message": "relation is one of viewer, editor, owner, deployer, member, parent.\nrelation is text, not a set of named values."
@@ -803,7 +803,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6e40eef142e9b3ed8a11c7751463d497"
+        "requestId": "1d04d95606e66d7b6630ffc364cd8a43"
        }
       ],
       "message": "relation is one of viewer, editor, owner, deployer.\nrelation is text, not a set of named values."
@@ -824,7 +824,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7a334f7d1efcc6bff511688f84b3d503"
+        "requestId": "4baca3333d7ca59e18821c78520562e6"
        }
       ],
       "message": "Nothing is waiting to move alpha echo golf mike. `transfers` lists what is."
@@ -845,7 +845,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7b8adada6eb2202228db8f5d1600c8c4"
+        "requestId": "935263a6680f13aa1f84e148125b73b7"
        }
       ],
       "message": "users/alice isn't a viewer of echo india alpha mike."
@@ -866,7 +866,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "56a921c54b2f74721ce286f7d838e1ed"
+        "requestId": "0ca5dcec1092f11c99fd14c3edb12b0a"
        }
       ],
       "message": "bravo alpha lima bravo has no owner, so no link leads to it."
@@ -887,7 +887,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8f336e09b52c3067b5ddb388b9bb2ea9"
+        "requestId": "3601641d7834678d7657e76570dda1b2"
        }
       ],
       "message": "echo hotel mike bravo has no owner, so no link leads to it."
@@ -908,7 +908,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9920adc23436a3ae91ea3b21a4bd887f"
+        "requestId": "7fc7e02fae615aac615621b49dea9abf"
        }
       ],
       "message": "kilo delta bravo november isn't something an app made for someone: users/alice/made/notes/7"
@@ -929,7 +929,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "da793dd84598907837c68f7ce5df8360"
+        "requestId": "6fde03ca4b62b96c6449c5a5045e1b25"
        }
       ],
       "message": "mike bravo foxtrot india isn't a group or the network."
@@ -950,7 +950,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "cb5ba100db78e962b9c1be63db4747dc"
+        "requestId": "d410ccb4e5c8df8c59dfd44dac46f32a"
        }
       ],
       "message": "users/alice isn't a viewer of delta november india hotel."
@@ -971,7 +971,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "3b6aaef6bcf0e5dd3e8f1726c626c249"
+        "requestId": "56866a679119420c423e6b1584b30e24"
        }
       ],
       "message": "users/bob isn't an owner of alpha alpha alpha foxtrot."
@@ -992,7 +992,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "5c2cabeffcc5a7fdc331a0e263a6d9b1"
+        "requestId": "89cbd651d7390806a225859b730ec7ee"
        }
       ],
       "message": "users/alice isn't in mike mike alpha lima, nor sees it, so doesn't see who has it."
@@ -1013,7 +1013,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8784c8b023a11a9b8576fe6843de36ca"
+        "requestId": "f2e8d87b976c1a8deb780a17818fac65"
        }
       ],
       "message": "foxtrot alpha hotel hotel isn't something an app made for someone: users/alice/made/notes/7"
@@ -1059,7 +1059,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "6ea844c9137e1fda243280f20769ed0f"
+        "requestId": "8bc2eace34e352951527614c538dbf6c"
        }
       ],
       "message": "users/alice isn't an owner of mike lima india golf."
@@ -1080,7 +1080,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ab77d832855d6c0b443844936934afdc"
+        "requestId": "37765946aedffafc3ced2fe9f58d471c"
        }
       ],
       "message": "alpha india india charlie isn't a group or the network."
@@ -1101,7 +1101,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "dcf523a0eb9cd2bef814c69269703deb"
+        "requestId": "160ec64811f817016101546933771a69"
        }
       ],
       "message": "Nothing is waiting to move delta alpha golf echo. `transfers` lists what is."
@@ -1133,7 +1133,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "1ea5b248739904ead3bc63b91894dcb9"
+        "requestId": "5e0e8cba3d88f50009750750e43821b1"
        }
       ],
       "message": "users/bob isn't in alpha kilo november charlie, nor sees it, so doesn't see who has it."
@@ -1160,7 +1160,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "107e68eafda0380965388e5b53b1f661"
+        "requestId": "b51cb755e582d516d6e0a8738dda98e3"
        }
       ],
       "message": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\"."
@@ -1177,7 +1177,7 @@
      "groups": [
       {
        "called": "王家",
-       "group": "groups/group-m2pl6i5c",
+       "group": "groups/group-f4dckjpm",
        "members": [
         "users/alice"
        ],
@@ -1227,7 +1227,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "94e120a4e21b7f8b678e36d36bcaa159"
+        "requestId": "bc111b884e37342068c43fffe4007423"
        }
       ],
       "message": "Nothing is waiting to move india golf bravo kilo. `transfers` lists what is."
@@ -1248,7 +1248,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ff83dbea781ae5ff31a4917e9a47c788"
+        "requestId": "5c984b909de119f25d4c9455b17546b2"
        }
       ],
       "message": "Nothing is waiting to move bravo alpha lima kilo. `transfers` lists what is."
@@ -1291,7 +1291,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8a5407f63aed5a4d750adae2effe7d2f"
+        "requestId": "e1c2c749a35b8ec429becb11eed1e1ba"
        }
       ],
       "message": "users/alice isn't an editor of alpha echo november echo."
@@ -1318,7 +1318,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "d2e70554e722957ed9cc9fee2e1232ca"
+        "requestId": "13c838c87893ca9e11676946bbdf1ad0"
        }
       ],
       "message": "who: Does not match pattern \"^users/[a-z0-9][a-z0-9.-]*$\"."

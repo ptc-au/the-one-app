@@ -1,0 +1,768 @@
+{
+ "app": "notifications",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 0,
+     "notifications": [],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 0,
+     "notifications": [],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "notifications_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "notifications_devices",
+   "answer": {
+    "structuredContent": {
+     "devices": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "notifications_send",
+   "answer": {
+    "structuredContent": {
+     "sent": [
+      "users/owner"
+     ],
+     "muted": [],
+     "unwoken": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "notifications_send",
+   "answer": {
+    "structuredContent": {
+     "sent": [
+      "users/owner"
+     ],
+     "muted": [],
+     "unwoken": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 6,
+   "as": "owner",
+   "tool": "notifications_send",
+   "answer": {
+    "isError": true,
+    "text": "title can't be empty.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "title can't be empty.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f164005b098a82a700637c807e77537d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "alice",
+   "tool": "notifications_send",
+   "answer": {
+    "structuredContent": {
+     "sent": [
+      "users/alice"
+     ],
+     "muted": [],
+     "unwoken": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 2,
+     "notifications": [
+      {
+       "id": 2,
+       "app": null,
+       "page": null,
+       "title": "Second",
+       "text": "Another one",
+       "at": "2026-12-05T05:25:56Z",
+       "read": false,
+       "from": null,
+       "opens": null
+      },
+      {
+       "id": 1,
+       "app": null,
+       "page": null,
+       "title": "Backup finished",
+       "text": "Your network was backed up.",
+       "at": "2026-12-05T05:25:56Z",
+       "read": false,
+       "from": null,
+       "opens": null
+      }
+     ],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 9,
+   "as": "alice",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 1,
+     "notifications": [
+      {
+       "id": 3,
+       "app": null,
+       "page": null,
+       "title": "Hello from alice",
+       "text": null,
+       "at": "2026-12-05T05:25:56Z",
+       "read": false,
+       "from": null,
+       "opens": null
+      }
+     ],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 2,
+     "notifications": [
+      {
+       "id": 1,
+       "app": null,
+       "page": null,
+       "title": "Backup finished",
+       "text": "Your network was backed up.",
+       "at": "2026-12-05T05:25:56Z",
+       "read": false,
+       "from": null,
+       "opens": null
+      }
+     ],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 2,
+     "notifications": [
+      {
+       "id": 2,
+       "app": null,
+       "page": null,
+       "title": "Second",
+       "text": "Another one",
+       "at": "2026-12-05T05:25:56Z",
+       "read": false,
+       "from": null,
+       "opens": null
+      }
+     ],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "notifications_read",
+   "answer": {
+    "structuredContent": {
+     "read": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "notifications_read",
+   "answer": {
+    "isError": true,
+    "text": "No notification is read: you have none with id 999.\n\n`inbox` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No notification is read: you have none with id 999.\n\n`inbox` lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "aff61ba52c0c9fb92384709a5d644662"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "alice",
+   "tool": "notifications_read",
+   "answer": {
+    "isError": true,
+    "text": "No notification is read: you have none with id 1.\n\n`inbox` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No notification is read: you have none with id 1.\n\n`inbox` lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d0404f07a6e10ff933c52891f0b721f2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "notifications_read",
+   "answer": {
+    "structuredContent": {
+     "read": 2
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "notifications_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "notifications_allow",
+   "answer": {
+    "structuredContent": {
+     "app": "backups",
+     "allowed": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "notifications_allow",
+   "answer": {
+    "structuredContent": {
+     "app": "backups",
+     "allowed": true
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "notifications_clear",
+   "answer": {
+    "structuredContent": {
+     "cleared": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 20,
+   "as": "alice",
+   "tool": "notifications_clear",
+   "answer": {
+    "isError": true,
+    "text": "No notification is cleared: you have none with id 1.\n\n`inbox` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No notification is cleared: you have none with id 1.\n\n`inbox` lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f11fd8c703e3787ee91e6f0e0d6582a0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 0,
+     "notifications": [
+      {
+       "id": 1,
+       "app": null,
+       "page": null,
+       "title": "Backup finished",
+       "text": "Your network was backed up.",
+       "at": "2026-12-05T05:25:56Z",
+       "read": true,
+       "from": null,
+       "opens": null
+      }
+     ],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "notifications_clear",
+   "answer": {
+    "structuredContent": {
+     "cleared": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 0,
+     "notifications": [],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "notifications_register",
+   "answer": {
+    "isError": true,
+    "text": "key: Does not match pattern \"^[0-9a-f]{64}$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "key: Does not match pattern \"^[0-9a-f]{64}$\".",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "55ecf63d0f82d998499aab6731828620"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "notifications_unregister",
+   "answer": {
+    "isError": true,
+    "text": "No device of yours has that token.\n\n`devices` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No device of yours has that token.\n\n`devices` lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b2c8d17f543bbc4f48b08aedb14bc6b2"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "owner",
+   "tool": "notifications_devices",
+   "answer": {
+    "structuredContent": {
+     "devices": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "notifications_send",
+   "answer": {
+    "isError": true,
+    "text": "Only a trusted network app can send a notice that can't be muted.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Only a trusted network app can send a notice that can't be muted.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9a39e10fb9a5707e964ec841747e3eeb"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "notifications_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "notifications_clear",
+   "answer": {
+    "structuredContent": {
+     "cleared": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "alice",
+   "tool": "notifications_read",
+   "answer": {
+    "structuredContent": {
+     "read": 1
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "bob",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 0,
+     "notifications": [],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "bob",
+   "tool": "notifications_devices",
+   "answer": {
+    "structuredContent": {
+     "devices": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "bob",
+   "tool": "notifications_allow",
+   "answer": {
+    "structuredContent": {
+     "app": "alpha mike echo mike",
+     "allowed": true
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "notifications_register",
+   "answer": {
+    "isError": true,
+    "text": "key: Does not match pattern \"^[0-9a-f]{64}$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "key: Does not match pattern \"^[0-9a-f]{64}$\".",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "10814535093a5233eebfccd903b0de2b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "notifications_unregister",
+   "answer": {
+    "isError": true,
+    "text": "No device of yours has that token.\n\n`devices` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No device of yours has that token.\n\n`devices` lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2c09962ab36dba32194b5dd0b2f7b42d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "alice",
+   "tool": "notifications_read",
+   "answer": {
+    "isError": true,
+    "text": "id is a whole number, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "id is a whole number, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4b40d2fc4176c91e19132be10f53382d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "alice",
+   "tool": "notifications_devices",
+   "answer": {
+    "structuredContent": {
+     "devices": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 38,
+   "as": "bob",
+   "tool": "notifications_clear",
+   "answer": {
+    "structuredContent": {
+     "cleared": 0
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 39,
+   "as": "bob",
+   "tool": "notifications_inbox",
+   "answer": {
+    "structuredContent": {
+     "unread": 0,
+     "notifications": [],
+     "more": false
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "notifications_register",
+   "answer": {
+    "isError": true,
+    "text": "key: Does not match pattern \"^[0-9a-f]{64}$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "key: Does not match pattern \"^[0-9a-f]{64}$\".",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "38f42581ac95b7dd0e97f536bb19b994"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "notifications_unregister",
+   "answer": {
+    "isError": true,
+    "text": "No device of yours has that token.\n\n`devices` lists them.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No device of yours has that token.\n\n`devices` lists them.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a1839fe69d5dba86cbea38db460678c9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "alice",
+   "tool": "notifications_apps",
+   "answer": {
+    "structuredContent": {
+     "apps": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 43,
+   "as": "bob",
+   "tool": "notifications_send",
+   "answer": {
+    "isError": true,
+    "text": "india juliet alpha echo isn't a user, a group or the network.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "india juliet alpha echo isn't a user, a group or the network.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "171f91305187dd76dd1df2ab5ee0c6e6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "alice",
+   "tool": "notifications_allow",
+   "answer": {
+    "structuredContent": {
+     "app": "foxtrot echo india alpha",
+     "allowed": false
+    },
+    "page": {}
+   }
+  }
+ ]
+}
