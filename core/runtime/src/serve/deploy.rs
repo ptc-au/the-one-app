@@ -1,0 +1,418 @@
+//! Deploying an app, as One Core's `deploy` and `apps_update` tools do (and an app's `env.APPS.deploy`, as Git Repos
+//! does on a push): its files are the zip of a commit of a git repo, fetched here (`fetch`), or what the call sends
+//! to a network being built. The app is built and loaded first, so one that doesn't build says why and the version
+//! already running stays. Then its source is kept in the bucket where every server builds it from
+//! (`<owner>/apps/<name>/commits/<commit>/<generation>/source.zip`), and its listing is written over the one this read,
+//! which is what makes it live for the network's other servers (`listed`).
+use super::listed::Seen;
+use super::{Principal, Server};
+use crate::database::bucket::{BucketStore, WriteStatus};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::process::Command;
+use std::sync::Arc;
+
+fn refused(why: impl Into<String>) -> String {
+    json!({ "name": "RefusedError", "message": why.into() }).to_string()
+}
+
+/// Git's own, as a deploy reads a repo: a file is its committed bytes whatever machine reads it.
+const BYTES: [&str; 4] = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
+
+/// How git is run for an untrusted app: over https alone, signed in as nobody.
+const UNTRUSTED: [&str; 6] =
+    ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper="];
+
+/// The repo of this network's Git Repos a source names, `<owner>/made/git-repos/<name>`, as `<transport>::<address>`.
+fn network_repo(source: &str) -> Option<String> {
+    let pattern =
+        regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
+            .expect("a pattern");
+    pattern.captures(source).map(|c| c[1].to_string())
+}
+
+fn git(folder: &Path, trusted_args: &[&str], args: &[&str]) -> Result<Vec<u8>, String> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(BYTES)
+        .args(trusted_args)
+        .args(args)
+        .output()
+        .map_err(|e| format!("couldn't run git: {e}"))?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(out.stdout)
+}
+
+fn trimmed(out: Vec<u8>) -> String {
+    String::from_utf8_lossy(&out).trim().to_string()
+}
+
+/// What a deploy is: the zip of the app's files, where they're from, and the name of its commit.
+struct Source {
+    zip: Vec<u8>,
+    from: Value,
+    commit: String,
+}
+
+impl Server {
+    /// The app `name` for `subject`, as its listing says it: the listing's key, its blob's tag and what it says.
+    fn listed_app(&self, subject: &str, name: &str) -> Result<Option<(String, String, Value)>, String> {
+        let key = format!("network/deployed/{subject}/{name}");
+        let read = self.config.bucket.read(&key).map_err(|e| e.to_string())?;
+        Ok(read.map(|(blob, tag)| (key, tag, serde_json::from_slice(&blob).unwrap_or(Value::Null))))
+    }
+
+    /// `deploy`: the app `name` from `inputs` (`files` or `from`, and `new`), for whoever `who` asks for, which is
+    /// the repo's owner where it's one of this network's.
+    pub(super) async fn deploy_tool(
+        self: &Arc<Self>,
+        name: &str,
+        inputs: &Value,
+        who: &Principal,
+    ) -> Result<Value, String> {
+        if !name.starts_with(|c: char| c.is_ascii_lowercase())
+            || !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            return Err(refused("An app's name is lowercase letters, digits and hyphens, starting with a letter"));
+        }
+        let from = &inputs["from"];
+        if from["dirty"] == true && !self.config.development {
+            return Err(refused(format!(
+                "{name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy."
+            )));
+        }
+        if inputs.get("files").is_some_and(|f| !f.is_null()) && from["source"].is_null() && !self.config.development {
+            return Err(refused(format!(
+                "{name} wasn't deployed: what's live is a commit. Commit its files, push, then deploy from the repo (`one deploy --files-from <folder>`)."
+            )));
+        }
+        let actor = who.actor.clone().ok_or_else(|| refused("A deploy is for a person"))?;
+        // An app from a repo of the network's is its repo's owner's, whoever deploys it.
+        let repo = match from["source"].as_str().and_then(network_repo) {
+            Some(repo) => {
+                let (bucket, key) = (self.config.bucket.clone(), format!("{repo}/repo.json"));
+                let there = tokio::task::spawn_blocking(move || bucket.read(&key).map(|r| r.is_some()))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                there.then_some(repo)
+            }
+            None => None,
+        };
+        let subject = match &repo {
+            Some(repo) => repo.split("/made/").next().unwrap_or_default().to_string(),
+            None => who.subject.clone().unwrap_or_else(|| "network".into()),
+        };
+        let app = self.listed_app(&subject, name)?;
+        let trusted = match from["source"].as_str() {
+            Some(source) => self.trusted(source, &subject).await?,
+            None => app.as_ref().is_none_or(|(_, _, listed)| listed["trusted"] != false),
+        };
+        match (&repo, &app) {
+            (Some(repo), _) => self.reaches(&actor, "editor", repo).await.map_err(refused)?,
+            (None, None) => self.reaches(&actor, "owner", &subject).await.map_err(refused)?,
+            (None, Some(_)) => {
+                self.reaches(&actor, "editor", &format!("{subject}/apps/{name}")).await.map_err(refused)?
+            }
+        }
+        if app.is_none() && inputs["new"] != true {
+            self.shadows(&actor, &subject, name).await?;
+        }
+        let source = match (inputs.get("files").filter(|f| !f.is_null()), from["source"].as_str()) {
+            (Some(files), _) => files_zip(files, from).map_err(refused)?,
+            (None, Some(source)) => self
+                .fetch(name, from, source, trusted, who)
+                .await
+                .map_err(|why| refused(format!("{name} wasn't deployed: {why}")))?,
+            _ => {
+                return Err(refused(format!(
+                    "{name} wasn't deployed: give its files, or the git repo and commit they're at (from)."
+                )));
+            }
+        };
+        self.go_live(&subject, name, source, trusted, app).await?;
+        Ok(self.deployed_answer(name, trusted))
+    }
+
+    /// `apps_update`: the app `name` for `who`'s subject, to the latest commit of the repo it was deployed from.
+    pub(super) async fn update_tool(self: &Arc<Self>, name: &str, who: &Principal) -> Result<Value, String> {
+        let subject = who.subject.clone().unwrap_or_else(|| "network".into());
+        let actor = who.actor.clone().ok_or_else(|| refused("An update is for a person"))?;
+        let Some((_, _, listed)) = self.listed_app(&subject, name)?.filter(|(_, _, l)| l["generation"].is_u64()) else {
+            return Err(refused(format!("There's no app named {name} for {subject}.")));
+        };
+        if self.reaches(&actor, "owner", &subject).await.is_err() {
+            self.reaches(&actor, "editor", &format!("{subject}/apps/{name}")).await.map_err(refused)?;
+        }
+        let mut from = listed["from"].clone();
+        let Some(source) = from["source"].as_str().map(String::from) else {
+            return Err(refused(format!("{name} wasn't deployed from a git repo, so it has nothing to update from.")));
+        };
+        let was = from["commit"].take();
+        let trusted = listed["trusted"] != false;
+        let latest = self.fetch(name, &from, &source, trusted, who).await.map_err(refused)?;
+        if Some(latest.commit.as_str()) == was.as_str() {
+            return Err(refused(format!("{name} is up to date: {source} has nothing newer.")));
+        }
+        let app = self.listed_app(&subject, name)?;
+        self.go_live(&subject, name, latest, trusted, app).await?;
+        Ok(self.deployed_answer(name, trusted))
+    }
+
+    /// Refuses a new app named `name` for `subject` where it's already an app of someone else whoever
+    /// finds the new one is in, which would answer first, empty.
+    async fn shadows(&self, actor: &str, subject: &str, name: &str) -> Result<(), String> {
+        let finds = if subject.starts_with("users/") { subject.to_string() } else { actor.to_string() };
+        let bucket = self.config.bucket.clone();
+        let keys = tokio::task::spawn_blocking(move || bucket.list("network/deployed/"))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        for key in keys {
+            let Some((owner, other)) = key.strip_prefix("network/deployed/").and_then(|k| k.rsplit_once('/')) else {
+                continue;
+            };
+            if other != name || owner == subject {
+                continue;
+            }
+            let visible = owner == "network"
+                || owner == finds
+                || (owner.starts_with("groups/") && self.reaches(&finds, "member", owner).await.is_ok());
+            if visible {
+                let to = if owner == actor {
+                    "for yourself (no ONE_SUBJECT)".to_string()
+                } else {
+                    format!("for {owner} (ONE_SUBJECT={owner})")
+                };
+                return Err(refused(format!(
+                    "{name} is {owner}'s, so this would make a second, empty {name} for {subject} that answers first. To update the one there is, deploy it {to}; to make a second one, say `new: true` (`--new`)."
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Fetches the app `name` at `from` (`source`, a `commit` or the `ref` whose commit it is, the default branch's
+    /// where neither is given, and the app's folder `path`: the repo itself where it has a `SKILL.md` and `apps/<name>`
+    /// otherwise) from the repo `source` names, as an app that's `trusted` or not is.
+    async fn fetch(
+        &self,
+        name: &str,
+        from: &Value,
+        source: &str,
+        trusted: bool,
+        who: &Principal,
+    ) -> Result<Source, String> {
+        // What a repo of this network's Git Repos holds is given as a git bundle by the app that keeps it.
+        let bundle = if source.contains("::") && !source.starts_with("::") {
+            let given =
+                self.hook("collect", "source", json!({ "source": source }), who).await.map_err(|e| e.to_string())?;
+            let found = given.as_object().into_iter().flatten().find_map(|(_, a)| a["bundle"].as_str());
+            let found = found.ok_or_else(|| format!("Nothing here gives {source}"))?;
+            Some(base64::Engine::decode(&base64::engine::general_purpose::STANDARD, found).map_err(|e| e.to_string())?)
+        } else {
+            None
+        };
+        let (work, from, name, source) = (self.config.work.clone(), from.clone(), name.to_string(), source.to_string());
+        tokio::task::spawn_blocking(move || read_repo(&work, &name, &from, &source, trusted, bundle))
+            .await
+            .map_err(|e| e.to_string())?
+    }
+
+    /// Builds and loads what `source` is, then keeps it in the bucket and lists it over `was` (the listing as read).
+    async fn go_live(
+        self: &Arc<Self>,
+        subject: &str,
+        name: &str,
+        source: Source,
+        trusted: bool,
+        was: Option<(String, String, Value)>,
+    ) -> Result<(), String> {
+        let mut seen = self.listed.lock().await;
+        let generation = was.as_ref().and_then(|(_, _, l)| l["generation"].as_u64()).unwrap_or(0) + 1;
+        let code = format!("{}.{generation}", source.commit);
+        let (work, tools, images, builds) =
+            (self.config.work.clone(), self.config.tools.clone(), self.images(), self.config.work.join("builds"));
+        let (app, built_code, zip) = (name.to_string(), code.clone(), source.zip.clone());
+        let built = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+            let root = crate::apps::unpack(&work, &app, &built_code, || Ok(zip))?;
+            crate::apps::build_unpacked(&tools, &root, &built_code, &app, images.as_deref(), &builds)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
+        let Some(built) = built else {
+            return Err(refused(format!(
+                "{name} wasn't deployed: it has no v8/server/index.ts, which is what this server runs."
+            )));
+        };
+        self.load(built, source.from.clone(), trusted)
+            .await
+            .map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
+        let listing = json!({
+            "generation": generation, "code": code, "trusted": trusted, "from": source.from,
+            "before": was.as_ref().and_then(|(_, _, l)| l["code"].as_str()),
+        });
+        let (bucket, zipped) = (
+            self.config.bucket.clone(),
+            format!("{subject}/apps/{name}/commits/{}/{generation}/source.zip", source.commit),
+        );
+        let key = format!("network/deployed/{subject}/{name}");
+        let (tag, body, zip) = (was.as_ref().map(|(_, tag, _)| tag.clone()), listing.to_string(), source.zip);
+        let written = tokio::task::spawn_blocking(move || -> Result<WriteStatus, String> {
+            bucket.write(&zipped, &zip).map_err(|e| e.to_string())?;
+            match tag {
+                Some(tag) => bucket.write_if_match(&key, body.as_bytes(), Some(&tag)),
+                None => bucket.write_if_absent(&key, body.as_bytes()),
+            }
+            .map_err(|e| e.to_string())
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        match written {
+            Ok(WriteStatus::Ok) => {
+                seen.insert(
+                    name.to_string(),
+                    Seen { key: format!("network/deployed/{subject}/{name}"), code, loaded: true },
+                );
+                Ok(())
+            }
+            other => {
+                // What was loaded isn't what's listed: the next look at the listings loads what is.
+                if was.is_none() {
+                    self.unload(name);
+                }
+                Err(refused(match other {
+                    Ok(_) => format!("{name} was deployed by someone else while this was building. Deploy it again."),
+                    Err(e) => e,
+                }))
+            }
+        }
+    }
+
+    /// What `deploy` and `apps_update` answer: the app as it's loaded now.
+    fn deployed_answer(&self, name: &str, trusted: bool) -> Value {
+        let Some(app) = self.served(name) else { return Value::Null };
+        let m = &app.described["app"];
+        json!({
+            "name": name,
+            "commit": app.commit.rsplit_once('.').map_or(app.commit.as_str(), |(c, _)| c),
+            "trusted": trusted,
+            "requires": m["requires"].as_object().cloned().unwrap_or_default(),
+            "warnings": null,
+            "listing": {
+                "title": m["title"], "icon": self.file(&app, m["icon"].as_str()), "subtitle": m["subtitle"], "about": m["about"],
+                "category": m["category"], "entrypoints": self.entrypoints(&app), "widgets": self.widgets(&app),
+            },
+        })
+    }
+}
+
+/// A network being built is sent an app's files: each one's text, or `{base64}` for one that isn't, as a zip.
+fn files_zip(files: &Value, from: &Value) -> Result<Source, String> {
+    use std::io::Write;
+    if files.as_object().is_none_or(|f| f.is_empty()) {
+        return Err("An app's files are text by their paths".into());
+    }
+    let mut out = std::io::Cursor::new(Vec::new());
+    let mut zip = zip::ZipWriter::new(&mut out);
+    let mut hash = Sha256::new();
+    for (path, data) in files.as_object().into_iter().flatten() {
+        let bytes = match data["base64"].as_str() {
+            Some(b64) => {
+                base64::Engine::decode(&base64::engine::general_purpose::STANDARD, b64).map_err(|e| e.to_string())?
+            }
+            None => data.as_str().unwrap_or_default().as_bytes().to_vec(),
+        };
+        hash.update(path.as_bytes());
+        hash.update(&bytes);
+        zip.start_file(path, zip::write::SimpleFileOptions::default()).map_err(|e| e.to_string())?;
+        zip.write_all(&bytes).map_err(|e| e.to_string())?;
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    let dirty = format!("dirty.{}", &hex::encode(hash.finalize())[..12]);
+    let commit = match from["commit"].as_str() {
+        Some(commit) => format!("{commit}.{dirty}"),
+        None => dirty,
+    };
+    Ok(Source { zip: out.into_inner(), from: from.clone(), commit })
+}
+
+/// Clones the repo, reads the commit and the app's folder at it as a zip.
+fn read_repo(
+    work: &Path,
+    name: &str,
+    from: &Value,
+    source: &str,
+    trusted: bool,
+    bundle: Option<Vec<u8>>,
+) -> Result<Source, String> {
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random).map_err(|e| e.to_string())?;
+    let fetches = work.join("fetches");
+    std::fs::create_dir_all(&fetches).map_err(|e| e.to_string())?;
+    let copy = fetches.join(hex::encode(random));
+    let bundled = fetches.join(format!("{}.bundle", hex::encode(random)));
+    let read = (|| {
+        let url = match &bundle {
+            Some(bundle) => {
+                std::fs::write(&bundled, bundle).map_err(|e| e.to_string())?;
+                bundled.to_string_lossy().into_owned()
+            }
+            None if regex::Regex::new(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").expect("a pattern").is_match(source)
+                && !(trusted && Path::new(source).exists()) =>
+            {
+                format!("https://github.com/{source}.git")
+            }
+            None => source.to_string(),
+        };
+        let limit: &[&str] = if trusted || bundle.is_some() { &[] } else { &UNTRUSTED };
+        git(
+            &fetches,
+            limit,
+            &["clone", "--quiet", "--bare", "--filter=blob:none", "--", &url, &copy.to_string_lossy()],
+        )
+        .map_err(|e| format!("git clone said: {e}"))?;
+        let rev = from["commit"].as_str().or(from["ref"].as_str()).unwrap_or("HEAD");
+        let commit = trimmed(
+            git(&copy, &[], &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{rev}^{{commit}}")])
+                .map_err(|e| format!("git rev-parse said: {e}"))?,
+        );
+        let path = match from["path"].as_str() {
+            Some(path) => path.to_string(),
+            None if git(
+                &copy,
+                &[],
+                &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{commit}:SKILL.md")],
+            )
+            .is_ok() =>
+            {
+                String::new()
+            }
+            None => format!("apps/{name}"),
+        };
+        let tree = if path.is_empty() { commit.clone() } else { format!("{commit}:{path}") };
+        let zip = git(&copy, &[], &["archive", "--format=zip", "--end-of-options", &tree]).map_err(|_| {
+            format!("{source} has no app at {} in {rev}", if path.is_empty() { "its root" } else { &path })
+        })?;
+        let roots =
+            trimmed(git(&copy, &[], &["rev-list", "--max-parents=0", "--reverse", "--end-of-options", &commit])?);
+        // A ref that's the commit itself, as a deploy that goes back to one names it, is no branch to update along.
+        let mut kept = from.clone();
+        if kept["ref"] == commit.as_str() {
+            kept.as_object_mut().map(|o| o.remove("ref"));
+        }
+        let kept_from = json!({ "commit": commit, "path": path, "root": roots.lines().next() });
+        for (k, v) in kept_from.as_object().into_iter().flatten() {
+            kept[k] = v.clone();
+        }
+        Ok(Source { zip, from: kept, commit })
+    })();
+    let _ = std::fs::remove_dir_all(&copy);
+    let _ = std::fs::remove_file(&bundled);
+    read
+}

@@ -247,11 +247,11 @@ impl Server {
 
     /// An app's icon as a client reads it, by an address named for what's in it (`OneCore.Apps.Icons`):
     /// `ui://icons/<sha256>/icon.<ext>`, or null where it isn't one of the app's files.
-    fn file(&self, app: &Served, path: Option<&str>) -> Value {
+    pub(super) fn file(&self, app: &Served, path: Option<&str>) -> Value {
         path.and_then(|p| super::icon(&app.folder, p)).map_or(Value::Null, Value::String)
     }
 
-    fn entrypoints(&self, app: &Served) -> Vec<Value> {
+    pub(super) fn entrypoints(&self, app: &Served) -> Vec<Value> {
         let title = &app.described["app"]["title"];
         app.routes
             .iter()
@@ -271,7 +271,7 @@ impl Server {
             .collect()
     }
 
-    fn widgets(&self, app: &Served) -> Vec<Value> {
+    pub(super) fn widgets(&self, app: &Served) -> Vec<Value> {
         let title = &app.described["app"]["title"];
         app.described["app"]["widgets"]
             .as_array()

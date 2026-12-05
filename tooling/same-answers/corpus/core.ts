@@ -1,5 +1,9 @@
 // One Core's own tools: what they answer to the people of a network, and what they refuse (`rw core tools`). Not made
 // from schemas: each is a call to one of the tools of `core/runtime/src/serve/tools.json`.
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { from, type Builder } from "../lib/generate.ts";
 
 export function generate(b: Builder) {
@@ -65,6 +69,7 @@ export function generate(b: Builder) {
   b.add("owner", "execute", {});
   events(b);
   tasks(b);
+  deploys(b);
   return b.corpus();
 }
 
@@ -127,4 +132,39 @@ function tasks(b: Builder) {
   b.add("owner", "tasks/get", { taskId: "network/tasks/1-nothing", _meta });
   b.add("owner", "tasks/get", { taskId: "elsewhere", _meta });
   b.add("owner", "backups_check", {});
+}
+
+// An app at a git repo outside the network (a folder here, which both servers read as a trusted source), deployed for the
+// network, updated when the repo has a newer commit, and what's refused. The repo is made as the corpus is generated.
+function deploys(b: Builder) {
+  const repo = join(process.env.SAME_ANSWERS_REPO ?? join(homedir(), ".cache", "same-answers"), "outside-repo");
+  rmSync(repo, { recursive: true, force: true });
+  mkdirSync(repo, { recursive: true });
+  const root = join(import.meta.dirname, "../../..");
+  // Privacy, which both servers run, as an app of its own: its folder is the repo, as an app's repo of its own is.
+  cpSync(join(root, "apps/privacy"), repo, { recursive: true, filter: (path) => !path.includes("node_modules") && !path.endsWith("/edge") && !path.includes("/edge/") });
+  writeFileSync(join(repo, "SKILL.md"), readFileSync(join(repo, "SKILL.md"), "utf8").replace(/^name: privacy$/m, "name: outsider"));
+  const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "user.name=a", "-c", "user.email=a@a", ...args], { encoding: "utf8" }).trim();
+  git("init", "--quiet", "-b", "main");
+  git("add", "-A");
+  git("commit", "--quiet", "-m", "first");
+  const first = git("rev-parse", "HEAD");
+  const from = { source: repo };
+  b.add("owner", "deploy", { name: "Bad Name", from }, "network");
+  b.add("owner", "deploy", { name: "outsider" }, "network");
+  b.add("owner", "deploy", { name: "outsider", from: { source: repo, ref: "nothing" } }, "network");
+  b.add("owner", "deploy", { name: "outsider", from: { source: join(repo, "nowhere") } }, "network");
+  b.add("alice", "deploy", { name: "outsider", from }, "network");
+  b.add("owner", "apps_update", { name: "outsider" }, "network");
+  b.add("owner", "deploy", { name: "outsider", from }, "network");
+  b.add("owner", "apps", { name: "outsider" }, "network");
+  b.add("owner", "outsider_sections", {}, "network");
+  b.add("owner", "deploy", { name: "outsider", from: { source: repo, commit: first } }, "network");
+  b.add("owner", "apps_update", { name: "outsider" }, "network");
+  b.add("owner", "deploy", { name: "gmail", from }, "users/owner");
+  b.add("owner", "apps_update", { name: "nothing-by-this-name" }, "network");
+  b.add("owner", "apps_update", { name: "gmail" }, "network");
+  b.add("alice", "apps_update", { name: "gmail" }, "network");
+  b.add("owner", "deploy", { name: "outsider", from: { source: repo, dirty: true } });
+  b.add("owner", "deploy", { name: "outsider", files: {} }, "network");
 }

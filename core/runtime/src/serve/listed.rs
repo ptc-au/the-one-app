@@ -4,14 +4,11 @@
 //! (`<owner>/apps/<name>/commits/<commit>/<generation>/source.zip`, `OneCore.Apps.Store.source_key`), so a server
 //! builds the app from the bucket, whatever repo it came from, and a deploy or an update, which writes a listing, is
 //! followed as it's listed. An app whose listing is gone is unloaded, as restoring it puts the listing back (Soft Delete).
-//!
-//! An app deployed here (`env.APPS.deploy`) writes a listing with no generation, which One Core reads as no version,
-//! and keeps its source in this server's work folder (`deployed.json`).
+//! A deploy through this server (`deploy`) writes the same.
 use super::Server;
-use crate::apps::Built;
 use crate::database::bucket::BucketStore;
 use serde_json::Value;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// How often the listings are looked at, in seconds. Each look is one listing of the bucket and a read of each blob.
@@ -51,14 +48,6 @@ impl Listing {
 }
 
 impl Server {
-    /// The apps deployed here, by name: where each came from, whether it's trusted, and which listing lists it.
-    pub(super) fn deployed_here(&self) -> serde_json::Map<String, Value> {
-        std::fs::read(self.config.work.join("deployed.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
-    }
-
     /// Where Images' code is, which an app imports as `images`: its folder among the apps listed (`apps::unpack`).
     pub(super) fn images(&self) -> Option<std::path::PathBuf> {
         Some(self.config.work.join("apps/images/v8")).filter(|folder| folder.is_dir())
@@ -86,7 +75,6 @@ impl Server {
                 .collect()
         })
         .await??;
-        self.follow(&read.iter().map(|(key, _)| key.clone()).collect()).await?;
         let mut wanted: BTreeMap<String, Listing> = BTreeMap::new();
         for (key, listing) in read {
             let Some(listing) = listing.and_then(|l| Listing::read(&key, &l)) else { continue };
@@ -153,38 +141,6 @@ impl Server {
         let Some(built) = built else { return Ok(false) };
         self.load(built, listing.from.clone(), listing.trusted).await?;
         Ok(true)
-    }
-
-    /// Unloads each app deployed here whose listing is gone from `listed`, and loads each whose listing is back.
-    async fn follow(&self, listed: &HashSet<String>) -> anyhow::Result<()> {
-        for (name, kept) in self.deployed_here() {
-            let here = listed.contains(kept["listing"].as_str().unwrap_or_default());
-            let loaded = self.served(&name).is_some();
-            if loaded && !here {
-                self.unload(&name);
-            } else if !loaded && here {
-                self.load_deployed(&name, &kept).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Loads the app deployed here as `kept` says, built from its repo as it's kept in this server's work folder.
-    pub(super) async fn load_deployed(&self, name: &str, kept: &Value) -> anyhow::Result<()> {
-        let from = kept["from"].clone();
-        let repo = self.source(from["source"].as_str().unwrap_or_default());
-        let (commit, path) =
-            (from["commit"].as_str().unwrap_or_default().to_string(), from["path"].as_str().unwrap_or("").to_string());
-        let (name, builds, tools, images) =
-            (name.to_string(), self.config.work.join("builds"), self.config.tools.clone(), self.images());
-        let built: Built = {
-            let name = name.clone();
-            tokio::task::spawn_blocking(move || {
-                crate::apps::build_from(&tools, &repo, &commit, &path, &name, images.as_deref(), &builds)
-            })
-            .await??
-        };
-        self.load(built, from, kept["trusted"] != false).await
     }
 }
 

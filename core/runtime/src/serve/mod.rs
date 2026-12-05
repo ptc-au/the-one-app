@@ -5,6 +5,7 @@
 pub mod bindings;
 pub mod builds;
 pub mod daemon;
+pub mod deploy;
 pub mod device;
 pub mod encryption;
 pub mod events;

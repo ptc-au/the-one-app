@@ -205,45 +205,6 @@ pub fn build(tools: &Tools, repo: &Path, commit: &str, app: &str, work: &Path) -
     bundle(tools, &root.join("apps").join(app).join("v8"), Some(&root.join("apps/images/v8")), commit, app, work)
 }
 
-/// An app's source, unpacked once under `work` by what `fill` writes into the folder it's given.
-fn unpacked(work: &Path, commit: &str, app: &str, fill: impl FnOnce(&Path) -> Result<()>) -> Result<PathBuf> {
-    let root = work.join(format!("{commit}-{app}-source"));
-    if !root.is_dir() {
-        let writing = work.join(format!("{commit}-{app}-source.writing"));
-        let _ = std::fs::remove_dir_all(&writing);
-        std::fs::create_dir_all(&writing)?;
-        fill(&writing)?;
-        std::fs::rename(&writing, &root)?;
-    }
-    Ok(root)
-}
-
-/// Builds `app` deployed from another repo (`env.APPS.deploy`): its folder `path` there (the repo itself where none),
-/// at `commit`, whose `v8/` is the app as the runtime serves it. `images` is where Images' code is, which an app
-/// imports as `images`.
-pub fn build_from(
-    tools: &Tools,
-    repo: &Path,
-    commit: &str,
-    path: &str,
-    app: &str,
-    images: Option<&Path>,
-    work: &Path,
-) -> Result<Built> {
-    let root = unpacked(work, commit, app, |into| {
-        let tree = if path.is_empty() { commit.to_string() } else { format!("{commit}:{path}") };
-        let archive = run(
-            Command::new("git").arg("-C").arg(repo).args(["archive", "--end-of-options", &tree]),
-            "the app's code at the commit",
-        )?;
-        let mut tar = Command::new("tar").arg("-x").arg("-C").arg(into).stdin(std::process::Stdio::piped()).spawn()?;
-        std::io::Write::write_all(tar.stdin.as_mut().expect("piped"), &archive)?;
-        anyhow::ensure!(tar.wait()?.success(), "unpacking the app's code failed");
-        Ok(())
-    })?;
-    bundle(tools, &root.join("v8"), images, commit, app, work)
-}
-
 /// Unpacks the app's source, the zip One Core keeps of what it was deployed from (`Store.source_key`), as `app`'s folder
 /// among the others under `work/apps/`, in place of what's there of another commit: apps import each other's code
 /// by where they sit in the repo they're from (`../../../google-account/v8/server/google.ts`), so every app listed is

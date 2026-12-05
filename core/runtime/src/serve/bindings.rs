@@ -63,7 +63,7 @@ impl Server {
             "network.active" => Value::Null,
             "devices.owner" => self.whose(text("device")).await?,
             "apps.deploy" => {
-                self.deploy(text("name"), &args["from"], who).await?;
+                self.deploy_tool(text("name"), &json!({ "from": args["from"], "new": true }), who).await?;
                 Value::Null
             }
             "runtime.app" => self.runtime_app(text("name")),
@@ -281,84 +281,11 @@ impl Server {
 }
 
 impl Server {
-    /// `env.APPS.deploy`: the app `name` built from `from` (a repo's address, commit, and the app's folder and ref in
-    /// it) and served from now on in place of the version it had, as `one deploy` does. The repo is what the app that
-    /// holds it gives as a git bundle (the hook `source`), kept in this server's work folder, where it's built again
-    /// as the server starts (`deployed.json`).
-    pub(super) async fn deploy(&self, name: &str, from: &Value, who: &Principal) -> Result<(), String> {
-        let (Some(source), Some(commit)) = (from["source"].as_str(), from["commit"].as_str()) else {
-            return Err(refused("A deploy says where from: its source and commit"));
-        };
-        if !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') || name.is_empty() {
-            return Err(refused(format!("{name} isn't an app's name: lowercase letters, digits and dashes")));
-        }
-        let subject = who.subject.as_deref().unwrap_or("network");
-        let asking = who.actor.as_deref().unwrap_or(subject);
-        self.reaches(asking, "deployer", subject).await.map_err(refused)?;
-        let trusted = self.trusted(source, subject).await?;
-        let given = self.hook("collect", "source", json!({ "source": source }), who).await?;
-        let bundle = given
-            .as_object()
-            .into_iter()
-            .flatten()
-            .find_map(|(_, a)| a["bundle"].as_str())
-            .ok_or_else(|| refused(format!("No app of this network gives {source}")))?;
-        let bundle =
-            base64::Engine::decode(&base64::engine::general_purpose::STANDARD, bundle).map_err(|e| e.to_string())?;
-        let (repo, commit) = (self.source(source), commit.to_string());
-        let (work, kept, name) = (self.config.work.clone(), from.clone(), name.to_string());
-        let (tools, images) = (self.config.tools.clone(), self.images());
-        let (bucket, listing) = (self.config.bucket.clone(), listing(subject, &name));
-        let built = tokio::task::spawn_blocking(move || -> anyhow::Result<crate::apps::Built> {
-            std::fs::create_dir_all(&repo)?;
-            let git = |args: &[&str]| -> anyhow::Result<()> {
-                let out = std::process::Command::new("git").arg("-C").arg(&repo).args(args).output()?;
-                anyhow::ensure!(
-                    out.status.success(),
-                    "git {} failed: {}",
-                    args[0],
-                    String::from_utf8_lossy(&out.stderr).trim()
-                );
-                Ok(())
-            };
-            if !repo.join("HEAD").is_file() {
-                git(&["init", "--quiet", "--bare"])?;
-            }
-            let file = repo.join("fetched.bundle");
-            std::fs::write(&file, bundle)?;
-            git(&["fetch", "--quiet", "--force", &file.to_string_lossy(), "+refs/*:refs/*"])?;
-            std::fs::remove_file(&file)?;
-            let built = crate::apps::build_from(
-                &tools,
-                &repo,
-                &commit,
-                kept["path"].as_str().unwrap_or(""),
-                &name,
-                images.as_deref(),
-                &work.join("builds"),
-            )?;
-            let list = work.join("deployed.json");
-            let mut deployed: serde_json::Map<String, Value> =
-                std::fs::read(&list).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            deployed.insert(name, json!({ "from": kept, "trusted": trusted, "listing": listing }));
-            std::fs::write(&list, serde_json::to_vec(&deployed)?)?;
-            // What lists it among the apps deployed: the bucket's `network/deployed/`, where deleting the app takes it
-            // and restoring puts it back (`listed`). It has no `generation`, which One Core's versions have, so One Core
-            // reads it as no version at all.
-            bucket.write(&listing, serde_json::to_vec(&json!({ "from": kept, "trusted": trusted }))?.as_slice())?;
-            Ok(built)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| refused(format!("{e:#}")))?;
-        self.load(built, from.clone(), trusted).await.map_err(|e| refused(format!("{e:#}")))
-    }
-
     /// Whether the app `subject` deploys from `source` runs trusted, with its server's full access, as
     /// `OneCore.Apps.Deploy.trusted?/2` has it: trust is by source, as a person trusts what comes from their own
     /// network. An app of a git repo of this network is trusted, and so is one for the network or a group, which only
     /// an owner deploys. Any other, someone's own from outside, runs behind the wall.
-    async fn trusted(&self, source: &str, subject: &str) -> Result<bool, String> {
+    pub(super) async fn trusted(&self, source: &str, subject: &str) -> Result<bool, String> {
         let repo =
             regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
                 .expect("a pattern")
@@ -374,18 +301,6 @@ impl Server {
         };
         Ok(ours || subject == "network" || subject.starts_with("groups/"))
     }
-
-    /// Where the repo `source` is kept, as its bundles are fetched into it.
-    pub(super) fn source(&self, source: &str) -> std::path::PathBuf {
-        use sha2::Digest;
-        self.config.work.join("sources").join(hex::encode(&sha2::Sha256::digest(source.as_bytes())[..8]))
-    }
-}
-
-/// Where the bucket lists the app `name` deployed for `subject` among every app deployed, as One Core's
-/// `OneCore.Apps.Store.listing/1` names it.
-pub(super) fn listing(subject: &str, name: &str) -> String {
-    format!("network/deployed/{subject}/{name}")
 }
 
 /// What a webhook's address leads to: whose it is, the app and its `webhook` of that name.

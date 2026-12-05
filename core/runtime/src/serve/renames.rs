@@ -122,7 +122,6 @@ impl Server {
         })
         .await
         .map_err(|e| e.to_string())??;
-        self.forget_deployed(old, new).map_err(|e| e.to_string())?;
         self.forget_reach();
         // Asked for them, for the network and for each group, whose apps keep what they did there too.
         let scopes = [new.to_string(), "network".to_string()]
@@ -143,25 +142,5 @@ impl Server {
             }
         }
         Ok(json!({ "unheard": unheard }))
-    }
-
-    /// The apps deployed here for `old` are listed under `new` now.
-    fn forget_deployed(&self, old: &str, new: &str) -> std::io::Result<()> {
-        let file = self.config.work.join("deployed.json");
-        let mut deployed: serde_json::Map<String, Value> = match std::fs::read(&file) {
-            Ok(b) => serde_json::from_slice(&b)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        for entry in deployed.values_mut() {
-            if let Some(listing) = entry["listing"].as_str() {
-                entry["listing"] = json!(listing.replacen(
-                    &format!("network/deployed/{old}/"),
-                    &format!("network/deployed/{new}/"),
-                    1
-                ));
-            }
-        }
-        std::fs::write(&file, serde_json::to_vec(&deployed)?)
     }
 }

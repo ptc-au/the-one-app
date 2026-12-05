@@ -51,6 +51,14 @@ impl Server {
                 let limit = args["limit"].as_u64().unwrap_or(8) as usize;
                 mcp::answered(json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode) }))
             }
+            "deploy" => match self.deploy_tool(args["name"].as_str().unwrap_or_default(), args, who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => mcp::failure(&why),
+            },
+            "apps_update" => match self.update_tool(args["name"].as_str().unwrap_or_default(), who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => mcp::failure(&why),
+            },
             "open" => match self.open(args["name"].as_str().unwrap_or_default(), args["denied"].as_array(), who).await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),

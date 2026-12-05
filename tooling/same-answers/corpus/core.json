@@ -1285,6 +1285,167 @@
    "as": "owner",
    "tool": "backups_check",
    "args": {}
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "Bad Name",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider"
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo",
+     "ref": "nothing"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo/nowhere"
+    }
+   }
+  },
+  {
+   "as": "alice",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "apps_update",
+   "args": {
+    "name": "outsider"
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "apps",
+   "args": {
+    "name": "outsider"
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "outsider_sections",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo",
+     "commit": "a941057ce0011ef93edfb27d21488538592a23fd"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "apps_update",
+   "args": {
+    "name": "outsider"
+   }
+  },
+  {
+   "as": "owner",
+   "for": "users/owner",
+   "tool": "deploy",
+   "args": {
+    "name": "gmail",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo"
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "apps_update",
+   "args": {
+    "name": "nothing-by-this-name"
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "apps_update",
+   "args": {
+    "name": "gmail"
+   }
+  },
+  {
+   "as": "alice",
+   "for": "network",
+   "tool": "apps_update",
+   "args": {
+    "name": "gmail"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider",
+    "from": {
+     "source": "/home/drevan/.cache/same-answers/outside-repo",
+     "dirty": true
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "for": "network",
+   "tool": "deploy",
+   "args": {
+    "name": "outsider",
+    "files": {}
+   }
   }
  ]
 }
