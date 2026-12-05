@@ -56,10 +56,11 @@ jobs:
       - working-directory: rusty_v8
         run: rustup target add ${{ matrix.target }}
       - run: brew install ccache
-      # Kept whether or not the run succeeds: V8 from nothing takes an hour, with these in it a few minutes.
-      - uses: actions/cache@v4
+      # Kept whether or not the run succeeds: V8 from nothing takes up to two hours, with these in it a few minutes.
+      - id: cache
+        uses: actions/cache/restore@v4
         with:
-          path: ~/Library/Caches/ccache
+          path: ${{ github.workspace }}/ccache
           key: ccache-${{ matrix.target }}-${{ needs.version.outputs.version }}-${{ github.run_id }}
           restore-keys: ccache-${{ matrix.target }}-
       - working-directory: rusty_v8
@@ -68,7 +69,10 @@ jobs:
           PYTHON: python3
           # Xcode's libclang, for bindgen
           LIBCLANG_PATH: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib
+          CCACHE_DIR: ${{ github.workspace }}/ccache
           CCACHE_MAXSIZE: 1G
+          # V8 downloads its clang each run, so its modified time is new each run and, by default, so is every key.
+          CCACHE_COMPILERCHECK: string:${{ needs.version.outputs.version }}
         run: |
           if [ ${{ matrix.target }} = aarch64-apple-ios ]; then environment=device; else environment=simulator; fi
           # Passing `target_os="ios"` replaces rusty_v8's own iOS settings, whose WebAssembly is off.
@@ -79,6 +83,11 @@ jobs:
           mkdir ../assets
           cp $out/obj/librusty_v8.a ../assets/librusty_v8_${{ matrix.target }}.a
           cp $out/src_binding.rs ../assets/src_binding_${{ matrix.target }}.rs
+      - if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ github.workspace }}/ccache
+          key: ${{ steps.cache.outputs.cache-primary-key }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
