@@ -14,7 +14,7 @@ export const app = defineApp({
   subtitle: "iPhones on your Mac",
   about: "Runs iPhones in Xcode's Simulator on your Mac, to try apps and sites on. Watch and use one live from any device, and let your AI tap through it.",
   category: "Agent tools",
-  icon: "icon.svg",
+  icon: "client/icon.svg",
   requires: { webrtc: "to show a simulator's screen live" },
   migrations: [
     `create table simulators (

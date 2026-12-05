@@ -20,7 +20,7 @@ export const app = defineApp({
   subtitle: "Your AI uses a screen",
   about: "Lets your AI see a screen and use it with clicks, typing and keys, for any app, not only web pages. You can watch what it does.",
   category: "Agent tools",
-  icon: "icon.svg",
+  icon: "client/icon.svg",
   requires: { webrtc: "to show a computer's screen live" },
   // What another app's screen was last used for here, by whom, as its actions note it.
   migrations: ["create table used (app text not null, name text not null, by text, doing text, at integer not null, primary key (app, name))"],

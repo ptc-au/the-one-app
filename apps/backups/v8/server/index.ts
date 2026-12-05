@@ -147,7 +147,7 @@ export const app = defineApp({
   subtitle: "Copies of everything, kept safe",
   about: "Backs up your whole network, everyone's, to the network's cloud storage. Bring back anything you lost, or everything at once.",
   category: "Admin",
-  icon: "icon.svg",
+  icon: "client/icon.svg",
   // Its data is the network's backups: one schedule for everyone.
   own: "network",
   migrations: MIGRATIONS,

@@ -13,7 +13,7 @@ export const app = defineApp({
   subtitle: "Restore what you deleted",
   about: "Keeps what's deleted for 30 days, then deletes it for good. Restore anything before then, even an app you deleted.",
   category: "Utilities",
-  icon: "icon.svg",
+  icon: "client/icon.svg",
   // Its data is everyone's together: each item says whose it is, and only they reach it.
   own: "network",
   migrations: ["create table items (id text primary key, record text not null)"],

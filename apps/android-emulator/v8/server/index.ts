@@ -16,7 +16,7 @@ export const app = defineApp({
   subtitle: "Android phones on your own machines",
   about: "Runs Android phones in Google's emulator on your own computers, to try apps and sites on. Watch and use one live from any device, and let your AI tap through it.",
   category: "Agent tools",
-  icon: "icon.svg",
+  icon: "client/icon.svg",
   requires: { webrtc: "to show an emulator's screen live" },
   migrations: [
     `create table emulators (
