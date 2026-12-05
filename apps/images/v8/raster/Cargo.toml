@@ -1,0 +1,17 @@
+[package]
+name = "raster-wasm"
+description = "The images app's raster code as WebAssembly: photos and PDF pages made small, cropped and drawn on, which the app's TypeScript loads."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+test = false
+doctest = false
+
+[dependencies]
+hayro = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true

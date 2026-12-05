@@ -9050,6 +9050,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "raster-wasm"
+version = "0.1.0"
+dependencies = [
+ "hayro",
+ "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "raw-window-handle"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

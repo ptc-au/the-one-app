@@ -188,7 +188,7 @@ export function typecheckApp(appDir: string): string[] {
           "@solidjs/web": [join(ui, "src/types/web.d.ts")],
         },
       },
-      files: [join(ui, "src/types/solid.d.ts"), ...files(join(root, "server")), ...files(join(root, "client"))],
+      files: [join(ui, "src/types/solid.d.ts"), resolve(here, "../types/wasm.d.ts"), ...files(join(root, "server")), ...files(join(root, "client"))],
     }),
   );
   try {
