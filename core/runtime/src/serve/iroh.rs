@@ -189,16 +189,14 @@ impl Server {
             return Err(format!("There's no app {app} on this network"));
         }
         let key = format!("{}build.zip", super::listed::kept(&served.owner, &served.name, &served.commit).map_err(|e| e.to_string())?);
-        let bucket = self.config.bucket.clone();
-        let archive = tokio::task::spawn_blocking(move || {
-            use crate::database::bucket::BucketStore;
-            bucket.read(&key)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("{app}'s build isn't kept"))?;
-        let built = crate::apps::Built::open(app, &served.commit, &archive.0, served.folder.clone()).map_err(|e| format!("{e:#}"))?;
+        let (bucket, builds) = (self.config.bucket.clone(), self.config.work.join("builds"));
+        let (name, code) = (served.name.clone(), served.commit.clone());
+        let archive = tokio::task::spawn_blocking(move || super::listed::build_archive(&*bucket, &builds, &name, &code, &key))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| format!("{app}'s build isn't kept"))?;
+        let built = crate::apps::Built::open(app, &served.commit, &archive, served.folder.clone()).map_err(|e| format!("{e:#}"))?;
         let b64 = base64::engine::general_purpose::STANDARD;
         let files: serde_json::Map<String, Value> = built.files.iter().map(|(path, bytes)| (path.clone(), json!(b64.encode(bytes)))).collect();
         Ok(json!({ "code": served.code, "entry": built.entry, "bindings": built.bindings, "files": files }))

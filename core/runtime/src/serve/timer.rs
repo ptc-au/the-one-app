@@ -58,7 +58,8 @@ impl Server {
                         }
                     }
                 }
-                if ticks % super::listed::EVERY == 0 {
+                // The server's start looked at them already.
+                if ticks > 0 && ticks % super::listed::EVERY == 0 {
                     let me = me.clone();
                     tokio::spawn(async move {
                         if let Err(e) = me.listings().await {

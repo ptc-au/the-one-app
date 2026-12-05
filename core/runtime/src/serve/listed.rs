@@ -145,6 +145,27 @@ pub fn kept(owner: &str, name: &str, code: &str) -> anyhow::Result<String> {
     Ok(format!("{owner}/apps/{name}/commits/{commit}/{generation}/"))
 }
 
+/// The build the bucket keeps at `key` (`build.zip`) of the app `name` at `code`, kept on disk under `builds` too: a
+/// build never changes, so it's read from the bucket once, where a server restarting would read each again.
+pub fn build_archive(
+    bucket: &(impl BucketStore + ?Sized),
+    builds: &std::path::Path,
+    name: &str,
+    code: &str,
+    key: &str,
+) -> anyhow::Result<Option<Vec<u8>>> {
+    let file = builds.join(format!("{code}-{name}.zip"));
+    if let Ok(archive) = std::fs::read(&file) {
+        return Ok(Some(archive));
+    }
+    let Some((archive, _)) = bucket.read(key)? else { return Ok(None) };
+    std::fs::create_dir_all(builds)?;
+    let writing = file.with_extension("zip.writing");
+    std::fs::write(&writing, &archive)?;
+    std::fs::rename(&writing, &file)?;
+    Ok(Some(archive))
+}
+
 /// Where Images' code is among the apps unpacked under `work`.
 pub fn images(work: &std::path::Path) -> Option<std::path::PathBuf> {
     Some(work.join("apps/images/v8")).filter(|folder| folder.is_dir())
@@ -214,7 +235,7 @@ impl Listing {
             return Ok(None);
         }
         let key = format!("{}build.zip", kept(&self.owner, &self.name, &self.code)?);
-        if let Some((archive, _)) = bucket.read(&key)? {
+        if let Some(archive) = build_archive(bucket, builds, &self.name, &self.code, &key)? {
             return crate::apps::Built::open(&self.name, &self.code, &archive, root.join("v8")).map(Some);
         }
         let built = crate::apps::build_unpacked(tools, root, &self.code, &self.name, images, builds)?;
