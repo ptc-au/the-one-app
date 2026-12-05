@@ -436,6 +436,50 @@ export interface Network {
   readonly address: string | null;
   /** The servers currently acting for this network, with each server's own device id if it has one. */
   servers(): Promise<readonly { readonly key: string; readonly device?: string | null }[]>;
+  /** This server's key. */
+  readonly self: string;
+  /** The server the network's edge names as active, in the edge's epoch (which only rises), or `null` before it says. */
+  active(): Promise<{ readonly key: string; readonly epoch: number } | null>;
+}
+
+/** `env.ENVIRONMENT`: what this server's environment gives the app, by the names its manifest's `environment` lists. */
+export interface Environment {
+  get(name: string): string;
+}
+
+/** A running container of the app, spoken to over HTTP as a Cloudflare Container's `fetch` is. */
+export interface ContainerHandle {
+  /** `path` is the request's path and query on the container, `/v1/sql`. */
+  fetch(path: string, init?: RequestInit): Promise<Response>;
+}
+
+/**
+ * `env.CONTAINER`: the app's container, built from a folder of it with a `Dockerfile` (`server/image`), whose `EXPOSE`
+ * port is also given to it as `PORT`. It runs on this server on demand, started by the first `start` and stopped once
+ * nobody has started it for `idle` milliseconds: each `start` of one that's up says it's used, and answers at once. Its
+ * disk is gone once it stops.
+ */
+export interface Container {
+  /** Starts it, or throws a `StatusError` of why it can't run here. */
+  start(path: string, options?: { readonly env?: Readonly<Record<string, string>>; readonly memory?: number; readonly idle?: number }): Promise<ContainerHandle>;
+  stop(path: string): Promise<void>;
+}
+
+/** What `env.TELEMETRY.record` takes: a number (`value`), something that took a while and ended now (`took`, in milliseconds), or a log line. */
+export interface TelemetryRecord {
+  readonly name: string;
+  readonly attributes?: Readonly<Record<string, string | number | boolean>>;
+  readonly value?: number;
+  readonly took?: number;
+  readonly error?: string;
+  readonly time?: number;
+  readonly traceId?: string;
+  readonly spanId?: string;
+}
+
+/** `env.TELEMETRY`: records through the runtime's own OpenTelemetry SDK on this server, which exports them with the rest. */
+export interface Telemetry {
+  record(records: readonly TelemetryRecord[], attributes?: Readonly<Record<string, string>>): Promise<void>;
 }
 
 /**
@@ -634,6 +678,9 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly WEBHOOKS: Webhooks;
   readonly NETWORK: Network;
   readonly RUNTIME: Runtime;
+  readonly ENVIRONMENT: Environment;
+  readonly CONTAINER: Container;
+  readonly TELEMETRY: Telemetry;
   // Devices only.
   readonly INSPECTOR: Inspector;
   readonly CHROME: Chrome;
@@ -643,9 +690,8 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "PROGRAM" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME";
+export type DeviceBinding = "INSPECTOR" | "SHELL" | "FILES" | "DEVICE";
 export type DeviceBinding = "INSPECTOR" | "CHROME" | "SHELL" | "FILES" | "DEVICE";
-export type AllowedBindings<P extends Placement> =
   P extends "device" ? Exclude<BindingName, ServerBinding>
   : P extends "server" ? Exclude<BindingName, DeviceBinding>
   : BindingName;
@@ -867,6 +913,8 @@ export interface AppManifest {
   /** Its own `Actor` class, for `alarm()` and RPC methods over its database. */
   readonly database?: abstract new (ctx: ActorState, env: any) => Actor<any>;
   readonly sensitive?: boolean;
+  /** The server environment variables it needs, and what for: read with `env.ENVIRONMENT.get(name)`. */
+  readonly environment?: Readonly<Record<string, string>>;
   /** The apps it needs, and what for. */
   readonly requires?: Readonly<Record<string, string>>;
   readonly events?: readonly EventDeclaration[];

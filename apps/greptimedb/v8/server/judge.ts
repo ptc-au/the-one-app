@@ -1,0 +1,200 @@
+// Whether an alert rule's candidate is worth waking the network's maintainer for, as a decision model through AI Gateway
+// (`decisions`) answers it, after code has dropped what's already firing. A rule finds candidates cheaply and broadly,
+// and this keeps the noise out: a release's restarts, one person's device, an outside service's limit, what's already
+// firing.
+//
+// A decision model reads one text and answers each yes/no question put to it as a probability, in one pass, and it
+// doesn't weigh a run of history against an instruction: asked "worth sending?" with the history, Jev missed 7 of 17
+// real incidents on PTC's day of 3 Dec. So the history is code (`repeats`: a candidate that reads like an alert already
+// firing is that alert), and the model is asked several narrow questions about the candidate alone, side questions as
+// `dspy-side-questions` calls them (cmpnd-ai), each a clue the answer turns on. They're combined in `verdict`: a
+// candidate is sent if a question about trouble that must never be missed says yes, or no question about noise does.
+// Its questions and thresholds were set on 104 candidates of both networks' 3 Dec, 27 of them worth sending: every
+// incident among them was sent once, with the noise that's left mostly what reads like no alert firing.
+//
+// A release (a server, the edge or a device taking a build, as the network's telemetry says) cuts calls and bursts
+// errors for a few minutes, and that stops by itself. `alerts.ts` holds a candidate that began just after one until the
+// release has settled and its value has stopped rising, so what's judged still shows after it, and knows whether it
+// stopped (`releaseOf`). The model is asked only what kind of failure it is (`release_burst`), not to weigh dates, and
+// that counts as noise only where code finds a release behind the candidate: one that goes on after a release, or began
+// with none, is judged as any other.
+//
+// A judge that can't be asked (no AI Gateway key, a provider that's down) sends the candidate, saying so: an alert lost
+// while the network is in trouble costs more than one sent that wasn't needed.
+import type { Env } from "one";
+import { releaseOf, type Alert } from "./alerts.ts";
+
+export const MODEL = "typesafe/jev-latest";
+
+type Question = readonly [label: string, instructions: string, yes: string, no: string];
+
+// Trouble no candidate may hide: sent whatever else it says. `label` is how the verdict names it.
+const TROUBLE: Record<string, Question> = {
+  crash_loop: [
+    "crash loop",
+    "Did a server or device end or restart again and again without being asked and with no release to explain it?",
+    "A crash loop",
+    "Not a crash loop",
+  ],
+  telemetry_database: [
+    "telemetry database",
+    "Is the network's telemetry database (GreptimeDB) failing, restarting or failing its elections?",
+    "The telemetry database is in trouble",
+    "It is not about the telemetry database",
+  ],
+  backups: ["backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"],
+};
+
+// What a candidate is when it isn't worth sending. `release_burst` counts only for one that began just after a release
+// and has stopped rising (`releaseOf`).
+const NOISE: Record<string, Question> = {
+  release_burst: [
+    "a release's burst",
+    "Is this a request that failed in transit: a call cut off, a connection closed, a response that was empty or couldn't be read, a timeout, or something that stopped while it ran a call? A server restarting or the edge being replaced does that for a few minutes, and it stops by itself. Not: a person's call failing in an app, a wrong answer, anything that keeps going, or data, backups or storage failing.",
+    "A burst a release causes",
+    "Not what a release causes",
+  ],
+  release: ["a build or release", "Does the text name a build number, a deploy or a release?", "It names a build, deploy or release", "It names none"],
+  outside_limit: ["an outside service's limit", "Is this an outside service's quota or rate limit?", "An outside limit", "Not an outside limit"],
+  own_setup: [
+    "one person's own setup",
+    "Is this about an app or feature on one person's own device being set up, signed out, or misconfigured?",
+    "One person's own setup",
+    "Not one person's setup",
+  ],
+  one_user: [
+    "one user, device or call",
+    "Is this limited to one named user, one device, or a single stray call?",
+    "Limited to one user, device or call",
+    "Not limited to one",
+  ],
+};
+
+// How much two texts share, as the share of all their words, from which one reads like the other.
+const REPEAT = 0.2;
+
+export interface Candidate {
+  rule: string;
+  description: string;
+  labels: Record<string, string>;
+  value?: number | null;
+  detail?: string | null;
+  since: number;
+  rose?: number;
+}
+
+export interface Firing {
+  rule: string;
+  labels: Record<string, string>;
+  detail?: string | null;
+  kind?: string | null;
+}
+
+export interface Judged {
+  send: boolean;
+  kind: string | null;
+  reason: string | null;
+  answers: Record<string, number> | null;
+  model: string | null;
+}
+
+const labelsOf = (a: { labels?: Record<string, string> }) =>
+  Object.entries(a.labels ?? {})
+    .map(([k, v]) => `${k}: ${v}`)
+    .join("; ");
+
+const wordsOf = (a: { labels?: Record<string, string>; detail?: string | null }) =>
+  new Set(`${Object.values(a.labels ?? {}).join(" ")} ${a.detail ?? ""}`.toLowerCase().match(/[a-z][a-z0-9_?.:]{2,}/g) ?? []);
+
+function jaccard(a: Set<string>, b: Set<string>) {
+  const both = [...a].filter((w) => b.has(w)).length;
+  return both / Math.max(1, new Set([...a, ...b]).size);
+}
+
+/**
+ * The alert in `firing` that `candidate` reads like (a different row, or the same rule's row would be the same alert),
+ * or `undefined`: the words of their labels and details overlap by `REPEAT` or more.
+ */
+export function repeats(candidate: Candidate, firing: readonly Firing[]): Firing | undefined {
+  const words = wordsOf(candidate);
+  return firing.find(
+    (alert) =>
+      !(alert.rule === candidate.rule && JSON.stringify(alert.labels) === JSON.stringify(candidate.labels)) &&
+      jaccard(words, wordsOf(alert)) >= REPEAT,
+  );
+}
+
+const percent = (p: number) => `${Math.round(p * 100)}%`;
+
+/**
+ * Whether to send `candidate`, given the probability the model gave each question and `releases` (when the network
+ * took a build, in seconds) at `now`.
+ */
+export function verdict(
+  candidate: Candidate,
+  answers: Record<string, number>,
+  releases: readonly number[],
+  now: number,
+): Pick<Judged, "send" | "kind" | "reason"> {
+  const release = releaseOf(candidate as Pick<Alert, "since" | "rose">, releases, now);
+  const trouble = Object.keys(TROUBLE).find((name) => (answers[name] ?? 0) >= 0.5);
+  const noise = Object.keys(NOISE).find((name) => (answers[name] ?? 0) >= 0.5 && (name !== "release_burst" || release !== null));
+  if (trouble) {
+    const label = TROUBLE[trouble]![0];
+    return { send: true, kind: label, reason: `A ${label} (${percent(answers[trouble]!)})` };
+  }
+  if (noise) {
+    const label = NOISE[noise]![0];
+    const after = noise === "release_burst" ? ": it began within minutes of a build being taken, and has stopped rising" : "";
+    return { send: false, kind: label, reason: `Noise: ${label} (${percent(answers[noise]!)})${after}` };
+  }
+  return { send: true, kind: candidate.rule, reason: "Nothing marks it as noise" };
+}
+
+const questions = () =>
+  Object.fromEntries(
+    Object.entries({ ...TROUBLE, ...NOISE }).map(([name, [, instructions, yes, no]]) => [
+      name,
+      { type: "noul", instructions, criteria: { true: yes, false: no } },
+    ]),
+  );
+
+const textOf = (c: Candidate) =>
+  `A candidate alert from a One App network's telemetry, found by a rule.
+Rule: ${c.rule}. ${c.description}
+This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}`;
+
+/**
+ * The verdict on `candidate` given what's `firing` and the `model` (null for the default): where each question's
+ * probability is `answers`. A model that can't be asked sends it, saying so.
+ */
+export async function ask(
+  env: Env<"APPS">,
+  candidate: Candidate,
+  context: { firing: readonly Firing[]; releases: readonly number[]; now: number },
+  model: string | null,
+): Promise<Judged> {
+  const asked = model ?? MODEL;
+  const firing = repeats(candidate, context.firing);
+  if (firing) {
+    return {
+      send: false,
+      kind: firing.kind ?? firing.rule,
+      reason: `Reads like ${firing.rule} (${labelsOf(firing)}), already firing`,
+      answers: null,
+      model: null,
+    };
+  }
+  try {
+    const response = await env.APPS.call<{ answers: Record<string, { noul: number }> }>("ai-gateway", "decisions", {
+      model: asked,
+      input: textOf(candidate),
+      questions: questions(),
+    });
+    const answers = Object.fromEntries(Object.entries(response.answers).map(([name, a]) => [name, a.noul]));
+    return { ...verdict(candidate, answers, context.releases, context.now), answers, model: asked };
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    return { send: true, kind: null, reason: `Sent unjudged: ${asked} couldn't be asked (${why.slice(0, 200)})`, answers: null, model: asked };
+  }
+}
