@@ -364,6 +364,35 @@ impl Server {
         Ok(())
     }
 
+    /// `env.EVENTS.subscribed`: tells the network's edge who's subscribed to `app`'s alerts (`greptimedb.alert_firing`),
+    /// each webhook and its secret, which the edge sends its own alert to where no server answers
+    /// (`core/edge/relay/outage.ts`): what a network with no server can't send itself. Told again only once they
+    /// change, or this server starts. Nothing without an address. The edge keeps one list, for that event alone.
+    pub(super) async fn subscribed(self: &Arc<Self>, app: &str, event: &str, who: &Principal) -> Result<(), String> {
+        let name = format!("{app}.{event}");
+        if name != "greptimedb.alert_firing" {
+            return Err(super::bindings::refused(format!("The edge is told who's subscribed to greptimedb.alert_firing alone, not {name}")));
+        }
+        let Some(address) = self.config.address.clone() else { return Ok(()) };
+        let at = now();
+        let kept = name.clone();
+        let subscriptions = self
+            .events_db(app, "network", who.actor.as_deref(), move |tx| {
+                tx.exec("select id, url, secret from events_subscriptions where name = ? and active = 1 and (expires_at is null or expires_at > ?)", &[json!(kept), json!(at)], true)
+            })
+            .await?;
+        let body = json!({ "subscriptions": subscriptions, "network": address }).to_string();
+        if self.held.told.lock().unwrap().as_deref() == Some(body.as_str()) {
+            return Ok(());
+        }
+        let (status, _, _) = self.edge_request("/relay/subscriptions", &[], Some(body.clone())).await?;
+        if status != 204 {
+            return Err(format!("The edge wasn't told who's subscribed to alerts: it answered {status}"));
+        }
+        *self.held.told.lock().unwrap() = Some(body);
+        Ok(())
+    }
+
     /// The apps here that hook into the event `name` with `onEvent`, and the export of each.
     fn hooking(&self, name: &str) -> Vec<(String, String)> {
         let mut found = vec![];

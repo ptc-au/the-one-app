@@ -24,6 +24,8 @@ pub struct Held {
     pub silent: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// The tasks it's running (`tasks`).
     pub tasks: super::tasks::Tasks,
+    /// What the network's edge was last told of who's subscribed to the alerts (`subscribed`).
+    pub told: std::sync::Mutex<Option<String>>,
 }
 
 impl Held {
@@ -36,6 +38,7 @@ impl Held {
             edge: Default::default(),
             silent: Default::default(),
             tasks: Default::default(),
+            told: Default::default(),
         }
     }
 }
@@ -43,11 +46,11 @@ impl Held {
 /// The bindings this module answers.
 pub fn answers(what: &str) -> bool {
     ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
-        || ["notify.send", "events.emit"].contains(&what)
+        || ["notify.send", "events.emit", "events.subscribed"].contains(&what)
         || ["network.active", "network.firstOwner", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
 }
 
-fn refused(why: impl Into<String>) -> String {
+pub(super) fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
 }
 
@@ -192,6 +195,10 @@ impl Server {
             "events.emit" => {
                 let who = self.for_subject(who, args["subject"].as_str()).await?;
                 self.emitted(&call.app, text("event"), &args["payload"], args["idempotencyKey"].as_str(), &who).await?;
+                Value::Null
+            }
+            "events.subscribed" => {
+                self.subscribed(&call.app, text("event"), who).await?;
                 Value::Null
             }
             "webhooks.create" => self.webhook(&call.app, text("name"), who).await?,

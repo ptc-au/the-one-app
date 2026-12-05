@@ -234,6 +234,8 @@ export async function evaluate(
   sql: Sql | null,
   arriving: readonly [number, string] | null,
 ) {
+  // Where the edge can't be told, it's told at the next evaluation.
+  await env.EVENTS.subscribed("alert_firing").catch((error) => console.warn(`The edge wasn't told who's subscribed to alerts: ${error?.message ?? error}`));
   const at = now();
   const rules = sql ? all(db, "select * from alert_rules").map(shown) : [];
   const built: [RuleRow, () => Promise<{ ok: Row[] } | { error: string }>][] = [

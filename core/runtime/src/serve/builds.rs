@@ -24,7 +24,7 @@ impl Server {
 
     /// Asks the network's edge `path`, signed as this server, with `body` (a POST) or none (a GET), and gives its
     /// status, its `one-version` header and what it answered.
-    async fn edge_request(&self, path: &str, query: &[(&str, String)], body: Option<String>) -> Result<(u16, Option<String>, Value), String> {
+    pub(super) async fn edge_request(&self, path: &str, query: &[(&str, String)], body: Option<String>) -> Result<(u16, Option<String>, Value), String> {
         let address = self.config.address.clone().ok_or("This server has no edge address")?;
         let key = client::key(&self.config.work.join("key")).map_err(|e| e.to_string())?;
         let network = client::Network { address: address.clone(), token: presence::token("network") };
