@@ -670,14 +670,15 @@ android() {
 }
 # Builds `$2` with GitHub's workflow `$1`, from the commit released and with this machine's Rust, so it's what
 # `client_inputs` says, into `$out`: GitHub's macOS runner builds what only a Mac builds, and nothing races it. `gh run
-# watch` ends at the first of GitHub's API calls that fails, as some do while many releases watch at once (18 Nov), so
-# it watches again until the run is completed.
+# watch` ends at the first of GitHub's API calls that fails, as some do while many releases watch at once (18 Nov), and
+# a run just asked for isn't found for a few seconds, so it watches again, after the 30 s GitHub asks a client to wait,
+# until the run is completed.
 on_github() {
   local run
   run=$(gh workflow run "$1" -R "$repo" --ref main -f commit="$commit" -f rust="$(rustc -V | cut -d' ' -f2)" 2>&1 |
     grep -o 'https://github.com/.*/actions/runs/[0-9]*') || { echo "GitHub wasn't asked to run $1." >&2 && return 1; }
-  until [[ $(gh run view "${run##*/}" -R "$repo" --json status --jq .status) == completed ]]; do
-    gh run watch "${run##*/}" -R "$repo" --interval 30 >/dev/null 2>&1 || :
+  until [[ $(gh run view "${run##*/}" -R "$repo" --json status --jq .status 2>/dev/null) == completed ]]; do
+    gh run watch "${run##*/}" -R "$repo" --interval 30 >/dev/null 2>&1 || sleep 30
   done
   [[ $(gh run view "${run##*/}" -R "$repo" --json conclusion --jq .conclusion) == success ]] ||
     { echo "$1 failed on GitHub: gh run view ${run##*/} -R $repo --log-failed" >&2 && return 1; }
