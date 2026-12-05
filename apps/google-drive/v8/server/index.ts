@@ -1,0 +1,241 @@
+// Google Drive: the person's own Drive, through Drive's API (v3) by its own names.
+// Every call goes through `env.FETCH` with the `google-account` Vault item; uploads stream from `env.BLOBS`.
+import { defineApp, mutation, onHook, query, RefusedError, type Env, type JsonObject } from "one";
+import { account, googleErrorMessage, googleFetch, googleJson, segment, type GoogleInit } from "../../../google-account/v8/server/google.ts";
+
+const API = "https://www.googleapis.com/drive/v3/";
+const UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
+
+const ONE_FILE = "id,name,mimeType,parents,modifiedTime,size,webViewLink,trashed";
+const LIST = "nextPageToken,files(id,name,mimeType,parents,modifiedTime,webViewLink)";
+const DRIVES = "drives(id,name)";
+const FILE_FIELDS = "id,name,mimeType,parents,webViewLink";
+const FIELDS_HINT = "fields is Drive's field list, like id,name,mimeType,parents,modifiedTime,webViewLink";
+const NO_FOLDER = "No folder among its parents: folder ids come from google-drive_files_list (root is My Drive).";
+
+export const app = defineApp({
+  name: "google-drive",
+  title: "Google Drive",
+  subtitle: "Your Drive files",
+  about: "Your AI finds, uploads, renames, moves and trashes files in your Google Drive.",
+  category: "Connectors",
+  icon: "icon.png",
+  requires: { "google-account": "to reach your files" },
+});
+
+export const scopes = onHook({
+  hook: "google-account.scopes",
+  handler: () => ["https://www.googleapis.com/auth/drive"],
+});
+
+const fileId = {
+  type: "string",
+  description: "A file's or folder's id, from google-drive_files_list, or the part after /d/ or /folders/ in its address. root is My Drive",
+} as const;
+
+const fieldsArg = (defaults: string) =>
+  ({
+    type: "string",
+    description: `Which fields to give back, in Drive's field syntax, like id,name,parents,appProperties. ${defaults} if left out`,
+  }) as const;
+
+const metadataArg = (what: string) =>
+  ({
+    type: "object",
+    description: `${what}, as Drive's File resource: name, parents (folder ids, like ["root"]), mimeType (application/vnd.google-apps.folder for a folder), description, appProperties, id (from google-drive_generate_ids)`,
+  }) as const;
+
+const drive = <T>(env: Env<"FETCH">, acct: string | undefined, method: string, path: string, init?: GoogleInit) =>
+  googleJson<T>(env, "Google Drive", acct, method, API + path, init);
+
+const noFile = (id: string) =>
+  `No file ${id}, or not one this account can see: file ids come from google-drive_files_list (root is My Drive).`;
+
+function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
+  try {
+    return Uint8Array.from(atob(data.replace(/\s+/g, "")), (c) => c.charCodeAt(0));
+  } catch {
+    throw new RefusedError("data isn't base64.");
+  }
+}
+
+export const files_get = query({
+  description: `One file's or folder's metadata, as Drive's files.get gives it: ${ONE_FILE} if fields is left out. Google Docs and Sheets read their contents.`,
+  args: { type: "object", properties: { account, fileId, fields: fieldsArg(ONE_FILE) }, required: ["fileId"] },
+  handler(args, env: Env<"FETCH">) {
+    return drive<JsonObject>(env, args.account, "GET", `files/${segment(args.fileId)}`, {
+      query: { fields: args.fields ?? ONE_FILE, supportsAllDrives: true },
+      missing: noFile(args.fileId),
+      hint: FIELDS_HINT,
+    });
+  },
+});
+
+export const drives_list = query({
+  description: "The shared drives you can read, by name, as Drive's drives.list gives them: each one's id and name.",
+  args: {
+    type: "object",
+    properties: {
+      account,
+      q: { type: "string", description: "Drive's search for shared drives, like name = 'PTC Systems', or name contains 'Systems'. Every one if left out" },
+      pageSize: { type: "integer", description: "At most this many, 1 to 100. 10 if left out" },
+      fields: fieldsArg(DRIVES),
+    },
+  },
+  handler(args, env: Env<"FETCH">) {
+    return drive<JsonObject>(env, args.account, "GET", "drives", {
+      query: { q: args.q, pageSize: args.pageSize, fields: args.fields ?? DRIVES },
+      hint: `q is Drive's search for shared drives, like name = 'PTC Systems'; ${FIELDS_HINT}`,
+    });
+  },
+});
+
+export const files_list = query({
+  description: "Finds and searches files and folders with Drive's search (files.list). A shared drive's files are only listed with corpora drive and its driveId, from drives_list.",
+  args: {
+    type: "object",
+    properties: {
+      account,
+      q: { type: "string", description: "Drive's search query, like name contains 'budget' and trashed = false, or 'FOLDER_ID' in parents and trashed = false" },
+      fields: fieldsArg(LIST),
+      orderBy: { type: "string", description: "How to sort, like modifiedTime desc, or folder,name, or name" },
+      pageSize: { type: "integer", description: "At most this many files, 1 to 1000. 100 if left out" },
+      pageToken: { type: "string", description: "The nextPageToken the last files_list gave, with the same q, for the next page" },
+      corpora: { type: "string", enum: ["user", "domain", "drive", "allDrives"], description: "Which drives to search: user (default), domain, drive, or allDrives" },
+      driveId: { type: "string", description: "The shared drive to search, with corpora drive: from drives_list" },
+      includeItemsFromAllDrives: { type: "boolean", description: "Search shared drives too, with corpora user or domain. False if left out" },
+    },
+  },
+  handler(args, env: Env<"FETCH">) {
+    return drive<JsonObject>(env, args.account, "GET", "files", {
+      query: {
+        q: args.q,
+        orderBy: args.orderBy,
+        pageSize: args.pageSize,
+        pageToken: args.pageToken,
+        corpora: args.corpora,
+        driveId: args.driveId,
+        includeItemsFromAllDrives: args.includeItemsFromAllDrives,
+        fields: args.fields ?? LIST,
+        supportsAllDrives: true,
+      },
+      hint: `q is Drive's search syntax, like name contains 'budget' and trashed = false, with values in single quotes; orderBy is like modifiedTime desc; a shared drive's files need corpora drive and its driveId; ${FIELDS_HINT}`,
+    });
+  },
+});
+
+export const files_create = mutation({
+  description: `Makes a file with no content, like a folder (files.create): body is its metadata. Gives ${FILE_FIELDS} if fields is left out. files_upload uploads a file's bytes.`,
+  args: {
+    type: "object",
+    properties: {
+      account,
+      body: metadataArg('The new file\'s metadata, like {"name": "Receipts", "mimeType": "application/vnd.google-apps.folder", "parents": ["root"]}'),
+      fields: fieldsArg(FILE_FIELDS),
+    },
+    required: ["body"],
+  },
+  handler(args, env: Env<"FETCH">) {
+    return drive<JsonObject>(env, args.account, "POST", "files", {
+      json: args.body,
+      query: { fields: args.fields ?? FILE_FIELDS, supportsAllDrives: true },
+      missing: NO_FOLDER,
+      hint: FIELDS_HINT,
+    });
+  },
+});
+
+export const files_upload = mutation({
+  description: `Uploads a file (files.create with its bytes): metadata names it and says where it goes. Gives ${FILE_FIELDS} if fields is left out.`,
+  args: {
+    type: "object",
+    properties: {
+      account,
+      metadata: metadataArg('The new file\'s metadata, like {"name": "receipt.pdf", "parents": ["FOLDER_ID"]}'),
+      upload: { type: "string", format: "upload", description: "The file to upload: its name, as the upload tool answers once the file is sent" },
+      data: { type: "string", contentEncoding: "base64", description: "Or its bytes, in base64, for a small one" },
+      type: { type: "string", description: "Its MIME type, like application/pdf. metadata's mimeType if left out" },
+      fields: fieldsArg(FILE_FIELDS),
+    },
+    required: ["metadata"],
+  },
+  async handler(args, env: Env<"FETCH" | "BLOBS">) {
+    let body: BodyInit;
+    if (args.upload) {
+      const blob = await env.BLOBS.get(args.upload);
+      if (!blob) {
+        throw new RefusedError(
+          `Nothing was uploaded as ${args.upload}: send the file to the link the upload tool gives (the command's --upload-from does it) and give the name it answers, or give data in base64.`,
+        );
+      }
+      body = blob.body;
+    } else if (args.data) {
+      body = decodeBase64(args.data);
+    } else {
+      throw new RefusedError("Give upload, or data in base64: what to upload.");
+    }
+
+    const type = args.type ?? (typeof args.metadata.mimeType === "string" ? args.metadata.mimeType : undefined);
+    if (!type) throw new RefusedError("Give type: the file's MIME type, like application/pdf.");
+
+    // Resumable upload: metadata goes authenticated to get a session URL, then the bytes stream directly there.
+    const started = await googleFetch(env, "Google Drive", args.account, "POST", UPLOAD, {
+      json: { mimeType: type, ...args.metadata },
+      query: { uploadType: "resumable", fields: args.fields ?? FILE_FIELDS, supportsAllDrives: true },
+      headers: { "x-upload-content-type": type },
+      missing: NO_FOLDER,
+      hint: FIELDS_HINT,
+    });
+    const session = started.headers.get("location");
+    if (!session) throw new Error("Google Drive gave nowhere to upload to.");
+
+    const uploaded = await env.FETCH(session, { method: "PUT", headers: { "content-type": type }, body });
+    const text = await uploaded.text();
+    if (uploaded.status === 200 || uploaded.status === 201) return JSON.parse(text) as JsonObject;
+    throw new Error(`Google Drive didn't take the file (${uploaded.status}): ${googleErrorMessage(text) ?? text}`);
+  },
+});
+
+export const files_update = mutation({
+  description: `Renames, moves or trashes a file or folder (files.update). Its id and links stay. Gives ${FILE_FIELDS} if fields is left out.`,
+  args: {
+    type: "object",
+    properties: {
+      account,
+      fileId,
+      body: { type: "object", description: 'What changes, as Drive\'s File resource, like {"name": "Budget 2026.pdf"}, {"trashed": true}, description, appProperties' },
+      addParents: { type: "string", description: "Folder ids to put it in, comma-separated, from google-drive_files_list (root is My Drive)" },
+      removeParents: { type: "string", description: "Folder ids to take it out of, comma-separated, as files_get gives its parents" },
+      fields: fieldsArg(FILE_FIELDS),
+    },
+    required: ["fileId"],
+  },
+  handler(args, env: Env<"FETCH">) {
+    return drive<JsonObject>(env, args.account, "PATCH", `files/${segment(args.fileId)}`, {
+      json: args.body ?? {},
+      query: {
+        addParents: args.addParents,
+        removeParents: args.removeParents,
+        fields: args.fields ?? FILE_FIELDS,
+        supportsAllDrives: true,
+      },
+      missing: noFile(args.fileId),
+      hint: FIELDS_HINT,
+    });
+  },
+});
+
+export const generate_ids = query({
+  description: "Ids for files not made yet ({ids}), to give files_create or files_upload as metadata's id: making one twice with the same id never makes two.",
+  args: {
+    type: "object",
+    properties: { account, count: { type: "integer", description: "How many, 1 to 1000" } },
+    required: ["count"],
+  },
+  async handler(args, env: Env<"FETCH">) {
+    const { ids } = await drive<{ ids: string[] }>(env, args.account, "GET", "files/generateIds", {
+      query: { count: args.count, space: "drive", type: "files" },
+    });
+    return { ids };
+  },
+});
