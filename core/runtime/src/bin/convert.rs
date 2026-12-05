@@ -6,7 +6,7 @@
 //!   blobs stay where they are. Run again, it writes each database again from the start, until the network is
 //!   switched (`runtime/switched`). Says, of every table, how many rows it had and has, and exits 1 if anything
 //!   failed or was left (an encrypted database, which needs its keys from the edge), but for one the edge holds no key
-//!   of, which is left in One Core's form for its owner's devices.
+//!   of, left in One Core's form for its owner's devices, and data with nowhere to go on the runtime, left as it is.
 //! - folder link tokens (`bucket/folder.ex:130,169`): `{folder, key, mode, until}` ETF -> URL-safe base64 JSON
 //! - runtime-neutral hashes (survey row 3): `version`, `asked`, `etag`, `skills` via RFC 8785 JCS + SHA-256.
 //!
@@ -132,6 +132,8 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let runtime: Arc<dyn BucketStore> = Arc::new(Prefixed(s3.clone(), RUNTIME.into()));
     let host = ActorHost::new("cutover", &databases, runtime.clone());
     let (mut written, mut failed, mut encrypted, mut sealed, mut handled) = (vec![], 0, vec![], vec![], BTreeSet::new());
+    // What has nowhere to go on the runtime, left in One Core's form, where it stays in the bucket for whoever decides.
+    let mut left = vec![];
     for app in &kept {
         let map = MAPS.iter().find(|(name, _)| *name == app.app).map(|(_, sql)| sql.to_string());
         for owner in owners.get(&app.app).into_iter().flatten() {
@@ -201,8 +203,8 @@ fn cmd_network(args: &[String]) -> Result<()> {
             if app.network && owner != "network" {
                 let held = old.as_deref().map(rows_held).transpose()?.unwrap_or_default();
                 if held > 0 {
-                    println!("{prefix}: not converted, as the app keeps only the network's data now, and it holds {held} rows");
-                    failed += 1;
+                    println!("{prefix}: left as it is, as the app keeps only the network's data now, and it holds {held} rows");
+                    left.push(prefix.clone());
                 }
                 continue;
             }
@@ -343,8 +345,8 @@ fn cmd_network(args: &[String]) -> Result<()> {
             match kept {
                 Some(Ok(tables)) if tables.is_empty() => {}
                 _ => {
-                    println!("{prefix}: not converted, as nothing maps it to the app's runtime version");
-                    failed += 1;
+                    println!("{prefix}: left as it is, as nothing maps it to the app's runtime version");
+                    left.push(prefix.to_string());
                 }
             }
         }
@@ -385,6 +387,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
     );
     encrypted.iter().for_each(|prefix| println!("  encrypted: {prefix}"));
     sealed.iter().for_each(|prefix| println!("  left, the edge holding none of its keys: {prefix}"));
+    left.iter().for_each(|prefix| println!("  left, with nowhere to go on the runtime: {prefix}"));
     drop(scratch);
     if failed > 0 || !encrypted.is_empty() {
         std::process::exit(1);
