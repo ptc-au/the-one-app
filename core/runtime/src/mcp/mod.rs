@@ -323,6 +323,13 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
                         "{at} is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--{at}-from <path>` in a command."
                     ));
                 }
+                // JSON Schema's `date`, as ExJsonSchema checks it (Elixir's `Date.from_iso8601`).
+                if rule == "date"
+                    && let Some(text) = value.as_str()
+                    && chrono::NaiveDate::parse_from_str(text, "%Y-%m-%d").is_err()
+                {
+                    wrong.push(rare(at, "Expected to be a valid date."));
+                }
             }
             "anyOf" | "oneOf" => {
                 if let Some(options) = rule.as_array() {
