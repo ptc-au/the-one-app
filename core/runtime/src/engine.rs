@@ -111,6 +111,9 @@ pub struct Outgoing {
     pub to: ActorKey,
     pub method: String,
     pub args: Vec<u8>,
+    /// Whose call the sender is handling, and who made it: the message runs for them, as a call does.
+    pub subject: Option<String>,
+    pub caller: Option<String>,
     pub answer: Reply,
     pub guard: Option<Arc<WaitGuard>>,
 }
@@ -1188,8 +1191,8 @@ impl Engine {
                         app: o.to.app,
                         what,
                         args: o.args,
-                        subject: None,
-                        caller: None,
+                        subject: o.subject,
+                        caller: o.caller,
                         json: false,
                         reply: Some(o.answer),
                         guard: o.guard,

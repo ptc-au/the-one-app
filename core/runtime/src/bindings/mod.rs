@@ -622,10 +622,11 @@ pub fn op_actor(
     #[buffer(copy)] args: Vec<u8>,
 ) -> Result<f64, JsErrorBox> {
     let host = host(state);
-    let (forward, from_actor, replaying, actor_waits) = {
+    let (forward, from_actor, replaying, actor_waits, subject, caller) = {
         let h = host.borrow();
         let running = h.tasks.get(&task).ok_or_else(killed)?;
-        (h.forward.is_some(), running.actor.clone(), running.replay.is_some(), h.actor_waits.clone())
+        let (subject, caller) = (running.log.subject.clone(), running.caller.clone());
+        (h.forward.is_some(), running.actor.clone(), running.replay.is_some(), h.actor_waits.clone(), subject, caller)
     };
     if forward {
         return Err(JsErrorBox::generic("an untrusted app reaches no actor"));
@@ -658,7 +659,7 @@ pub fn op_actor(
             .unwrap_or_else(|_| Got::Failed("the actor's thread stopped".into()))
     };
     let id = ask(&host, task, "actor", record, work)?;
-    host.borrow_mut().outgoing.push(crate::engine::Outgoing { to, method, args, answer, guard });
+    host.borrow_mut().outgoing.push(crate::engine::Outgoing { to, method, args, subject, caller, answer, guard });
     Ok(id)
 }
 
