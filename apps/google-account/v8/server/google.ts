@@ -54,8 +54,8 @@ export async function googleFetch(
   const url = new URL(baseUrl);
   for (const [key, value] of Object.entries(init.query ?? {})) {
     if (Array.isArray(value)) {
-      for (const v of value) if (v !== undefined && v !== null) url.searchParams.append(key, String(v));
-    } else if (value !== undefined && value !== null) {
+      for (const v of value) if (v !== undefined && v !== null && v !== "") url.searchParams.append(key, String(v));
+    } else if (value !== undefined && value !== null && value !== "") {
       url.searchParams.append(key, String(value));
     }
   }
@@ -93,6 +93,10 @@ export async function googleFetch(
   }
   if (init.hint && response.status === 400) {
     throw new RefusedError(`${service}: ${msg.replace(/\.$/, "")}: ${init.hint}`);
+  }
+  // HTTP's client errors say what was asked is wrong or not allowed: nothing failed.
+  if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+    throw new RefusedError(`${service}: ${msg}`);
   }
   throw new Error(`${service}: ${msg}`);
 }
