@@ -512,13 +512,21 @@ async function forward(
   // A tool call's signature by the device or the edge that made it, which a server passes on to whatever it asks for
   // it (`client::signed`).
   const signed = "device" in from && typeof meta["one/signed"] === "object" && meta["one/signed"] !== null ? { "one/signed": meta["one/signed"] } : {};
-  const forwardedMeta = { ...mcp, ...from, ...signed, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }) };
+  const forwardedMeta = { ...mcp, ...from, ...signed, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }), ...(meta.background === true && { background: true }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
   // A notification, which has no answer (no `id`), as a device telling what it measured, is tried once and not held: it
   // wakes no sleeping server (`fallback/decide.ts`), and a device keeps what it couldn't tell for next time
   // (`core/client/src/telemetry.rs`).
   const notification = !("id" in call);
-  const forwarded = notification ? relayed(env, message, 0, client?.signal, "notification") : relayed(env, message, client?.hold, client?.signal, client?.request);
+  // A device's request in the background (`rpc::background` in `core/client`), as its token's renewal, is tried once
+  // and not held either: it wakes no sleeping server, and is asked again later (PTC, 5 Dec: each device's renewal
+  // every half an hour woke it within a minute of each sleep).
+  const background = "device" in from && meta.background === true;
+  const forwarded = notification
+    ? relayed(env, message, 0, client?.signal, "notification")
+    : background
+      ? relayed(env, message, 0, client?.signal, "background")
+      : relayed(env, message, client?.hold, client?.signal, client?.request);
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
