@@ -302,6 +302,11 @@ impl TextSystem {
         }
     }
 
+    /// Lets go of every text it shaped (`lines`), which is shaped again as it's asked for.
+    pub fn release(&mut self) {
+        self.shaped = HashMap::new();
+    }
+
     /// `text` set in `style`, or in `runs` where it's given them (a text with texts in it), wrapped to `width` (none:
     /// as wide as it is) and cut short with an ellipsis after `max_lines`. A line ends at a newline, or where Unicode's
     /// line breaking (UAX #14) allows before it'd be wider than `width`; a word wider than `width` alone overflows it,

@@ -298,6 +298,7 @@ impl Windows {
         for window in self.windows.values_mut() {
             (window.on_event)(Event::Background(background));
         }
+        self.release_text();
     }
 
     /// The app is active, as a phone's is once its system shows it (UIKit's `didBecomeActive`): each window on the
