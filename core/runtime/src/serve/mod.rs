@@ -481,6 +481,11 @@ impl Server {
             Ok(answer) => {
                 let refresh = answer["refresh"].as_f64().filter(|r| *r > 0.0);
                 let mut result = mcp::answered(answer);
+                // What a tool that says `noStore` answered says no device may keep it, as HTTP's
+                // `Cache-Control: no-store` does: what an encrypted item holds.
+                if app.tool(&tool).is_some_and(|t| t["noStore"] == true) {
+                    mcp::meta(&mut result).insert("noStore".into(), json!(true));
+                }
                 let widget = app.widget(&tool);
                 if route.is_none() && widget.is_none() {
                     return result;
