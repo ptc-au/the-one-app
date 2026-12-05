@@ -966,13 +966,13 @@ impl Engine {
         }
     }
 
-    /// A task's turn ended: what it wrote to its database commits together, or none of it where the turn threw or
-    /// was cut off. A commit the bucket refused fails the task.
+    /// A task's turn ended: what it wrote to its database commits together, or none of it where the turn was cut
+    /// off. A turn that threw keeps what it wrote, as a Durable Object's does: what has to go together goes in
+    /// `transactionSync`. A commit the bucket refused fails the task.
     fn end_turn(&mut self, task: Task) {
         let Some(id) = self.host.borrow_mut().open.remove(&task) else { return };
         let actors = self.host.borrow().actors.clone().expect("a database was opened");
-        let failed = self.host.borrow().settled.iter().any(|(t, r)| *t == task && r.is_err());
-        if failed || self.watchdog.fired() {
+        if self.watchdog.fired() {
             actors.rollback(&id);
             return;
         }
