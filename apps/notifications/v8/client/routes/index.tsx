@@ -8,6 +8,7 @@ import { Button, changed, client, confirm, Empty, Errored, Icon, List, ListStyle
 import { clear as clearNotifications, inbox as fetchInbox, read as readNotifications } from "../../server/index.ts";
 import { type Push, PushState } from "../push.tsx";
 
+export const tool = "inbox";
 export const description = "What you've been told, newest first: tap one to read it and open its app, clear one, or load older ones";
 
 /** What hasn't been read has a blue dot before it, as Mail's rows do, and a heavier weight. */

@@ -176,6 +176,10 @@ export default function Greeting(props: RouteSectionProps<typeof args>) {
 }
 ```
 
+A route that is the screen of one of the app's own queries or mutations says so with `export const tool = "inbox"`:
+the tool keeps its name and its answer is what the screen shows. Without it a route is a tool of its own, named by its
+path.
+
 A screen goes to another by its path, `navigate("/claims/c_123")` from `ui`, as SolidStart's `useNavigate()` does, and
 Back goes back. A route opened again with other params starts again from them.
 

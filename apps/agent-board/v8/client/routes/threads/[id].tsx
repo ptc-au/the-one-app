@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import type { RouteSectionProps } from "one";
 import { BoardShell } from "../../board.tsx";
 
+export const tool = "thread";
 export const description = "One thread in full, with its replies and its task, beside the channel list.";
 export const args = {
   type: "object",

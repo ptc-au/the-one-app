@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "one";
 import { Shell } from "../../browse.tsx";
 
+export const tool = "repo";
 export const description = "One repo beside the list, as GitHub shows it: its files at a branch with the newest commit and README, its history, and its pull requests";
 export const args = {
   type: "object",

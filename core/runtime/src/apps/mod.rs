@@ -21,6 +21,10 @@ pub struct Route {
     pub file: String,
     pub description: Option<String>,
     pub args: Option<Value>,
+    /// The query or mutation it is the screen of, by the name its tool is listed under (`export const tool = "inbox"`),
+    /// where that isn't its path's: the tool keeps its name and gets this page, as MCP Apps' `resourceUri` ties one.
+    #[serde(rename = "tool")]
+    pub named: Option<String>,
     /// An entrypoint's category on the Home Screen (`launcher`, `settings`, `app-store`), and its badge's query.
     pub category: Option<String>,
     pub badge: Option<String>,
@@ -29,13 +33,21 @@ pub struct Route {
 impl Route {
     /// Its route path without its file's extension, as SolidStart's: `[app]/[section]`, `` for `index`.
     pub fn route(&self) -> String {
-        let stem = self.file.rsplit_once('.').map_or(self.file.as_str(), |(s, _)| s);
-        let parts: Vec<&str> = stem.split('/').filter(|p| *p != "index").collect();
+        let parts: Vec<&str> = self.stem().split('/').filter(|p| *p != "index").collect();
         parts.join("/")
     }
 
-    /// Its tool's name after `<app>_`: its route's words, `[param]` as `param`, `index` for the app's first screen.
+    /// Its file without its extension: `receipts/[id]`, `receipts/index`.
+    fn stem(&self) -> &str {
+        self.file.rsplit_once('.').map_or(self.file.as_str(), |(s, _)| s)
+    }
+
+    /// Its tool's name after `<app>_`: the one it names, else its route's words, `[param]` as `param`, `index` for the
+    /// app's first screen.
     pub fn tool(&self) -> String {
+        if let Some(named) = &self.named {
+            return named.clone();
+        }
         let route = self.route();
         if route.is_empty() {
             return "index".into();

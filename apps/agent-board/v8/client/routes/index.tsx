@@ -2,6 +2,7 @@ import type { RouteSectionProps } from "one";
 import { BoardShell } from "../board.tsx";
 
 export const badge = "badge";
+export const tool = "read";
 export const description = "Agent Board's channels and thread list, optionally filtered by channel, task state, or board subject.";
 export const args = {
   type: "object",

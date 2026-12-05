@@ -85,6 +85,7 @@ export function lintApp(appDir: string, options: { readonly untrusted?: boolean 
 
   // module-state: a module's top level is shared by every call an isolate runs, which replay can't see.
   const exposed = new Map<string, Set<string>>();
+  const tools = new Set<string>();
   for (const file of server) {
     const names = new Set<string>();
     exposed.set(file.abs, names);
@@ -97,6 +98,7 @@ export function lintApp(appDir: string, options: { readonly untrusted?: boolean 
         const kind = callee(d.init);
         if (stmt.type === "ExportNamedDeclaration" && kind && TOOLS.includes(kind) && prop(d.init.arguments[0], "internal")?.value !== true) {
           names.add(d.id.name);
+          tools.add(str(prop(d.init.arguments[0], "name")) ?? d.id.name);
           // tool-returns: an exposed tool says what it answers, its MCP outputSchema, which its answers are checked against.
           if (!prop(d.init.arguments[0], "returns")) {
             findings.push({ file: file.rel, line: lineAt(file.code, d.start), rule: "tool-returns", message: `\`${d.id.name}\` is an MCP tool: say what it answers with \`returns\`` });
@@ -111,6 +113,11 @@ export function lintApp(appDir: string, options: { readonly untrusted?: boolean 
     // route-description: every route is an MCP Apps tool.
     if (file.abs.startsWith(routesDir + sep) && !/export const description = ["'`]./.test(file.code)) {
       findings.push({ file: file.rel, line: 1, rule: "route-description", message: "a route is an MCP Apps tool: `export const description = \"...\"`" });
+    }
+    // route-tool: the tool a route is the screen of is one of the app's own.
+    const shows = /export const tool = ["']([^"']+)["']/.exec(file.code)?.[1];
+    if (file.abs.startsWith(routesDir + sep) && shows && !tools.has(shows)) {
+      findings.push({ file: file.rel, line: lineAt(file.code, file.code.indexOf("export const tool")), rule: "route-tool", message: `\`${shows}\` isn't an exposed query or mutation of this app` });
     }
     // screen-calls-exposed: what a screen calls, an agent can call too.
     for (const stmt of file.program.body) {

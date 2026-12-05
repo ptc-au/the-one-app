@@ -1,11 +1,11 @@
 // An app's screens, as the runtime lists them: `bun core/runtime/check/routes.ts <app-dir>` prints, as JSON, each
-// file route in `client/routes/` with its path and what it exports as literals (`description`, `args`, and an
+// file route in `client/routes/` with its path and what it exports as literals (`description`, `args`, the `tool` it is the screen of, and an
 // entrypoint's `category` and `badge`). The deploy reads them, so no app code runs to list them.
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { parseSync } from "oxc-parser";
 
-const EXPORTS = ["description", "args", "category", "badge"];
+const EXPORTS = ["description", "args", "tool", "category", "badge"];
 
 /** A literal expression's JSON value (`as const` and parentheses dropped), or undefined for anything else. */
 function literal(node: any): unknown {

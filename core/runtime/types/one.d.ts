@@ -1196,7 +1196,8 @@ export interface AppManifest {
 export declare function defineApp(manifest: AppManifest): AppManifest;
 
 // Screens: SolidStart file routes in `client/routes/`, each an MCP Apps tool. A route exports `description`, `args`
-// for its `[param]`s and inputs, and its component as default. A layout route (`receipts.tsx` beside `receipts/`)
+// for its `[param]`s and inputs, `tool` where it is the screen of one of the app's queries or mutations (the tool
+// keeps its name and shows this page), and its component as default. A layout route (`receipts.tsx` beside `receipts/`)
 // draws `props.children` where the child route goes. Navigation, scanning and the rest are the UI library's (`ui`).
 
 /** What a route's component is given, as SolidStart's `RouteSectionProps`. */

@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "one";
 import { BoardShell } from "../board.tsx";
 
+export const tool = "post";
 export const description = "Opens the new post form filled in with channel and body, which is never sent until its person sends it.";
 export const args = {
   type: "object",

@@ -1,6 +1,7 @@
 import type { RouteSectionProps } from "one";
 import { BoardShell } from "../../../board.tsx";
 
+export const tool = "reply";
 export const description = "Opens an existing thread with the reply form filled in, which is never sent until its person sends it.";
 export const args = {
   type: "object",
