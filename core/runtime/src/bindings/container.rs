@@ -103,8 +103,10 @@ fn hashed(folder: &Path) -> std::io::Result<String> {
 }
 
 impl Containers {
-    /// For the server whose key is `server`: removes the containers a server of that key left running before, and
-    /// stops each of its own once it's idle.
+    /// For the server whose key is `server`: removes the containers a server of that key left running before, each
+    /// given 60 s to stop (as an idle one is), which an app uses to save what's only on the container's disk (GreptimeDB
+    /// flushes its write-ahead log to its bucket, `apps/greptimedb/server/image/entrypoint.sh`), and stops each of its
+    /// own once it's idle.
     pub fn new(server: &str, bucket: Arc<S3Bucket>) -> Self {
         if fallback() {
             return Self { server: server.into(), up: Arc::default(), bucket };
@@ -112,7 +114,7 @@ impl Containers {
         let label = format!("label=one.server={server}");
         let left = std::process::Command::new("podman").args(["ps", "--all", "--quiet", "--filter", &label]).output();
         for id in left.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default().split_whitespace() {
-            let _ = std::process::Command::new("podman").args(["rm", "--force", "--time", "0", id]).output();
+            let _ = std::process::Command::new("podman").args(["rm", "--force", "--time", "60", id]).output();
         }
         let up: Arc<Mutex<HashMap<String, Up>>> = Arc::default();
         let watched = Arc::downgrade(&up);
