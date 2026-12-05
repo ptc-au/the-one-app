@@ -47,10 +47,14 @@ interface Call {
 /** An Ed25519 private key's PKCS #8, before its 32 bytes (RFC 8410). */
 const PKCS8 = hexToBytes("302e020100300506032b657004220420");
 
-/** The key this edge signs the calls of browsers and assistants with: from its database's secret, which no server holds. */
-let signing: Promise<{ key: CryptoKey; public: string }> | undefined;
-export const edgeKey = () =>
-  (signing ??= (async () => {
+/**
+ * The key this edge signs the calls of browsers and assistants with: from its database's secret, which no server holds.
+ * It, and the keys below, are kept once made, not as a promise: a promise settles only in the request that made it, so
+ * another request awaiting it never gets an answer if that one ended first. A request that comes before it's kept makes its own.
+ */
+let signing: { key: CryptoKey; public: string } | undefined;
+export const edgeKey = async () =>
+  (signing ??= await (async () => {
     const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(await secret()), "HKDF", false, ["deriveBits"]);
     const info = new TextEncoder().encode("one/edge-signs/1");
     const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info }, base, 256));
@@ -76,9 +80,9 @@ const unbase64 = (what: string) => Uint8Array.from(atob(what), (char) => char.ch
  * so the server passes it on and reads nothing of it: from its database's secret, which no server holds, as its
  * signing key is, and published as a machine publishes its own (`client::sealed::x_wing`), signed by that key.
  */
-let opening: Promise<{ seed: Uint8Array; published: string }> | undefined;
-const edgeXWing = () =>
-  (opening ??= (async () => {
+let opening: { seed: Uint8Array; published: string } | undefined;
+const edgeXWing = async () =>
+  (opening ??= await (async () => {
     const base = await crypto.subtle.importKey("raw", text(await secret()), "HKDF", false, ["deriveBits"]);
     const seed = new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(), info: text("one/edge-x-wing/1") }, base, 256));
     const { publicKey } = await kem.generateKeyPairDerand(seed);

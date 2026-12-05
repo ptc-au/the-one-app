@@ -325,8 +325,8 @@ export class Who extends WorkerEntrypoint {
 const DEVICE_PAGE = 24 * 60 * 60 * 1000;
 
 /** The key a session is signed with into the address of its apps' files: this Worker's secret, as HMAC's. */
-let key: Promise<CryptoKey> | undefined;
-const signing = (secret: string) => (key ??= crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]));
+let key: CryptoKey | undefined;
+const signing = async (secret: string) => (key ??= await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]));
 /** What's signed for a session. */
 const signs = (session: string) => new TextEncoder().encode(`apps/${session}`);
 /** Where a session's apps' files are: `/apps/<session>.<its signature>`. */
