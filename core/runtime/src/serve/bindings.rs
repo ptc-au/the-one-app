@@ -133,7 +133,7 @@ impl Server {
                     .flatten()
                     .map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), String::from)))
                     .collect();
-                let folder = served.folder.join("v8");
+                let folder = crate::apps::code(&served.folder).unwrap_or_else(|| served.folder.clone());
                 let (memory, idle) = (args["memory"].as_u64(), args["idle"].as_u64());
                 let url = self
                     .held

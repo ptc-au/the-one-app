@@ -261,7 +261,7 @@ impl Server {
         .map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
         let Some(built) = built else {
             return Err(refused(format!(
-                "{name} wasn't deployed: it has no v8/server/index.ts, which is what this server runs."
+                "{name} wasn't deployed: it has no server/index.ts, which is what this server runs."
             )));
         };
         let archive = built.archive().map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;

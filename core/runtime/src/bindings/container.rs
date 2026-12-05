@@ -143,7 +143,7 @@ impl Containers {
         format!("one-runtime-{}-{app}-{path}", &self.server[..self.server.len().min(8)])
     }
 
-    /// `start`: the container of the app's folder `path` (under `folder`, the app's `v8/`) up, with `env`, at most
+    /// `start`: the container of the app's folder `path` (under `folder`, the app's code) up, with `env`, at most
     /// `memory` bytes, and stopped once it's `idle` milliseconds unused: its address, `http://127.0.0.1:<port>`.
     pub async fn start(
         &self,

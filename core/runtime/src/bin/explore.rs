@@ -6,7 +6,7 @@
 //! once it has nothing left to do but wait on the model checker it says `{"idle": <the command's seq>}`. WebCrypto's
 //! ops run on one thread, in the order they're asked, so every run of the same choices is the same.
 //!
-//!     explore build <app's v8 folder> <app> <archive>    builds an app as a deploy does, into an archive
+//!     explore build <app's folder> <app> <archive>    builds an app as a deploy does, into an archive
 //!     explore                                            runs commands: load, reset, call, alarm, sql, got, kill
 use runtime::actor::{ActorHost, ActorId};
 use runtime::apps::{Built, Tools, bundle};
@@ -195,8 +195,10 @@ fn build(runtime: PathBuf, folder: &Path, app: &str, archive: &Path) -> anyhow::
         }
     }
     let work = std::env::temp_dir().join(format!("explore-build-{}", std::process::id()));
-    let images = folder.join("../../images/v8");
-    let built = bundle(&tools, folder, images.is_dir().then_some(images.as_path()), "explore", app, &work);
+    // Images is beside the app, in the same `apps/`, its code where the app's is.
+    let apps = if folder.ends_with("v8") { folder.join("../..") } else { folder.join("..") };
+    let images = runtime::apps::code(&apps.join("images"));
+    let built = bundle(&tools, folder, images.as_deref(), "explore", app, &work);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::write(archive, built?.archive()?)?;
     Ok(())

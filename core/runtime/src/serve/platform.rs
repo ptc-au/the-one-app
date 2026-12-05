@@ -681,11 +681,11 @@ fn no_access(why: String) -> String {
 }
 
 impl Server {
-    /// `env.ASSETS.fetch`: one of the files deployed with the app, by its path in its `v8/` folder, as Workers' static
+    /// `env.ASSETS.fetch`: one of the files deployed with the app, by its path in its code's folder (`code`), as Workers' static
     /// assets: its bytes and type, or a 404.
     fn asset(&self, call: &PlatformCall) -> PlatformAnswer {
         let path = call.args["path"].as_str().unwrap_or_default().trim_start_matches('/');
-        let folder = self.served(&call.app).map(|s| s.folder.join("v8")).ok_or("the app isn't here")?;
+        let folder = self.served(&call.app).and_then(|s| crate::apps::code(&s.folder)).ok_or("the app isn't here")?;
         let found = (!path.is_empty() && !path.split('/').any(|p| p == ".." || p.is_empty()))
             .then(|| std::fs::read(folder.join(path)).ok())
             .flatten();

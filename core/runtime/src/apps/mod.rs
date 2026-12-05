@@ -1,5 +1,5 @@
-//! An app as the runtime serves it: its `apps/<app>/v8/` folder at a commit, its server code and its
-//! `v8/package.json` dependencies bundled into one ES module by esbuild (types stripped), kept by the hash of its
+//! An app as the runtime serves it: its folder at a commit (`code`), its server code and its
+//! `package.json` dependencies bundled into one ES module by esbuild (types stripped), kept by the hash of its
 //! bytes, and its screens (`client/routes/`) listed from their literal exports (`check/routes.ts`), so no app code
 //! runs to list them. The manifest, tools and triggers come from the loaded code itself (`Engine::describe`).
 //!
@@ -152,7 +152,7 @@ pub struct Built {
     pub bindings: BTreeMap<String, Vec<String>>,
     /// Its screens' page (`page`), its files by path under `client/`; none where it has no screens.
     pub client: BTreeMap<String, Vec<u8>>,
-    /// Its `v8/` folder in the checkout the build was made from.
+    /// Its code (`code`) in the checkout the build was made from.
     pub folder: PathBuf,
 }
 
@@ -184,7 +184,7 @@ impl Built {
         Ok(out.into_inner())
     }
 
-    /// A build kept as `archive` makes it, of `app` at `commit`, whose source is unpacked at `folder` (its `v8/`).
+    /// A build kept as `archive` makes it, of `app` at `commit`, whose code is unpacked at `folder` (`code`).
     pub fn open(app: &str, commit: &str, archive: &[u8], folder: PathBuf) -> Result<Built> {
         use std::io::Read;
         let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).context("the kept build")?;
@@ -235,7 +235,7 @@ fn run(command: &mut Command, what: &str) -> Result<Vec<u8>> {
 
 /// Unpacks the app's source, the zip One Core keeps of what it was deployed from (`Store.source_key`), as `app`'s folder
 /// among the others under `work/apps/`, in place of what's there of another commit: apps import each other's code
-/// by where they sit in the repo they're from (`../../../google-account/v8/server/google.ts`), so every app listed is
+/// by where they sit in the repo they're from (`../../google-account/server/google.ts`), so every app listed is
 /// one folder of the same `apps/`.
 pub fn unpack(work: &Path, app: &str, commit: &str, source: impl FnOnce() -> Result<Vec<u8>>) -> Result<PathBuf> {
     let root = work.join("apps").join(app);
@@ -253,8 +253,14 @@ pub fn unpack(work: &Path, app: &str, commit: &str, source: impl FnOnce() -> Res
     Ok(root)
 }
 
+/// Where an app's code is in its folder `root`: the folder itself, which has its `server/index.ts`, or its `v8/` in a
+/// repo whose apps keep their code there still (another repo's, deployed from a commit of it). None where it has none.
+pub fn code(root: &Path) -> Option<PathBuf> {
+    [root.to_path_buf(), root.join("v8")].into_iter().find(|folder| folder.join("server/index.ts").is_file())
+}
+
 /// Builds `app` from its source unpacked at `root` (`unpack`): its server and its screens' page. `None` where it has
-/// no `v8/server/index.ts`, as an app that's only One Core's isn't the runtime's to serve.
+/// no `server/index.ts` (`code`).
 pub fn build_unpacked(
     tools: &Tools,
     root: &Path,
@@ -263,16 +269,14 @@ pub fn build_unpacked(
     images: Option<&Path>,
     work: &Path,
 ) -> Result<Option<Built>> {
-    if !root.join("v8/server/index.ts").is_file() {
-        return Ok(None);
-    }
+    let Some(folder) = code(root) else { return Ok(None) };
     tools.install()?;
-    let mut built = bundle(tools, &root.join("v8"), images, commit, app, work)?;
+    let mut built = bundle(tools, &folder, images, commit, app, work)?;
     built.client = page(tools, (app, commit, &built.folder, &built.routes), work)?;
     Ok(Some(built))
 }
 
-/// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed, once, as npm's deploys do.
+/// An app's code (`code`) made ready to bundle: its `package.json` dependencies installed, once, as npm's deploys do.
 /// What an app builds from other languages (Images' WebAssembly) is committed built, so no server compiles it.
 fn prepare(tools: &Tools, folder: &Path, app: &str) -> Result<()> {
     let manifest: Value = std::fs::read(folder.join("package.json"))
@@ -289,11 +293,11 @@ fn prepare(tools: &Tools, folder: &Path, app: &str) -> Result<()> {
     Ok(())
 }
 
-/// An app's `v8/` folder built: its packages installed, its server bundled, its screens listed.
+/// An app's code (`code`) built: its packages installed, its server bundled, its screens listed.
 pub fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let folder = folder.to_path_buf();
     let server = folder.join("server");
-    anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
+    anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no server/index.ts at {commit}");
     prepare(tools, &folder, app)?;
     let runtime = &tools.runtime;
     let out = work.join(format!("{commit}-{app}"));
@@ -399,7 +403,7 @@ fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) -> Res
             .arg(tools.ui.join("build/app.js"))
             .arg(source.join("client"))
             .arg(&out)
-            .arg(format!("apps/{app}/v8/client")),
+            .arg(format!("apps/{app}/{}client", if folder.ends_with("v8") { "v8/" } else { "" })),
         &format!("building {app}'s screens"),
     )?;
     let page = files(&out).into_iter().map(|path| Ok((path.clone(), std::fs::read(out.join(&path))?))).collect();

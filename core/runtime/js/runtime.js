@@ -451,7 +451,7 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
   const env = {
     FETCH: fetch,
     ASSETS: Object.freeze({
-      // The files deployed with the app, by their paths in its `v8/` folder, as Workers' static assets.
+      // The files deployed with the app, by their paths in its code's folder, as Workers' static assets.
       async fetch(input) {
         const url = new URL(input instanceof Request ? input.url : String(input), "https://assets.invalid/");
         const r = await platform("assets.fetch", { path: decodeURIComponent(url.pathname) });

@@ -19,7 +19,7 @@ pub const EVERY: u64 = 600;
 const PREFIX: &str = "network/deployed/";
 
 /// What an app was last loaded from: its listing and the build it names. One that couldn't be built, or has no
-/// `v8/` and so isn't the runtime's to serve, isn't tried again until its listing names another build, and says
+/// code (`code`) and so isn't the runtime's to serve, isn't tried again until its listing names another build, and says
 /// `why` it doesn't run, which `apps` shows.
 pub struct Seen {
     pub key: String,
@@ -123,7 +123,7 @@ impl Server {
         tokio::task::spawn_blocking(move || listing.unpack(&*bucket, &work)).await?
     }
 
-    /// Loads the app `listing` names from its kept build. Fails where it has no `v8/`.
+    /// Loads the app `listing` names from its kept build. Fails where it has no code (`code`).
     async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<()> {
         let (tools, images, builds) = (self.config.tools.clone(), self.images(), self.config.work.join("builds"));
         let built = {
@@ -131,7 +131,7 @@ impl Server {
             tokio::task::spawn_blocking(move || listing.built(&*bucket, &tools, &root, images.as_deref(), &builds))
                 .await??
         };
-        let built = built.ok_or_else(|| anyhow::anyhow!("it has no v8/server/index.ts, which is what this server runs"))?;
+        let built = built.ok_or_else(|| anyhow::anyhow!("it has no server/index.ts, which is what this server runs"))?;
         self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await?;
         Ok(())
     }
@@ -168,7 +168,7 @@ pub fn build_archive(
 
 /// Where Images' code is among the apps unpacked under `work`.
 pub fn images(work: &std::path::Path) -> Option<std::path::PathBuf> {
-    Some(work.join("apps/images/v8")).filter(|folder| folder.is_dir())
+    crate::apps::code(&work.join("apps/images"))
 }
 
 /// What was read of each listing, by key: its etag, as the bucket's listing gives it, and what it says.
@@ -222,7 +222,7 @@ impl Listing {
     }
 
     /// The app's build the bucket keeps, its source being unpacked at `root`; where none is kept, as of an app
-    /// deployed before builds were, it's built into `builds` and kept. None where it has no `v8/`.
+    /// deployed before builds were, it's built into `builds` and kept. None where it has no code (`code`).
     pub fn built(
         &self,
         bucket: &(impl BucketStore + ?Sized),
@@ -231,12 +231,10 @@ impl Listing {
         images: Option<&std::path::Path>,
         builds: &std::path::Path,
     ) -> anyhow::Result<Option<crate::apps::Built>> {
-        if !root.join("v8/server/index.ts").is_file() {
-            return Ok(None);
-        }
+        let Some(folder) = crate::apps::code(root) else { return Ok(None) };
         let key = format!("{}build.zip", kept(&self.owner, &self.name, &self.code)?);
         if let Some(archive) = build_archive(bucket, builds, &self.name, &self.code, &key)? {
-            return crate::apps::Built::open(&self.name, &self.code, &archive, root.join("v8")).map(Some);
+            return crate::apps::Built::open(&self.name, &self.code, &archive, folder).map(Some);
         }
         let built = crate::apps::build_unpacked(tools, root, &self.code, &self.name, images, builds)?;
         if let Some(built) = &built {
