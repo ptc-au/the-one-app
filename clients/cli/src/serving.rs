@@ -180,7 +180,6 @@ mod builds;
 mod daemon;
 mod here;
 mod membership;
-#[cfg(unix)]
 mod record;
 #[cfg(target_os = "linux")]
 mod relay;
