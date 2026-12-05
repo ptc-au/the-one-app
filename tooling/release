@@ -398,6 +398,57 @@ serve_inputs() {
   { echo "$key" && tooling/input-hash clients/cli "$(triple "$1")" && sha256sum core/protocol.json; } | sha256sum | cut -d' ' -f1
 }
 
+# What a kind of machine's server is made of, which differs by its kind: the name Hex gives its architecture, and the
+# archive its Bun comes in.
+kind_files() {
+  case $1 in
+    linux-x86_64) hex=amd64 bunzip=bun-linux-x64-baseline.zip bunarch=x64 ;;
+    linux-aarch64) hex=arm64 bunzip=bun-linux-aarch64.zip bunarch=arm64 ;;
+    *) echo "There's no server for $1: a network's servers run on Linux" >&2 && exit 1 ;;
+  esac
+}
+
+# The Bun a kind of machine's server builds apps with, by where it's downloaded from and its SHA-256.
+bun_line() {
+  local hex bunzip bunarch
+  kind_files "$1"
+  echo "https://github.com/oven-sh/bun/releases/download/bun-v$bun/$bunzip $(awk -v z="$bunzip" '$2 == z { print $1 }' <<<"$bun_sums")"
+}
+
+# What each kind of machine's server is built from (`inputs_of`, its runtime's) and what One Core's code is
+# (`code_inputs`), as SHA-256s of the commit checked out, for the kinds `$@`. A runtime is everything but One Core's
+# code: the VM, Elixir and Bun, the deps, One Core's config and release settings and `assemble`, which puts them
+# together, and One Core's NIFs and the runtime's binaries, each by what it's built from (`tooling/input-hash`).
+# `server-code` is that, for every kind, and the files a server's code is made of: One Core's, the UI library's, the
+# runtime's bundler and route lister, and the edge's, with the web client and the apps' edge functions, which the edge
+# is built with, less their checks. So a server build that would be built from the same as the one published is that
+# one: published again, it restarted every server for nothing (5 Dec: 47 of 106 releases changed nothing a server runs).
+server_inputs() {
+  local kind runtime_inputs
+  [[ ${inputs_at:-} != "$(git rev-parse HEAD) $*" ]] || return 0
+  otp=$(erl -noshell -eval '{ok, V} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:put_chars(string:trim(V)), halt().')
+  bun=$(bun --version)
+  bun_sums=$(curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$bun/SHASUMS256.txt")
+  elixir_version=$(elixir --version | tail -1)
+  declare -gA inputs_of=()
+  for kind; do
+    runtime_inputs=$({
+      echo "$kind $otp $elixir_version $key" && bun_line "$kind" &&
+        (cd core/server && sha256sum mix.exs mix.lock config/* rel/*) &&
+        sed -n '/^assemble() {$/,/^}$/p' tooling/release
+    } | sha256sum | cut -d' ' -f1) &&
+    inputs_of[$kind]=$({
+      echo "$runtime_inputs" && for crate in core/server/nif/*/ core/runtime/; do tooling/input-hash "$crate" "$(triple "$kind")"; done
+    } | sha256sum | cut -d' ' -f1) || { echo "What the server for $kind is built from wasn't worked out, so nothing was released" >&2 && exit 1; }
+  done
+  code_inputs=$({
+    for kind in $(printf '%s\n' "$@" | sort); do echo "$kind ${inputs_of[$kind]}"; done &&
+      git ls-files -s -- core clients/web clients/app/page clients/app/tauri.conf.json ':(glob)apps/*/edge/**' ':(exclude,glob)core/**/checks/**' &&
+      tooling/input-hash clients/web/renderer wasm32-unknown-unknown
+  } | sha256sum | cut -d' ' -f1) || { echo "What the server's code is built from wasn't worked out, so nothing was released" >&2 && exit 1; }
+  inputs_at="$(git rev-parse HEAD) $*"
+}
+
 # Whether a client is the network's latest already: built from what it would be now.
 unchanged() {
   local latest
@@ -466,6 +517,7 @@ survey() {
     while IFS= read -r line; do notes+=("$line"); done < <(jq -r '.skipped[] | select(.target | test("^(linux|macos|windows|ios)-")) | "\(.target)  skipped, dev builds are off for \(.names | join(", ")) (Software Update)"' <<<"$getting")
   fi
   # Which are built here, and which are published already.
+  ! printf '%s\n' "${names[@]}" | grep -q '^server/' || server_inputs $(printf '%s\n' "${names[@]}" | sed -n 's|^server/||p')
   for name in "${names[@]}"; do
     kind=${name#*/}
     # A server is published as its code, which is the same for every kind, and its kind's runtime, which a kind of
@@ -474,6 +526,9 @@ survey() {
     if [[ -n $latest ]] && covers "$latest" &&
       { [[ $name != server/* ]] || jq -e --arg n "server-runtime/$kind" '.latest[$n]' <<<"$builds" >/dev/null; }; then
       if [[ $latest == "$build" ]]; then notes+=("$name  $build is published already"); else notes+=("$name  $latest is published, which has $build's changes"); fi
+    elif [[ $name == server/* ]] && jq -e --arg i "$code_inputs" '.latest["server-code"].inputs == $i' <<<"$builds" >/dev/null &&
+      jq -e --arg n "server-runtime/$kind" '.latest[$n]' <<<"$builds" >/dev/null; then
+      notes+=("$name  built from the same as $latest, which stays the latest")
     elif [[ $name == server/* || $kind == "$here" || ($here == linux-* && ($kind == windows-* || $kind == android-* || $name == one/macos-*)) ]]; then
       # A client's inputs name the Rust that builds it, which is this machine's, and GitHub's for a Mac's.
       if [[ $name != server/* ]] && was=$(unchanged "$name"); then
@@ -675,23 +730,6 @@ fetched() {
   echo "$file"
 }
 
-# What a kind of machine's server is made of, which differs by its kind: the name Hex gives its architecture, and the
-# archive its Bun comes in.
-kind_files() {
-  case $1 in
-    linux-x86_64) hex=amd64 bunzip=bun-linux-x64-baseline.zip bunarch=x64 ;;
-    linux-aarch64) hex=arm64 bunzip=bun-linux-aarch64.zip bunarch=arm64 ;;
-    *) echo "There's no server for $1: a network's servers run on Linux" >&2 && exit 1 ;;
-  esac
-}
-
-# The Bun a kind of machine's server builds apps with, by where it's downloaded from and its SHA-256.
-bun_line() {
-  local hex bunzip bunarch
-  kind_files "$1"
-  echo "https://github.com/oven-sh/bun/releases/download/bun-v$bun/$bunzip $(awk -v z="$bunzip" '$2 == z { print $1 }' <<<"$bun_sums")"
-}
-
 # One kind of machine's server, `$1`: One Core's release put together for it, with the VM it runs on and its NIFs,
 # packed as its runtime unless that's the one published, and, for the kind One Core's code is packed from, `$code_kind`,
 # as that, which is the same for every kind. What a kind's runtime is built from is its `runtime_of` and `inputs_of`.
@@ -764,6 +802,7 @@ assemble() {
     packs+=($!)
   fi
   if [[ $kind == "$code_kind" ]]; then
+    echo "$code_inputs" >"$out/server-code.inputs"
     tar -czf "$out/server-code.tar.gz" -C "$release" --exclude='./lib/one_core-*/priv/native' --exclude=node_modules ./releases ./ui ./edge ./v8/bundle ./v8/check ./v8/codemode.js $(cd "$release" && echo ./lib/one_core-*) &
     packs+=($!)
   fi
@@ -787,29 +826,15 @@ if ((${#servers[@]})); then
   codemode=$!
   (cd core/server && mix deps.get --only prod >/dev/null && MIX_ENV=prod mix compile) &
   compiled=$!
-  otp=$(erl -noshell -eval '{ok, V} = file:read_file(filename:join([code:root_dir(), "releases", erlang:system_info(otp_release), "OTP_VERSION"])), io:put_chars(string:trim(V)), halt().')
-  bun=$(bun --version)
   # What strips the VM's debugging symbols, for any kind of machine: Rust's own LLVM tools.
   objcopy=$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-objcopy
   [[ -x $objcopy ]] || rustup component add llvm-tools
-  bun_sums=$(curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$bun/SHASUMS256.txt")
 
-  # A kind's runtime is everything but One Core's own code. What it's built from says which it is: the one published,
-  # if that's the same, which is then left as it is (its NIFs aren't built, nor its server), and otherwise a new one,
-  # this build's. That's the VM, Elixir and Bun, the deps, One Core's config and release settings and `assemble`,
-  # which puts them together; and One Core's NIFs, as each is named for what it's built from (`tooling/input-hash`).
-  declare -A runtime_of=() inputs_of=()
+  # A kind's runtime is the one published where it's built from the same (`server_inputs`, which `survey` worked out),
+  # which is then left as it is (its NIFs aren't built, nor its server), and otherwise a new one, this build's.
+  declare -A runtime_of=()
   code_kind=
-  elixir_version=$(elixir --version | tail -1)
   for kind in "${servers[@]}"; do
-    runtime_inputs=$({
-      echo "$kind $otp $elixir_version $key" && bun_line "$kind" &&
-        (cd core/server && sha256sum mix.exs mix.lock config/* rel/*) &&
-        sed -n '/^assemble() {$/,/^}$/p' tooling/release
-    } | sha256sum | cut -d' ' -f1)
-    inputs_of[$kind]=$({
-      echo "$runtime_inputs" && for crate in core/server/nif/*/ core/runtime/; do tooling/input-hash "$crate" "$(triple "$kind")"; done
-    } | sha256sum | cut -d' ' -f1)
     runtime_of[$kind]=$(jq -r --arg n "server-runtime/$kind" --arg i "${inputs_of[$kind]}" '.latest[$n] | select(.inputs == $i) | .build' <<<"$builds")
     # One Core's code is packed from the first kind whose runtime is built, or from the first.
     [[ -n $code_kind || -n ${runtime_of[$kind]} ]] || code_kind=$kind
