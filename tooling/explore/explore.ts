@@ -160,9 +160,11 @@ for (const name of ["decrypt", "deriveBits", "deriveKey", "digest", "encrypt", "
  * The timers the code set that haven't fired or been cleared: while one is, a run may have more to do in a timer's turn.
  */
 const timers = new Set<unknown>();
+/** How many of them have fired. */
+let fired = 0;
 const { setTimeout: realSetTimeout, clearTimeout: realClearTimeout } = globalThis;
 globalThis.setTimeout = ((run: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
-  const timer = realSetTimeout(() => (timers.delete(timer), run(...args)), ms);
+  const timer = realSetTimeout(() => (timers.delete(timer), fired++, run(...args)), ms);
   timers.add(timer);
   return timer;
 }) as typeof setTimeout;
@@ -172,7 +174,8 @@ globalThis.clearTimeout = ((timer: Parameters<typeof clearTimeout>[0]) => (timer
  * Lets every request run until each is waiting at a step or done. Promises run in the event loop's turns, which
  * `setImmediate` waits for one of; crypto, which runs on another thread, is answered in one of those as it's done; and
  * timers in a timer's turn, which waits about a millisecond: so it's done once no crypto is under way and 20 turns
- * have changed nothing, and then, while a timer the code set is still to fire, a timer's turn has changed nothing.
+ * have changed nothing, and then, while a timer the code set is still to fire, a timer's turn has changed nothing and
+ * fired none (code that does its work a turn at a time sets the next as one fires).
  */
 async function settle() {
   for (let before = -1; ; ) {
@@ -182,8 +185,9 @@ async function settle() {
       else (before = waiting.length), (still = 0);
     }
     if (!timers.size) return;
+    const was = fired;
     await new Promise((resolve) => realSetTimeout(resolve, 0));
-    if (waiting.length === before && underway === 0) return;
+    if (fired === was && waiting.length === before && underway === 0) return;
   }
 }
 
