@@ -136,8 +136,8 @@ function asking(ctx: CallContext): string | null {
 async function member(env: Env<"APPS">, ctx: CallContext): Promise<boolean> {
   const who = asking(ctx);
   if (who === "network") return true;
-  const { users } = await env.APPS.call<{ users: string[] }>("permissions", "members", { of: "network" });
-  return who !== null && users.includes(who);
+  const { members } = await env.APPS.call<{ members: string[] }>("permissions", "members", { of: "network" });
+  return who !== null && members.includes(who);
 }
 
 async function refuseOutsiders(env: Env<"APPS">, ctx: CallContext, why: string) {
