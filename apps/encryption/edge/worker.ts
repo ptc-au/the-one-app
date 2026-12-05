@@ -5,7 +5,7 @@
 // server that keeps it, for their call (`secret`). Each ask is signed with the server's key (`OneCore.Edge.ask!/2`).
 // A group's are handed for a call signed by someone in the group now (`member`), whatever they kept of it once they left.
 import { env } from "cloudflare:workers";
-import { member, Refused, type Signer } from "../../vault/edge/fetch.ts";
+import { member, Refused, type Signer } from "../../../apps/vault/edge/fetch.ts";
 
 declare global {
   namespace Cloudflare {
