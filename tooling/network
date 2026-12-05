@@ -302,7 +302,7 @@ flock -s "$using"
   for named in "$store"/networks/*; do
     [[ -L $named ]] || continue
     [[ $(grep -so "name=[^ ]*" "$(readlink "$named")/edge.env") == "name=${named##*/}" ]] && continue
-    rm -rf "$store/bucket/${named##*/}" "$store/bucket/.rustfs.sys/buckets/${named##*/}" "$named"
+    rm -rf "$store/bucket/${named##*/}" "$store/bucket/${named##*/}-greptimedb" "$store/bucket/.rustfs.sys/buckets/${named##*/}" "$store/bucket/.rustfs.sys/buckets/${named##*/}-greptimedb" "$named"
   done
   ln -sfn "$folder" "$store/networks/$name"
   [[ -s $store/keys ]] || (umask 077 && echo "access=$(random 8) secret=$(random 24)" >"$store/keys")
@@ -323,7 +323,7 @@ flock -s "$using"
       in_scope=(systemd-run --user --scope --quiet --slice=networks.slice --unit="$store_unit" --)
     fi
     RUSTFS_ENABLE_SCANNER=false RUSTFS_ENABLE_HEAL=false RUSTFS_ACCESS_KEY=$access RUSTFS_SECRET_KEY=$secret setsid "${in_scope[@]}" sh -c \
-      '"$@" & echo $! >"$0/pid"; flock -x "$0/using" kill $!; wait' "$store" rustfs server --address "$(cat "$store/address")" \
+      '"$@" & echo $! >"$0/pid"; flock -x "$0/using" kill $!; wait' "$store" rustfs server --address "0.0.0.0:$(cut -d: -f2 "$store/address")" \
       "$store/bucket" </dev/null >"$store/bucket.log" 2>&1 {using}>&- 9>&- &
     until [[ -s $store/pid ]]; do sleep 0.1; done
     answers "$(cat "$store/pid")" "http://$(cat "$store/address")/" "$store/bucket.log"
@@ -340,12 +340,18 @@ store_scope=$(sed -n 's|.*/||p' "/proc/$store_pid/cgroup" 2>/dev/null || true)
   [[ -z $store_scope ]] || journalctl --user -u "$store_scope" -n 4 --no-pager >&2 ) &
 started+=($!) names+=(bucket)
 ln -sfn "$store/bucket.log" "$folder/bucket.log"
+# What GreptimeDB's container reaches the store at: a Podman container has no host loopback, so the store listens on
+# the machine's own address too, and answers only a request signed with its keys.
+container_host=$(hostname -I | cut -d' ' -f1)
 # While the edge starts: the first server is the first to use it.
-(cd "$root/core/edge" && ACCESS=$access SECRET=$secret BUCKET=http://$bucket/$name exec bun -e '
+(cd "$root/core/edge" && ACCESS=$access SECRET=$secret BUCKETS="http://$bucket/$name http://$bucket/$name-greptimedb" exec bun -e '
   import { AwsClient } from "aws4fetch";
-  const { ACCESS: accessKeyId, SECRET: secretAccessKey, BUCKET } = process.env;
-  const response = await new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" }).fetch(BUCKET, { method: "PUT" });
-  if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);') &
+  const { ACCESS: accessKeyId, SECRET: secretAccessKey, BUCKETS } = process.env;
+  const aws = new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" });
+  for (const bucket of BUCKETS.split(" ")) {
+    const response = await aws.fetch(bucket, { method: "PUT" });
+    if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);
+  }') &
 making_bucket=$!
 # `wrangler dev` gives the presigner its secrets from the environment.
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret \
@@ -446,6 +452,7 @@ start() {
   local env=(ONE_HOME="$device" ONE_SUBJECT=network ONE_PROGRAM="$program" ONE_ORIGIN_PORT=$origin ONE_RELAY_PORT=$relay
     ONE_OUTSIDE="$folder/outside.json" ONE_NO_COMPILE=1 TUNNEL_TOKEN="$tunnel" RELAY_TOKEN="$relay_tunnel"
     BUCKET="http://$bucket/$name" ACCESS_KEY_ID="$access" SECRET_ACCESS_KEY="$secret"
+    GREPTIMEDB_BUCKET="http://$container_host:${bucket##*:}/$name-greptimedb" GREPTIMEDB_ACCESS_KEY_ID="$access" GREPTIMEDB_SECRET_ACCESS_KEY="$secret"
     GOOGLE_CHAT_APP_CREDENTIALS="$(cat "$folder/chat-app.json")"
     GOOGLE_ACCOUNT_CLIENT_ID=emulated.apps.googleusercontent.com GOOGLE_ACCOUNT_CLIENT_SECRET=GOCSPX-emulated) ready
   if [[ $(uname) == Linux ]]; then
