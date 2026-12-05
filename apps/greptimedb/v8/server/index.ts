@@ -120,7 +120,7 @@ export const sql = query({
           type: "object",
           properties: {
             columns: { type: "array", items: { type: "string" } },
-            rows: { type: "array", items: { type: "array", items: { type: ["string", "number", "boolean", "null"] } } },
+            rows: { type: "array", items: { type: "array", items: { type: ["string", "number", "boolean", "null", "object", "array"] } } },
             affected_rows: { type: "integer" },
           },
         },
