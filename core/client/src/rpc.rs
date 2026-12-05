@@ -507,7 +507,7 @@ impl Client {
         if !matches!(now, State::SignedIn { .. }) {
             return bytes;
         }
-        self.admit(&now, None).await;
+        self.admit(&now, None, false).await;
         let now = self.state.borrow().clone();
         if !matches!(now, State::SignIn { .. }) {
             return bytes;

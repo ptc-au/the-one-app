@@ -454,8 +454,9 @@ impl NetworkConfig {
     /// device it is (`store_token`). Gives whether the device is someone's. One that's nobody's drops its token,
     /// which nothing takes now, and keeps whose it was and what it kept for them: the edge's word alone takes
     /// nothing else from it, and what it kept goes only once someone else signs in on it.
-    async fn admit(&mut self, key: &SecretKey, home: &Path, command: Option<&str>) -> Result<bool> {
-        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "one/token", "params": {"build": device_info(command)}});
+    /// `background` is a renewal's (`rpc::background`): a network whose servers sleep isn't woken for it.
+    async fn admit(&mut self, key: &SecretKey, home: &Path, command: Option<&str>, background: bool) -> Result<bool> {
+        let ask = json!({"jsonrpc": "2.0", "id": 1, "method": "one/token", "params": {"build": device_info(command), "_meta": {"background": background}}});
         let mcp = format!("{}/mcp", self.address.trim_end_matches('/'));
         let (_, response) = ask_edge(&mcp, key, "application/json", ask.to_string()).await?;
         if nobody(&response["error"]) {
@@ -531,7 +532,7 @@ pub(crate) async fn sessions(client: std::sync::Weak<Client>) {
         let moved = |state: &State| !state.same_session(&now);
         match &now {
             State::Opening { .. } => {
-                renews = Some(open.admit(&now, why.take()).await);
+                renews = Some(open.admit(&now, why.take(), false).await);
                 drop(open);
                 if state.wait_for(moved).await.is_err() {
                     return;
@@ -635,10 +636,10 @@ impl Client {
     /// and an address that doesn't answer takes nothing from one that's in: it carries on with the token it has, and
     /// one with none stays opening, while its network is offline. `why` is why it asks for a new code, if it does: its
     /// last one was denied or expired. Gives how long until it asks again, while it's in.
-    pub(crate) async fn admit(&self, from: &State, why: Option<NotApproved>) -> Duration {
+    pub(crate) async fn admit(&self, from: &State, why: Option<NotApproved>, background: bool) -> Duration {
         let _one = self.admitting.lock().await;
         let Some(mut config) = self.config().filter(|_| self.state.borrow().same_session(from)) else { return AGAIN };
-        let failed = match config.admit(&self.key, &self.home, self.terminal()).await {
+        let failed = match config.admit(&self.key, &self.home, self.terminal(), background).await {
             Ok(true) => match self.relink(&config).await {
                 Ok(()) => {
                     // Its address answered, which says nothing of whether its servers talk with it.
@@ -684,12 +685,14 @@ impl Client {
         let Some(mut config) = self.config() else { return AGAIN };
         // No server takes a token that has ended, so that's asked at the address straight away.
         let given = match config.ends() > SystemTime::now() {
-            // In the background (`rpc::background`): where no server is up, the address gives it as well, and a
-            // sleeping fallback isn't woken for a device's own renewal.
+            // In the background (`rpc::background`), so a sleeping fallback isn't woken for a device's own renewal.
             true => self.request("one/token", json!({"build": device_info(self.terminal()), "_meta": {"background": true}})).await.ok(),
             false => None,
         };
-        let Some(given) = given else { return self.admit(now, None).await };
+        // At the address in the background too: while the network sleeps, its relay is down, so a token is no use until
+        // something wakes it, and then this asks again within a minute (PTC, 5 Dec: each device's renewal every half an
+        // hour woke it at the address within a minute of each sleep). One that has ended is asked for the same way.
+        let Some(given) = given else { return self.admit(now, None, true).await };
         let _one = self.admitting.lock().await;
         let renewed = async {
             config.store_token(&given, &self.home)?;

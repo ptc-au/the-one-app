@@ -213,7 +213,7 @@ pub(crate) async fn reconnecting(client: std::sync::Weak<Client>) {
             match now {
                 State::Opening { .. } => {
                     client.connection_moved(Connection::Reconnecting);
-                    client.admit(&now, None).await;
+                    client.admit(&now, None, false).await;
                 }
                 State::SignedIn { .. } if client.watching.load(Ordering::Relaxed) => {
                     client.connection_moved(Connection::Reconnecting);
