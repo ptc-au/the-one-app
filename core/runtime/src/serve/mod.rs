@@ -494,6 +494,17 @@ impl Server {
         if method == "notifications/one/update" && trusted {
             self.network_update.send_replace(message["params"].clone());
         }
+        // What a client measured of itself, as from the device and person its request proves it is, which is all
+        // that's believed of who said it (`OneCore.Mcp`): told to the apps that hear `measured`, in the background.
+        if method == "notifications/one/measured" {
+            if let Ok(who) = self.principal(&message["params"]["_meta"], trusted)
+                && let Some(by) = who.actor.clone().filter(|a| !is_link(a))
+            {
+                let (server, params) = (self.clone(), message["params"].clone());
+                tokio::spawn(async move { server.measured(&by, who.caller["device"].as_str(), &params).await });
+            }
+            return None;
+        }
         let id = message.get("id")?.clone();
         let params = &message["params"];
         let meta = &params["_meta"];

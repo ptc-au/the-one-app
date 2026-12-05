@@ -50,6 +50,11 @@ pub fn answers(what: &str) -> bool {
         || ["network.active", "network.firstOwner", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
 }
 
+/// The network's own housekeeping, which a moment no person asked for is hooked as.
+fn housekeeping() -> Principal {
+    Principal { actor: None, subject: Some("network".into()), caller: json!({ "kind": "housekeeping", "permissions": [] }) }
+}
+
 pub(super) fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
 }
@@ -252,16 +257,26 @@ impl Server {
         self.config.owners.first().map_or("network", String::as_str)
     }
 
+    /// Tells the apps that observe `measured` what a client said it measured of itself (`notifications/one/measured`),
+    /// with who `by` and the `device` its request proved it is, as `OneCore.Mcp` does.
+    pub(super) async fn measured(&self, by: &str, device: Option<&str>, params: &Value) {
+        let wrap = |v: &Value| if v.is_array() { v.clone() } else { json!([v]) };
+        let mut about = match params.get("otlp").filter(|o| !o.is_null()) {
+            Some(otlp) => json!({ "otlp": wrap(otlp) }),
+            None => json!({ "records": wrap(&params["records"]) }),
+        };
+        about["device"] = json!(device);
+        about["who"] = json!(by);
+        // Lost where no app hears it, as telemetry about that would come here.
+        let _ = self.hook("observe", "measured", about, &housekeeping()).await;
+    }
+
     /// Tells the apps that observe `exported` what `records` make, as `env.TELEMETRY.record` does.
     pub(super) async fn export(&self, records: &[Value], over: &serde_json::Map<String, Value>) -> Result<(), String> {
         let now =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         let random = |b: &mut [u8]| getrandom::fill(b).expect("the OS has randomness");
-        let housekeeping = Principal {
-            actor: None,
-            subject: Some("network".into()),
-            caller: json!({ "kind": "housekeeping", "permissions": [] }),
-        };
+        let housekeeping = housekeeping();
         let key = &self.config.key;
         let name = self.read_json(&format!("servers/{key}/name"));
         let name = name.as_str().map_or_else(|| key.chars().take(8).collect(), String::from);
