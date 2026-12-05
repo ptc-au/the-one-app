@@ -51,6 +51,9 @@ pub struct Lifecycle {
     /// The network's update as the updater last said it, and the active server and its epoch as the edge last said.
     update: Mutex<Option<Value>>,
     active: Mutex<Option<(Option<String>, i64)>>,
+    /// Whether it's the network's fallback with another of the network's servers ready, so it takes no calls
+    /// (`OneCore.Servers.Aside`): said at the edge, which then takes it as not ready.
+    aside: AtomicBool,
     /// The status it last wrote in `servers/<key>/build`.
     written: Mutex<Option<Status>>,
 }
@@ -72,6 +75,7 @@ impl Lifecycle {
             looking: AtomicBool::new(false),
             update: Mutex::default(),
             active: Mutex::default(),
+            aside: AtomicBool::new(false),
             written: Mutex::default(),
         }))
     }
@@ -83,7 +87,8 @@ impl Lifecycle {
         let mut updates = self.server.network_update.subscribe();
         loop {
             let stopped = *stopping.borrow();
-            self.tunnel.takes(self.daemon.ready() && !stopped);
+            self.look_aside().await;
+            self.tunnel.takes(self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
             if let Err(why) = self.report().await {
                 eprintln!("Couldn't say this server's status at the edge, so it's said again: {why:#}");
             }
@@ -107,6 +112,23 @@ impl Lifecycle {
         }
     }
 
+    /// Steps aside, as the network's fallback does while another of its servers is ready, and back in once none is: it
+    /// takes no calls then, and the main server takes them all. Where the edge can't say, it stays as it was.
+    async fn look_aside(&self) {
+        if !super::switch::fallback() {
+            return;
+        }
+        let listed = self.server.server_keys().await.unwrap_or_default();
+        match super::switch::others(&self.network, &self.key, &listed, &self.server.config.key).await {
+            Ok(others) => {
+                if self.aside.swap(others.ready, Ordering::SeqCst) != others.ready {
+                    eprintln!("{}", if others.ready { "This fallback steps aside while another of the network's servers is ready" } else { "This fallback is back: no other of the network's servers is ready" });
+                }
+            }
+            Err(why) => eprintln!("Couldn't tell whether another of the network's servers is ready, so this fallback stays as it was: {why:#}"),
+        }
+    }
+
     /// Says what it is at the edge, writes it in `servers/<key>/build` where it changed, and acts on what the edge
     /// answers; then tells the program the edge took it as this build.
     async fn report(self: &Arc<Self>) -> anyhow::Result<()> {
@@ -120,7 +142,9 @@ impl Lifecycle {
         for (device, run, _) in runs.into_iter().filter(|(_, _, tools)| *tools != Some(false)) {
             devices.entry(device).or_default().push(run);
         }
-        let said = daemon::presence(&self.daemon, &self.server.config.name, self.installed, json!(devices), None).to_string();
+        let mut said = daemon::presence(&self.daemon, &self.server.config.name, self.installed, json!(devices), None);
+        said["aside"] = json!(self.aside.load(Ordering::SeqCst));
+        let said = said.to_string();
         let path = "/presence";
         let mut request = client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/'))).body(said.clone());
         for (name, value) in self.network.signed(&self.key, path, &said)? {

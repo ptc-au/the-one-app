@@ -127,7 +127,10 @@ fn main() -> Result<()> {
         if let Some(address) = &config.address {
             args.extend([("--address", address.clone()), ("--key", work.join("key").display().to_string())]);
         }
-        rt.block_on(switch::converted(&bucket, daemon, &config.key, &convert, &work.join("convert"), &args))?;
+        let network = client::Network { address: config.address.clone().unwrap_or_default(), token: runtime::serve::presence::token("network") };
+        let key = client::key(&work.join("key"))?;
+        let fallback = switch::fallback().then_some((&network, &key));
+        rt.block_on(switch::converted(&bucket, daemon, &config.key, &convert, &work.join("convert"), &args, fallback))?;
     }
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, rt.handle().clone()))?;

@@ -15,7 +15,8 @@ defmodule OneCore.Servers.Aside do
   until it's on the network's build, which it starts again for, or no ready server is newer.
 
   The network's Cloudflare fallback (`core/edge/fallback`) steps aside too while another of the network's servers is
-  ready on a build as new as its own (`covered?/0`): calls and leases go to that one, so the fallback takes none, and
+  ready, whatever its build (`covered?/0`): the fallback may be on one the network left behind, as it sleeps through
+  releases, and it never takes work from the server that's ready: calls and leases go to that one, so the fallback takes none, and
   its Durable Object stops it once it has taken no call for a while (`core/edge/fallback/decide.ts`). It held its
   leases and stayed a replica of the network's tunnel, and so took calls, for as long as it ran.
 
@@ -74,13 +75,11 @@ defmodule OneCore.Servers.Aside do
   """
   def aside?(behind, was, update_status), do: behind and (was or update_status not in ~w(downloading checked verifying))
 
-  @doc "Whether this is the network's fallback, and another of its servers is ready on a build as new as its own."
+  @doc "Whether this is the network's fallback, and another of its servers is ready."
   def covered? do
     if Server.fallback?() do
-      mine = Builds.count(Builds.build())
-
       (Servers.listed() -- [Server.key()])
-      |> Task.async_stream(&(Servers.ready?(&1) == true and Builds.count(Servers.build(&1)) >= mine), timeout: :infinity)
+      |> Task.async_stream(&(Servers.ready?(&1) == true), timeout: :infinity)
       |> Enum.any?(&(&1 == {:ok, true}))
     else
       false
