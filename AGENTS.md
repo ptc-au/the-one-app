@@ -24,10 +24,11 @@ saying why. This is what they can't.
   a retry or a sleep, a skipped test. Fix the design so it goes; keep one only when the outside world needs it, with
   a comment saying what in the world.
 - Check your change yourself, for whatever it could affect, with a throwaway test you don't commit. Whatever keeps
-  state over time or talks to another part has its every bit of I/O go through `env` or `ctx` (including time and
-  randomness), recorded, so replay and the model checker control it, and its check runs that real code through every
-  interleaving of messages its assumptions allow, with small bounds (`tooling/explore/`). Whoever changes that code
-  runs its area's checks; nothing runs them on push.
+  state over time or talks to another part does all its I/O through `env` or `ctx`, and takes the time and random
+  values from the Web APIs (`Date.now()`, `crypto`, timers). The runtime records each, so replay and the model checker
+  control them, and its check, a model checker, runs that real code through every interleaving of messages its
+  assumptions allow, with small bounds (`tooling/explore/`). Whoever changes that code runs its area's checks; nothing
+  runs them on push.
 - What our code relies on from outside it (an OS, a browser, Cloudflare, a bucket, the network, or another part of
   ours) is an environment assumption: a line in that area's `checks/assumptions`, with the link to the doc that makes
   it. With no doc, it's the environment's nondeterministic choice, and the code must be right without it. A retry or a
