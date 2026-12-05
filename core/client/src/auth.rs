@@ -684,7 +684,9 @@ impl Client {
         let Some(mut config) = self.config() else { return AGAIN };
         // No server takes a token that has ended, so that's asked at the address straight away.
         let given = match config.ends() > SystemTime::now() {
-            true => self.request("one/token", json!({"build": device_info(self.terminal())})).await.ok(),
+            // In the background (`rpc::background`): where no server is up, the address gives it as well, and a
+            // sleeping fallback isn't woken for a device's own renewal.
+            true => self.request("one/token", json!({"build": device_info(self.terminal()), "_meta": {"background": true}})).await.ok(),
             false => None,
         };
         let Some(given) = given else { return self.admit(now, None).await };
