@@ -121,6 +121,10 @@ export class Backups extends Actor<Bound> {
   async #stand() {
     const standing = this.standing();
     const sql = this.ctx.storage.sql;
+    // Told once, taken before any await, as another `#stand` (the alarm's beside a backup's) may run at one.
+    const tell = standing.needs && sql.exec("select at from told").toArray().length === 0;
+    if (tell) sql.exec("insert or replace into told (id, at) values (1, ?)", Date.now());
+    else if (!standing.needs) sql.exec("delete from told");
     // A backup that holds far less than the one before (the alert rule "backup holds far less") left out what a person made.
     const [newest, before] = sql.exec<{ blobs: number; bytes: number }>("select blobs, bytes from backups order by at desc limit 2").toArray();
     const attributes = Object.fromEntries(
@@ -135,15 +139,18 @@ export class Backups extends Actor<Bound> {
         "one.problem": standing.problem?.text,
       }).filter((pair): pair is [string, string | number] => pair[1] !== undefined && pair[1] !== null),
     );
-    await this.env.TELEMETRY.record([{ name: "one.backup", attributes }]);
-    const told = sql.exec("select at from told").toArray().length > 0;
-    if (standing.needs && !told) {
+    try {
+      await this.env.TELEMETRY.record([{ name: "one.backup", attributes }]);
+      if (!tell) return;
       const ago = standing.last === null ? "The network hasn't been backed up yet." : `The last backup was ${since(Date.now() - standing.last)}.`;
       // To the network's first owner: a call the clock makes as nobody can't list who else owns it.
       const to = await this.env.NETWORK.firstOwner();
       if (to) await this.env.NOTIFY.send({ title: standing.problem ? "Backups couldn't complete the backup" : "Backup overdue", body: ago, subject: to, tag: "backups" });
-      sql.exec("insert or replace into told (id, at) values (1, ?)", Date.now());
-    } else if (!standing.needs && told) sql.exec("delete from told");
+    } catch (e) {
+      // Not told after all: the next `#stand` tries again.
+      if (tell) sql.exec("delete from told");
+      throw e;
+    }
   }
 }
 
