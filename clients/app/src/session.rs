@@ -306,7 +306,7 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         tools.push(servers.clone());
         let client = Client::open(home, "app", cli::resolvers(), tools).await?;
         servers.set(&client);
-        #[cfg(not(mobile))]
+        #[cfg(not(target_os = "android"))]
         device.opened(client.clone());
         remote_shell_client::set(&client);
         // The files its person's agent tools read, kept as their network says.
