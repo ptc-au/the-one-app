@@ -628,9 +628,10 @@ async function boot(env: Env<"DB" | "DEVICES">, ctx: CallContext, e: Shown, mach
   step(env, e, "start", { step: "preparing" });
   try {
     ctx.progress(`Starting ${e.name} on ${machine.name}`);
-    env.DB.sql.exec("update emulators set step = 'booting' where id = ?", e.id);
     touch(env, e.id);
+    // Preparing is getting Android's SDK and image the first time; booting, once its emulator runs.
     const { port } = await ask<{ port: number }>(env, machine, "launch", { id: e.id });
+    env.DB.sql.exec("update emulators set step = 'booting' where id = ?", e.id);
     const since = Date.now();
     let seen = false;
     // Nothing says when Android has started (the outside world doesn't tell), so it's asked every second, for at most five minutes.
@@ -877,8 +878,9 @@ type Inputs = { x?: number; y?: number; button?: "left" | "right" | "middle"; pa
 
 function inputs(action: string, a: Inputs): string[][] {
   const { x, y } = a;
+  const more = () => new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
   const at = () => {
-    if (x === undefined || y === undefined) throw new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
+    if (x === undefined || y === undefined) throw more();
     return { x, y };
   };
   switch (action) {
@@ -890,24 +892,27 @@ function inputs(action: string, a: Inputs): string[][] {
       return [["tap", `${at().x}`, `${at().y}`], ["tap", `${at().x}`, `${at().y}`]];
     case "drag": {
       const [first, ...rest] = a.path ?? [];
-      if (!first || rest.length === 0) throw new RefusedError("drag needs more: Computer Use's tools say what each action takes");
+      if (!first || rest.length === 0) throw more();
       const last = rest[rest.length - 1]!;
       if (rest.length === 1) return [["swipe", `${first.x}`, `${first.y}`, `${last.x}`, `${last.y}`, "400"]];
       return [["motionevent", "DOWN", `${first.x}`, `${first.y}`], ...rest.map((p) => ["motionevent", "MOVE", `${p.x}`, `${p.y}`]), ["motionevent", "UP", `${last.x}`, `${last.y}`]];
     }
     // A scroll is a swipe the other way, as a finger scrolls, a fifth of a phone's height for each step.
     case "scroll": {
+      if (a.direction === undefined) throw more();
       const far = 160 * (a.amount ?? 5);
-      const d = { up: [0, far], down: [0, -far], left: [far, 0], right: [-far, 0] }[a.direction ?? "down"]!;
+      const d = { up: [0, far], down: [0, -far], left: [far, 0], right: [-far, 0] }[a.direction];
       return [["swipe", `${at().x}`, `${at().y}`, `${Math.max(at().x + d[0]!, 0)}`, `${Math.max(at().y + d[1]!, 0)}`, "500"]];
     }
     // Text as Android's `input text` takes it, which reads %s as a space.
     case "type":
-      return [["text", (a.text ?? "").replaceAll(" ", "%s")]];
+      if (a.text === undefined) throw more();
+      return [["text", a.text.replaceAll(" ", "%s")]];
     case "key":
-      return (a.keys ?? "").split(/\s+/).filter(Boolean).map(key);
+      if (a.keys === undefined) throw more();
+      return a.keys.split(/\s+/).filter(Boolean).map(key);
     default:
-      throw new RefusedError(`${action} needs more: Computer Use's tools say what each action takes`);
+      throw more();
   }
 }
 
@@ -977,6 +982,9 @@ export const screen = mutation({
     },
   },
   handler: async (args, env: Env<"DB" | "DEVICES" | "BLOBS" | "APPS">) => {
+    if (args.action === "move") return { done: "A phone has no pointer to move: nothing to do" };
+    // An action that doesn't say enough is refused before its emulator is looked for.
+    const played = ["screenshot", "stream"].includes(args.action) ? [] : inputs(args.action, args);
     const { e, machine } = await emulator(env, args.emulator);
     if (args.action === "stream") {
       // Both are given only to whoever reaches the emulator, as everything here is.
@@ -986,21 +994,32 @@ export const screen = mutation({
       const sender = await env.APPS.call("webrtc", "sender", {});
       return ask(env, machine, "stream", { id: e.id, request: { ...ice, offer: args.offer, sender } as JsonObject });
     }
-    if (args.action === "move") return { done: "A phone has no pointer to move: nothing to do" };
     touch(env, e.id);
-    if (args.action === "screenshot") {
-      const key = `shots/${crypto.randomUUID()}`;
-      try {
-        await ask(env, machine, "screenshot", { id: e.id, key });
-        const png = await env.BLOBS.get(key);
-        if (!png) throw new Error("The screenshot didn't arrive.");
-        return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });
-      } finally {
-        await env.BLOBS.delete(key);
-      }
-    }
-    for (const words of inputs(args.action, args)) await adbOk(env, machine, e.id, ["shell", `input ${words.map(q).join(" ")}`], 30);
+    if (args.action === "screenshot") return picture(env, e, machine);
+    for (const words of played) await adbOk(env, machine, e.id, ["shell", `input ${words.map(q).join(" ")}`], 30);
     return { done: did(args.action, args) };
+  },
+});
+
+async function picture(env: Env<"DEVICES" | "BLOBS">, e: Shown, machine: Machine_) {
+  const key = `shots/${crypto.randomUUID()}`;
+  try {
+    await ask(env, machine, "screenshot", { id: e.id, key });
+    const png = await env.BLOBS.get(key);
+    if (!png) throw new Error("The screenshot didn't arrive.");
+    return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });
+  } finally {
+    await env.BLOBS.delete(key);
+  }
+}
+
+/** A screenshot of the emulator, as `screen` takes one, for Computer Use's looks, which only read: it's no use of it. */
+export const look = query({
+  internal: true,
+  args: { type: "object", required: ["emulator"], properties: { emulator: emulatorArg } },
+  handler: async (args, env: Env<"DB" | "DEVICES" | "BLOBS">) => {
+    const { e, machine } = await emulator(env, args.emulator);
+    return picture(env, e, machine);
   },
 });
 
@@ -1023,7 +1042,7 @@ async function stopIdle(env: Env<"DB" | "DEVICES">) {
 
 export const stop_idle = mutation({
   description:
-    "Stop every running emulator, anyone's, that has gone unused for 2 hours, on each machine. Its person's timer calls it as their first running one would have gone unused that long, and it gives the ones it stopped.",
+    "Stop each of your running emulators that has gone unused for 2 hours, on each machine. It's called for you every quarter of an hour, and it gives the ones it stopped.",
   args: { type: "object", properties: {} },
   returns: {
     type: "object",
@@ -1052,20 +1071,22 @@ export const screens = onHook({
   handler: async (_about, env: Env<"DB" | "DEVICES">) => {
     const { shown, failed } = await emulators(env);
     const out: JsonObject[] = [];
-    for (const e of shown) {
-      if (e.state !== "running") continue;
+    // The running ones are asked their sizes together.
+    await Promise.all(shown.filter((e) => e.state === "running").map(async (e) => {
       const size = await ask<Ran>(env, { id: e.machine, name: e.machineName }, "adbCommand", { id: e.id, args: ["shell", "wm", "size"], timeout: 10 }).catch(() => null);
       const m = size?.exit === 0 ? /(\d+)x(\d+)\s*$/.exec(size.stdout.trim()) : null;
-      if (!m) continue;
+      if (!m) return;
       out.push({
         name: e.name,
         description: `${e.description}, an Android emulator on ${e.machineName}`,
         width: Number.parseInt(m[1]!, 10),
         height: Number.parseInt(m[2]!, 10),
         tool: "screen",
+        look: "look",
         inputs: { emulator: e.name },
       });
-    }
+    }));
+    out.sort((a, b) => shown.findIndex((e) => e.name === a.name) - shown.findIndex((e) => e.name === b.name));
     return { screens: out, failed };
   },
 });

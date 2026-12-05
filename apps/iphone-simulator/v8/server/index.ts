@@ -877,7 +877,7 @@ async function stopIdle(env: Env<"DB" | "DEVICES">) {
 
 export const stop_idle = mutation({
   description:
-    "Shut down each of your running simulators that has gone unused for 2 hours, on each of your Macs. Your timer calls it as your first running one would have gone unused that long, and it gives the ones it shut down.",
+    "Shut down each of your running simulators that has gone unused for 2 hours, on each of your Macs. It's called for you every quarter of an hour, and it gives the ones it shut down.",
   args: { type: "object", properties: {} },
   returns: {
     type: "object",
