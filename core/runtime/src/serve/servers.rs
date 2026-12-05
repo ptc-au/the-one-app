@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 pub const EVERY: u64 = 60;
 
 /// How long a server has gone without answering, from the first time it didn't, before it's taken off the list: one that's
-/// down for a restart, or the night, comes back to it.
-pub const DEAD_AFTER: Duration = Duration::from_secs(60 * 60);
+/// down for a restart, the night or a week away comes back to it, as a server taken off is put back only by an owner.
+pub const DEAD_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 /// How long a server has to answer a ping (`ping`, as `OneCore.Server.ping/2` asks).
 const WITHIN: Duration = Duration::from_secs(5);
@@ -47,6 +47,10 @@ impl Server {
             .unwrap_or_default();
         let others: Vec<&String> = listed.iter().filter(|k| **k != self.config.key).collect();
         let answered = futures::future::join_all(others.iter().map(|k| self.answers(k))).await;
+        // Where none answers, it's this server that's cut off, as far as it can tell, so it takes none off.
+        if !answered.iter().any(|a| *a) {
+            return Ok(());
+        }
         let now = Instant::now();
         let mut dead = vec![];
         {
