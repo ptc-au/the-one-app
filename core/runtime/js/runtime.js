@@ -317,10 +317,13 @@ globalThis[Symbol.for("one.app")] = Object.freeze({
 
 /** The app's database Actor class: the one `defineApp({ database })` names, or the one Actor class it exports. */
 function databaseClass(ns) {
-  const named = Object.entries(ns).find(([, v]) => v === ns.app?.database);
+  if (ns.app?.database) return Object.entries(ns).find(([, v]) => v === ns.app.database)?.[0] ?? ns.app.database.name;
   const actors = Object.entries(ns).filter(([, v]) => typeof v === "function" && v.prototype instanceof Actor);
-  return (named ?? (actors.length === 1 ? actors[0] : undefined))?.[0];
+  return actors.length === 1 ? actors[0][0] : undefined;
 }
+
+/** The app's actor class named `name`: one it exports, or the database it declares (`defineApp({ database })`). */
+const actorClass = (ns, name) => ns[name] ?? (ns.app?.database?.name === name ? ns.app.database : undefined);
 
 /**
  * A device's own bindings (`env.INSPECTOR`, `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY`, `env.SHELL`,
@@ -745,6 +748,8 @@ globalThis.removeEventListener = (type, fn) => {
 // What the engine calls. Each version's module namespace and env by id, each actor's instance by id.
 const codes = new SafeMap();
 const instances = new SafeMap();
+/** The databases whose messages wait for `blockConcurrencyWhile`'s callback, by actor. */
+const blocked = new SafeMap();
 /** Actors whose instance is to be made, from which code, at their next message. */
 const pending = new SafeMap();
 
@@ -853,11 +858,24 @@ function start(t, code, kind, actor, member, args, subject, caller) {
       if (instance === undefined) {
         const p = pending.get(actor);
         const made = codes.get(p.code);
-        instance = new made.ns[p.cls](Object.freeze({ id: Object.freeze({ name: p.name }), storage: storage() }), bindingsFor(made.ns, made.app, p.name));
+        const state = Object.freeze({
+          id: Object.freeze({ name: p.name }),
+          storage: storage(),
+          // Its messages wait until `callback` settles, as a Durable Object's input gate does.
+          blockConcurrencyWhile: (callback) => {
+            const done = PromisePrototypeThen(Promise.resolve(), callback);
+            const gate = PromisePrototypeThen(done, () => blocked.delete(actor), () => blocked.delete(actor));
+            blocked.set(actor, gate);
+            return done;
+          },
+          waitUntil: (promise) => void PromisePrototypeThen(Promise.resolve(promise), undefined, () => {}),
+        });
+        instance = new (actorClass(made.ns, p.cls))(state, bindingsFor(made.ns, made.app, p.name));
         instances.set(actor, instance);
       }
       if (member === "constructor" || typeof instance[member] !== "function") throw new Error(`no method ${member}`);
-      result = instance[member](...a);
+      const gate = blocked.get(actor);
+      result = gate === undefined ? instance[member](...a) : PromisePrototypeThen(gate, () => instance[member](...a));
     }
     PromisePrototypeThen(PromisePrototypeThen(Promise.resolve(result), plain), (v) => settle(t, true, v), (e) => settle(t, false, e));
   } catch (e) {

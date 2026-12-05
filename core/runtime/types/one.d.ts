@@ -323,7 +323,7 @@ export interface Events {
   emit(event: string, payload: JsonObject, options?: { readonly subject?: Subject; readonly idempotencyKey?: string }): Promise<void>;
 }
 
-/** `env.HOOKS`: calls the hooks this app offers, answered by every app that subscribes with `onHook`. */
+/** `env.HOOKS`: calls the hooks this app offers (`<app>.<hook>`), or the platform's own by its bare name (`reach`), answered by every app that subscribes with `onHook`. */
 export interface Hooks {
   /** `subject` is whom it's answered for, where that isn't this call's (a network app's record of someone's thing). */
   collect<T extends JsonValue = JsonValue>(hook: string, about: JsonObject, options?: { readonly subject?: Subject }): Promise<Readonly<Record<string, T>>>;

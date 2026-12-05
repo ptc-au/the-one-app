@@ -628,7 +628,10 @@ fn answered(
     let replay = host.borrow().tasks.get(&task).ok_or_else(killed)?.replay.clone();
     let got = match replay {
         Some(r) => r.take_sync(name),
-        None => now(&host),
+        None => {
+            let _paused = state.try_borrow::<crate::watchdog::Host>().and_then(|h| h.pause());
+            now(&host)
+        }
     };
     let mut h = host.borrow_mut();
     let running = h.tasks.get_mut(&task).ok_or_else(killed)?;

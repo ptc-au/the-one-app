@@ -264,6 +264,10 @@ pub fn page(
     let _ = std::fs::remove_dir_all(&source);
     std::fs::create_dir_all(source.join("server"))?;
     run(Command::new("cp").arg("-r").arg(folder.join("client")).arg(&source), "copying the screens")?;
+    if folder.join("node_modules").is_dir() {
+        // The app's own packages, which its screens import too.
+        std::os::unix::fs::symlink(folder.join("node_modules"), source.join("node_modules"))?;
+    }
     let stubs: Vec<String> = tools
         .iter()
         .map(|(export, name)| {

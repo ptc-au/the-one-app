@@ -440,6 +440,7 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
         f.call(scope, recv, &[a]);
     }
     let watchdog = Watchdog::start(js.v8_isolate().thread_safe_handle(), options.cut_off);
+    js.op_state().borrow_mut().put(watchdog.host());
     Ok((js, fns, watchdog))
 }
 

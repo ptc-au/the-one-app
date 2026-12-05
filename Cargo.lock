@@ -9691,6 +9691,7 @@ dependencies = [
  "iroh",
  "jni 0.21.1",
  "libc",
+ "md-5",
  "opentelemetry-proto",
  "prost",
  "regex",

@@ -61,6 +61,11 @@ impl Watchdog {
         }
     }
 
+    /// What the host's own calls from JS hold, to pause the clock while they run.
+    pub fn host(&self) -> Host {
+        Host(self.shared.clone())
+    }
+
     /// Whether it cut off the JS that just returned, once.
     pub fn fired(&self) -> bool {
         self.shared.fired.swap(false, Ordering::AcqRel)
@@ -73,5 +78,31 @@ impl Drop for Watchdog {
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
+    }
+}
+
+/// The clock of JS that's running, as a host call from it sees it: the time the host spends answering (opening a
+/// database from the bucket) isn't JS running.
+#[derive(Clone)]
+pub struct Host(Arc<Shared>);
+
+impl Host {
+    /// Stops the clock until what it gives is dropped; none where the watchdog already cut the JS off.
+    pub fn pause(&self) -> Option<Paused> {
+        let since = self.0.since.swap(0, Ordering::AcqRel);
+        (since != 0).then(|| Paused { shared: self.0.clone(), since, at: self.0.origin.elapsed().as_nanos() as u64 })
+    }
+}
+
+pub struct Paused {
+    shared: Arc<Shared>,
+    since: u64,
+    at: u64,
+}
+
+impl Drop for Paused {
+    fn drop(&mut self) {
+        let host = (self.shared.origin.elapsed().as_nanos() as u64).saturating_sub(self.at);
+        self.shared.since.store(self.since + host, Ordering::Release);
     }
 }

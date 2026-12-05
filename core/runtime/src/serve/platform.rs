@@ -106,7 +106,12 @@ impl Server {
             "apps.skills" => plain(Value::Array(self.skills())),
             "apps.readSkill" => plain(self.read_skill(args["uri"].as_str().unwrap_or_default())),
             "hooks.collect" | "hooks.validate" | "hooks.mutate" => {
-                let hook = format!("{}.{}", call.app, args["hook"].as_str().unwrap_or_default());
+                // A hook the app offers is `<app>.<hook>`; one it doesn't is the platform's own (`reach`, `renamed`).
+                let named = args["hook"].as_str().unwrap_or_default();
+                let offers = self.served(&call.app).is_some_and(|a| {
+                    a.described["app"]["hooks"].as_array().into_iter().flatten().any(|h| h["name"] == named)
+                });
+                let hook = if offers { format!("{}.{named}", call.app) } else { named.to_string() };
                 plain(self.hook(call.what.trim_start_matches("hooks."), &hook, args["about"].clone(), &who).await?)
             }
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
@@ -474,8 +479,25 @@ impl Server {
             "blobs.put" => {
                 let body = call.body.clone().unwrap_or_default();
                 let size = body.len();
-                let etag = hex::encode(md5ish(&body));
-                tokio::task::spawn_blocking(move || bucket.write(&full, &body)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                // S3's and R2's etag of a blob put in one request: its MD5.
+                let etag = hex::encode(<md5::Md5 as md5::Digest>::digest(&body));
+                let only_if = &args["onlyIf"];
+                let condition = match (only_if["etagDoesNotMatch"].as_str(), only_if["etagMatches"].as_str()) {
+                    (Some("*"), _) => Some(None),
+                    (_, Some(tag)) => Some(Some(format!("\"{}\"", tag.trim_matches('"')))),
+                    _ => None,
+                };
+                let written = tokio::task::spawn_blocking(move || match condition {
+                    None => bucket.write(&full, &body).map(|_| true),
+                    Some(tag) => bucket.write_if_match(&full, &body, tag.as_deref()).map(|w| matches!(w, WriteStatus::Ok)),
+                })
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
+                // A put whose condition failed is `null`, as R2's.
+                if !written {
+                    return Ok((Value::Null, None));
+                }
                 Ok((json!({ "key": key, "size": size, "etag": etag, "httpMetadata": args["httpMetadata"] }), None))
             }
             "blobs.link" => {
@@ -494,11 +516,6 @@ impl Server {
             what => Err(format!("this server has no {what}")),
         }
     }
-}
-
-/// A short digest of a blob for its etag (R2's is its MD5; this one only needs to change as the bytes do).
-fn md5ish(bytes: &[u8]) -> [u8; 16] {
-    Sha256::digest(bytes)[..16].try_into().expect("16 bytes")
 }
 
 /// The hooks an app answers (`onHook`): `<app>.<hook>` for another app's, bare for the platform's.
