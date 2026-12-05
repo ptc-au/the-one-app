@@ -6,7 +6,9 @@
     "check": "bun check.ts"
   },
   "dependencies": {
-    "oxc-parser": "^0.72.0",
+    "oxc-parser": "^0.72.0"
+  },
+  "devDependencies": {
     "typescript": "7.0.2"
   }
 }

@@ -8,12 +8,17 @@ pub mod runner;
 use anyhow::{Context, Result};
 use std::sync::OnceLock;
 
-/// The interpreter as one script, built once from `codemode/` beside the runtime by Bun, as the runtime's other tools are
-/// (`apps::Tools`).
+/// The interpreter as one script: `codemode.js` beside the runtime's tools, which a server build ships bundled, or in a
+/// checkout bundled once from `codemode/` by Bun.
 pub fn bundle(tools: &crate::apps::Tools) -> Result<&'static str> {
     static BUNDLE: OnceLock<String> = OnceLock::new();
     if let Some(bundle) = BUNDLE.get() {
         return Ok(bundle);
+    }
+    let shipped = tools.runtime.join("codemode.js");
+    if shipped.is_file() {
+        let built = std::fs::read_to_string(&shipped).with_context(|| format!("{}", shipped.display()))?;
+        return Ok(BUNDLE.get_or_init(|| built));
     }
     let dir = tools.runtime.join("codemode");
     let run = |args: &[&str]| -> Result<Vec<u8>> {
