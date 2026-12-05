@@ -77,6 +77,61 @@ interface WidgetEntry {
   readonly opens: Entry | null;
 }
 
+const orderSchema = {
+  type: "array",
+  items: { type: "string" },
+  description: "Your groups, as `permissions_groups` names them (groups/family), in the order their Home Screens come in",
+} as const;
+
+const seenSchema = {
+  type: "object",
+  required: ["seen"],
+  properties: { seen: { type: "array", items: { type: "string" }, description: "The tips you've seen" } },
+} as const;
+
+const entrypointSchema = {
+  type: "object",
+  required: ["entrypoint", "app", "name", "icon", "category"],
+  properties: {
+    entrypoint: { type: "string", description: "Its app's name and its page: notes/client/index.html" },
+    app: { type: "string" },
+    name: { type: "string" },
+    icon: { type: "string", description: "Where a client reads it, named for what's in it: ui://icons/<sha256>/icon.svg" },
+    category: { type: "string", description: "Its category in the App Library: its own, or else its app's" },
+    subject: { type: "string", description: "The group it's opened for, where it's the group's own app; else it opens for whoever opens it" },
+    badge: { type: "string", description: "The tool whose answer's `count` is the red count on its icon" },
+  },
+} as const;
+
+const listedSchema = {
+  type: "object",
+  required: ["entrypoint", "app", "name", "icon", "category", "title", "settings"],
+  properties: {
+    ...entrypointSchema.properties,
+    entrypoint: { type: ["string", "null"], description: "Its app's name and its page: notes/client/index.html, or null for an app with none" },
+    title: { type: "string", description: "Its app's name, as a person reads it" },
+    settings: {
+      type: "object",
+      description: "Where its section is in Settings: whose its app is, and by what name",
+      required: ["for", "name"],
+      properties: { for: { type: "string" }, name: { type: "string" } },
+    },
+  },
+} as const;
+
+const widgetSchema = {
+  type: "object",
+  required: ["widget", "name", "tool", "sizes", "opens"],
+  properties: {
+    widget: { type: "string", description: "Its app's name and its tool: notes/glance" },
+    name: { type: "string" },
+    tool: { type: "string" },
+    sizes: { type: "array", items: { type: "string", enum: ["2x2", "4x2", "4x4"] } },
+    size: { type: "string", enum: ["2x2", "4x2", "4x4"], description: "Its size on the page" },
+    opens: { anyOf: [entrypointSchema, { type: "null" }], description: "The app pressing it opens" },
+  },
+} as const;
+
 const arrangedSchema = {
   type: "object",
   properties: {
@@ -230,6 +285,7 @@ export const library = query({
   description:
     "Your App Library: every app that runs for you, yours, your groups' and everyone's, by category, as `pages` gives it: the Home Screen's App Library, at /home-screen/library.",
   args: { type: "object" },
+  returns: { type: "object", required: ["library"], properties: { library: { type: "array", items: { type: "object" } } } },
   async handler(_args, env: Env<"APPS">, ctx) {
     return { library: await buildLibrary(env, ctx, requireSubject(ctx)) };
   },
@@ -237,8 +293,51 @@ export const library = query({
 
 export const pages = query({
   description:
-    "Gives your Home Screen: its pages, in order, each what's on it and whether it's hidden (`pages`), its App Library (`library`), the widgets that could be put on a page (`widgets`), the apps that open on its pages (`apps`), whether you may arrange it, and the order you put your groups' Home Screens in (`order`).",
+    "Gives your Home Screen: its pages, in order, each what's on it and whether it's hidden (`pages`), its App Library, every app that runs for you by category, yours, your groups' and everyone's (`library`), the widgets that could be put on a page (`widgets`), the apps that open on its pages (`apps`), whether you may arrange it, and the order you put your groups' Home Screens in (`order`). Asked for a group or for the network, it's theirs, with no order.",
   args: { type: "object" },
+  returns: {
+    type: "object",
+    required: ["who", "arranges", "pages", "library", "widgets", "apps"],
+    properties: {
+      who: { type: "string", description: "Whose Home Screen" },
+      arranges: { type: "boolean", description: "Whether you may arrange it" },
+      pages: {
+        type: "array",
+        description: "Its pages, in order",
+        items: {
+          type: "object",
+          required: ["items", "hidden"],
+          properties: {
+            items: {
+              type: "array",
+              description: "What's on it, in order: each an app or a widget",
+              items: { anyOf: [entrypointSchema, { ...widgetSchema, required: ["widget", "name", "tool", "sizes", "opens", "size"] }] },
+            },
+            hidden: { type: "boolean", description: "Whether it's hidden, kept but not shown" },
+          },
+        },
+      },
+      library: {
+        type: "array",
+        description: "Its App Library: each category with an app, in order, and its apps by name",
+        items: {
+          type: "object",
+          required: ["category", "entrypoints"],
+          properties: {
+            category: { type: "string", description: "One of an app's categories (the skill building-apps)" },
+            entrypoints: { type: "array", items: listedSchema },
+          },
+        },
+      },
+      widgets: { type: "array", items: widgetSchema, description: "The widgets that could be put on a page" },
+      apps: {
+        type: "array",
+        description: "The apps that open on its pages: theirs and the network's, each by its artifact and its name",
+        items: { type: "object", required: ["app", "name"], properties: { app: { type: "string" }, name: { type: "string" } } },
+      },
+      order: orderSchema,
+    },
+  },
   async handler(_args, env: Env<"DB" | "APPS">, ctx) {
     const subject = requireSubject(ctx);
     const [installed, lib, arranges] = await Promise.all([env.APPS.list(), buildLibrary(env, ctx, subject), ctx.owns(subject)]);
@@ -291,18 +390,9 @@ export const pages = query({
 
 export const reorder = mutation({
   description:
-    "Puts your groups' Home Screens in an order, by the groups (`permissions_groups`), as you move between them: yours is always first and everyone's last.",
-  args: {
-    type: "object",
-    required: ["order"],
-    properties: {
-      order: {
-        type: "array",
-        items: { type: "string" },
-        description: "Your groups, as `permissions_groups` names them (groups/family), in the order their Home Screens come in",
-      },
-    },
-  },
+    "Puts your groups' Home Screens in an order, by the groups (`permissions_groups`), as you move between them: yours is always first and everyone's last. A group left out, or one you join later, comes after those given.",
+  args: { type: "object", required: ["order"], properties: { order: orderSchema } },
+  returns: { type: "object", required: ["order"], properties: { order: orderSchema } },
   changes: ["pages"],
   handler(args, env: Env<"DB">, ctx) {
     const subject = requireSubject(ctx);
@@ -314,8 +404,10 @@ export const reorder = mutation({
 });
 
 export const tips = query({
-  description: "The tips a client shows each person once, on whichever device they're on, that you've seen.",
+  description:
+    "The tips a client shows each person once, on whichever device they're on, that you've seen: `welcome`, the Welcome the Home Screen opens on first, before your pages; `get-app`, Get the App after it, in a browser only, for the computer and phone it's open on; `connect-ai`, Connect your AI after that, unless an AI already uses the network as you; `shortcut`, onboarding's Open from anywhere after that, on a computer's app, where its launcher's shortcut is chosen; `vault` and `vault-unlock`, onboarding's last, Set Up Your Vault where they've no key yet and Unlock Your Vault on the first device that can't open it; and `pull-home`, the rail's \"Pull to go home\", shown the first time an app opens on a phone, a tablet or the mobile web.",
   args: { type: "object" },
+  returns: seenSchema,
   handler(_args, env: Env<"DB">) {
     return { seen: readJson<string[]>(env, "tips", []) };
   },
@@ -331,6 +423,7 @@ export const tip = mutation({
       seen: { type: "boolean" },
     },
   },
+  returns: seenSchema,
   changes: ["tips"],
   handler(args, env: Env<"DB">) {
     const current = readJson<string[]>(env, "tips", []);
@@ -342,7 +435,7 @@ export const tip = mutation({
 
 export const arrange = mutation({
   description:
-    "Arranges your Home Screen's pages: each page's apps and widgets, in order, and whether it's hidden (`pages`), or the apps and widgets alone (`items`).",
+    "Arranges your Home Screen's pages: each page's apps and widgets, in order, and whether it's hidden (`pages`), or the apps and widgets alone (`items`), which fill each page before the next. One not given is taken off, and stays in the App Library; a page with nothing on it goes. An app that isn't one whoever it's for can open, such as a background app, with no screen of its own, isn't put there, and `skipped` says why. Asked for a group or for the network, it arranges theirs, for everyone who sees it, which their owners do.",
   args: {
     type: "object",
     properties: {
@@ -353,12 +446,24 @@ export const arrange = mutation({
           type: "object",
           required: ["items"],
           properties: {
-            items: { type: "array", items: arrangedSchema },
-            hidden: { type: "boolean" },
+            items: { type: "array", items: arrangedSchema, description: "Each an app or a widget, as `pages` gives them" },
+            hidden: { type: "boolean", description: "Whether it's hidden, kept but not shown" },
           },
         },
       },
-      items: { type: "array", items: arrangedSchema },
+      items: { type: "array", items: arrangedSchema, description: "Each an app or a widget, as `pages` gives them" },
+    },
+  },
+  returns: {
+    type: "object",
+    required: ["pages", "skipped"],
+    properties: {
+      pages: { type: "array", items: { type: "object" }, description: "The pages now, each its `items` and, if it's hidden, `hidden`" },
+      skipped: {
+        type: "array",
+        description: "The apps given that weren't put on a page, and why",
+        items: { type: "object", required: ["entrypoint", "why"], properties: { entrypoint: { type: "string" }, why: { type: "string" } } },
+      },
     },
   },
   changes: ["pages"],
@@ -393,8 +498,17 @@ export const arrange = mutation({
 });
 
 export const add = mutation({
-  description: "Puts an app on your Home Screen, last on its last page: one that runs for you, which is in your App Library.",
+  description:
+    "Puts an app on your Home Screen, last on its last page: one that runs for you, which is in your App Library. A background app, with no screen of its own, can't go on a page. Asked for a group or for the network, on theirs.",
   args: addingSchema,
+  returns: {
+    type: "object",
+    required: ["entrypoint", "for"],
+    properties: {
+      entrypoint: { type: "string", description: "The app, on a page now" },
+      for: { type: "string", description: "Whose its app is" },
+    },
+  },
   changes: ["pages"],
   async handler(args, env: Env<"DB" | "APPS">, ctx) {
     const subject = await requireOwner(ctx);
@@ -418,8 +532,13 @@ export const add = mutation({
 });
 
 export const remove = mutation({
-  description: "Takes an app off your Home Screen's pages. It stays in the App Library.",
+  description: "Takes an app off your Home Screen's pages. It stays in the App Library, and deleting it (`soft-delete delete`) stops it running.",
   args: addingSchema,
+  returns: {
+    type: "object",
+    required: ["entrypoint"],
+    properties: { entrypoint: { type: "string", description: "The app, off the pages" } },
+  },
   changes: ["pages"],
   async handler(args, env: Env<"DB" | "APPS">, ctx) {
     const subject = await requireOwner(ctx);
