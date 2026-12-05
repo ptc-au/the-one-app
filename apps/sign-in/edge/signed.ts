@@ -402,7 +402,8 @@ const keysAbout = (keyed: string, machine: string) => `one/encryption/1/keys\n${
 /**
  * An encrypted artifact's keys, which a server that held them encrypted to this edge (`slot`), encrypted again to the
  * server `server` with the X-Wing key it published, for it to hold for a call of the artifact's owner's (`asking`)
- * alone. Whose it is is the name its keys were made under, `keyed`, which `slot` is bound to. Asked for nobody's call,
+ * alone. Whose it is is the name its keys were made under, `keyed`, which `slot` is bound to. It says who signed the
+ * call (`signer`), for the encryption app's edge to ask whether they're in a group now. Asked for nobody's call,
  * it says why in `unproven`, which the encryption app's edge reports, until no server asks so (expand, by
  * `OneCore.Protocol`).
  */
@@ -410,9 +411,9 @@ export async function keysOpened(keyed: string, slot: string, server: string, pu
   const owner = keyed.match(/^((?:users|groups)\/[^/]+|network)\//)?.[1];
   const keys = owner ? await opened(slot, keysAbout(keyed, (await edgeKey()).public)) : null;
   if (!keys) return { error: "Those aren't an artifact's keys, encrypted to this edge for it." };
-  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : (await asking(signed, owner!)).why;
+  const { why, signer } = signed === undefined || signed === null ? { why: "nothing a device signed says it was asked" } : await asking(signed, owner!);
   const sealed = await sealedTo(server, published, keysAbout(keyed, server), keys);
-  return why && !(await keysGranted(owner!, keyed)) ? { sealed, unproven: why } : { sealed };
+  return why && !(await keysGranted(owner!, keyed)) ? { sealed, unproven: why, signer } : { sealed, signer };
 }
 
 /**
@@ -447,9 +448,9 @@ const secretAbout = (machine: string) => `one/encryption/1/secret\n${machine}`;
 export async function secretOpened(sealed: string, server: string, published: string, signed: unknown, owner: string) {
   const secret = await opened(sealed, secretAbout((await edgeKey()).public));
   if (!secret) return { error: "That isn't a secret a device encrypted to this edge." };
-  const why = signed === undefined || signed === null ? "nothing a device signed says it was asked" : (await asking(signed, owner)).why;
+  const { why, signer } = signed === undefined || signed === null ? { why: "nothing a device signed says it was asked" } : await asking(signed, owner);
   const resealed = await sealedTo(server, published, secretAbout(server), secret);
-  return why ? { sealed: resealed, unproven: why } : { sealed: resealed };
+  return why ? { sealed: resealed, unproven: why, signer } : { sealed: resealed, signer };
 }
 
 /** Whether `signature` is the machine `device`'s over its X-Wing key `key`, as `client::sealed::x_wing` signs it. */
