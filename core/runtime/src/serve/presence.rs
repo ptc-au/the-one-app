@@ -195,8 +195,10 @@ impl Lifecycle {
             }
         }
         // Acted on as the run loop hears it, as what the edge tells through the tunnel is (`Server::network_update`).
+        // Only where it changed: the edge answers it with every report, and the run loop reports again as it changes.
         if let Some(update) = heard["update"].as_str().and_then(|u| serde_json::from_str::<Value>(u).ok()) {
-            self.server.network_update.send_replace(update["params"].clone());
+            let update = update["params"].clone();
+            self.server.network_update.send_if_modified(|was| *was != update && { *was = update; true });
         }
     }
 
