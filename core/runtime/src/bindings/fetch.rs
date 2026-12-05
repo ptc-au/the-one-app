@@ -462,23 +462,39 @@ fn secret_forms(secret: &str) -> Vec<String> {
     let json_escaped = serde_json::to_string(secret).unwrap_or_default();
     let json_inner = json_escaped.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(secret).to_string();
     let url_encoded: String = url::form_urlencoded::byte_serialize(bytes).collect();
-    let mut forms = vec![secret.to_string(), json_inner, url_encoded, b64, b64_nopad, b64_url];
+    // As JavaScript's encodeURIComponent writes a space.
+    let uri_component = url_encoded.replace('+', "%20");
+    let b64_url_padded = b64.replace('+', "-").replace('/', "_");
+    let mut forms = vec![secret.to_string(), json_inner, url_encoded, uri_component, b64, b64_nopad, b64_url, b64_url_padded];
     forms.sort_by(|a, b| b.len().cmp(&a.len()));
     forms.dedup();
     forms
 }
 
-fn blot_text(text: &str, secrets: &[String]) -> String {
+/// `bytes` with every form of `secrets` blotted out, whatever they are: a site chooses its content type.
+fn blot(bytes: &[u8], secrets: &[String]) -> Vec<u8> {
     let mut forms: Vec<String> = secrets.iter().flat_map(|s| secret_forms(s)).collect();
     forms.sort_by(|a, b| b.len().cmp(&a.len()));
     forms.dedup();
-    let mut out = text.to_string();
-    for form in &forms {
-        if !form.is_empty() {
-            out = out.replace(form, "[secret]");
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match forms.iter().find(|form| bytes[at..].starts_with(form.as_bytes())) {
+            Some(form) => {
+                out.extend_from_slice(b"[secret]");
+                at += form.len();
+            }
+            None => {
+                out.push(bytes[at]);
+                at += 1;
+            }
         }
     }
     out
+}
+
+fn blot_text(text: &str, secrets: &[String]) -> String {
+    String::from_utf8_lossy(&blot(text.as_bytes(), secrets)).into_owned()
 }
 
 /// The `env.FETCH` runtime binding, choosing automatically between Direct, DeviceLocal, and Edge paths.
@@ -549,6 +565,10 @@ impl FetchBinding {
         };
         if &item.owner != user {
             return Err(format!("Device of {user} cannot open {}'s Vault item locally.", item.owner));
+        }
+        // Holding the key proves the device is theirs; the call must be theirs too, not another subject's it runs.
+        if ctx.subject.as_deref() != Some(user.as_str()) {
+            return Err(format!("A call of {} cannot use {user}'s Vault item.", ctx.subject.as_deref().unwrap_or("nobody")));
         }
 
         let mut url = Url::parse(&req.url).map_err(|e| format!("invalid url: {e}"))?;
@@ -764,13 +784,9 @@ fn raw_to_response(raw: RawHttpResponse, secrets: &[String]) -> FetchResponse {
         .into_iter()
         .map(|(k, v)| (k, if secrets.is_empty() { v } else { blot_text(&v, secrets) }))
         .collect();
-    match String::from_utf8(raw.body) {
-        Ok(text) => FetchResponse {
-            status: raw.status,
-            headers,
-            body: Some(if secrets.is_empty() { text } else { blot_text(&text, secrets) }),
-            body_base64: None,
-        },
+    let body = if secrets.is_empty() { raw.body } else { blot(&raw.body, secrets) };
+    match String::from_utf8(body) {
+        Ok(text) => FetchResponse { status: raw.status, headers, body: Some(text), body_base64: None },
         Err(err) => FetchResponse {
             status: raw.status,
             headers,

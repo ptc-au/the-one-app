@@ -386,3 +386,57 @@ fn edge_path_signs_request_and_persists_refreshed_tokens() {
     assert_eq!(saved[0].1, refreshed_payload);
     assert_eq!(merge_scopes(&["b a".into(), "a c".into()]), vec!["a", "b", "c"]);
 }
+
+#[test]
+fn device_local_path_blots_binary_bodies_and_refuses_another_subject() {
+    let key = [0x24u8; 32];
+    let enc = seal_local_field(&key, "api_key", "sk-binary-secret").unwrap();
+    let item = ResolvedItem::Local(LocalVaultItem {
+        artifact: "users/alice/made/vault/k1".into(),
+        owner: "users/alice".into(),
+        key,
+        hosts: vec!["api.example.com".into()],
+        auth: VaultAuth::Header { name: "x-api-key".into(), prefix: None, field: "api_key".into() },
+        fields: BTreeMap::from([("api_key".to_string(), LocalField::Encrypted { nonce_and_ct: enc, aad: "api_key".into() })]),
+        local_oauth_refresh_token: None,
+        local_oauth_client_secret: None,
+    });
+    let resolver = Arc::new(MockResolver { item, saved_local: Mutex::new(vec![]), saved_edge: Mutex::new(vec![]) });
+    let transport = Arc::new(MockTransport {
+        seen: Mutex::new(vec![]),
+        // A site that says bytes, echoing the key between bytes that aren't UTF-8.
+        handler: Box::new(|_req| {
+            let mut body = vec![0xff, 0x00];
+            body.extend_from_slice(b"sk-binary-secret");
+            body.push(0xfe);
+            Ok(RawHttpResponse { status: 200, headers: BTreeMap::new(), body })
+        }),
+    });
+    let binding = FetchBinding {
+        location: RuntimeLocation::Device { user: "users/alice".into() },
+        resolver,
+        edge: None,
+        transport: transport.clone(),
+    };
+    let request = FetchRequest {
+        url: "https://api.example.com/v1/file".into(),
+        method: "GET".into(),
+        headers: BTreeMap::new(),
+        body: None,
+        body_base64: None,
+        query: None,
+        vault: Some("k1".into()),
+        account: None,
+        on_behalf_of: None,
+        timeout: None,
+    };
+    let ctx = |subject: &str| FetchContext { subject: Some(subject.into()), background: false, signed: None, now_ms: 0 };
+
+    let res = binding.fetch(&request, &ctx("users/alice")).unwrap();
+    let bytes = B64.decode(res.body_base64.expect("not UTF-8, so base64")).unwrap();
+    assert_eq!(bytes, [&[0xff, 0x00][..], b"[secret]", &[0xfe]].concat());
+
+    let err = binding.fetch(&request, &ctx("users/bob")).unwrap_err();
+    assert!(err.contains("users/bob"), "{err}");
+    assert_eq!(transport.seen.lock().unwrap().len(), 1, "another subject's call never reached the site");
+}
