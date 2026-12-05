@@ -7,29 +7,37 @@
 // `checks/outage.ts` runs through every interleaving. It has two causes, each its own step here: calls finding no
 // server, and the edge's own Worker failing most of its requests.
 //
-// No server fires once calls have found no server (530, 502, 503 or 504 from the network's tunnel, `origin.ts`) for
-// `NO_SERVER`, each within `ASK` of the one before, whatever a server's ready flag says: a server can say it's ready
+// No server fires once requests have found no server (530, 502, 503 or 504 from the network's tunnel, or one the edge
+// gave up on, `origin.ts`) for `NO_SERVER`, each within `ASK` of the one before, whatever a server's ready flag says: a server can say it's ready
 // and answer nobody. A network whose server sleeps and wakes for a call is not down, as the first call is answered in
-// seconds; it resolves once `ASK` passes with no call finding none, once, and only if it fired.
+// seconds; it resolves once `ASK` passes with no request finding none, once, and only if it fired.
 import { HOLD } from "../fallback/decide.ts";
 
-/** How long calls find no server before it's an alert, in milliseconds. */
+/** How long requests find no server before it's an alert, in milliseconds. */
 export const NO_SERVER = 10 * 60_000;
 
-/** How long after a call found no server another still counts as the same outage: a person's app calls again once the edge stops holding the last, every `HOLD`. */
+/** How long after a request found no server another still counts as the same outage: a person's app calls again once the edge stops holding the last, every `HOLD`. */
 export const ASK = 2 * HOLD;
 
-/** Since when calls have found no server, and whether it fired. */
+/** Since when requests have found no server, and whether it fired. */
 export type Outage = { since: number; fired: boolean };
 
-/** What `Presence` saw as it looked: when a call last found no server. */
-export type Looked = { now: number; unserved: number | null };
+/** What `Presence` saw as it looked: when a request last found no server. */
+export type Looked = { now: number; refused: number | null };
+
+/**
+ * When a request last found no server, from `was`, as `request` finds none at `now`: every request the edge passes to a
+ * server counts, a call, a page's listening, the relay and its probe, so what people feel is what's counted, but not the
+ * edge's own notifications to the servers and its background webhooks, which nobody waits for. (What wakes the network's
+ * fallback server is `unserved` in `fallback/decide.ts`, which only a call does.)
+ */
+export const refusing = (was: number | null, now: number, request: string): number | null => (request === "notification" || request === "background" ? was : now);
 
 /** What to keep, and what to send: `"no_server"`, `"no_server_resolved"`, or nothing. */
 export function outage(was: Outage | null, seen: Looked): { kept: Outage | null; send: "no_server" | "no_server_resolved" | null } {
-  const { now, unserved } = seen;
-  if (unserved === null || now - unserved >= ASK) return { kept: null, send: was?.fired ? "no_server_resolved" : null };
-  const since = was?.since ?? unserved;
+  const { now, refused } = seen;
+  if (refused === null || now - refused >= ASK) return { kept: null, send: was?.fired ? "no_server_resolved" : null };
+  const since = was?.since ?? refused;
   if (!was?.fired && now - since >= NO_SERVER) return { kept: { since, fired: true }, send: "no_server" };
   return { kept: { since, fired: was?.fired ?? false }, send: null };
 }
