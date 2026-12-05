@@ -165,64 +165,9 @@ impl FolderToken {
     }
 }
 
-/// RFC 8785 Canonical JSON (JCS): deterministic JSON serialization across runtimes.
-/// Object keys are sorted by UTF-16 code unit order (RFC 8785 §3.2.3), no extraneous whitespace.
-pub fn canonical_json(value: &serde_json::Value) -> String {
-    let mut out = String::new();
-    write_canonical(value, &mut out);
-    out
-}
-
-fn write_canonical(value: &serde_json::Value, out: &mut String) {
-    match value {
-        serde_json::Value::Null => out.push_str("null"),
-        serde_json::Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-        serde_json::Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
-                out.push_str(&i.to_string());
-            } else if let Some(u) = n.as_u64() {
-                out.push_str(&u.to_string());
-            } else if let Some(f) = n.as_f64() {
-                if f == 0.0 {
-                    out.push('0');
-                } else {
-                    out.push_str(&serde_json::to_string(&f).unwrap_or_else(|_| "0".into()));
-                }
-            }
-        }
-        serde_json::Value::String(s) => {
-            out.push_str(&serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into()));
-        }
-        serde_json::Value::Array(arr) => {
-            out.push('[');
-            for (i, v) in arr.iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                write_canonical(v, out);
-            }
-            out.push(']');
-        }
-        serde_json::Value::Object(map) => {
-            let mut entries: Vec<(&String, &serde_json::Value)> = map.iter().collect();
-            entries.sort_by(|(a, _), (b, _)| a.encode_utf16().cmp(b.encode_utf16()));
-            out.push('{');
-            for (i, (k, v)) in entries.into_iter().enumerate() {
-                if i > 0 {
-                    out.push(',');
-                }
-                out.push_str(&serde_json::to_string(k).unwrap_or_else(|_| "\"\"".into()));
-                out.push(':');
-                write_canonical(v, out);
-            }
-            out.push('}');
-        }
-    }
-}
-
 fn sha256_jcs(value: &serde_json::Value) -> [u8; 32] {
     let mut hasher = Sha256::new();
-    hasher.update(canonical_json(value).as_bytes());
+    hasher.update(serde_json_canonicalizer::to_vec(value).expect("JSON values canonicalize"));
     hasher.finalize().into()
 }
 

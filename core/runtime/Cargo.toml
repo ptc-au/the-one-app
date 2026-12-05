@@ -26,6 +26,8 @@ encryption_client = { path = "../../apps/encryption/client/native", default-feat
 base64 = "0.22"
 hex = "0.4"
 ciborium = "0.2"
+# RFC 8785 canonical JSON, which the runtime-neutral hashes are of.
+serde_json_canonicalizer = "0.3"
 zstd = "0.13"
 eetf = "0.10"
 swc_common = "28"
