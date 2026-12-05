@@ -106,9 +106,14 @@ impl Server {
             }
             "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
             "network.servers" => plain(json!([{ "key": self.config.key, "device": null }])),
-            "devices.list" => plain(self.devices_list(&who)),
+            "devices.list" => plain(self.devices_list(&who, args["user"].as_str())?),
+            "devices.owner" => plain(self.device_owner(args["device"].as_str().unwrap_or_default())),
             "devices.call" => {
-                let tool = format!("{}_{}", call.app, args["tool"].as_str().unwrap_or_default());
+                // One of the app's own functions that run on a device, by its export, or else one of the device's
+                // built-in tools, by its name.
+                let named = args["tool"].as_str().unwrap_or_default();
+                let own = self.served(&call.app).is_some_and(|s| s.tools().any(|t| t["export"] == named && s.on_device(t)));
+                let tool = if own { format!("{}_{named}", call.app) } else { named.to_string() };
                 let device = args["device"].as_str().unwrap_or_default();
                 plain(self.device_call(device, &tool, args["args"].clone(), &who, DEVICE_WAITS).await?)
             }

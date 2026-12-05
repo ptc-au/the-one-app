@@ -157,13 +157,34 @@ impl Server {
             .collect()
     }
 
-    pub(super) fn devices_list(&self, who: &Principal) -> Value {
-        let listed: Vec<Value> = self
-            .reachable(who)
+    /// `env.DEVICES.list()`: the devices `who` may reach, or with `user`, that person's, which only they and the
+    /// network's owners may list.
+    pub(super) fn devices_list(&self, who: &Principal, user: Option<&str>) -> Result<Value, String> {
+        let owner = who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a));
+        if let Some(user) = user
+            && !owner
+            && who.actor.as_deref() != Some(user)
+        {
+            return Err(json!({ "name": "RefusedError", "message": format!("Only {user} and the network's owners list {user}'s devices.") }).to_string());
+        }
+        let devices = match user {
+            Some(user) => self.devices.lock().unwrap().iter().filter(|(_, w)| w.user == user).map(|(k, w)| (k.clone(), w.clone())).collect(),
+            None => self.reachable(who),
+        };
+        let os = |os: &str| match os {
+            "macos" | "ios" | "android" | "linux" | "windows" => os.to_string(),
+            _ => "web".to_string(),
+        };
+        let listed: Vec<Value> = devices
             .into_iter()
-            .map(|(id, w)| json!({ "id": id, "name": w.name, "os": w.os, "online": w.seen.elapsed() < THERE }))
+            .map(|(id, w)| json!({ "id": id, "name": w.name, "os": os(&w.os), "online": w.seen.elapsed() < THERE, "command": null, "target": null }))
             .collect();
-        json!(listed)
+        Ok(json!(listed))
+    }
+
+    /// `env.DEVICES.owner(device)`: the person a device that said it's watching belongs to, or null.
+    pub(super) fn device_owner(&self, device: &str) -> Value {
+        self.devices.lock().unwrap().get(device).map_or(Value::Null, |w| json!(w.user))
     }
 
     /// Calls `tool` (`<app>_<function>`) on `device`, for `who`, waiting up to `timeout`: its structured answer, or a

@@ -414,7 +414,8 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
       mutate: (hook, about) => platform("hooks.mutate", { hook, about }),
     }),
     DEVICES: Object.freeze({
-      list: () => platform("devices.list"),
+      list: (options = {}) => platform("devices.list", options),
+      owner: (device) => platform("devices.owner", { device }),
       call: (device, tool, args = {}) => platform("devices.call", { device, tool, args }),
     }),
     NETWORK: Object.freeze({
