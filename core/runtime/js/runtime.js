@@ -48,6 +48,19 @@ function task() {
   return t;
 }
 
+/**
+ * The results of the host's async ops (WebCrypto's, a Blob's bytes), as the event loop hands them over, each settled
+ * by the engine alone (`settleOp`): JavaScript cut off for running too long takes every microtask queued then with it
+ * (`checks/assumptions`), so what's queued as one runs is only what awaited that op.
+ */
+let opResults = [];
+let opsSettled = 0;
+core.setOpResults((results) => {
+  for (let i = 0; i < results.length; i++) opResults[opResults.length] = results[i];
+});
+// Each op's promise keeps the task that asked for it, whose JavaScript its result runs.
+core.setOpOwner(() => core.getAsyncContext());
+
 /** Each binding a task waits on, by id: the engine hands its answer by `resume`, in a turn of its own. */
 const waits = new SafeMap();
 
@@ -990,6 +1003,25 @@ globalThis[Symbol.for("one.runtime")] = {
     waits.delete(id);
     if (kind === 2) w.reject(errorFrom(value));
     else w.resolve(value);
+  },
+  /** The task that asked for the next op whose result is in, -1 where none did, or null where none is in. */
+  nextOp: () => {
+    if (opsSettled === opResults.length) {
+      opResults = [];
+      opsSettled = 0;
+      return null;
+    }
+    const owner = core.opOwner(opResults[opsSettled]);
+    return typeof owner === "number" ? owner : -1;
+  },
+  /** Settles the next op's promise with its result. */
+  settleOp: () => {
+    const id = opResults[opsSettled];
+    const ok = opResults[opsSettled + 1];
+    const result = opResults[opsSettled + 2];
+    opsSettled += 3;
+    // One whose promise was never made: the JavaScript that asked for it was cut off as it did.
+    if (core.hasPromise(id)) core.resolveOp(id, result, ok);
   },
   /** A task was killed: what it waited on goes, unanswered. */
   forget: (t) => {

@@ -456,7 +456,14 @@
   // __drainNextTickAndMacrotasks separately after this returns,
   // with the correct microtask checkpoint ordering to preserve
   // the nextTick-before-then invariant.
+  //
+  // Where the embedder takes them (`setOpResults`), they go to it instead,
+  // which settles each with `resolveOp` when it chooses: the One runtime
+  // settles each op's alone, as its JavaScript terminated mid-run drops every
+  // microtask queued then, other ops' continuations too.
+  let opResults = null;
   function __eventLoopTick() {
+    if (opResults !== null) return opResults(arguments);
     for (let i = 0; i < arguments.length; i += 3) {
       const promiseId = arguments[i];
       const isOk = arguments[i + 1];
@@ -1058,6 +1065,10 @@
     internalFdSymbol: Symbol("Deno.internal.fd"),
     resources,
     __eventLoopTick,
+    setOpResults(f) {
+      opResults = f;
+    },
+    resolveOp: __resolvePromise,
     __processTimers,
     __setTickInfo(buf) {
       tickInfo = buf;

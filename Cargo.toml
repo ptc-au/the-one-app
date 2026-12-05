@@ -57,9 +57,11 @@ incremental = true
 # (`AccessibilityNodeInfo.setHeading`), so it moves between them; on accesskit_android 0.9.1's tag, with the AccessKit
 # it's built with there.
 [patch.crates-io]
-# deno_core 0.413 with one word changed for iOS (`target_os = "macos"` is `target_vendor = "apple"` in `uv_compat`, as an iPhone
-# is as much Apple's as a Mac for its sockets and terminals), until it's taken upstream: `third_party/deno_core` is the
-# crate's own source less its examples and benchmarks.
+# deno_core 0.413 with two changes, until they're taken upstream: one word for iOS (`target_os = "macos"` is
+# `target_vendor = "apple"` in `uv_compat`, as an iPhone is as much Apple's as a Mac for its sockets and terminals), and
+# completed ops' results handed to the embedder where it takes them (`setOpResults`, `resolveOp` in `01_core.js`), which
+# the runtime settles one at a time, since V8 drops every queued microtask when it terminates JavaScript.
+# `third_party/deno_core` is the crate's own source less its examples and benchmarks.
 deno_core = { path = "third_party/deno_core" }
 accesskit = { git = "https://github.com/ptc-au/accesskit", rev = "688806ffef103203be0546844661724041a5505c" }
 accesskit_consumer = { git = "https://github.com/ptc-au/accesskit", rev = "688806ffef103203be0546844661724041a5505c" }

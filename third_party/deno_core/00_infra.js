@@ -143,6 +143,16 @@
     errorMap[className] = errorBuilder;
   }
 
+  // What the embedder keeps with each op's promise as it's asked for (`setOpOwner`), read back with `opOwner`: the One
+  // runtime keeps whose task asked, to know whose JavaScript ran when it settles the result alone and cuts it off.
+  let ownerOfOp = null;
+
+  function opOwner(promiseId) {
+    const promise = promiseRing[promiseId % RING_SIZE];
+    if (promise !== NO_PROMISE && promise[2] === promiseId) return promise[3];
+    return MapPrototypeGet(promiseMap, promiseId)?.[3];
+  }
+
   function setPromise(promiseId) {
     const idx = promiseId % RING_SIZE;
     // Move old promise from ring to map
@@ -158,7 +168,7 @@
     }
 
     const promise = new Promise((resolve, reject) => {
-      promiseRing[idx] = [resolve, reject, promiseId];
+      promiseRing[idx] = [resolve, reject, promiseId, ownerOfOp?.()];
     });
     const wrappedPromise = PromisePrototypeCatch(
       promise,
@@ -535,6 +545,10 @@
     hasPromise,
     promiseIdSymbol,
     __setNextPromiseId,
+    setOpOwner(f) {
+      ownerOfOp = f;
+    },
+    opOwner,
   });
 
   const infra = {

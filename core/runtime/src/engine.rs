@@ -216,6 +216,8 @@ deno_core::extension!(
 struct Fns {
     start: v8::Global<v8::Function>,
     resume: v8::Global<v8::Function>,
+    next_op: v8::Global<v8::Function>,
+    settle_op: v8::Global<v8::Function>,
     forget: v8::Global<v8::Function>,
     construct: v8::Global<v8::Function>,
     evict: v8::Global<v8::Function>,
@@ -435,6 +437,8 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
         Fns {
             start: get("start")?,
             resume: get("resume")?,
+            next_op: get("nextOp")?,
+            settle_op: get("settleOp")?,
             forget: get("forget")?,
             construct: get("construct")?,
             evict: get("evict")?,
@@ -971,10 +975,9 @@ impl Engine {
                 ],
             )
         });
-        self.end_turn(self.watchdog.fired().then_some(task));
+        self.ended(matches!(r, Ok(None)), Some(task))?;
         match r {
-            Ok(Some(_)) => Ok(()),
-            Ok(None) => self.ran_over(task),
+            Ok(_) => Ok(()),
             Err(e) if e.is::<OutOfMemory>() => Err(e),
             Err(e) => {
                 self.host.borrow_mut().settled.push((task, Err(e.to_string())));
@@ -983,12 +986,31 @@ impl Engine {
         }
     }
 
-    /// The turn that has a transaction open ended: what it wrote to its database commits together, or none of it where
-    /// it's the turn cut off (`cut`). A turn that threw keeps what it wrote, as a Durable Object's does: what has to go
-    /// together goes in `transactionSync`. A commit the bucket refused fails the task.
-    fn end_turn(&mut self, cut: Option<Task>) {
+    /// A turn of JavaScript the engine ran ended, `cut` off by the watchdog or not. The tasks a cut stops are the one
+    /// whose turn it was (`owner`; none for the event loop's) and the one whose code was running, and what either wrote
+    /// this turn is rolled back (what's open, where neither is known). No other task's code was queued in the turn, so
+    /// none other loses any (`settle_ops`).
+    fn ended(&mut self, cut: bool, owner: Option<Task>) -> anyhow::Result<()> {
+        if !cut {
+            self.end_turn(&[]);
+            return Ok(());
+        }
+        let mut stopped: Vec<Task> = owner.into_iter().chain(self.blame()).collect();
+        stopped.dedup();
         let open = self.host.borrow().open.as_ref().map(|(task, _)| *task);
-        if open.is_some() && open == cut {
+        self.end_turn(if stopped.is_empty() { open.as_slice() } else { &stopped });
+        for task in stopped {
+            self.ran_over(task)?;
+        }
+        Ok(())
+    }
+
+    /// The turn that has a transaction open ended: what it wrote to its database commits together, or none of it where
+    /// it's a turn cut off (`cut`). A turn that threw keeps what it wrote, as a Durable Object's does: what has to go
+    /// together goes in `transactionSync`. A commit the bucket refused fails the task.
+    fn end_turn(&mut self, cut: &[Task]) {
+        let open = self.host.borrow().open.as_ref().map(|(task, _)| *task);
+        if open.is_some_and(|open| cut.contains(&open)) {
             let (_, id) = self.host.borrow_mut().open.take().expect("a transaction is open");
             self.host.borrow().actors.clone().expect("a database was opened").rollback(&id);
         } else {
@@ -1077,17 +1099,15 @@ impl Engine {
         self.watchdog.leave();
         self.check_heap()?;
         let fired = self.watchdog.fired();
-        let blamed = if fired { self.blame() } else { None };
         if fired {
             self.js.v8_isolate().cancel_terminate_execution();
         } else if let Poll::Ready(Err(e)) = polled {
             anyhow::bail!("{e}");
         }
-        // A task's JavaScript that the event loop ran (once a WebCrypto promise or a timer settled), not a binding's
-        // answer, ended its turn in this poll too: what it wrote commits, as a binding-resumed turn's does, unless it's the
-        // turn cut off (or no turn's to blame, when what's open may be the one).
-        let open = self.host.borrow().open.as_ref().map(|(task, _)| *task);
-        self.end_turn(if fired { blamed.or(open) } else { None });
+        // No task's JavaScript runs in the event loop but what V8 runs of its own (a FinalizationRegistry's callback,
+        // WebAssembly compiled in the background), which ends its turn there.
+        self.ended(fired, None)?;
+        self.settle_ops()?;
         let replied: Vec<_> = std::mem::take(&mut self.host.borrow_mut().replied);
         for (task, result) in replied {
             self.replies.insert(task, result.clone());
@@ -1103,26 +1123,6 @@ impl Engine {
                 self.results.remove(&task);
             }
             self.apply(actions)?;
-        }
-        if fired {
-            if let Some(task) = blamed {
-                self.ran_over(task)?;
-            }
-            // Terminating JavaScript mid-turn drops every continuation still queued in it, other tasks' too (see
-            // `checks/assumptions`). A task that neither settled nor waits on a binding has none left to run.
-            let lost: Vec<Task> = self
-                .host
-                .borrow()
-                .sched
-                .tasks
-                .iter()
-                .filter(|(_, t)| t.code.is_some() && t.waits.is_empty())
-                .map(|(&id, _)| id)
-                .collect();
-            for task in lost {
-                let actions = self.host.borrow_mut().sched.step(Event::Kill { task, why: Why::Stopped });
-                self.apply(actions)?;
-            }
         }
         self.outgoing.append(&mut self.host.borrow_mut().outgoing);
         let h = self.host.borrow();
@@ -1162,10 +1162,9 @@ impl Engine {
                 };
                 (resume, vec![number(scope, binding), v8::Integer::new(scope, kind).into(), value])
             });
-            self.end_turn(self.watchdog.fired().then_some(task));
+            self.ended(matches!(r, Ok(None)), Some(task))?;
             match r {
-                Ok(Some(_)) => {}
-                Ok(None) => self.ran_over(task)?,
+                Ok(_) => {}
                 Err(e) if e.is::<OutOfMemory>() => return Err(e),
                 Err(e) => eprintln!("runtime: resuming {task}: {e}"),
             }
@@ -1174,10 +1173,39 @@ impl Engine {
         Ok(())
     }
 
-    /// The task whose code was running when the watchdog cut it off.
+    /// Settles each op's promise the event loop handed over a result for (WebCrypto's, a Blob's bytes), one at a time,
+    /// its continuations run to their next `await` under the watchdog, as a binding's answer is: one cut off there
+    /// stops the task that asked for that op, where the event loop settling them together stopped every task's.
+    fn settle_ops(&mut self) -> anyhow::Result<()> {
+        loop {
+            let next = self.fns.next_op.clone();
+            let owner = self.js_call(|_, _| (next, vec![]))?;
+            let owner = {
+                deno_core::scope!(scope, &mut self.js);
+                let owner = v8::Local::new(scope, owner);
+                if owner.is_null() {
+                    return Ok(());
+                }
+                owner.number_value(scope).filter(|&n| n >= 0.0).map(|n| n as Task)
+            };
+            let settle = self.fns.settle_op.clone();
+            let r = self.js_call_cut(|_, _| (settle, vec![]));
+            self.ended(matches!(r, Ok(None)), owner)?;
+            match r {
+                Err(e) if e.is::<OutOfMemory>() => return Err(e),
+                Err(e) => eprintln!("runtime: settling an op: {e}"),
+                Ok(_) => {}
+            }
+        }
+    }
+
+    /// The task whose code was running when the watchdog cut it off, which V8 leaves as the continuation's data;
+    /// cleared, so a later cut that ran none of a task's code blames none.
     fn blame(&mut self) -> Option<Task> {
         deno_core::scope!(scope, &mut self.js);
         let data = scope.get_continuation_preserved_embedder_data();
+        let undefined = v8::undefined(scope).into();
+        scope.set_continuation_preserved_embedder_data(undefined);
         data.is_number().then(|| data.number_value(scope).map(|n| n as Task)).flatten()
     }
 

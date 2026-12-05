@@ -7,7 +7,10 @@
 //! - it starts a task only when the scheduler says `Start`, and hands a binding's answer to JS only on `Resume`;
 //! - a task's JavaScript asks for a binding, settles, or is cut off only while it runs (started or resumed, not
 //!   waiting);
-//! - an aborted binding's answer may still come back to the scheduler (one that finished as it was aborted).
+//! - an aborted binding's answer may still come back to the scheduler (one that finished as it was aborted);
+//! - a task may wait on a host op (WebCrypto, a Blob's bytes), which the scheduler doesn't see, and whose result the
+//!   engine hands to it alone, in a turn of its own (`Engine::settle_ops`); a cut-off stops the task whose turn it was
+//!   and no other, as no other's JavaScript was queued in that turn.
 //!
 //! `cargo test -p runtime --test scheduler`.
 use runtime::scheduler::{Action, Binding, Code, Event, Scheduler, Task, Why};
@@ -30,6 +33,8 @@ enum Js {
     /// Its JavaScript runs: started, or resumed with a binding's answer.
     Running,
     Waiting(Binding),
+    /// Waiting on a host op's result.
+    Op,
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -38,8 +43,14 @@ struct World {
     sent: BTreeSet<Task>,
     /// Each started task's JavaScript, and the code it started on.
     js: BTreeMap<Task, (Js, Code)>,
-    /// Tasks that asked their one binding.
+    /// Tasks that asked their one binding, and their one op.
     asked: BTreeSet<Task>,
+    oped: BTreeSet<Task>,
+    /// The tasks answered as stopped in the step now.
+    stopped: Vec<Task>,
+    /// Tasks waiting on an op as another was cut off, and whether one of them then finished.
+    beside_cut: BTreeSet<Task>,
+    outlived_cut: bool,
     /// Bindings working, and whose; aborted ones whose answer may still come back.
     working: BTreeMap<Binding, Task>,
     aborted: BTreeSet<Binding>,
@@ -69,6 +80,8 @@ enum Act {
     Next,
     Ask(Task),
     Answer(Binding),
+    AwaitOp(Task),
+    SettleOp(Task),
     Settle(Task),
     Overrun(Task),
     Kill(Task),
@@ -145,6 +158,11 @@ impl World {
                     self.aborted.insert(binding);
                 }
                 Action::Answer { task, killed } => {
+                    if killed.is_some() {
+                        self.stopped.push(task);
+                    } else if self.beside_cut.contains(&task) {
+                        self.outlived_cut = true;
+                    }
                     let n = self.answered.entry(task).or_default();
                     *n += 1;
                     if *n > 1 {
@@ -211,6 +229,10 @@ impl Model for Tasks {
             sent: BTreeSet::new(),
             js: BTreeMap::new(),
             asked: BTreeSet::new(),
+            oped: BTreeSet::new(),
+            stopped: vec![],
+            beside_cut: BTreeSet::new(),
+            outlived_cut: false,
             working: BTreeMap::new(),
             aborted: BTreeSet::new(),
             answered: BTreeMap::new(),
@@ -248,9 +270,16 @@ impl Model for Tasks {
             out.push(Act::Next);
         }
         for (&task, (js, _)) in &w.js {
+            if *js == Js::Op {
+                out.push(Act::SettleOp(task));
+            }
             if *js == Js::Running {
                 if !w.asked.contains(&task) {
                     out.push(Act::Ask(task));
+                }
+                // One call waits on an op, which is enough to see it outlive another's cut-off.
+                if task == 1 && !w.oped.contains(&task) {
+                    out.push(Act::AwaitOp(task));
                 }
                 out.push(Act::Settle(task));
                 if w.overruns < OVERRUNS {
@@ -296,9 +325,22 @@ impl Model for Tasks {
                 w.apply(a);
             }
             Act::Settle(task) => w.event(Event::Settled { task }),
+            Act::AwaitOp(task) => {
+                w.oped.insert(task);
+                w.js.get_mut(&task).expect("it runs").0 = Js::Op;
+            }
+            Act::SettleOp(task) => w.js.get_mut(&task).expect("it waits").0 = Js::Running,
             Act::Overrun(task) => {
                 w.overruns += 1;
+                w.beside_cut.extend(w.js.iter().filter(|(t, (js, _))| **t != task && *js == Js::Op).map(|(&t, _)| t));
+                w.stopped.clear();
                 w.event(Event::Kill { task, why: Why::RanOver });
+                // Only itself, and its actor's other messages where it's one, as the actor's instance is made again.
+                let others: Vec<Task> =
+                    w.stopped.iter().copied().filter(|&t| t != task && !(is_message(task) && is_message(t))).collect();
+                if !others.is_empty() {
+                    w.wrong(format!("{task} cut off stopped {others:?} too"));
+                }
             }
             Act::Kill(task) => {
                 w.kills += 1;
@@ -357,6 +399,9 @@ impl Model for Tasks {
                 !w.quiet() || w.loads == 0 || (w.dropped.contains(&1) && w.sched.held == expected)
             }),
             Property::sometimes("a task killed while it waits on a binding", |_, w: &World| w.killed_waiting),
+            Property::sometimes("a task waiting on an op as another is cut off finishes", |_, w: &World| {
+                w.outlived_cut
+            }),
             Property::sometimes("a call finishes on the code it started on after a new one loads", |_, w: &World| {
                 w.finished_old
             }),
