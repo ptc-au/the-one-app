@@ -30,7 +30,9 @@ function literal(node: any): unknown {
   return undefined;
 }
 
-const root = join(process.argv[2], "client", "routes");
+/** The file routes of an app folder's `client/routes/`, each with its file and its literal exports. */
+export function routesOf(app: string) {
+const root = join(app, "client", "routes");
 let names: string[] = [];
 try {
   names = readdirSync(root, { recursive: true }).map(String).filter((f) => /\.(tsx|ts|jsx|js)$/.test(f)).sort();
@@ -46,4 +48,7 @@ const routes = names.map((name) => {
   }
   return route;
 });
-console.log(JSON.stringify(routes));
+return routes;
+}
+
+if (import.meta.main) console.log(JSON.stringify(routesOf(process.argv[2])));

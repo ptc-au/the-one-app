@@ -285,85 +285,19 @@ fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) ->
     Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server/index.ts".into(), routes, bindings, folder })
 }
 
-/// Its screens' page, built in `work`: `client/index.html`, whose `app.tsx` draws `<Router routes={routes} />` from a
-/// route table made from `client/routes/` as SolidStart's file routes are (a folder's layout route, `receipts.tsx` beside
-/// `receipts/`, draws its child), built by the UI library's builder (`core/ui/app.js`) as One Core builds an app's
-/// pages. What a screen imports of its server, its queries and mutations (`tools`: each export and the name it's
-/// listed under), is a call of that tool in the page. None where it has no screens.
-pub fn page(
-    repo: &Path,
-    built: (&str, &str, &Path, &[Route]),
-    tools: &[(String, String)],
-    work: &Path,
-) -> Result<Option<PathBuf>> {
+/// Its screens' page, built in `work`: `client/index.html`, made by `check/page.ts` (a route table from `client/routes/`,
+/// and a `server/index.ts` whose exports call the app's tools) and built by the UI library's builder (`core/ui/app.js`)
+/// as One Core builds an app's pages. None where it has no screens.
+pub fn page(repo: &Path, built: (&str, &str, &Path, &[Route]), work: &Path) -> Result<Option<PathBuf>> {
     let (app, commit, folder, routes) = built;
     let out = work.join(format!("{commit}-{app}-client"));
     if routes.is_empty() || out.join("index.html").is_file() {
         return Ok((!routes.is_empty()).then_some(out));
     }
     let source = work.join(format!("{commit}-{app}-page"));
-    let _ = std::fs::remove_dir_all(&source);
-    std::fs::create_dir_all(source.join("server"))?;
-    run(Command::new("cp").arg("-r").arg(folder.join("client")).arg(&source), "copying the screens")?;
-    if folder.join("node_modules").is_dir() {
-        // The app's own packages, which its screens import too.
-        std::os::unix::fs::symlink(folder.join("node_modules"), source.join("node_modules"))?;
-    }
-    let stubs: Vec<String> = tools
-        .iter()
-        .map(|(export, name)| {
-            format!("export const {export} = async (args = {{}}) => {{ const text = await call({:?}, args); try {{ return JSON.parse(text) }} catch {{ return text }} }}", format!("{app}_{name}"))
-        })
-        .collect();
-    std::fs::write(
-        source.join("server/index.ts"),
-        format!(
-            "// Made by the runtime: a screen's call of its server is a call of its tool.\nimport {{ call }} from \"ui\"\n{}\n",
-            stubs.join("\n")
-        ),
-    )?;
-    let client = source.join("client");
-    let mut imports = vec![];
-    for (i, r) in routes.iter().enumerate() {
-        imports.push(format!("import R{i} from \"./routes/{}\"", r.file));
-    }
-    // SolidStart's layouts: `receipts.tsx` beside a folder `receipts/` draws the routes in that folder, its children; a
-    // route's layout is the longest such file its own is in the folder of. A folder with no file beside it is only a path.
-    let layout = |i: usize| -> Option<usize> {
-        let stem = routes[i].stem();
-        (0..routes.len())
-            .filter(|&j| j != i && stem.starts_with(&format!("{}/", routes[j].stem())))
-            .max_by_key(|&j| routes[j].stem().len())
-    };
-    fn table(routes: &[Route], layout: &dyn Fn(usize) -> Option<usize>, under: Option<usize>) -> String {
-        let rows: Vec<String> = (0..routes.len())
-            .filter(|&i| layout(i) == under)
-            .map(|i| {
-                let at = match under {
-                    Some(parent) => {
-                        let inside = &routes[i].stem()[routes[parent].stem().len() + 1..];
-                        inside.split('/').filter(|p| *p != "index").collect::<Vec<_>>().join("/")
-                    }
-                    None => format!("/{}", routes[i].route()),
-                };
-                let children = table(routes, layout, Some(i));
-                let children = if children == "[]" { String::new() } else { format!(", children: {children}") };
-                format!("{{ path: {at:?}, component: R{i}{children} }}")
-            })
-            .collect();
-        format!("[{}]", rows.join(", "))
-    }
-    std::fs::write(
-        client.join("app.tsx"),
-        format!(
-            "// Made by the runtime from client/routes/.\nimport {{ render, Router }} from \"ui\"\n{}\nconst routes = {}\nrender(() => <Router routes={{routes}} />)\n",
-            imports.join("\n"),
-            table(routes, &layout, None)
-        ),
-    )?;
-    std::fs::write(client.join("index.html"), "<!doctype html><script type=\"module\" src=\"./app.tsx\"></script>\n")?;
+    run(Command::new("bun").arg(runtime_dir().join("check/page.ts")).arg(folder).arg(&source).arg(app), "making the screens' page")?;
     run(
-        Command::new("bun").arg(repo.join("core/ui/app.js")).arg(&client).arg(&out).arg(format!("apps/{app}/v8/client")),
+        Command::new("bun").arg(repo.join("core/ui/app.js")).arg(source.join("client")).arg(&out).arg(format!("apps/{app}/v8/client")),
         &format!("building {app}'s screens"),
     )?;
     Ok(Some(out))

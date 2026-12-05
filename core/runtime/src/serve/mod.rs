@@ -229,17 +229,8 @@ impl Server {
         let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
         let described: Value = serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?;
         placed(&built.app, &described, &built.bindings)?;
-        let tools: Vec<(String, String)> = described["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|t| t["internal"] != true)
-            .filter_map(|t| {
-                Some((t["export"].as_str()?.to_string(), t["name"].as_str().or(t["export"].as_str())?.to_string()))
-            })
-            .collect();
         let page = (built.app.as_str(), built.commit.as_str(), built.folder.as_path(), built.routes.as_slice());
-        let client = apps::page(&self.config.repo, page, &tools, &self.config.work.join("builds"))?;
+        let client = apps::page(&self.config.repo, page, &self.config.work.join("builds"))?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
         let commit = built.commit;
         let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client, commit, from };

@@ -34,6 +34,10 @@ export const atlas = option("--atlas")
 export const checking = flag("--checks")
 /// Each scene's page loaded with its answers coming in every interleaving the network may send them (`--loading`, loading.js).
 export const loading = flag("--loading")
+/// An app's screens as the runtime serves them (`--v8`): from `apps/<app>/v8/`, its page made by core/runtime/check/page.ts
+/// as `page()` makes it, drawn from the app's previews (`client/previews.json`), whose scenes `v8/client/previews.json`
+/// replaces by name or adds to where the screens' routes or tools differ.
+export const v8 = flag("--v8")
 export const seeds = Number(option("--seeds") ?? 3)
 /// How many generated scenes to play (`--generated`), from which seed (`--from`).
 export const generating = option("--generated") && Number(option("--generated"))
