@@ -133,6 +133,22 @@ export const set_testflight_link = mutation({
   },
 });
 
+export const set_oldest_build = mutation({
+  description:
+    "Sets the oldest build of a client the network serves, as `one builds` names a build (0.52.86+7447.c5340ea3af3b), or null for any: an older one is refused, at the edge where its call would wake a sleeping server and by a server otherwise, and is told it's too old to update itself and to download the app again from <address>/download. Pick one below every device in use (`one builds` lists each device's)",
+  args: { type: "object", required: ["build"], properties: { build: { type: ["string", "null"] } } },
+  returns: { type: "object", required: ["oldest_build"], properties: { oldest_build: { type: ["string", "null"] } } },
+  async handler(args, env: Env<"BLOBS">) {
+    if (args.build !== null && !/^\d+\.\d+\.\d+\+\d+/.test(args.build)) {
+      throw new RefusedError("A build is named as `one builds` names it: 0.52.86+7447.c5340ea3af3b.");
+    }
+    // The edge reads this blob where it is (`networkApp(env, "software-update", "oldest-build")`).
+    if (args.build !== null) await env.BLOBS.put("oldest-build", args.build);
+    else await env.BLOBS.delete("oldest-build");
+    return { oldest_build: args.build };
+  },
+});
+
 export const installer = query({
   background: true,
   description: "Gives one of the network's installers, by its file's name, with a link that downloads it within a minute",

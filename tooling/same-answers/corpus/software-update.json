@@ -259,6 +259,74 @@
   },
   {
    "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": "0.49.0+6900"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": "0.52.86+7447.c5340ea3af3b"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": null
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": null
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": "dev"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": ""
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": 5
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": "0.49.0+6900"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": null
+   }
+  },
+  {
+   "as": "owner",
    "tool": "software-update_publish_installer",
    "args": {
     "platform": "linux",
@@ -328,9 +396,21 @@
    "args": {}
   },
   {
-   "as": "owner",
-   "tool": "software-update_installers",
-   "args": {}
+   "as": "bob",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": null
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "name": "charlie juliet hotel kilo",
+    "file": "uploads/nothing",
+    "build": "charlie kilo golf kilo",
+    "platform": "android"
+   }
   },
   {
    "as": "alice",
@@ -345,23 +425,20 @@
    "args": {}
   },
   {
-   "as": "bob",
-   "tool": "software-update_widget",
-   "args": {}
-  },
-  {
-   "as": "bob",
-   "tool": "software-update_dev_builds",
-   "args": {}
-  },
-  {
-   "as": "owner",
-   "tool": "software-update_widget",
-   "args": {}
-  },
-  {
-   "as": "owner",
+   "as": "alice",
    "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://testflight.apple.com/join/abc123"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_widget",
    "args": {}
   },
   {
@@ -376,21 +453,6 @@
    }
   },
   {
-   "as": "owner",
-   "tool": "software-update_dev_builds",
-   "args": {}
-  },
-  {
-   "as": "bob",
-   "tool": "software-update_publish_installer",
-   "args": {
-    "name": "alpha india mike delta",
-    "file": "uploads/nothing",
-    "build": "november kilo foxtrot echo",
-    "platform": "linux"
-   }
-  },
-  {
    "as": "bob",
    "tool": "software-update_installer",
    "args": {
@@ -402,85 +464,109 @@
   },
   {
    "as": "owner",
-   "tool": "software-update_set_testflight_link",
-   "args": {
-    "link": "https://testflight.apple.com/join/abc123"
-   }
-  },
-  {
-   "as": "owner",
-   "tool": "software-update_set_dev_build",
-   "args": {
-    "device": {
-     "$from": 0,
-     "path": "structuredContent.devices.1.id"
-    },
-    "on": false
-   }
-  },
-  {
-   "as": "bob",
-   "tool": "software-update_widget",
-   "args": {}
-  },
-  {
-   "as": "owner",
-   "tool": "software-update_set_testflight_link",
-   "args": {
-    "link": "https://testflight.apple.com/join/abc123"
-   }
-  },
-  {
-   "as": "alice",
-   "tool": "software-update_set_dev_build",
-   "args": {
-    "device": {
-     "$from": 0,
-     "path": "structuredContent.devices.0.id"
-    },
-    "on": false
-   }
-  },
-  {
-   "as": "owner",
-   "tool": "software-update_publish_installer",
-   "args": {
-    "name": "lima lima delta charlie",
-    "file": "uploads/nothing",
-    "build": "echo mike echo charlie",
-    "platform": "windows-program"
-   }
-  },
-  {
-   "as": "owner",
-   "tool": "software-update_publish_installer",
-   "args": {
-    "name": "bravo alpha echo juliet",
-    "file": "uploads/nothing",
-    "build": "juliet bravo hotel hotel",
-    "platform": "mac-intel"
-   }
-  },
-  {
-   "as": "bob",
-   "tool": "software-update_set_testflight_link",
-   "args": {
-    "link": "https://example.com/x"
-   }
-  },
-  {
-   "as": "owner",
    "tool": "software-update_dev_builds",
    "args": {}
   },
   {
    "as": "bob",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": "device_missing",
+    "on": false
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": "juliet charlie juliet november"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_widget",
+   "args": {
+    "show": true
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": "juliet hotel hotel bravo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_installers",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_set_oldest_build",
+   "args": {
+    "build": "echo mike echo charlie"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "software-update_widget",
+   "args": {
+    "show": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "software-update_set_dev_build",
+   "args": {
+    "device": "device_missing",
+    "on": false
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "name": "delta november november mike",
+    "file": "uploads/nothing",
+    "build": "alpha charlie alpha november",
+    "platform": "mac-intel"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_publish_installer",
+   "args": {
+    "name": "delta mike lima lima",
+    "file": "uploads/nothing",
+    "build": "delta bravo charlie foxtrot",
+    "platform": "windows-program"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_set_testflight_link",
+   "args": {
+    "link": "https://testflight.apple.com/join/abc123"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "software-update_dev_builds",
+   "args": {}
+  },
+  {
+   "as": "owner",
    "tool": "software-update_installer",
    "args": {
-    "name": {
-     "$from": 1,
-     "path": "structuredContent.installers.0.name"
-    }
+    "name": "nothing.dmg"
    }
   }
  ]

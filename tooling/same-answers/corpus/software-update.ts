@@ -1,5 +1,5 @@
 // Software Update's corpus: the devices that get dev builds and the network's installers as the owner and alice see
-// them, switching a device's dev builds off and on, the public TestFlight link, installers that aren't there and
+// them, switching a device's dev builds off and on, the public TestFlight link, the oldest build, installers that aren't there and
 // publishing one that never arrived, then calls made from every tool's schema. (Nothing is published or downloaded.)
 import { Builder, from, fromSchemas, shares, skip } from "../lib/generate.ts";
 
@@ -50,6 +50,18 @@ export function generate(b: Builder, tools: any[], weights: Record<string, numbe
   b.add("alice", "software-update_set_testflight_link", { link: LINK });
   b.add("alice", "software-update_installers");
   b.add("bob", "software-update_installers");
+
+  // The oldest build, which the edge reads where it's kept: a build as `one builds` names it, a malformed one, and none.
+  b.add("owner", "software-update_set_oldest_build", { build: "0.49.0+6900" });
+  b.add("owner", "software-update_set_oldest_build", { build: "0.52.86+7447.c5340ea3af3b" });
+  b.add("owner", "software-update_set_oldest_build", { build: null });
+  b.add("owner", "software-update_set_oldest_build", { build: null });
+  b.add("owner", "software-update_set_oldest_build", { build: "dev" });
+  b.add("owner", "software-update_set_oldest_build", { build: "" });
+  b.add("owner", "software-update_set_oldest_build", { build: 5 });
+  b.add("owner", "software-update_set_oldest_build", {});
+  b.add("alice", "software-update_set_oldest_build", { build: "0.49.0+6900" });
+  b.add("owner", "software-update_set_oldest_build", { build: null });
 
   // Publishing, which needs the file sent first, and so is refused here.
   b.add("owner", "software-update_publish_installer", { platform: "linux", name: "The App.AppImage", build: "dev", file: "uploads/nothing" });
