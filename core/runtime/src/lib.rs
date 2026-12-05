@@ -3,13 +3,16 @@
 //! `bindings` for what a task is handed in `env`, `pool` for heavy pure work and `untrusted` for apps in a process of
 //! their own.
 pub mod actor;
+pub mod apps;
 pub mod bindings;
 pub mod code;
 pub mod database;
 pub mod engine;
+pub mod mcp;
 pub mod modules;
 pub mod node;
 pub mod pool;
 pub mod scheduler;
+pub mod serve;
 pub mod untrusted;
 pub mod watchdog;

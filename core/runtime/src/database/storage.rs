@@ -74,10 +74,16 @@ impl From<rusqlite::Error> for StorageError {
 /// `ctx.storage` inside a transaction.
 pub struct SqlTx<'a> {
     conn: &'a rusqlite::Connection,
-    alarm_set: bool,
+    /// Whether it set the alarm, which `commit` writes a marker for.
+    pub alarm_set: bool,
 }
 
 impl SqlTx<'_> {
+    /// How many rows the last statement wrote.
+    pub fn written(&self) -> u64 {
+        self.conn.changes()
+    }
+
     /// `ctx.storage.sql.exec(sql, ...params)`: the rows, each as an object by column name.
     pub fn exec(&mut self, sql: &str, params: &[Value]) -> Result<Vec<Map<String, Value>>> {
         let params = params.iter().map(|v| match v {
@@ -219,16 +225,33 @@ impl DatabaseStorage {
         Self::open(s.place, s.codec, true)
     }
 
-    /// Runs `fun` as one transaction under the call's `codec`, after a look at the log where the caller has `seen`
-    /// newer than the copy, and answers once what it changed is logged. `schema` is the database's migrations, run
-    /// in order where `pragma user_version` says they haven't been.
+    /// Runs `fun` as one transaction under the call's `codec` (`begin`, then `commit`).
     pub fn transaction<T>(
         &mut self,
         codec: &Codec,
         schema: &[&str],
         seen: Seen,
-        mut fun: impl FnMut(&mut SqlTx<'_>) -> Result<T>,
+        fun: impl FnOnce(&mut SqlTx<'_>) -> Result<T>,
     ) -> std::result::Result<(T, u64), StorageError> {
+        self.begin(codec, schema, seen)?;
+        let db = self.db.as_ref().ok_or_else(|| anyhow!("the database is closed"))?;
+        let mut tx = SqlTx { conn: db, alarm_set: false };
+        match fun(&mut tx) {
+            Ok(value) => {
+                let alarm_set = tx.alarm_set;
+                Ok((value, self.commit(alarm_set)?))
+            }
+            Err(e) => {
+                self.rollback();
+                Err(StorageError::Other(e))
+            }
+        }
+    }
+
+    /// Opens a transaction under the call's `codec`, after a look at the log where the caller has `seen` newer than
+    /// the copy. `schema` is the database's migrations, run in order where `pragma user_version` says they haven't
+    /// been. What runs in it is `tx`'s, and it ends with `commit` or `rollback`.
+    pub fn begin(&mut self, codec: &Codec, schema: &[&str], seen: Seen) -> std::result::Result<(), StorageError> {
         if !self.codec.runs(codec) {
             self.close(true);
             return Err(StorageError::CodecChanged);
@@ -237,43 +260,56 @@ impl DatabaseStorage {
         if !lease::answers(self.number, seen) {
             self.renew()?;
         }
+        let db = self.db.as_ref().ok_or_else(|| anyhow!("the database is closed"))?;
+        db.execute_batch("begin immediate")?;
+        if let Err(e) = migrate(db, schema) {
+            db.execute_batch("rollback")?;
+            return Err(StorageError::Other(e));
+        }
+        Ok(())
+    }
+
+    /// `ctx.storage` in the open transaction.
+    pub fn tx(&self) -> Result<SqlTx<'_>> {
+        Ok(SqlTx { conn: self.db.as_ref().ok_or_else(|| anyhow!("the database is closed"))?, alarm_set: false })
+    }
+
+    /// Commits the open transaction and answers once what it changed is logged: the log's entry it's as of. Where
+    /// it set the alarm (`alarm_set`), a marker in the bucket is written for it first, so the alarm fires after a
+    /// crash too.
+    pub fn commit(&mut self, alarm_set: bool) -> std::result::Result<u64, StorageError> {
+        let db = self.db.as_ref().ok_or_else(|| anyhow!("the database is closed"))?;
         let mut written = None;
-        loop {
-            let db = self.db.as_ref().ok_or_else(|| anyhow!("the database is closed"))?;
-            db.execute_batch("begin immediate")?;
-            let ran = (|| {
-                migrate(db, schema)?;
-                let mut tx = SqlTx { conn: db, alarm_set: false };
-                let value = fun(&mut tx)?;
-                if !tx.alarm_set {
-                    return Ok((value, ArmedDecision::Ok));
-                }
+        let armed = (|| -> std::result::Result<(), StorageError> {
+            while alarm_set {
                 let (at, armed, epoch) = alarm(db)?;
-                let decided = timers::check_armed(at, armed, epoch, written);
-                if let ArmedDecision::UpdateArmed { armed, epoch } = decided {
-                    db.execute(
-                        "update actor_alarm set armed = ?1, epoch = ?2",
-                        rusqlite::params![armed, epoch as i64],
-                    )?;
-                }
-                Ok((value, decided))
-            })();
-            match ran {
-                Ok((_, ArmedDecision::NeedAlarm { at, epoch })) => {
-                    db.execute_batch("rollback")?;
-                    self.write_alarm_marker(at)?;
-                    written = Some((at, epoch));
-                }
-                Ok((value, _)) => {
-                    db.execute_batch("commit")?;
-                    self.log()?;
-                    return Ok((value, self.number));
-                }
-                Err(e) => {
-                    db.execute_batch("rollback")?;
-                    return Err(StorageError::Other(e));
+                match timers::check_armed(at, armed, epoch, written) {
+                    ArmedDecision::Ok => break,
+                    ArmedDecision::UpdateArmed { armed, epoch } => {
+                        db.execute("update actor_alarm set armed = ?1, epoch = ?2", rusqlite::params![armed, epoch as i64])?;
+                        break;
+                    }
+                    ArmedDecision::NeedAlarm { at, epoch } => {
+                        self.write_alarm_marker(at)?;
+                        written = Some((at, epoch));
+                    }
                 }
             }
+            Ok(())
+        })();
+        if let Err(e) = armed {
+            db.execute_batch("rollback")?;
+            return Err(e);
+        }
+        db.execute_batch("commit")?;
+        self.log()?;
+        Ok(self.number)
+    }
+
+    /// Throws away what the open transaction did.
+    pub fn rollback(&mut self) {
+        if let Some(db) = &self.db {
+            let _ = db.execute_batch("rollback");
         }
     }
 

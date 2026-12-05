@@ -1,0 +1,414 @@
+//! A server of apps on the runtime: it loads each app's `v8/` folder at a commit (`apps`), runs its code on a
+//! `Node`, and answers MCP's JSON-RPC as One Core's server does (`mcp`), at the address the network's edge forwards
+//! a client's request to (`POST /server/call`, as `core/edge/mcp/origin.ts` sends it) and at `POST /mcp` for an agent.
+//! Every call carries its caller and subject, which a request says in `_meta`.
+pub mod platform;
+
+use crate::apps::{self, Built, Route};
+use crate::mcp;
+use crate::node::Node;
+use anyhow::{Context, Result};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock, Weak};
+
+/// What a server is started with.
+pub struct Config {
+    /// The repo and commit the apps' code is taken from, and which apps.
+    pub repo: PathBuf,
+    pub commit: String,
+    pub apps: Vec<String>,
+    /// Where builds are made and databases' copies kept.
+    pub work: PathBuf,
+    /// `TUNNEL_TOKEN`: a request at `/server/call` carries `one-origin`, a hash of it, as the edge's do.
+    pub origin_token: Option<String>,
+    /// A network being built: a request may say which user it acts as (`_meta.as`).
+    pub development: bool,
+    /// The network's owners, `users/<name>`.
+    pub owners: Vec<String>,
+    /// The network's public address, as `env.NETWORK.address`.
+    pub address: Option<String>,
+    /// This server's key, as `env.NETWORK.servers()` lists it.
+    pub key: String,
+    /// The network's bucket, under the prefix this server keeps its data in.
+    pub bucket: Arc<crate::database::bucket::S3Bucket>,
+    pub prefix: String,
+    /// Where an outside service's address leads, in a network being built (`tooling/emulate`): its `outside.json`.
+    pub outside: BTreeMap<String, String>,
+    /// Each subject's Vault items, in a network being built, as `platform::Vault` reads them.
+    pub vault: Value,
+    /// One Core's server beside this one, in a network being built, which runs the apps this one doesn't: its origin.
+    pub elixir: Option<String>,
+    pub threads: usize,
+}
+
+/// An app this server serves: its version's manifest, tools and triggers (`describe` in `js/runtime.js`), its
+/// screens, and its code's id, which its files are served under (`ui://<app>/<code>/<path>`).
+pub struct Served {
+    pub name: String,
+    pub code: String,
+    pub described: Value,
+    pub routes: Vec<Route>,
+    pub folder: PathBuf,
+}
+
+impl Served {
+    pub fn tools(&self) -> impl Iterator<Item = &Value> {
+        self.described["tools"].as_array().into_iter().flatten()
+    }
+
+    /// The query or mutation that `tool` (after `<app>_`) names.
+    pub fn tool(&self, tool: &str) -> Option<&Value> {
+        self.tools().find(|t| t["name"].as_str().or(t["export"].as_str()) == Some(tool))
+    }
+
+    pub fn route(&self, tool: &str) -> Option<&Route> {
+        self.routes.iter().find(|r| r.tool() == tool)
+    }
+
+    pub fn exposed(&self) -> impl Iterator<Item = &Value> {
+        self.tools().filter(|t| t["internal"] != true)
+    }
+
+    pub fn icon(&self) -> Option<String> {
+        self.described["app"]["icon"].as_str().map(|icon| format!("ui://{}/{}/{icon}", self.name, self.code))
+    }
+}
+
+/// Who a request is by and for, and who made it, as `ctx.caller` says.
+#[derive(Clone, Debug)]
+pub struct Principal {
+    pub actor: Option<String>,
+    pub subject: Option<String>,
+    pub caller: Value,
+}
+
+pub struct Server {
+    pub config: Config,
+    pub node: Node,
+    pub apps: RwLock<BTreeMap<String, Arc<Served>>>,
+    pub rt: tokio::runtime::Handle,
+}
+
+impl Server {
+    /// Starts the runtime's threads and loads every app the config names, built at its commit.
+    pub async fn start(config: Config, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
+        apps::install_tools()?;
+        let commit = apps::commit(&config.repo, &config.commit)?;
+        let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
+        let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
+        let actors = Arc::new(crate::actor::ActorHost::new(config.key.clone(), config.work.join("databases"), bucket));
+        let options = crate::engine::Options {
+            actors: Some(actors),
+            platform: Some(Arc::new(platform::Given { server: me.clone() })),
+            address: config.address.clone(),
+            ..Default::default()
+        };
+        let node = Node::start(config.threads, 2, options);
+        let server = Arc::new(Server { node, apps: RwLock::default(), rt, config });
+        let _ = me.set(Arc::downgrade(&server));
+        let builds = server.config.work.join("builds");
+        std::fs::create_dir_all(&builds)?;
+        for app in server.config.apps.clone() {
+            let built = apps::build(&server.config.repo, &commit, &app, &builds).with_context(|| format!("building {app}"))?;
+            server.load(built).await.with_context(|| format!("loading {app}"))?;
+        }
+        Ok(server)
+    }
+
+    /// Loads a build of an app: calls from now on run its code.
+    pub async fn load(&self, built: Built) -> Result<()> {
+        let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
+        let described: Value = serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?;
+        let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
+        let served = Served { name: built.app.clone(), code, described, routes: built.routes, folder };
+        self.apps.write().unwrap().insert(built.app, Arc::new(served));
+        Ok(())
+    }
+
+    pub fn served(&self, app: &str) -> Option<Arc<Served>> {
+        self.apps.read().unwrap().get(app).cloned()
+    }
+
+    /// The app a tool's name is of, and the rest of its name: the longest app name it starts with.
+    pub fn of(&self, name: &str) -> Option<(Arc<Served>, String)> {
+        let apps = self.apps.read().unwrap();
+        apps.iter()
+            .filter(|(app, _)| name.len() > app.len() + 1 && name.starts_with(app.as_str()) && name.as_bytes()[app.len()] == b'_')
+            .max_by_key(|(app, _)| app.len())
+            .map(|(_, s)| (s.clone(), name[s.name.len() + 1..].to_string()))
+    }
+
+    /// Who a request is by and for, from what it says of itself (`_meta`), as `OneCore.Mcp.Principal` decides it:
+    /// a sharing link's holder; in a network being built, a user it names; or, from the edge or a server acting for
+    /// whoever asked, the `actor` and `subject` it passes on.
+    pub fn principal(&self, meta: &Value, trusted: bool) -> Result<Principal, String> {
+        let actor = if let Some(link) = meta["link"].as_str() {
+            Some(format!("links/{link}"))
+        } else if let Some(name) = meta["as"].as_str() {
+            if !self.config.development {
+                return Err("Acting as a user is for a network being built, and this one wasn't started as one".into());
+            }
+            Some(format!("users/{name}"))
+        } else if trusted && meta.get("actor").is_some() {
+            meta["actor"].as_str().map(String::from)
+        } else {
+            return Err("This device isn't signed in here. Sign in on it, or approve it from a device of yours.".into());
+        };
+        let subject = meta["subject"].as_str().map(String::from).or_else(|| actor.clone());
+        if let (Some(a), Some(s)) = (&actor, &subject)
+            && a != s
+        {
+            if a.starts_with("links/") {
+                return Err("A sharing link's holder asks for nobody else".into());
+            }
+            if !(s == "network" || s.starts_with("groups/") || s.starts_with("users/")) {
+                return Err("A request is for a user, a group or the network: users/<name>, groups/<name> or network".into());
+            }
+            if s == "network" && !self.config.owners.contains(a) && !trusted {
+                return Err(format!("{a} isn't one of the network's owners, so asks nothing for it"));
+            }
+        }
+        let caller = match &actor {
+            Some(link) if link.starts_with("links/") => json!({ "kind": "link", "link": link }),
+            Some(user) => {
+                let mut c = json!({ "kind": "person", "user": user });
+                if let Some(device) = meta["device"].as_str() {
+                    c["device"] = json!(device);
+                }
+                c
+            }
+            None => json!({ "kind": "housekeeping", "permissions": [] }),
+        };
+        Ok(Principal { actor, subject, caller })
+    }
+
+    /// Calls an app's query or mutation by the name it's listed under, its inputs checked first, its answer checked
+    /// against its `returns`: the answer, or why it failed as `failure` in `js/runtime.js` says it.
+    pub async fn call(&self, app: &Served, tool: &str, args: Value, who: &Principal, internal: bool) -> Result<Value, String> {
+        let name = format!("{}_{tool}", app.name);
+        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
+        let Some(def) = app.tool(tool).filter(|t| internal || t["internal"] != true) else {
+            return Err(refused(format!("There's no tool {name}.")));
+        };
+        if who.actor.as_deref().is_some_and(|a| a.starts_with("links/")) && !mcp::by_link(def) {
+            return Err(refused(format!("{name} isn't a tool that a sharing link's holder calls")));
+        }
+        let args = if args.is_null() { json!({}) } else { args };
+        if let Err(why) = mcp::check(&def["args"], &args) {
+            return Err(json!({ "name": "InvalidInput", "message": why }).to_string());
+        }
+        let export = def["export"].as_str().unwrap_or(tool);
+        let (_task, answer) = self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
+        let answer = answer.await?;
+        if def["returns"].is_object() && answer.get("$file").is_none() {
+            let structured = if answer.is_string() { json!({ "text": answer }) } else { answer.clone() };
+            if let Err(wrong) = mcp::check(&def["returns"], &structured) {
+                let why = format!("{name} answered what its returns don't say, which is its app's to fix:\n{wrong}");
+                eprintln!("runtime: {why}");
+                return Err(json!({ "name": "Error", "message": why }).to_string());
+            }
+        }
+        Ok(answer)
+    }
+
+    /// The answer to one JSON-RPC message, or `None` for a notification. `trusted` is whether it came from the
+    /// network's edge or a server acting for whoever asked (`one-origin`).
+    pub async fn handle(&self, message: &Value, trusted: bool) -> Option<Value> {
+        let id = message.get("id")?.clone();
+        let method = message["method"].as_str().unwrap_or_default();
+        let params = &message["params"];
+        let meta = &params["_meta"];
+        if method == "ping" {
+            return Some(mcp::reply(&id, json!({})));
+        }
+        let who = match self.principal(meta, trusted) {
+            Ok(who) => who,
+            Err(why) => return Some(mcp::error(&id, -32001, &why)),
+        };
+        Some(match method {
+            "initialize" => mcp::reply(
+                &id,
+                json!({
+                    "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
+                    "capabilities": { "tools": {}, "resources": {} },
+                    "serverInfo": { "name": "one-runtime", "version": env!("CARGO_PKG_VERSION") },
+                }),
+            ),
+            "tools/list" => mcp::reply(&id, json!({ "tools": self.listed(&who) })),
+            "tools/call" => mcp::reply(&id, self.tools_call(params, &who).await),
+            "resources/list" => mcp::reply(&id, json!({ "resources": [] })),
+            "resources/read" => match self.read(params["uri"].as_str().unwrap_or_default()) {
+                Some(contents) => mcp::reply(&id, json!({ "contents": [contents] })),
+                None => mcp::error(&id, -32002, "There's no such resource."),
+            },
+            _ => mcp::error(&id, -32601, &format!("This server has no method {method}")),
+        })
+    }
+
+    fn build(&self) -> String {
+        self.config.commit.chars().take(12).collect()
+    }
+
+    /// Every tool of every app this server runs, as whoever asks may call them: a sharing link's holder, only those
+    /// that say `byLink`.
+    pub fn listed(&self, who: &Principal) -> Vec<Value> {
+        let link = who.actor.as_deref().is_some_and(|a| a.starts_with("links/"));
+        let build = self.build();
+        let mut out = vec![];
+        for app in self.apps.read().unwrap().values() {
+            // A screen whose name is a query's is that query's: its answer is what the screen shows.
+            for tool in app.exposed().filter(|t| !link || mcp::by_link(t)) {
+                let mut listed = mcp::listed_tool(&app.name, tool);
+                let name = tool["name"].as_str().or(tool["export"].as_str()).unwrap_or_default();
+                if let Some(route) = app.route(name) {
+                    let screen = mcp::listed_route(&app.name, route, &build);
+                    listed["inputSchema"]["properties"]["show"] = screen["inputSchema"]["properties"]["show"].clone();
+                    for key in ["ui", "openai/outputTemplate", "path"] {
+                        listed["_meta"][key] = screen["_meta"][key].clone();
+                    }
+                }
+                out.push(listed);
+            }
+            if !link {
+                for route in app.routes.iter().filter(|r| app.tool(&r.tool()).is_none()) {
+                    out.push(mcp::listed_route(&app.name, route, &build));
+                }
+            }
+        }
+        out
+    }
+
+    async fn tools_call(&self, params: &Value, who: &Principal) -> Value {
+        let name = params["name"].as_str().unwrap_or_default();
+        let mut args = params["arguments"].clone();
+        let show = args.as_object_mut().and_then(|a| a.remove("show"));
+        let Some((app, tool)) = self.of(name) else { return mcp::failed(&format!("There's no tool {name}."), 2, None) };
+        let route = app.route(&tool).cloned();
+        if let Some(route) = &route
+            && app.tool(&tool).is_none()
+        {
+            return self.opened(&app, route, name, args, show);
+        }
+        let given = args.as_object().cloned().unwrap_or_default();
+        match self.call(&app, &tool, args, who, false).await {
+            Ok(answer) => {
+                let mut result = mcp::answered(answer);
+                if let Some(route) = route {
+                    let link = route.link(&app.name, &given);
+                    let meta = mcp::meta(&mut result);
+                    meta.insert("page".into(), json!(format!("{}/client/index.html", app.name)));
+                    meta.insert("path".into(), json!(link));
+                    meta.insert("tool".into(), json!(name));
+                    meta.insert("show".into(), show.unwrap_or(json!(false)));
+                }
+                result
+            }
+            Err(why) => match serde_json::from_str::<Value>(&why) {
+                Ok(v) if v["name"] == "InvalidInput" => mcp::invalid(v["message"].as_str().unwrap_or_default()),
+                _ => mcp::failure(&why),
+            },
+        }
+    }
+
+    /// A screen opened by its tool: where it is, its inputs as its path and query, for the router page to draw it.
+    fn opened(&self, app: &Served, route: &Route, name: &str, args: Value, show: Option<Value>) -> Value {
+        let given = args.as_object().cloned().unwrap_or_default();
+        if let Some(schema) = &route.args
+            && let Err(why) = mcp::check(schema, &Value::Object(given.clone()))
+        {
+            return mcp::invalid(&why);
+        }
+        let link = route.link(&app.name, &given);
+        let mut result = mcp::answered(json!({ "path": link }));
+        let meta = mcp::meta(&mut result);
+        meta.insert("page".into(), json!(format!("{}/client/index.html", app.name)));
+        meta.insert("path".into(), json!(link));
+        meta.insert("tool".into(), json!(name));
+        meta.insert("show".into(), show.unwrap_or(json!(false)));
+        result
+    }
+
+    /// A file of an app's, `ui://<app>/<code>/<path>`, as MCP's `resources/read` gives one.
+    pub fn read(&self, uri: &str) -> Option<Value> {
+        let rest = uri.strip_prefix("ui://")?;
+        let (app, rest) = rest.split_once('/')?;
+        let (code, path) = rest.split_once('/')?;
+        let served = self.served(app).filter(|s| s.code == code)?;
+        if path.contains("..") {
+            return None;
+        }
+        let data = std::fs::read(served.folder.join(path)).ok()?;
+        let kind = mime(path);
+        let mut out = json!({ "uri": uri, "mimeType": kind });
+        match String::from_utf8(data) {
+            Ok(text) => out["text"] = json!(text),
+            Err(e) => {
+                use base64::Engine;
+                out["blob"] = json!(base64::engine::general_purpose::STANDARD.encode(e.into_bytes()))
+            }
+        }
+        Some(out)
+    }
+
+    /// Serves HTTP at `listen` on `workers` threads until the process ends.
+    pub fn serve(self: &Arc<Self>, listen: &str, workers: usize) -> Result<()> {
+        let http = Arc::new(tiny_http::Server::http(listen).map_err(|e| anyhow::anyhow!("listening at {listen}: {e}"))?);
+        eprintln!("READY http://{listen}");
+        let threads: Vec<_> = (0..workers)
+            .map(|_| {
+                let (http, me) = (http.clone(), self.clone());
+                std::thread::spawn(move || {
+                    while let Ok(request) = http.recv() {
+                        me.respond(request);
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            let _ = t.join();
+        }
+        Ok(())
+    }
+
+    fn origin(&self, request: &tiny_http::Request) -> bool {
+        let Some(token) = &self.config.origin_token else { return false };
+        let want = hex::encode(Sha256::digest(format!("one-origin\n{token}")));
+        request.headers().iter().any(|h| h.field.equiv("one-origin") && h.value.as_str() == want)
+    }
+
+    fn respond(&self, mut request: tiny_http::Request) {
+        let path = request.url().split('?').next().unwrap_or_default().to_string();
+        let trusted = self.origin(&request);
+        let answer = match (request.method(), path.as_str()) {
+            (tiny_http::Method::Post, "/server/call" | "/mcp") => {
+                let mut body = vec![];
+                let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
+                match serde_json::from_slice::<Value>(&body) {
+                    Ok(message) => self.rt.block_on(self.handle(&message, trusted)).map(|a| (200, a.to_string())),
+                    Err(e) => Some((400, mcp::error(&Value::Null, -32700, &e.to_string()).to_string())),
+                }
+            }
+            _ => Some((404, json!({ "error": "not found" }).to_string())),
+        };
+        let (status, body) = answer.unwrap_or((202, String::new()));
+        let header = tiny_http::Header::from_bytes("content-type", "application/json").expect("a header");
+        let _ = request.respond(tiny_http::Response::from_string(body).with_status_code(status).with_header(header));
+    }
+}
+
+fn mime(path: &str) -> &'static str {
+    match path.rsplit('.').next().unwrap_or_default() {
+        "html" => "text/html",
+        "js" => "text/javascript",
+        "css" => "text/css",
+        "json" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "md" => "text/markdown",
+        _ => "application/octet-stream",
+    }
+}

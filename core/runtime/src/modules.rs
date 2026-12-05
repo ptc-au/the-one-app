@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, HashMap};
 pub type Hash = [u8; 32];
 
 /// What an app imports from "one": the runtime's, from `js/runtime.js`.
-const ONE: &str = "export const { query, mutation, defineApp, Actor } = globalThis[Symbol.for(\"one.app\")];";
+const ONE: &str = "export const { query, mutation, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, CATEGORIES } = globalThis[Symbol.for(\"one.app\")];";
 
 pub fn hex(h: &Hash) -> String {
     h.iter().map(|b| format!("{b:02x}")).collect()

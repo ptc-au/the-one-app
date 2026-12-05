@@ -9655,6 +9655,7 @@ dependencies = [
  "stateright",
  "swc_common",
  "swc_ts_fast_strip",
+ "tiny_http",
  "tokio",
  "ureq",
  "url",

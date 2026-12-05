@@ -1,0 +1,451 @@
+//! What a server gives an app's code beyond the runtime's own bindings (`bindings::Platform`): the other apps
+//! (`env.APPS`), their hooks (`env.HOOKS`), the network's bucket (`env.BLOBS`), its servers and devices, whether the
+//! caller owns a subject (`ctx.owns`), and a fetch with a Vault item (`env.FETCH(url, { vault })`).
+use super::{Principal, Served, Server};
+use crate::bindings::{Platform, PlatformAnswer, PlatformCall};
+use crate::database::bucket::{BucketStore, S3Bucket, WriteStatus};
+use anyhow::Result;
+use futures::FutureExt;
+use rusty_s3::S3Action;
+use futures::future::BoxFuture;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
+
+/// The network's bucket under a prefix of this server's, so what it keeps never meets what One Core's servers keep
+/// beside it.
+pub struct Prefixed(pub Arc<S3Bucket>, pub String);
+
+impl Prefixed {
+    fn key(&self, key: &str) -> String {
+        format!("{}{key}", self.1)
+    }
+}
+
+impl BucketStore for Prefixed {
+    fn read(&self, key: &str) -> Result<Option<(Vec<u8>, String)>> {
+        self.0.read(&self.key(key))
+    }
+    fn write_if_absent(&self, key: &str, data: &[u8]) -> Result<WriteStatus> {
+        self.0.write_if_absent(&self.key(key), data)
+    }
+    fn write_if_match(&self, key: &str, data: &[u8], etag: Option<&str>) -> Result<WriteStatus> {
+        self.0.write_if_match(&self.key(key), data, etag)
+    }
+    fn write(&self, key: &str, data: &[u8]) -> Result<()> {
+        self.0.write(&self.key(key), data)
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<String>> {
+        let ours = self.1.len();
+        Ok(self.0.list(&self.key(prefix))?.into_iter().map(|k| k[ours..].to_string()).collect())
+    }
+    fn remove(&self, key: &str) -> Result<()> {
+        self.0.remove(&self.key(key))
+    }
+}
+
+/// The platform a server gives its apps' code.
+pub struct Given {
+    pub server: Arc<OnceLock<Weak<Server>>>,
+}
+
+impl Platform for Given {
+    fn call(&self, call: PlatformCall) -> BoxFuture<'static, PlatformAnswer> {
+        let Some(server) = self.server.get().and_then(Weak::upgrade) else {
+            return async { Err("the server is stopping".to_string()) }.boxed();
+        };
+        let rt = server.rt.clone();
+        async move { rt.spawn(async move { server.given(call).await }).await.map_err(|e| e.to_string())? }.boxed()
+    }
+}
+
+/// A refusal, as `failure` in `js/runtime.js` writes one, which the app's code gets as a `RefusedError`.
+fn refused(why: impl Into<String>) -> String {
+    json!({ "name": "RefusedError", "message": why.into() }).to_string()
+}
+
+fn status(code: &str, reason: &str, why: &str) -> String {
+    json!({ "name": "StatusError", "code": code, "reason": reason, "message": why }).to_string()
+}
+
+impl Server {
+    async fn given(self: Arc<Self>, call: PlatformCall) -> PlatformAnswer {
+        let caller: Value = call.caller.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or(Value::Null);
+        let who = Principal {
+            actor: caller["user"].as_str().or(caller["link"].as_str()).map(String::from),
+            subject: call.subject.clone(),
+            caller: if caller.is_null() { json!({ "kind": "housekeeping", "permissions": [] }) } else { caller },
+        };
+        let args = &call.args;
+        let plain = |v: Value| Ok((v, None));
+        match call.what.as_str() {
+            "fetch" => self.vault_fetch(&call, &who).await,
+            "apps.call" => {
+                let (app, tool) = (args["app"].as_str().unwrap_or_default(), args["tool"].as_str().unwrap_or_default());
+                plain(self.apps_call(app, tool, args["args"].clone(), &who).await?)
+            }
+            "apps.list" => {
+                let subject = args["subject"].as_str().map(String::from).or(who.subject.clone());
+                plain(Value::Array(self.installed(subject.as_deref())))
+            }
+            "apps.deployed" => plain(Value::Array(self.deployed())),
+            "apps.skills" => plain(Value::Array(self.skills())),
+            "apps.readSkill" => plain(self.read_skill(args["uri"].as_str().unwrap_or_default())),
+            "hooks.collect" | "hooks.validate" | "hooks.mutate" => {
+                let hook = format!("{}.{}", call.app, args["hook"].as_str().unwrap_or_default());
+                plain(self.hook(call.what.trim_start_matches("hooks."), &hook, args["about"].clone(), &who).await?)
+            }
+            "owns" => plain(json!(self.owns(&who, args["subject"].as_str().unwrap_or_default()))),
+            "network.servers" => plain(json!([{ "key": self.config.key, "device": null }])),
+            "devices.list" => plain(json!([])),
+            "devices.call" => Err(refused(format!("{} isn't a device this server reaches", args["device"]))),
+            what if what.starts_with("blobs.") => self.blobs(&call, &who).await,
+            what => Err(format!("this server has no {what}")),
+        }
+    }
+
+    /// `ctx.owns(subject)`: whether whoever called is `subject`, or one of the network's owners asking for it.
+    fn owns(&self, who: &Principal, subject: &str) -> bool {
+        let Some(actor) = who.actor.as_deref() else { return who.caller["kind"] == "housekeeping" };
+        actor == subject || (subject == "network" && self.config.owners.iter().any(|o| o == actor))
+    }
+
+    /// Another app's query or mutation, as the same subject: one this server runs, or else one of One Core's
+    /// servers' (`elixir`), which a network being built has beside it.
+    async fn apps_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
+        if let Some(served) = self.served(app) {
+            return self.call(&served, tool, args, who, true).await;
+        }
+        let Some(elixir) = &self.config.elixir else {
+            return Err(refused(format!("There's no app {app} on this network")));
+        };
+        let user = who.actor.as_deref().and_then(|a| a.strip_prefix("users/"));
+        let mut meta = json!({ "subject": who.subject });
+        if let Some(user) = user {
+            meta["as"] = json!(user);
+        }
+        let body = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": format!("{app}_{tool}"), "arguments": args, "_meta": meta },
+        });
+        let mut request = reqwest::Client::new().post(format!("{elixir}/server/call")).json(&body);
+        if let Some(token) = &self.config.origin_token {
+            request = request.header("one-origin", hex::encode(Sha256::digest(format!("one-origin\n{token}"))));
+        }
+        let answer: Value = request.send().await.map_err(|e| e.to_string())?.json().await.map_err(|e| e.to_string())?;
+        let result = &answer["result"];
+        if !answer["error"].is_null() {
+            return Err(refused(answer["error"]["message"].as_str().unwrap_or("it failed")));
+        }
+        let text = result["content"][0]["text"].as_str().unwrap_or_default();
+        if result["isError"] == true {
+            return Err(refused(text));
+        }
+        Ok(match &result["structuredContent"] {
+            Value::Null => serde_json::from_str(text).unwrap_or(Value::String(text.into())),
+            Value::Object(o) if o.len() == 1 && o.contains_key("text") => o["text"].clone(),
+            v => v.clone(),
+        })
+    }
+
+    /// Answers each app that subscribes to `hook` with `onHook` gives, by app; for `validate`, the first that
+    /// refuses; for `mutate`, `about` as each changes it in turn.
+    async fn hook(&self, kind: &str, hook: &str, about: Value, who: &Principal) -> Result<Value, String> {
+        let apps: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
+        let mut collected = serde_json::Map::new();
+        let mut about = about;
+        for app in apps {
+            let subscribed: Vec<String> = app.described["triggers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|t| t["kind"] == "hook" && t["hook"] == hook)
+                .filter_map(|t| t["export"].as_str().map(String::from))
+                .collect();
+            for export in subscribed {
+                let (_task, answer) = self.node.call_as(&app.name, &export, &about, who.subject.as_deref(), Some(&who.caller));
+                let answer = answer.await?;
+                match kind {
+                    "collect" => {
+                        collected.insert(app.name.clone(), answer);
+                    }
+                    "validate" if answer["ok"] == false => return Ok(answer),
+                    "mutate" if answer.is_object() => about = answer,
+                    _ => {}
+                }
+            }
+        }
+        Ok(match kind {
+            "collect" => Value::Object(collected),
+            "validate" => json!({ "ok": true }),
+            _ => about,
+        })
+    }
+
+    /// An app's icon, or one of its files', as a client reads it: `ui://<app>/<code>/<path>`.
+    fn file(&self, app: &Served, path: Option<&str>) -> Value {
+        match path {
+            Some(path) if !path.starts_with("ui://") && !path.starts_with("data:") => json!(format!("ui://{}/{}/{path}", app.name, app.code)),
+            Some(path) => json!(path),
+            None => Value::Null,
+        }
+    }
+
+    fn entrypoints(&self, app: &Served) -> Vec<Value> {
+        let title = &app.described["app"]["title"];
+        app.routes
+            .iter()
+            .filter_map(|r| {
+                let category = r.category.as_ref()?;
+                let route = r.route();
+                let page = if route.is_empty() { "client/index.html".into() } else { format!("client/index.html?route=/{route}") };
+                let mut e = json!({ "page": page, "name": title, "icon": self.file(app, app.described["app"]["icon"].as_str()), "category": category });
+                if let Some(badge) = &r.badge {
+                    e["badge"] = json!(badge);
+                }
+                Some(e)
+            })
+            .collect()
+    }
+
+    fn widgets(&self, app: &Served) -> Vec<Value> {
+        let title = &app.described["app"]["title"];
+        app.described["app"]["widgets"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|w| {
+                let tool = app.tool(w["query"].as_str().unwrap_or_default()).and_then(|t| t["name"].as_str()).or(w["query"].as_str());
+                json!({ "name": w.get("name").unwrap_or(title), "tool": format!("{}_{}", app.name, tool.unwrap_or_default()), "sizes": w["sizes"] })
+            })
+            .collect()
+    }
+
+    /// `env.APPS.list()`: the apps that run for a subject. Every app here runs for the whole network.
+    fn installed(&self, _subject: Option<&str>) -> Vec<Value> {
+        self.apps
+            .read()
+            .unwrap()
+            .values()
+            .map(|app| {
+                let m = &app.described["app"];
+                let settings: Vec<Value> = m["settings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|s| {
+                        let mut s = s.clone();
+                        if let Some(badge) = s["badge"].as_str().and_then(|b| app.tool(b)).and_then(|t| t["name"].as_str()) {
+                            s["badge"] = json!(badge);
+                        }
+                        s
+                    })
+                    .collect();
+                json!({
+                    "name": app.name, "app": app.name, "for": "network",
+                    "title": m["title"], "subtitle": m["subtitle"], "category": m["category"],
+                    "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": true,
+                    "settings": settings, "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
+                })
+            })
+            .collect()
+    }
+
+    /// `env.APPS.deployed()`: every app the network has, as an App Store lists it.
+    fn deployed(&self) -> Vec<Value> {
+        self.apps
+            .read()
+            .unwrap()
+            .values()
+            .map(|app| {
+                let m = &app.described["app"];
+                json!({
+                    "app": app.name, "title": m["title"], "subtitle": m["subtitle"], "about": m["about"],
+                    "category": m["category"], "icon": self.file(app, m["icon"].as_str()),
+                    "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
+                    "tools": app.exposed().filter_map(|t| t["name"].as_str().or(t["export"].as_str())).collect::<Vec<_>>(),
+                    "trusted": true, "requires": m["requires"].as_object().cloned().unwrap_or_default(),
+                    "runsFor": ["network"],
+                })
+            })
+            .collect()
+    }
+
+    /// `env.APPS.skills()`: each app's skill, `skill://<app>/SKILL.md`, and the files beside it.
+    fn skills(&self) -> Vec<Value> {
+        self.apps
+            .read()
+            .unwrap()
+            .values()
+            .filter(|app| app.folder.join("SKILL.md").is_file())
+            .map(|app| json!({ "uri": format!("skill://{}/SKILL.md", app.name), "resources": [] }))
+            .collect()
+    }
+
+    fn read_skill(&self, uri: &str) -> Value {
+        let Some((app, path)) = uri.strip_prefix("skill://").and_then(|r| r.split_once('/')) else { return Value::Null };
+        match self.served(app) {
+            Some(served) if !path.contains("..") => {
+                std::fs::read_to_string(served.folder.join(path)).map(Value::String).unwrap_or(Value::Null)
+            }
+            _ => Value::Null,
+        }
+    }
+
+    /// `env.FETCH(url, { vault, account })` in a network being built: the subject's Vault item (`config.vault`) is
+    /// the emulated service's token for its user (`tooling/emulate`), sent as a bearer token, to the emulator the
+    /// address leads to (`outside.json`). The account is chosen as `google_account.ex`'s `account/2` does.
+    async fn vault_fetch(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+        let args = &call.args;
+        let vault = args["vault"].as_str().unwrap_or_default();
+        let items: Vec<Value> = who
+            .subject
+            .as_deref()
+            .and_then(|s| self.config.vault[s][vault].as_array().cloned())
+            .unwrap_or_default();
+        let emails: Vec<&str> = items.iter().filter_map(|i| i["account"].as_str()).collect();
+        let name = args["account"].as_str().unwrap_or_default();
+        let email = match (emails.first(), name) {
+            (None, _) => {
+                return Err(status(
+                    "failed_precondition",
+                    "GOOGLE_ACCOUNT_NOT_SIGNED_IN",
+                    "Sign in to a Google account first: google-account_sign_in gives the link.",
+                ));
+            }
+            (Some(first), "") => *first,
+            (_, name) => {
+                let wanted = name.to_lowercase();
+                let containing: Vec<&&str> = emails.iter().filter(|e| e.to_lowercase().contains(&wanted)).collect();
+                match emails.iter().find(|e| e.to_lowercase() == wanted) {
+                    Some(e) => *e,
+                    None if containing.len() == 1 => containing[0],
+                    None => return Err(refused(format!("No one account matches \"{name}\". They are: {}.", emails.join(", ")))),
+                }
+            }
+        };
+        let item = items.iter().find(|i| i["account"] == email).expect("chosen from them");
+        let mut link = url::Url::parse(args["url"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+        if let Some(query) = args["query"].as_object() {
+            for (k, v) in query {
+                for v in v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]) {
+                    if !v.is_null() {
+                        link.query_pairs_mut().append_pair(k, &v.as_str().map_or_else(|| v.to_string(), String::from));
+                    }
+                }
+            }
+        }
+        let link = link.to_string();
+        let sent = self
+            .config
+            .outside
+            .iter()
+            .filter(|(from, _)| link.starts_with(from.as_str()))
+            .max_by_key(|(from, _)| from.len())
+            .map_or(link.clone(), |(from, to)| format!("{to}{}", &link[from.len()..]));
+        let method = reqwest::Method::from_bytes(args["method"].as_str().unwrap_or("GET").as_bytes()).map_err(|e| e.to_string())?;
+        let mut request = reqwest::Client::new().request(method, sent);
+        for (k, v) in args["headers"].as_object().into_iter().flatten() {
+            request = request.header(k, v.as_str().unwrap_or_default());
+        }
+        request = request.bearer_auth(item["token"].as_str().unwrap_or_default());
+        if let Some(body) = &call.body {
+            request = request.body(body.clone());
+        }
+        let response = request.send().await.map_err(|e| e.to_string())?;
+        let status = response.status().as_u16();
+        let headers: serde_json::Map<String, Value> =
+            response.headers().iter().map(|(k, v)| (k.to_string(), json!(v.to_str().unwrap_or_default()))).collect();
+        let bytes = response.bytes().await.map_err(|e| e.to_string())?;
+        Ok((json!({ "status": status, "headers": headers }), Some(bytes)))
+    }
+
+    /// The bucket's key of an artifact's blob: the app's own for its subject (`""`), or one it made or was given.
+    fn blob_key(&self, call: &PlatformCall, artifact: &str, key: &str) -> Result<String, String> {
+        if key.contains("..") || key.starts_with('/') {
+            return Err(refused(format!("{key} isn't a blob's name")));
+        }
+        let base = if artifact.is_empty() {
+            format!("{}/own/{}", call.subject.as_deref().unwrap_or("network"), call.app)
+        } else {
+            artifact.to_string()
+        };
+        Ok(format!("blobs/{base}/{key}"))
+    }
+
+    /// `env.BLOBS`: an artifact's blobs, as an R2 bucket's, in the network's bucket.
+    async fn blobs(&self, call: &PlatformCall, _who: &Principal) -> PlatformAnswer {
+        let args = call.args.clone();
+        let artifact = args["artifact"].as_str().unwrap_or_default().to_string();
+        let bucket = self.config.bucket.clone();
+        let prefix = self.config.prefix.clone();
+        let what = call.what.clone();
+        match what.as_str() {
+            "blobs.create" => {
+                let id = args["id"].as_str().unwrap_or_default();
+                let subject = call.subject.as_deref().unwrap_or("network");
+                return Ok((json!({ "name": format!("{subject}/made/{}/{id}", call.app) }), None));
+            }
+            "blobs.open" => return Ok((json!({ "name": args["name"] }), None)),
+            "blobs.list" => {
+                let base = self.blob_key(call, &artifact, "")?;
+                let starting = format!("{base}{}", args["prefix"].as_str().unwrap_or_default());
+                let full = format!("{prefix}{starting}");
+                let keys = tokio::task::spawn_blocking(move || bucket.list(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                let skip = prefix.len() + base.len();
+                let objects: Vec<Value> = keys.iter().map(|k| json!({ "key": &k[skip..] })).collect();
+                return Ok((json!({ "objects": objects, "truncated": false, "delimitedPrefixes": [] }), None));
+            }
+            "blobs.delete" => {
+                let keys: Vec<String> = args["keys"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|k| k.as_str())
+                    .map(|k| self.blob_key(call, &artifact, k).map(|k| format!("{prefix}{k}")))
+                    .collect::<Result<_, _>>()?;
+                tokio::task::spawn_blocking(move || keys.iter().try_for_each(|k| bucket.remove(k)))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
+                return Ok((Value::Null, None));
+            }
+            _ => {}
+        }
+        let key = args["key"].as_str().unwrap_or_default().to_string();
+        let full = format!("{prefix}{}", self.blob_key(call, &artifact, &key)?);
+        match what.as_str() {
+            "blobs.head" | "blobs.get" => {
+                let read = tokio::task::spawn_blocking(move || bucket.read(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                Ok(match read {
+                    None => (Value::Null, None),
+                    Some((bytes, etag)) => {
+                        let meta = json!({ "key": key, "size": bytes.len(), "etag": etag.trim_matches('"') });
+                        (meta, (what == "blobs.get").then(|| bytes.into()))
+                    }
+                })
+            }
+            "blobs.put" => {
+                let body = call.body.clone().unwrap_or_default();
+                let size = body.len();
+                let etag = hex::encode(md5ish(&body));
+                tokio::task::spawn_blocking(move || bucket.write(&full, &body)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                Ok((json!({ "key": key, "size": size, "etag": etag, "httpMetadata": args["httpMetadata"] }), None))
+            }
+            "blobs.link" => {
+                let mut get = bucket.bucket.get_object(Some(&bucket.credentials), &full);
+                let filename = args["filename"].as_str().map(String::from).unwrap_or_else(|| key.rsplit('/').next().unwrap_or_default().to_string());
+                get.query_mut().insert("response-content-disposition", format!("attachment; filename=\"{}\"", filename.replace('"', "")));
+                let expires = args["expiresIn"].as_u64().unwrap_or(3600);
+                Ok((json!({ "url": get.sign(Duration::from_secs(expires)).to_string() }), None))
+            }
+            what => Err(format!("this server has no {what}")),
+        }
+    }
+}
+
+/// A short digest of a blob for its etag (R2's is its MD5; this one only needs to change as the bytes do).
+fn md5ish(bytes: &[u8]) -> [u8; 16] {
+    Sha256::digest(bytes)[..16].try_into().expect("16 bytes")
+}

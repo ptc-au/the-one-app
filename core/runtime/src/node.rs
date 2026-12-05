@@ -16,7 +16,8 @@ pub enum Command {
         app: String,
         files: Arc<BTreeMap<String, Vec<u8>>>,
         entry: String,
-        done: oneshot::Sender<anyhow::Result<()>>,
+        /// Its manifest, tools and triggers, as JSON (`Engine::describe`).
+        done: oneshot::Sender<anyhow::Result<String>>,
     },
     Submit {
         task: Task,
@@ -76,15 +77,16 @@ impl Node {
         Node { threads, tasks, pool }
     }
 
-    /// Loads an app's version on every thread.
-    pub async fn load(&self, app: &str, files: BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<()> {
+    /// Loads an app's version on every thread: its manifest, tools and triggers, as JSON.
+    pub async fn load(&self, app: &str, files: BTreeMap<String, Vec<u8>>, entry: &str) -> anyhow::Result<String> {
         let files = Arc::new(files);
+        let mut described = String::new();
         for t in &self.threads {
             let (done, wait) = oneshot::channel();
             let _ = t.tx.send(Command::Load { app: app.into(), files: files.clone(), entry: entry.into(), done });
-            wait.await??;
+            described = wait.await??;
         }
-        Ok(())
+        Ok(described)
     }
 
     fn submit(
@@ -94,13 +96,14 @@ impl Node {
         app: &str,
         args: &serde_json::Value,
         subject: Option<&str>,
+        caller: Option<&serde_json::Value>,
     ) -> (Task, impl Future<Output = Answer> + use<>) {
         let task = self.tasks.fetch_add(1, Ordering::Relaxed);
         let (reply, wait) = oneshot::channel();
         self.threads[thread].load.fetch_add(1, Ordering::Relaxed);
-        let _ = self.threads[thread]
-            .tx
-            .send(Command::Submit { task, inv: Invocation::json(app, what, args, subject, reply) });
+        let mut inv = Invocation::json(app, what, args, subject, reply);
+        inv.caller = caller.map(|c| c.to_string());
+        let _ = self.threads[thread].tx.send(Command::Submit { task, inv });
         let answer = async move {
             let bytes = wait.await.map_err(|_| "its thread stopped".to_string())??;
             serde_json::from_slice(&bytes).map_err(|e| e.to_string())
@@ -116,8 +119,20 @@ impl Node {
         args: &serde_json::Value,
         subject: Option<&str>,
     ) -> (Task, impl Future<Output = Answer> + use<>) {
+        self.call_as(app, function, args, subject, None)
+    }
+
+    /// `call`, with who made it (`one.d.ts`'s `Caller`) for `ctx.caller`.
+    pub fn call_as(
+        &self,
+        app: &str,
+        function: &str,
+        args: &serde_json::Value,
+        subject: Option<&str>,
+        caller: Option<&serde_json::Value>,
+    ) -> (Task, impl Future<Output = Answer> + use<>) {
         let thread = (0..self.threads.len()).min_by_key(|&t| self.threads[t].load.load(Ordering::Relaxed)).unwrap_or(0);
-        self.submit(thread, What::Call { function: function.into() }, app, args, subject)
+        self.submit(thread, What::Call { function: function.into() }, app, args, subject, caller)
     }
 
     /// Calls an actor's method, with its arguments as a JSON array, on the thread its instance lives on.
@@ -129,7 +144,7 @@ impl Node {
     ) -> (Task, impl Future<Output = Answer> + use<>) {
         let thread = actor_thread(&actor, self.threads.len());
         let app = actor.app.clone();
-        self.submit(thread, What::Message { actor, method: method.into() }, &app, args, None)
+        self.submit(thread, What::Message { actor, method: method.into() }, &app, args, None, None)
     }
 
     /// Kills a task wherever it is: every binding it waits on aborted, and its caller told.
@@ -178,7 +193,7 @@ async fn run(
             c = rx.recv() => match c {
                 None | Some(Command::Stop) => return,
                 Some(Command::Load { app, files, entry, done }) => {
-                    let r = e.load_shared(&app, files, &entry).map(|_| ());
+                    let r = e.load_shared(&app, files, &entry).and_then(|code| e.describe(code));
                     let oom = r.as_ref().is_err_and(|err| err.is::<crate::engine::OutOfMemory>());
                     let _ = done.send(r);
                     if oom { Err(crate::engine::OutOfMemory.into()) } else { Ok(()) }
@@ -216,6 +231,7 @@ async fn run(
                 what: What::Message { actor: o.to, method: o.method },
                 args: o.args,
                 subject: None,
+                caller: None,
                 json: false,
                 reply: Some(o.answer),
                 guard: o.guard,

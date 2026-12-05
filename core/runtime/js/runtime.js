@@ -12,6 +12,8 @@ import {
   op_random,
   op_random_bytes,
   op_settled,
+  op_sql,
+  op_alarm,
   op_time,
   op_worker_cancel,
   op_worker_post,
@@ -167,6 +169,97 @@ function database(app, cls, subject) {
   });
 }
 
+/** A cursor over rows `ctx.storage.sql.exec` read, as a Durable Object's `SqlStorageCursor`. */
+function cursor(rows, written) {
+  let at = 0;
+  const columnNames = rows.length ? Object.keys(rows[0]) : [];
+  return {
+    columnNames,
+    rowsRead: rows.length,
+    rowsWritten: written,
+    next: () => (at < rows.length ? { done: false, value: rows[at++] } : { done: true, value: undefined }),
+    toArray: () => rows.slice(at),
+    one() {
+      if (rows.length !== 1) throw new Error(`Expected exactly one row from the query, got ${rows.length}`);
+      return rows[0];
+    },
+    *raw() {
+      for (const r of rows) yield columnNames.map((c) => r[c]);
+    },
+    [Symbol.iterator]() {
+      return this;
+    },
+  };
+}
+
+/** A Durable Object's `ctx.storage`, SQLite only: the call's database, whose writes in one turn commit together. */
+function storage() {
+  const exec = (query, ...bindings) => {
+    const { rows, written } = op_sql(task(), query, bindings);
+    return cursor(rows, written);
+  };
+  return Object.freeze({
+    sql: Object.freeze({
+      exec,
+      get databaseSize() {
+        return exec("select page_count * page_size as size from pragma_page_count(), pragma_page_size()").one().size;
+      },
+    }),
+    transactionSync(closure) {
+      exec("savepoint one_transaction");
+      try {
+        const value = closure();
+        exec("release one_transaction");
+        return value;
+      } catch (e) {
+        exec("rollback to one_transaction");
+        exec("release one_transaction");
+        throw e;
+      }
+    },
+    getAlarm: async () => op_alarm(task(), 0, 0),
+    setAlarm: async (at) => void op_alarm(task(), 1, Number(at instanceof Date ? at.getTime() : at)),
+    deleteAlarm: async () => void op_alarm(task(), 2, 0),
+  });
+}
+
+/** What a binding the server gives (`env.APPS`, `env.BLOBS`, ...) answers, from the platform the server runs. */
+function platform(what, args = {}) {
+  return binding("platform", { what, ...args });
+}
+
+/** A blob of the network's bucket, as an R2 object's body: its bytes stay in the host until they're read. */
+function blobObject(r) {
+  if (r === null) return null;
+  const meta = { key: r.key, size: r.size, etag: r.etag, httpMetadata: r.httpMetadata ?? {} };
+  if (r.blob === undefined) return Object.freeze(meta);
+  const host = new HostBlob(r.blob);
+  return Object.freeze({
+    ...meta,
+    get body() { return host.stream(); },
+    arrayBuffer: () => host.arrayBuffer(),
+    text: () => host.text(),
+    json: async () => JSON.parse(await host.text()),
+    bytes: () => host.bytes(),
+  });
+}
+
+/** An artifact's blobs, with an R2 bucket's API. */
+function artifact(name) {
+  return Object.freeze({
+    name,
+    head: async (key) => blobObject(await platform("blobs.head", { artifact: name, key })),
+    get: async (key) => blobObject(await platform("blobs.get", { artifact: name, key })),
+    async put(key, value, options = {}) {
+      const body = await blob(value instanceof Blob ? new Uint8Array(await value.arrayBuffer()) : ArrayBuffer.isView(value) ? new Uint8Array(value.buffer, value.byteOffset, value.byteLength) : value);
+      return blobObject(await platform("blobs.put", { artifact: name, key, blob: body.id, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata }));
+    },
+    delete: async (keys) => void (await platform("blobs.delete", { artifact: name, keys: Array.isArray(keys) ? keys : [keys] })),
+    list: (options = {}) => platform("blobs.list", { artifact: name, ...options }),
+    link: (key, options = {}) => platform("blobs.link", { artifact: name, key, ...options }),
+  });
+}
+
 /** What an app's code imports from "one". */
 class Actor {
   constructor(ctx, env) {
@@ -174,10 +267,33 @@ class Actor {
     this.env = env;
   }
 }
+/** A refusal for what the caller asked or may do, which isn't a server error. */
+class RefusedError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = "RefusedError";
+  }
+}
+/** An AIP-193 error a caller may retry. */
+class StatusError extends Error {
+  constructor({ code, reason, message }) {
+    super(message);
+    this.name = "StatusError";
+    this.code = code;
+    this.reason = reason;
+  }
+}
+const CATEGORIES = Object.freeze(["Connectors", "Privacy & Security", "Data", "AI", "Agent tools", "Devices", "Developer tools", "Utilities", "Admin"]);
 const query = (def) => Object.freeze({ ...def, kind: "query" });
 const mutation = (def) => Object.freeze({ ...def, kind: "mutation" });
 const defineApp = (def) => Object.freeze({ ...def });
-globalThis[Symbol.for("one.app")] = Object.freeze({ query, mutation, defineApp, Actor });
+const schedule = (def) => Object.freeze({ ...def, kind: "schedule" });
+const onEvent = (def) => Object.freeze({ ...def, kind: "event" });
+const onHook = (def) => Object.freeze({ ...def, kind: "hook" });
+const webhook = (def) => Object.freeze({ ...def, kind: "webhook" });
+globalThis[Symbol.for("one.app")] = Object.freeze({
+  query, mutation, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, CATEGORIES,
+});
 
 /** The app's database Actor class: the one `defineApp({ database })` names, or the one Actor class it exports. */
 function databaseClass(ns) {
@@ -186,12 +302,58 @@ function databaseClass(ns) {
   return (named ?? (actors.length === 1 ? actors[0] : undefined))?.[0];
 }
 
-/** The bindings in `env` for a version of an app and a call's subject; the storage half of `DB` is `src/actor`. */
+/** The bindings in `env` for a version of an app and a call's subject. */
 function bindingsFor(ns, app, subject) {
   const cls = databaseClass(ns);
-  const env = { FETCH: fetch };
-  if (cls !== undefined) env.DB = database(app, cls, subject);
+  const db = storage();
+  const env = {
+    FETCH: fetch,
+    DB: cls === undefined ? db : new Proxy(database(app, cls, subject), { get: (rpc, k) => (k in db ? db[k] : rpc[k]) }),
+    BLOBS: Object.freeze({
+      ...artifact(""),
+      create: async (id) => artifact((await platform("blobs.create", { id })).name),
+      open: async (name, relation = "viewer") => artifact((await platform("blobs.open", { name, relation })).name),
+    }),
+    APPS: Object.freeze({
+      call: (app, tool, args = {}, options = {}) => platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey }),
+      list: (options = {}) => platform("apps.list", options),
+      deployed: () => platform("apps.deployed"),
+      skills: () => platform("apps.skills"),
+      readSkill: (uri) => platform("apps.readSkill", { uri }),
+    }),
+    HOOKS: Object.freeze({
+      collect: (hook, about) => platform("hooks.collect", { hook, about }),
+      validate: (hook, about) => platform("hooks.validate", { hook, about }),
+      mutate: (hook, about) => platform("hooks.mutate", { hook, about }),
+    }),
+    DEVICES: Object.freeze({
+      list: () => platform("devices.list"),
+      call: (device, tool, args = {}) => platform("devices.call", { device, tool, args }),
+    }),
+    NETWORK: Object.freeze({
+      address: NETWORK.address,
+      servers: () => platform("network.servers"),
+    }),
+  };
   return Object.freeze(env);
+}
+
+/** What the server says of the network it runs for, set as it starts (`network`). */
+const NETWORK = { address: null };
+
+/** A call's context: who it's for and who asked. */
+function contextFor(subject, caller) {
+  const controller = new abortSignal.AbortController();
+  return Object.freeze({
+    subject,
+    caller,
+    signal: controller.signal,
+    progress() {},
+    elicit: async () => ({ action: "cancel" }),
+    changed() {},
+    waitUntil() {},
+    owns: (of) => platform("owns", { subject: of }),
+  });
 }
 
 const now = () => Number(op_time(task()) / 1_000_000n);
@@ -267,6 +429,7 @@ async function fetch(input, init = {}) {
   const args = { url: href, method: init.method ?? "GET", headers };
   if (typeof init.vault === "string") args.vault = init.vault;
   if (typeof init.account === "string") args.account = init.account;
+  if (init.query != null) args.query = init.query;
   if (typeof init.body === "string") args.body = init.body;
   else if (init.body != null) args.blob = (await blob(init.body)).id;
   const r = await binding("fetch", args);
@@ -288,20 +451,27 @@ class Headers {
   [Symbol.iterator]() { return this.#map.entries(); }
 }
 
-/** A Response with the parts of the Fetch standard an app reads; its body text, or a blob in the host. */
+/** A Response with the parts of the Fetch standard an app reads; its body text, bytes, or a blob in the host. */
 class Response {
   #body;
   constructor(body = null, init = {}) {
-    this.#body = body;
+    this.#body = body instanceof ArrayBuffer ? new Uint8Array(body) : body;
     this.status = init.status ?? 200;
     this.ok = this.status >= 200 && this.status < 300;
     this.headers = new Headers(init.headers ?? {});
   }
   get body() { return this.#body instanceof HostBlob ? this.#body.stream() : null; }
   async blob() { return blob(this.#body ?? ""); }
-  async text() { return this.#body instanceof HostBlob ? this.#body.text() : (this.#body ?? ""); }
+  async bytes() {
+    const b = this.#body;
+    if (b instanceof HostBlob) return b.bytes();
+    if (ArrayBuffer.isView(b)) return new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    if (typeof b?.getReader === "function") return (await blob(b)).bytes();
+    return core.encode(b ?? "");
+  }
+  async text() { return typeof this.#body === "string" ? this.#body : new encoding.TextDecoder().decode(await this.bytes()); }
   async json() { return JSON.parse(await this.text()); }
-  async arrayBuffer() { return this.#body instanceof HostBlob ? this.#body.arrayBuffer() : core.encode(this.#body ?? "").buffer; }
+  async arrayBuffer() { const b = await this.bytes(); return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength); }
 }
 
 const globals = {
@@ -380,8 +550,38 @@ const instances = new SafeMap();
 /** Actors whose instance is to be made, from which code, at their next message. */
 const pending = new SafeMap();
 
+/** Why a task failed, as JSON: its class's name, message and, for a `StatusError`, its code and reason. */
 function failure(e) {
-  return core.encode(String(e?.stack ?? e));
+  const why = e instanceof Error
+    ? { name: e.name, message: e.message, code: e.code, reason: e.reason, stack: e.stack }
+    : { name: "Error", message: String(e) };
+  return core.encode(JSON.stringify(why));
+}
+
+/** A binding's failure as the error it was: a refusal or a status from another app or the server stays one. */
+function errorFrom(text) {
+  let why;
+  try {
+    why = JSON.parse(text);
+  } catch {
+    return new Error(text);
+  }
+  if (why?.name === "RefusedError") return new RefusedError(why.message);
+  if (why?.name === "StatusError") return new StatusError(why);
+  return new Error(why?.message ?? text);
+}
+
+/** A task's answer as plain data: a `Response` (a file) as its type and bytes, in base64. */
+async function plain(value) {
+  if (!(value instanceof Response)) return value;
+  const bytes = new Uint8Array(await value.arrayBuffer());
+  return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytesBase64(bytes) } };
+}
+
+function bytesBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return base64.btoa(s);
 }
 
 function settle(t, ok, value) {
@@ -390,16 +590,40 @@ function settle(t, ok, value) {
     bytes = ok ? core.serialize(value) : failure(value);
   } catch (e) {
     ok = false;
-    bytes = failure(`its answer isn't plain data: ${e}`);
+    bytes = failure(new Error(`its answer isn't plain data: ${e}`));
   }
   op_settled(t, ok, bytes);
+}
+
+/** What the server lists of an app's version: its manifest, tools and triggers, as JSON. */
+function describe(ns) {
+  const exportOf = (v) => Object.entries(ns).find(([, x]) => x === v)?.[0];
+  const tools = [];
+  const triggers = [];
+  for (const [name, v] of Object.entries(ns)) {
+    if (v === null || typeof v !== "object" || typeof v.handler !== "function") continue;
+    const { handler: _h, ...rest } = v;
+    if (v.kind === "query" || v.kind === "mutation") tools.push({ ...rest, export: name });
+    else triggers.push({ ...rest, export: name });
+  }
+  const { database: _d, widgets, badge, ...app } = ns.app ?? {};
+  return JSON.stringify({
+    app: {
+      ...app,
+      database: _d === undefined ? undefined : exportOf(_d),
+      widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })),
+      badge: badge === undefined ? undefined : exportOf(badge),
+    },
+    tools,
+    triggers,
+  });
 }
 
 /**
  * Starts a task: a call of a query or mutation (`kind` 0), or a message to an actor's method (`kind` 1), its instance
  * made first if it has none. It runs to its first `await`; its answer comes back by `op_settled`.
  */
-function start(t, code, kind, actor, member, args, subject) {
+function start(t, code, kind, actor, member, args, subject, caller) {
   const previous = core.getAsyncContext();
   core.setAsyncContext(t);
   try {
@@ -409,19 +633,21 @@ function start(t, code, kind, actor, member, args, subject) {
     if (kind === 0) {
       const fn = ns[member];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
-      result = fn.handler(a, bindingsFor(ns, app, subject), Object.freeze({ subject }));
+      const env = bindingsFor(ns, app, subject);
+      const ctx = contextFor(subject, caller === null ? null : JSON.parse(caller));
+      result = fn.kind === "schedule" ? fn.handler(env, ctx) : fn.handler(a, env, ctx);
     } else {
       let instance = instances.get(actor);
       if (instance === undefined) {
         const p = pending.get(actor);
         const made = codes.get(p.code);
-        instance = new made.ns[p.cls](Object.freeze({ id: p.name }), bindingsFor(made.ns, made.app, p.name));
+        instance = new made.ns[p.cls](Object.freeze({ id: Object.freeze({ name: p.name }), storage: storage() }), bindingsFor(made.ns, made.app, p.name));
         instances.set(actor, instance);
       }
       if (member === "constructor" || typeof instance[member] !== "function") throw new Error(`no method ${member}`);
       result = instance[member](...a);
     }
-    PromisePrototypeThen(Promise.resolve(result), (v) => settle(t, true, v), (e) => settle(t, false, e));
+    PromisePrototypeThen(PromisePrototypeThen(Promise.resolve(result), plain), (v) => settle(t, true, v), (e) => settle(t, false, e));
   } catch (e) {
     settle(t, false, e);
   } finally {
@@ -436,7 +662,7 @@ globalThis[Symbol.for("one.runtime")] = {
     const w = waits.get(id);
     if (w === undefined) return;
     waits.delete(id);
-    if (kind === 2) w.reject(new Error(value));
+    if (kind === 2) w.reject(errorFrom(value));
     else w.resolve(value);
   },
   /** A task was killed: what it waited on goes, unanswered. */
@@ -452,6 +678,12 @@ globalThis[Symbol.for("one.runtime")] = {
     pending.delete(actor);
   },
   code: (id, ns, app) => codes.set(id, { ns, app }),
+  /** An app version's manifest, tools and triggers, as JSON. */
+  describe: (id) => describe(codes.get(id).ns),
+  /** What the server says of the network it serves: its address. */
+  network: (address) => {
+    NETWORK.address = address;
+  },
   drop: (id) => {
     codes.delete(id);
     workerHandlers.delete(id);

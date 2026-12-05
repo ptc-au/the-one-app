@@ -33,12 +33,13 @@ eetf = "0.10"
 swc_common = "28"
 swc_ts_fast_strip = "61"
 ureq = "3"
-reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
 dashmap = "6"
 bytes = "1"
 futures = "0.3"
 rusty-s3 = "0.11"
 url = "2"
+tiny_http = "0.12"
 
 # DrumBrake, V8's interpreter for WebAssembly on a phone, needs pointer compression, which rusty_v8 has no prebuilt iOS
 # for: `.github/workflows/v8-ios.yml` builds it, `tooling/rusty-v8-ios` fetches it. Other targets keep the prebuilt.

@@ -15,6 +15,48 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::Notify;
 
+/// Whose an app's database is (a subject's, or the network's for `own: "network"`) and its migrations.
+#[derive(Clone, Debug, Default)]
+pub struct DatabaseOf {
+    pub network: bool,
+    pub migrations: Vec<String>,
+}
+
+impl DatabaseOf {
+    /// From an app's manifest (`defineApp`).
+    pub fn of(app: &Value) -> Self {
+        Self {
+            network: app["own"] == "network",
+            migrations: app["migrations"]
+                .as_array()
+                .map(|m| m.iter().filter_map(|s| s.as_str().map(String::from)).collect())
+                .unwrap_or_default(),
+        }
+    }
+}
+
+/// A binding the server that runs the runtime gives, which the runtime alone can't: `env.APPS`, `env.BLOBS`,
+/// `env.HOOKS`, `env.DEVICES`, `env.NETWORK.servers()`, `ctx.owns` and a Vault item's `env.FETCH`.
+pub struct PlatformCall {
+    /// The app whose code asks.
+    pub app: String,
+    pub subject: Option<String>,
+    /// Who made the call, as JSON (`one.d.ts`'s `Caller`).
+    pub caller: Option<String>,
+    /// Which binding: `apps.call`, `blobs.get`, `fetch` and so on.
+    pub what: String,
+    pub args: Value,
+    /// A request's or a blob's body, from the host.
+    pub body: Option<bytes::Bytes>,
+}
+
+/// Its answer, and bytes kept in the host as a blob for the task (`blob` in the answer names it).
+pub type PlatformAnswer = Result<(Value, Option<bytes::Bytes>), String>;
+
+pub trait Platform: Send + Sync {
+    fn call(&self, call: PlatformCall) -> futures::future::BoxFuture<'static, PlatformAnswer>;
+}
+
 /// Aborts one binding's work.
 #[derive(Default)]
 pub struct Abort {
@@ -385,6 +427,36 @@ pub fn op_binding(
                 got => got,
             };
         }
+        // A Vault item's fetch, and what only the server gives, go to the platform the server runs.
+        if name == "platform" || (name == "fetch" && args.get("vault").is_some_and(Value::is_string)) {
+            let (platform, call) = {
+                let h = host.borrow();
+                let running = h.tasks.get(&task);
+                let body = args["blob"]
+                    .as_u64()
+                    .and_then(|b| h.blobs.get(b))
+                    .or_else(|| args["body"].as_str().map(|s| bytes::Bytes::from(s.to_string())));
+                let call = PlatformCall {
+                    app: app_name.clone(),
+                    subject: running.and_then(|r| r.log.subject.clone()),
+                    caller: running.and_then(|r| r.caller.clone()),
+                    what: if name == "fetch" { "fetch".into() } else { args["what"].as_str().unwrap_or_default().into() },
+                    args: args.clone(),
+                    body,
+                };
+                (h.platform.clone(), call)
+            };
+            let Some(platform) = platform else { return Got::Failed(format!("this runtime has no {}", call.what)) };
+            return match platform.call(call).await {
+                Ok((mut v, bytes)) => {
+                    if let Some(b) = bytes {
+                        v["blob"] = json!(host.borrow().blobs.put(task, b));
+                    }
+                    Got::Value(v)
+                }
+                Err(e) => Got::Failed(e),
+            };
+        }
         match name.as_str() {
             "sleep" => {
                 tokio::time::sleep(std::time::Duration::from_millis(args.as_u64().unwrap_or(0))).await;
@@ -413,6 +485,78 @@ pub fn op_binding(
         }
     };
     ask(&host, task, &name, args, work)
+}
+
+/// The database a task's call is for, its transaction opened this turn if it isn't yet.
+fn database(host: &Shared, task: Task) -> Result<(Arc<crate::actor::ActorHost>, crate::actor::ActorId), String> {
+    let (actors, id, of, open) = {
+        let h = host.borrow();
+        let running = h.tasks.get(&task).ok_or("killed")?;
+        let actors = h.actors.clone().ok_or("this runtime keeps no databases")?;
+        let of = h.databases.get(&running.app_name).cloned().unwrap_or_default();
+        let key = match (&running.actor, of.network) {
+            (Some(actor), _) => actor.name.clone(),
+            (None, true) => "network".to_string(),
+            (None, false) => running.log.subject.clone().unwrap_or_else(|| "network".into()),
+        };
+        let id = crate::actor::ActorId::new(running.app_name.clone(), key);
+        let open = h.open.get(&task) == Some(&id);
+        (actors, id, of, open)
+    };
+    if !open {
+        let schema: Vec<&str> = of.migrations.iter().map(String::as_str).collect();
+        actors.begin(&id, &crate::database::bucket::Codec::Plain, &schema).map_err(|e| e.to_string())?;
+        host.borrow_mut().open.insert(task, id.clone());
+    }
+    Ok((actors, id))
+}
+
+/// `ctx.storage.sql.exec(query, ...bindings)` in the call's database: its rows, and how many it wrote. What a turn
+/// writes commits as it ends (`Engine::end_turn`).
+#[op2]
+#[serde]
+pub fn op_sql(
+    state: &mut OpState,
+    #[number] task: u64,
+    #[string] sql: String,
+    #[serde] params: Vec<Value>,
+) -> Result<serde_json::Value, JsErrorBox> {
+    let args = json!({ "sql": sql, "params": params });
+    let got = answered(state, task, "sql", args, |host| match database(host, task) {
+        Err(e) => Got::Failed(e),
+        Ok((actors, id)) => match actors.exec(&id, &sql, &params) {
+            Ok((rows, written)) => Got::Value(json!({ "rows": rows, "written": written })),
+            Err(e) => Got::Failed(format!("{e:#}")),
+        },
+    })?;
+    match got {
+        Got::Value(v) => Ok(v),
+        Got::Failed(e) => Err(JsErrorBox::generic(e)),
+        _ => Err(JsErrorBox::generic("replay: the task asked for sql where it didn't")),
+    }
+}
+
+/// `ctx.storage.getAlarm()` (`op` 0), `setAlarm(at)` (1) or `deleteAlarm()` (2) in the call's database.
+#[op2]
+#[serde]
+pub fn op_alarm(state: &mut OpState, #[number] task: u64, op: u32, at: f64) -> Result<serde_json::Value, JsErrorBox> {
+    let set = match op {
+        1 => Some(Some(at as i64)),
+        2 => Some(None),
+        _ => None,
+    };
+    let got = answered(state, task, "alarm", json!({ "op": op, "at": at }), |host| match database(host, task) {
+        Err(e) => Got::Failed(e),
+        Ok((actors, id)) => match actors.alarm_op(&id, set) {
+            Ok(at) => Got::Value(json!(at)),
+            Err(e) => Got::Failed(format!("{e:#}")),
+        },
+    })?;
+    match got {
+        Got::Value(v) => Ok(v),
+        Got::Failed(e) => Err(JsErrorBox::generic(e)),
+        _ => Err(JsErrorBox::generic("replay: the task asked for its alarm where it didn't")),
+    }
 }
 
 /// A method of an actor, wherever it is: the binding's id; its answer comes as structured-clone bytes.

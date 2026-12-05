@@ -1,0 +1,194 @@
+//! An app as the runtime serves it: its `apps/<app>/v8/` folder at a commit, its server code and its
+//! `v8/package.json` dependencies bundled into one ES module by esbuild (types stripped), kept by the hash of its
+//! bytes, and its screens (`client/routes/`) listed from their literal exports (`check/routes.ts`), so no app code
+//! runs to list them. The manifest, tools and triggers come from the loaded code itself (`Engine::describe`).
+use anyhow::{Context, Result, bail};
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// The runtime's own folder, where its bundler (`bundle/`) and route lister (`check/`) are installed.
+pub fn runtime_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+}
+
+/// A screen: a file route in `client/routes/`, and an MCP Apps tool.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Route {
+    /// Its file, from `client/routes/`: `[app]/[section].tsx`.
+    pub file: String,
+    pub description: Option<String>,
+    pub args: Option<Value>,
+    /// An entrypoint's category on the Home Screen (`launcher`, `settings`, `app-store`), and its badge's query.
+    pub category: Option<String>,
+    pub badge: Option<String>,
+}
+
+impl Route {
+    /// Its route path without its file's extension, as SolidStart's: `[app]/[section]`, `` for `index`.
+    pub fn route(&self) -> String {
+        let stem = self.file.rsplit_once('.').map_or(self.file.as_str(), |(s, _)| s);
+        let parts: Vec<&str> = stem.split('/').filter(|p| *p != "index").collect();
+        parts.join("/")
+    }
+
+    /// Its tool's name after `<app>_`: its route's words, `[param]` as `param`, `index` for the app's first screen.
+    pub fn tool(&self) -> String {
+        let route = self.route();
+        if route.is_empty() {
+            return "index".into();
+        }
+        route.replace(['[', ']'], "").replace(['/', '-'], "_")
+    }
+
+    /// Its path as OpenAPI's paths say it, its params in braces: `{app}/{section}`.
+    pub fn path(&self) -> String {
+        self.route().replace('[', "{").replace(']', "}")
+    }
+
+    /// Its path with `args` filled in, the rest after `?`, as a link to it opens it: `/settings/vault/accounts`.
+    pub fn link(&self, app: &str, args: &serde_json::Map<String, Value>) -> String {
+        let mut used = vec![];
+        let mut out = format!("/{app}");
+        for part in self.route().split('/').filter(|p| !p.is_empty()) {
+            let value = match part.strip_prefix('[').and_then(|p| p.strip_suffix(']')) {
+                Some(param) => {
+                    used.push(param.to_string());
+                    match &args.get(param) {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(v) => v.to_string(),
+                        None => String::new(),
+                    }
+                }
+                None => part.to_string(),
+            };
+            out.push('/');
+            out.push_str(&url::form_urlencoded::byte_serialize(value.as_bytes()).collect::<String>());
+        }
+        let query: Vec<String> = args
+            .iter()
+            .filter(|(k, _)| !used.contains(k))
+            .map(|(k, v)| {
+                let v = match v {
+                    Value::String(s) => s.clone(),
+                    v => v.to_string(),
+                };
+                url::form_urlencoded::Serializer::new(String::new()).append_pair(k, &v).finish()
+            })
+            .collect();
+        if !query.is_empty() {
+            out.push('?');
+            out.push_str(&query.join("&"));
+        }
+        out
+    }
+}
+
+/// An app's version, built: its server code by path, its entry, and its screens.
+pub struct Built {
+    pub app: String,
+    pub commit: String,
+    pub files: BTreeMap<String, Vec<u8>>,
+    pub entry: String,
+    pub routes: Vec<Route>,
+    /// Its `v8/` folder in the checkout the build was made from.
+    pub folder: PathBuf,
+}
+
+fn run(command: &mut Command, what: &str) -> Result<Vec<u8>> {
+    let out = command.output().with_context(|| format!("{what}: couldn't run {:?}", command.get_program()))?;
+    if !out.status.success() {
+        bail!("{what}: {}{}", String::from_utf8_lossy(&out.stderr), String::from_utf8_lossy(&out.stdout));
+    }
+    Ok(out.stdout)
+}
+
+/// The commit `rev` names in `repo`.
+pub fn commit(repo: &Path, rev: &str) -> Result<String> {
+    let out = run(Command::new("git").arg("-C").arg(repo).args(["rev-parse", "--verify", &format!("{rev}^{{commit}}")]), "the commit")?;
+    Ok(String::from_utf8(out)?.trim().to_string())
+}
+
+/// Every app's `v8/` folder at `commit` in `repo`, once, under `work/<commit>`: an app's code may import another's
+/// (the Google apps share `google-account`'s).
+fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
+    let folder = work.join(commit);
+    if folder.is_dir() {
+        return Ok(folder);
+    }
+    let writing = work.join(format!("{commit}.writing"));
+    let _ = std::fs::remove_dir_all(&writing);
+    std::fs::create_dir_all(&writing)?;
+    let archive = run(
+        Command::new("git").arg("-C").arg(repo).args(["archive", commit, "--"])
+            .args([":(glob)apps/*/v8/**", ":(glob)apps/*/SKILL.md"])
+            .args([":(glob)apps/*/*.svg", ":(glob)apps/*/*.png", ":(glob)apps/*/client/*.svg", ":(glob)apps/*/client/*.png"]),
+        "the apps' code at the commit",
+    )?;
+    let mut tar = Command::new("tar").arg("-x").arg("-C").arg(&writing).stdin(std::process::Stdio::piped()).spawn()?;
+    std::io::Write::write_all(tar.stdin.as_mut().expect("piped"), &archive)?;
+    anyhow::ensure!(tar.wait()?.success(), "unpacking the apps' code failed");
+    if std::fs::rename(&writing, &folder).is_err() {
+        let _ = std::fs::remove_dir_all(&writing);
+    }
+    Ok(folder)
+}
+
+/// Builds `app` at `commit` of `repo`, in `work`: installs its `v8/package.json` dependencies, bundles its
+/// `server/index.ts` with them into one ES module, and lists its screens.
+pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
+    let root = checkout(repo, commit, work)?;
+    let folder = root.join("apps").join(app).join("v8");
+    anyhow::ensure!(folder.join("server/index.ts").is_file(), "{app} has no v8/server/index.ts at {commit}");
+    let manifest = folder.join("package.json");
+    let has_dependencies = std::fs::read(&manifest)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .is_some_and(|p| p["dependencies"].as_object().is_some_and(|d| !d.is_empty()));
+    if has_dependencies && !folder.join("node_modules").is_dir() {
+        run(
+            Command::new("bun").args(["install", "--production", "--ignore-scripts"]).current_dir(&folder),
+            &format!("{app}'s packages"),
+        )?;
+    }
+    let runtime = runtime_dir();
+    let out = work.join(format!("{commit}-{app}.js"));
+    run(
+        Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
+            .arg(folder.join("server/index.ts"))
+            .args([
+                "--bundle",
+                "--format=esm",
+                "--platform=neutral",
+                "--main-fields=module,main",
+                "--external:one",
+                "--log-level=warning",
+                "--legal-comments=none",
+            ])
+            .arg(format!("--outfile={}", out.display())),
+        &format!("bundling {app}"),
+    )?;
+    let routes = run(
+        Command::new("bun").arg(runtime.join("check/routes.ts")).arg(&folder),
+        &format!("{app}'s screens"),
+    )?;
+    let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
+    let files = BTreeMap::from([("server.js".to_string(), std::fs::read(&out)?)]);
+    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server.js".into(), routes, folder })
+}
+
+/// Installs the runtime's bundler and route lister where they aren't yet.
+pub fn install_tools() -> Result<()> {
+    let runtime = runtime_dir();
+    for dir in ["bundle", "check"] {
+        if !runtime.join(dir).join("node_modules").is_dir() {
+            run(
+                Command::new("bun").args(["install", "--frozen-lockfile"]).current_dir(runtime.join(dir)),
+                &format!("the runtime's {dir} tools"),
+            )?;
+        }
+    }
+    Ok(())
+}

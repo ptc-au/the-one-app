@@ -5,9 +5,10 @@ use crate::database::bucket::{BucketStore, Codec};
 use crate::database::lease::Seen;
 use crate::database::storage::{DatabaseStorage, Held, Place, SqlTx, StorageError};
 use anyhow::Result;
+use serde_json::{Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// An Actor instance: an app's, for one id (a subject's data, or a name the app gives).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -28,11 +29,21 @@ pub struct ActorHost {
     pub data_dir: PathBuf,
     pub bucket: Arc<dyn BucketStore>,
     slots: Mutex<HashMap<ActorId, Arc<Mutex<Option<Held>>>>>,
+    /// The databases with a transaction open, a turn of JavaScript's, and whether it set the alarm: another waits.
+    open: Mutex<HashMap<ActorId, bool>>,
+    closed: Condvar,
 }
 
 impl ActorHost {
     pub fn new(server: impl Into<String>, data_dir: impl Into<PathBuf>, bucket: Arc<dyn BucketStore>) -> Self {
-        Self { server: server.into(), data_dir: data_dir.into(), bucket, slots: Mutex::default() }
+        Self {
+            server: server.into(),
+            data_dir: data_dir.into(),
+            bucket,
+            slots: Mutex::default(),
+            open: Mutex::default(),
+            closed: Condvar::new(),
+        }
     }
 
     fn place(&self, id: &ActorId) -> Place {
@@ -85,6 +96,95 @@ impl ActorHost {
         handler: impl FnMut(&mut SqlTx<'_>) -> Result<T>,
     ) -> std::result::Result<(T, u64), StorageError> {
         self.holding(id, codec, |storage| storage.transaction(codec, schema, seen, handler))
+    }
+
+    /// Opens a transaction in `id`'s database, for a turn of JavaScript's (`ctx.storage`): one at a time, so a turn
+    /// on another thread waits until this one's commits. It ends with `commit` or `rollback`.
+    pub fn begin(&self, id: &ActorId, codec: &Codec, schema: &[&str]) -> std::result::Result<(), StorageError> {
+        {
+            let mut open = self.open.lock().unwrap();
+            while open.contains_key(id) {
+                open = self.closed.wait(open).unwrap();
+            }
+            open.insert(id.clone(), false);
+        }
+        let begun = self.holding(id, codec, |storage| storage.begin(codec, schema, Seen::Any));
+        if begun.is_err() {
+            self.close(id);
+        }
+        begun
+    }
+
+    /// `ctx.storage.sql.exec` in `id`'s open transaction: the rows, and how many it wrote.
+    pub fn exec(&self, id: &ActorId, sql: &str, params: &[Value]) -> Result<(Vec<Map<String, Value>>, u64)> {
+        self.with_tx(id, |tx| {
+            let rows = tx.exec(sql, params)?;
+            Ok((rows, tx.written()))
+        })
+    }
+
+    /// `ctx.storage.getAlarm()`, or with `set`, `setAlarm(at)` (`deleteAlarm()` with `None`), in `id`'s open
+    /// transaction.
+    pub fn alarm_op(&self, id: &ActorId, set: Option<Option<i64>>) -> Result<Option<i64>> {
+        if set.is_some() {
+            self.open.lock().unwrap().insert(id.clone(), true);
+        }
+        self.with_tx(id, |tx| match set {
+            Some(at) => tx.set_alarm(at).map(|()| at),
+            None => tx.get_alarm(),
+        })
+    }
+
+    fn with_tx<R>(&self, id: &ActorId, f: impl FnOnce(&mut SqlTx<'_>) -> Result<R>) -> Result<R> {
+        let slot = self.slot(id);
+        let slot = slot.lock().unwrap();
+        match &*slot {
+            Some(Held::Here(storage)) => f(&mut storage.tx()?),
+            _ => anyhow::bail!("the database isn't open here"),
+        }
+    }
+
+    /// Commits `id`'s open transaction once what it changed is logged.
+    pub fn commit(&self, id: &ActorId) -> std::result::Result<u64, StorageError> {
+        let alarm_set = self.open.lock().unwrap().get(id).copied().unwrap_or(false);
+        let slot = self.slot(id);
+        let committed = {
+            let mut slot = slot.lock().unwrap();
+            let done = match slot.as_mut() {
+                Some(Held::Here(storage)) => storage.commit(alarm_set),
+                _ => Err(StorageError::HeldBy(None)),
+            };
+            if matches!(done, Err(StorageError::HeldBy(_) | StorageError::Ambiguous)) {
+                *slot = None;
+            }
+            done
+        };
+        self.close(id);
+        committed
+    }
+
+    /// Throws away what `id`'s open transaction did.
+    pub fn rollback(&self, id: &ActorId) {
+        if let Some(Held::Here(storage)) = self.slot(id).lock().unwrap().as_mut() {
+            storage.rollback();
+        }
+        self.close(id);
+    }
+
+    fn close(&self, id: &ActorId) {
+        self.open.lock().unwrap().remove(id);
+        self.closed.notify_all();
+    }
+
+    /// The databases this server holds now.
+    pub fn held(&self) -> Vec<ActorId> {
+        self.slots
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, s)| matches!(&*s.lock().unwrap(), Some(Held::Here(_))))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Takes `id`'s lease from the server holding it, which didn't run a call passed to it, unless that server is

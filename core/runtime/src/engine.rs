@@ -69,6 +69,8 @@ pub struct Invocation {
     pub args: Vec<u8>,
     /// Who it's for: a person, a sharing link, or none for housekeeping.
     pub subject: Option<String>,
+    /// Who made the call, as JSON (`one.d.ts`'s `Caller`), for `ctx.caller`.
+    pub caller: Option<String>,
     /// Whether its arguments come and its answer goes as JSON text.
     pub json: bool,
     pub reply: Option<Reply>,
@@ -89,6 +91,7 @@ impl Invocation {
             what,
             args: args.to_string().into_bytes(),
             subject: subject.map(Into::into),
+            caller: None,
             json: true,
             reply: Some(reply),
             guard: None,
@@ -126,6 +129,8 @@ pub trait Forward {
 pub struct Running {
     pub app: App,
     pub app_name: String,
+    /// Who made the call, as JSON (`one.d.ts`'s `Caller`).
+    pub caller: Option<String>,
     pub code: Code,
     pub actor: Option<ActorKey>,
     pub log: CallLog,
@@ -158,6 +163,12 @@ pub struct Host {
     pub forward: Option<Rc<dyn Forward>>,
     /// Each loaded version's app, files and entry, to load it again in a new isolate or a worker's.
     pub files: HashMap<Code, Loaded>,
+    /// Each app's database: whose it is and its migrations, from its manifest.
+    pub databases: HashMap<String, bindings::DatabaseOf>,
+    /// The database each task has a transaction open in, this turn: it commits as the turn ends.
+    pub open: HashMap<Task, crate::actor::ActorId>,
+    /// What the server gives that the runtime doesn't: `env.APPS`, `env.BLOBS`, a Vault item's `env.FETCH` and more.
+    pub platform: Option<Arc<dyn bindings::Platform>>,
 }
 
 /// A version's app, files by path, and entry.
@@ -178,6 +189,8 @@ deno_core::extension!(
         bindings::op_random,
         bindings::op_random_bytes,
         bindings::op_settled,
+        bindings::op_sql,
+        bindings::op_alarm,
         crate::pool::op_worker_post,
         crate::pool::op_worker_cancel,
     ],
@@ -192,6 +205,8 @@ struct Fns {
     construct: v8::Global<v8::Function>,
     evict: v8::Global<v8::Function>,
     code: v8::Global<v8::Function>,
+    describe: v8::Global<v8::Function>,
+    network: v8::Global<v8::Function>,
     drop: v8::Global<v8::Function>,
     worker_begin: v8::Global<v8::Function>,
     worker_end: v8::Global<v8::Function>,
@@ -217,6 +232,9 @@ pub struct Options {
     /// The database Actors this server holds (`src/actor`).
     pub actors: Option<Arc<crate::actor::ActorHost>>,
     pub snapshot: Option<&'static [u8]>,
+    pub platform: Option<Arc<dyn bindings::Platform>>,
+    /// The network's public address, as `env.NETWORK.address`.
+    pub address: Option<String>,
 }
 
 impl Default for Options {
@@ -231,6 +249,8 @@ impl Default for Options {
             tasks: Arc::new(1.into()),
             actors: None,
             snapshot: None,
+            platform: None,
+            address: None,
         }
     }
 }
@@ -383,6 +403,8 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
             construct: get("construct")?,
             evict: get("evict")?,
             code: get("code")?,
+            describe: get("describe")?,
+            network: get("network")?,
             drop: get("drop")?,
             worker_begin: get("workerBegin")?,
             worker_end: get("workerEnd")?,
@@ -392,6 +414,13 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
             decode: get("decode")?,
         }
     };
+    if let Some(address) = &options.address {
+        deno_core::scope!(scope, &mut js);
+        let f = v8::Local::new(scope, &fns.network);
+        let recv = v8::undefined(scope).into();
+        let a = v8::String::new(scope, address).unwrap().into();
+        f.call(scope, recv, &[a]);
+    }
     let watchdog = Watchdog::start(js.v8_isolate().thread_safe_handle(), options.cut_off);
     Ok((js, fns, watchdog))
 }
@@ -429,6 +458,9 @@ impl Engine {
             actors: options.actors.clone(),
             forward: None,
             files: HashMap::new(),
+            databases: HashMap::new(),
+            open: HashMap::new(),
+            platform: options.platform.clone(),
         }));
         let oom = Arc::new(AtomicBool::new(false));
         let (js, fns, watchdog) = isolate(&options, &host, &oom)?;
@@ -577,10 +609,20 @@ impl Engine {
                 (fns.code.clone(), vec![id, ns, app])
             })?;
             self.host.borrow_mut().files.insert(code, (name.to_string(), files, entry.to_string()));
+            let described: serde_json::Value = serde_json::from_str(&self.describe(code)?)?;
+            self.host.borrow_mut().databases.insert(name.to_string(), bindings::DatabaseOf::of(&described["app"]));
         }
         let actions = self.host.borrow_mut().sched.step(Event::Load { app, code });
         self.apply(actions)?;
         Ok(code)
+    }
+
+    /// A loaded version's manifest, tools and triggers, as JSON (`describe` in `js/runtime.js`).
+    pub fn describe(&mut self, code: Code) -> anyhow::Result<String> {
+        let describe = self.fns.describe.clone();
+        let v = self.js_call(|scope, _| (describe, vec![v8::Integer::new_from_unsigned(scope, code).into()]))?;
+        deno_core::scope!(scope, &mut self.js);
+        Ok(v8::Local::new(scope, v).to_rust_string_lossy(scope))
     }
 
     /// A new task's id, unique across the node.
@@ -811,8 +853,8 @@ impl Engine {
 
     fn start(&mut self, task: Task, code: Code) -> anyhow::Result<()> {
         let inv = self.invocations.get(&task).expect("a started task was submitted");
-        let (app_name, name, args, subject, json) =
-            (inv.app.clone(), inv.name(), inv.args.clone(), inv.subject.clone(), inv.json);
+        let (app_name, name, args, subject, caller, json) =
+            (inv.app.clone(), inv.name(), inv.args.clone(), inv.subject.clone(), inv.caller.clone(), inv.json);
         let (kind, actor, actor_key, member) = match &inv.what {
             What::Call { function } => (0, 0, None, function.clone()),
             What::Message { actor, method } => (1, self.actors[actor], Some(actor.clone()), method.clone()),
@@ -831,7 +873,7 @@ impl Engine {
         let replay = self.replaying.take();
         self.host.borrow_mut().tasks.insert(
             task,
-            Running { app, app_name, code, actor: actor_key, log, replay, calls: 0, returned: 0 },
+            Running { app, app_name, caller: caller.clone(), code, actor: actor_key, log, replay, calls: 0, returned: 0 },
         );
         let start = self.fns.start.clone();
         let r = self.js_call_cut(|scope, _| {
@@ -841,6 +883,10 @@ impl Engine {
                 None => v8::null(scope).into(),
             };
             let args = uint8(scope, args);
+            let caller = match &caller {
+                Some(c) => v8::String::new(scope, c).unwrap().into(),
+                None => v8::null(scope).into(),
+            };
             (
                 start,
                 vec![
@@ -851,9 +897,11 @@ impl Engine {
                     member,
                     args,
                     subject,
+                    caller,
                 ],
             )
         });
+        self.end_turn(task);
         match r {
             Ok(Some(_)) => Ok(()),
             Ok(None) => self.ran_over(task),
@@ -861,6 +909,31 @@ impl Engine {
             Err(e) => {
                 self.host.borrow_mut().settled.push((task, Err(e.to_string())));
                 Ok(())
+            }
+        }
+    }
+
+    /// A task's turn ended: what it wrote to its database commits together, or none of it where the turn threw or
+    /// was cut off. A commit the bucket refused fails the task.
+    fn end_turn(&mut self, task: Task) {
+        let Some(id) = self.host.borrow_mut().open.remove(&task) else { return };
+        let actors = self.host.borrow().actors.clone().expect("a database was opened");
+        let failed = self.host.borrow().settled.iter().any(|(t, r)| *t == task && r.is_err());
+        if failed || self.watchdog.fired() {
+            actors.rollback(&id);
+            return;
+        }
+        if let Err(e) = actors.commit(&id) {
+            let why = format!("{{\"name\":\"Error\",\"message\":\"Couldn't keep what it wrote: {}\"}}", e.to_string().replace('"', "'"));
+            let mut h = self.host.borrow_mut();
+            match h.settled.iter_mut().find(|(t, _)| *t == task) {
+                Some(settled) => settled.1 = Err(why),
+                None => {
+                    drop(h);
+                    eprintln!("runtime: {task}: {why}");
+                    let actions = self.host.borrow_mut().sched.step(Event::Kill { task, why: Why::Killed });
+                    let _ = self.apply(actions);
+                }
             }
         }
     }
@@ -995,6 +1068,7 @@ impl Engine {
                 };
                 (resume, vec![number(scope, binding), v8::Integer::new(scope, kind).into(), value])
             });
+            self.end_turn(task);
             match r {
                 Ok(Some(_)) => {}
                 Ok(None) => self.ran_over(task)?,
@@ -1027,6 +1101,7 @@ impl Engine {
                         what,
                         args: o.args,
                         subject: None,
+                        caller: None,
                         json: false,
                         reply: Some(o.answer),
                         guard: o.guard,
@@ -1064,6 +1139,7 @@ impl Engine {
                 what,
                 args: log.args.clone(),
                 subject: log.subject.clone(),
+                caller: None,
                 json: false,
                 reply: None,
                 guard: None,
