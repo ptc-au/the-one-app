@@ -85,6 +85,7 @@ pub struct Host {
     pub logged: HashMap<App, u64>,
     pub logging: HashMap<Step, (String, Vec<u8>)>,
     pub table: Arc<needs::Table>,
+    pub actors: Option<Arc<crate::actor::ActorHost>>,
     pub pids: Arc<std::sync::atomic::AtomicU64>,
     /// WebAssembly modules' bytes by hash, and each version's by path.
     pub wasm: HashMap<String, Vec<u8>>,
@@ -138,6 +139,7 @@ pub struct Options {
     /// none without one.
     pub bucket: Option<needs::Bucket>,
     pub table: Arc<needs::Table>,
+    pub actors: Option<Arc<crate::actor::ActorHost>>,
     pub pids: Arc<std::sync::atomic::AtomicU64>,
     pub snapshot: Option<&'static [u8]>,
 }
@@ -151,6 +153,7 @@ impl Default for Options {
             db: None,
             bucket: None,
             table: Arc::default(),
+            actors: None,
             pids: Arc::new(1.into()),
             snapshot: None,
         }
@@ -253,6 +256,7 @@ impl Engine {
             logged: HashMap::new(),
             logging: HashMap::new(),
             table: options.table,
+            actors: options.actors,
             pids: options.pids,
             wasm: HashMap::new(),
             wasm_paths: HashMap::new(),
