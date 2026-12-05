@@ -35,6 +35,110 @@ pub fn owner_of(name: &str) -> Option<&str> {
     }
 }
 
+fn whom(owner: &str) -> &str {
+    if owner == "network" {
+        "the network"
+    } else {
+        owner.rsplit('/').next().unwrap_or(owner)
+    }
+}
+
+fn whose(owner: &str) -> String {
+    format!("{}'s", whom(owner))
+}
+
+/// Exact refusal reason and message when the edge didn't hand an encrypted artifact's keys (`encryption.ex` 120-172).
+pub fn unopened_refusal(
+    artifact: &str,
+    owner: &str,
+    actor: Option<&str>,
+    edge_holds_slot: bool,
+) -> (&'static str, String) {
+    if edge_holds_slot {
+        (
+            "NO_SERVER_OPENS_KEY",
+            format!(
+                "{artifact} is encrypted, and the network's edge didn't hand its keys to this server for this call. It hands them for a call of {}, or a job they allowed while they're away.",
+                whose(owner)
+            ),
+        )
+    } else {
+        let said = format!("{artifact} is encrypted, and the network's edge doesn't hold {} key for it yet.", whose(owner));
+        if actor == Some(owner) {
+            (
+                "KEY_NOT_SET_UP",
+                format!(
+                    "Your key isn't set up yet.\n\n{said} A device of yours that holds your key hands it over by itself while its app is open, and so does your passkey, on the network's sign-in page: sign-in_unlock_with_passkey gives the link to open."
+                ),
+            )
+        } else {
+            ("NO_SERVER_OPENS_KEY", said)
+        }
+    }
+}
+
+/// Pure state machine for opening an encrypted artifact's keys: try edge -> if missing and a user's signed call has
+/// online key-holding devices, ask each holder device in turn (`from_device`) -> retry edge once -> else refuse.
+/// Model-checked in `core/runtime/checks/encryption_open.rs`.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum OpenState {
+    TryEdge,
+    AskDevice { index: usize, edge_holds_slot: bool },
+    RetryEdge,
+    Opened,
+    Refused { reason: &'static str },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OpenEvent {
+    EdgeOk,
+    EdgeNone { edge_holds_slot: bool },
+    DeviceHanded,
+    DeviceNoHand,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct OpenContext {
+    pub is_user_owner: bool,
+    pub is_own_call: bool,
+    pub has_signed_call: bool,
+    pub holders: usize,
+}
+
+pub fn open_step(state: &OpenState, ctx: &OpenContext, event: OpenEvent) -> OpenState {
+    match (state, event) {
+        (OpenState::TryEdge, OpenEvent::EdgeOk) => OpenState::Opened,
+        (OpenState::TryEdge, OpenEvent::EdgeNone { edge_holds_slot }) => {
+            if ctx.is_user_owner && ctx.has_signed_call && ctx.holders > 0 {
+                OpenState::AskDevice { index: 0, edge_holds_slot }
+            } else {
+                OpenState::Refused { reason: refusal_reason(ctx.is_own_call, edge_holds_slot) }
+            }
+        }
+        (OpenState::AskDevice { .. }, OpenEvent::DeviceHanded) => OpenState::RetryEdge,
+        (OpenState::AskDevice { index, edge_holds_slot }, OpenEvent::DeviceNoHand) => {
+            if index + 1 < ctx.holders {
+                OpenState::AskDevice { index: index + 1, edge_holds_slot: *edge_holds_slot }
+            } else {
+                OpenState::Refused { reason: refusal_reason(ctx.is_own_call, *edge_holds_slot) }
+            }
+        }
+        (OpenState::RetryEdge, OpenEvent::EdgeOk) => OpenState::Opened,
+        (OpenState::RetryEdge, OpenEvent::EdgeNone { edge_holds_slot }) => {
+            OpenState::Refused { reason: refusal_reason(ctx.is_own_call, edge_holds_slot) }
+        }
+        (terminal, _) => terminal.clone(),
+    }
+}
+
+fn refusal_reason(is_own_call: bool, edge_holds_slot: bool) -> &'static str {
+    if !edge_holds_slot && is_own_call {
+        "KEY_NOT_SET_UP"
+    } else {
+        "NO_SERVER_OPENS_KEY"
+    }
+}
+
 /// The name `artifact` had when its owner's key was made (under `keyed_owner`, if renamed since).
 pub fn keyed_name(artifact: &str, owner: &str, keyed_owner: &str) -> String {
     if keyed_owner == owner {
@@ -203,27 +307,136 @@ impl Server {
         Some((codec_from_keys(keys, owner, keyed_owner), chosen.epoch))
     }
 
-    /// Opens an encrypted artifact's codec and epoch for `who`, refusing if the edge doesn't hand its keys.
+    /// Online devices of `owner` that hold `owner`'s encryption key (`devices` table in `encryption` DB, or One Core's
+    /// `<owner>/made/encryption/key/devices/` blobs), with their current iroh endpoint addresses.
+    async fn online_holders(&self, owner: &str) -> Vec<(String, iroh::EndpointAddr)> {
+        if !owner.starts_with("users/") {
+            return vec![];
+        }
+        let online: BTreeMap<String, iroh::EndpointAddr> = self
+            .devices
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, w)| w.user == owner)
+            .map(|(k, w)| (k.clone(), w.address.clone()))
+            .collect();
+        if online.is_empty() {
+            return vec![];
+        }
+        let actors = self.actors.clone();
+        let bucket = self.config.bucket.clone();
+        let owner_s = owner.to_string();
+        let held: Vec<String> = tokio::task::spawn_blocking(move || {
+            let id = crate::actor::ActorId::new("encryption", owner_s.clone());
+            if let Ok((devices, _)) = actors.call(&id, &Codec::Plain, &[], crate::database::lease::Seen::Any, |tx| {
+                let rows = tx.exec("select device from devices order by device", &[], true).unwrap_or_default();
+                Ok(rows.into_iter().filter_map(|r| r["device"].as_str().map(String::from)).collect::<Vec<_>>())
+            }) && !devices.is_empty()
+            {
+                return devices;
+            }
+            let prefix = format!("{owner_s}/made/encryption/key/devices/");
+            bucket
+                .list(&prefix)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|k| k.strip_prefix(&prefix).map(String::from))
+                .collect()
+        })
+        .await
+        .unwrap_or_default();
+        held.into_iter().filter_map(|d| online.get(&d).cloned().map(|addr| (d, addr))).collect()
+    }
+
+    /// Asks one online holder device to hand keys over to the edge (`encryption_servers`), without waking it.
+    async fn ask_holder(&self, device: &str, address: &iroh::EndpointAddr, signed: &Value) -> bool {
+        let Ok(reached) = self.reach(device, address).await else { return false };
+        let message = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "encryption_servers",
+                "arguments": {},
+                "_meta": { "one/signed": signed, "timeout": 20_000 },
+            },
+        });
+        let Ok(Ok(bytes)) = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            reached.ask(message.to_string().as_bytes(), |_| {}),
+        )
+        .await
+        else {
+            self.reached.lock().unwrap().remove(device);
+            return false;
+        };
+        let Ok(answer) = serde_json::from_slice::<Value>(&bytes) else { return false };
+        answer["result"]["structuredContent"]["artifacts"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty())
+    }
+
+    /// Opens an encrypted artifact's codec and epoch for `who`: asks the edge, falls back to an online key-holding
+    /// device (`from_device`) for a user's signed call, retries the edge once, and otherwise refuses with One Core's
+    /// exact `KEY_NOT_SET_UP` / `NO_SERVER_OPENS_KEY` wording (`encryption.ex` 120-172).
     pub(super) async fn open_encrypted(&self, artifact: &str, who: &Principal) -> Result<(Codec, u32), String> {
         let owner = owner_of(artifact).ok_or_else(|| {
             json!({ "name": "RefusedError", "message": format!("{artifact} has no owner") }).to_string()
         })?;
         let keyed_owner = self.keyed_owner(owner).await;
         let keyed_artifact = keyed_name(artifact, owner, &keyed_owner);
+        let signed = &who.caller["client"]["signed"];
+        let edge_key = self.edge_machine().await.ok().flatten().map(|(k, _)| k);
 
-        if let Some(chosen) = self.read_chosen(artifact).await
-            && let Some(opened) = self.edge_keys(owner, &keyed_owner, &keyed_artifact, &chosen, who).await
-        {
-            return Ok(opened);
+        let holders = if owner.starts_with("users/") && signed.is_object() {
+            self.online_holders(owner).await
+        } else {
+            vec![]
+        };
+        let ctx = OpenContext {
+            is_user_owner: owner.starts_with("users/"),
+            is_own_call: who.actor.as_deref() == Some(owner),
+            has_signed_call: signed.is_object(),
+            holders: holders.len(),
+        };
+
+        let mut state = OpenState::TryEdge;
+        let mut last_edge_holds_slot = false;
+        loop {
+            match state {
+                OpenState::TryEdge | OpenState::RetryEdge => {
+                    let chosen = self.read_chosen(artifact).await;
+                    last_edge_holds_slot = match (&chosen, &edge_key) {
+                        (Some(c), Some(e)) => c.slots.contains_key(e),
+                        _ => false,
+                    };
+                    if let Some(ref c) = chosen
+                        && let Some(opened) = self.edge_keys(owner, &keyed_owner, &keyed_artifact, c, who).await
+                    {
+                        let _ = open_step(&state, &ctx, OpenEvent::EdgeOk);
+                        return Ok(opened);
+                    }
+                    state = open_step(&state, &ctx, OpenEvent::EdgeNone { edge_holds_slot: last_edge_holds_slot });
+                }
+                OpenState::AskDevice { index, .. } => {
+                    let (ref device, ref addr) = holders[index];
+                    let handed = self.ask_holder(device, addr, signed).await;
+                    state = open_step(&state, &ctx, if handed { OpenEvent::DeviceHanded } else { OpenEvent::DeviceNoHand });
+                }
+                OpenState::Opened => unreachable!(),
+                OpenState::Refused { .. } => {
+                    let (reason, message) = unopened_refusal(artifact, owner, who.actor.as_deref(), last_edge_holds_slot);
+                    return Err(json!({
+                        "name": "StatusError",
+                        "code": "failed_precondition",
+                        "reason": reason,
+                        "message": message,
+                    })
+                    .to_string());
+                }
+            }
         }
-
-        Err(json!({
-            "name": "StatusError",
-            "code": "failed_precondition",
-            "reason": "NO_SERVER_OPENS_KEY",
-            "message": format!("{artifact} is encrypted, and the network's edge didn't hand its keys to this server for this call."),
-        })
-        .to_string())
     }
 
     /// Synchronous bridge for `Platform::codec` from a V8 thread (which runs its own current-thread tokio runtime).

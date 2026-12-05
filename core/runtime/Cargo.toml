@@ -93,3 +93,7 @@ path = "checks/database_timers.rs"
 [[test]]
 name = "fetch_routing"
 path = "checks/fetch_routing.rs"
+
+[[test]]
+name = "encryption_open"
+path = "checks/encryption_open.rs"
