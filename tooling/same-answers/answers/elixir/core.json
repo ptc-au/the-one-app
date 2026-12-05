@@ -1129,7 +1129,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "476eafb24c245296e71be565fc6712e6"
+        "requestId": "c0a2376de5aeafdec45217087d49f057"
        }
       ],
       "message": "solid-2.0 has no file nothing.md. Its files: CHEATSHEET.md"
@@ -1150,7 +1150,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "27935a56ce58ac0f1698d77936077cec"
+        "requestId": "14798734606bbef914a40638d24dee40"
        }
       ],
       "message": "There's no skill nothing. skills {} lists every one."
@@ -1171,7 +1171,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "894ec998b2c91b76b417146d35925bb7"
+        "requestId": "801a4642a87c1d636fb4a3f90fda8ac6"
        }
       ],
       "message": "nothing has no skills here. skills {} lists every one."
@@ -1192,7 +1192,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "ec4b9c45be53654c669738352bd777a1"
+        "requestId": "5dfac2a33bea4d526541f4ba3af27de7"
        }
       ],
       "message": "file is one of a skill's files, so it needs the skill's name: { name: \"building-apps\", file: \"...\" }."
@@ -1285,7 +1285,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "cbbcf148763db86d648533f3e9161af5"
+        "requestId": "d65d8939374b075115db730ebf5ce8f3"
        }
       ],
       "message": "query is needed."
@@ -1472,7 +1472,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "dc8566d983d92fc28220f662a856a4fc"
+        "requestId": "852dac21ffe9a1c443cd1f9fcd0fb2d0"
        }
       ],
       "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}"
@@ -1499,7 +1499,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "40dfaa35622feb26b355b2f8eadca1b4"
+        "requestId": "66dffc9bb98a6a04af0b2df9adf1ed30"
        }
       ],
       "message": "calls: Expected any of the schemata to match but none did."
@@ -1580,7 +1580,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "834a26cb8d764f935f825f4ebcc3b168"
+        "requestId": "1ff1e21eb609635385f2650fef9eb9b7"
        }
       ],
       "message": "There's no app named nothing-by-this-name"
@@ -1591,6 +1591,201 @@
   {
    "step": 29,
    "as": "owner",
+   "tool": "services",
+   "answer": {
+    "structuredContent": {
+     "names": {
+      "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b": "server",
+      "c13fe7c500ebca1405fb680723abe82c2698a17af5288b1147643f3473ba952b": "runtime"
+     },
+     "server": "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b",
+     "servers": [
+      "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b",
+      "c13fe7c500ebca1405fb680723abe82c2698a17af5288b1147643f3473ba952b"
+     ],
+     "services": [
+      {
+       "app": "android-emulator",
+       "auto": false,
+       "called": "Android Emulator's emulators",
+       "lacks": {},
+       "needs": "A Linux x86 machine with KVM (/dev/kvm) and pasta (the passt package), and Java. It runs Android emulators as the user this server runs as, about 2 GB of memory and a CPU or two each while they run. It uses the Android SDK where ANDROID_HOME or ~/Android/Sdk has one, and otherwise installs Google's command-line tools, emulator and an Android 16 system image in its own folder, accepting Google's SDK licences, the first time it's used (a few GB). Each phone has a network of its own, reaching the internet but nothing on this machine.",
+       "os": [
+        "linux"
+       ],
+       "servers": [],
+       "service": "AndroidEmulator.Emulator"
+      },
+      {
+       "app": "chrome",
+       "auto": true,
+       "called": "Chrome's browsers",
+       "lacks": {},
+       "needs": "Podman, to run each browser in a container of its own, about 4 GB of memory each while it runs, or else the network's Cloudflare fallback, which runs each as a Cloudflare Container. The first browser on a server loads Chrome's image (about 1.2 GB) from the network's bucket.",
+       "os": [
+        "linux"
+       ],
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "Chrome.Browser"
+      },
+      {
+       "app": "containers",
+       "auto": true,
+       "called": "Containers' Podman",
+       "lacks": {},
+       "needs": "A Linux machine with Podman (rootless is best), which pulls images and runs containers as the user this server runs as, for everyone this server acts for. Containers get no host files, no host network and no privileges unless someone asks for a folder of this machine by name. A container that starts again after a reboot (restart: always) needs Podman's podman-restart user service enabled and the user lingering, which creating one enables: systemctl --user enable podman-restart.service and loginctl enable-linger.",
+       "os": [
+        "linux"
+       ],
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "Containers.Podman"
+      },
+      {
+       "app": "greptimedb",
+       "auto": true,
+       "called": "GreptimeDB",
+       "lacks": {},
+       "needs": "Podman, to run GreptimeDB's container where this server is the network's active one.",
+       "os": null,
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "GreptimeDB.Server"
+      },
+      {
+       "app": "iphone-simulator",
+       "auto": false,
+       "called": "iPhone Simulator's simulators",
+       "lacks": {},
+       "needs": "A network server, which keeps where each simulator is in its life. The simulators run on its people's Macs, each asked through the One App open there: Apple silicon, macOS 15 or later, Xcode 26 or later with an iOS runtime, and uv, about 2 GB of memory each while one runs.",
+       "os": [
+        "linux"
+       ],
+       "servers": [],
+       "service": "IphoneSimulator.Simulator"
+      },
+      {
+       "app": "sandbox",
+       "auto": true,
+       "called": "Sandbox's wall",
+       "lacks": {},
+       "needs": "Podman (bubblewrap on the Cloudflare fallback), which runs each untrusted app in a container of its own, with no network, none of the machine's files but what One Core hands it, and 1 GB of memory at most. The first on a server loads the app's image (about 80 MB) from the network's bucket.",
+       "os": [
+        "linux"
+       ],
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "Sandbox.Wall"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "install_service",
+   "answer": {
+    "isError": true,
+    "text": "network/apps/gmail has no services",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3cd3cca957a5f7e66e6f5856f8657216"
+       }
+      ],
+      "message": "network/apps/gmail has no services"
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "owner",
+   "tool": "uninstall_service",
+   "answer": {
+    "isError": true,
+    "text": "Gmail.Anything of network/apps/gmail isn't installed on this server",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4023190a9e1cb21ef792670a1fa5a4e7"
+       }
+      ],
+      "message": "Gmail.Anything of network/apps/gmail isn't installed on this server"
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "install_service",
+   "answer": {
+    "isError": true,
+    "text": "There's no app named nothing-by-this-name",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9c4bb04d6f909a2e35dc3e30cbfad959"
+       }
+      ],
+      "message": "There's no app named nothing-by-this-name"
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "owner",
+   "tool": "add_server",
+   "answer": {
+    "isError": true,
+    "text": "The network's edge answered 500",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d710680132f24ba89ef9e743f4ba3628"
+       }
+      ],
+      "message": "The network's edge answered 500"
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "remove_server",
+   "answer": {
+    "structuredContent": {
+     "for": "network",
+     "server": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
    "tool": "upload",
    "answer": {
     "structuredContent": {
@@ -1598,14 +1793,14 @@
       "if-none-match": "*"
      },
      "method": "PUT",
-     "upload": "uploads/283b0b23acc923caf559fed531640336",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/283b0b23acc923caf559fed531640336?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065929Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=ab43bedae64df86346ecdafa8809a3c6e3e312673741f9d4ee1a11729b29f7b5"
+     "upload": "uploads/37e1b10c76eb11a3de2527f5cf54eedd",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/owner/own/gmail/uploads/37e1b10c76eb11a3de2527f5cf54eedd?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T070152Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=b43368e1dc10ebf7649fe303e26ffd73b88f951d2d48f35aab341febd8c1a9df"
     },
     "page": {}
    }
   },
   {
-   "step": 30,
+   "step": 36,
    "as": "owner",
    "tool": "upload",
    "answer": {
@@ -1617,7 +1812,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "a502693fc82c0101a7ef60673c329138"
+        "requestId": "0ed016545a79593693fdd89a07adf5a3"
        }
       ],
       "message": "There's no app named nothing"
@@ -1626,7 +1821,7 @@
    }
   },
   {
-   "step": 31,
+   "step": 37,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2395,7 +2590,7 @@
    }
   },
   {
-   "step": 32,
+   "step": 38,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2424,7 +2619,7 @@
    }
   },
   {
-   "step": 33,
+   "step": 39,
    "as": "alice",
    "tool": "apps",
    "answer": {
@@ -2436,7 +2631,7 @@
    }
   },
   {
-   "step": 34,
+   "step": 40,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2679,7 +2874,7 @@
    }
   },
   {
-   "step": 35,
+   "step": 41,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2696,7 +2891,7 @@
    }
   },
   {
-   "step": 36,
+   "step": 42,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2707,7 +2902,7 @@
    }
   },
   {
-   "step": 37,
+   "step": 43,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2718,7 +2913,7 @@
    }
   },
   {
-   "step": 38,
+   "step": 44,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2729,7 +2924,7 @@
    }
   },
   {
-   "step": 39,
+   "step": 45,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2740,7 +2935,7 @@
    }
   },
   {
-   "step": 40,
+   "step": 46,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2752,7 +2947,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "c0463c3129ec7b7c53bafa9bfc93cd8b"
+        "requestId": "747625ca068634b832d21a9ed3e4ebb9"
        }
       ],
       "message": "solid-2.0 has no file nothing.md. Its files: CHEATSHEET.md"
@@ -2761,7 +2956,7 @@
    }
   },
   {
-   "step": 41,
+   "step": 47,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2773,7 +2968,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "7656955439fac306ab0666395ea8088c"
+        "requestId": "cb9df7eca9c505e25c7ba6b67ad972e6"
        }
       ],
       "message": "There's no skill nothing. skills {} lists every one."
@@ -2782,7 +2977,7 @@
    }
   },
   {
-   "step": 42,
+   "step": 48,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2794,7 +2989,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "9f1bc0ee24539c879a2c59818c45a1d7"
+        "requestId": "bebfe00f0e730f37f59b6b4713f5fb48"
        }
       ],
       "message": "nothing has no skills here. skills {} lists every one."
@@ -2803,7 +2998,7 @@
    }
   },
   {
-   "step": 43,
+   "step": 49,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2815,7 +3010,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4033a48eedccd80505b117588d4c1c6f"
+        "requestId": "6e2210f18cac212c6dc01167e646a57e"
        }
       ],
       "message": "file is one of a skill's files, so it needs the skill's name: { name: \"building-apps\", file: \"...\" }."
@@ -2824,7 +3019,7 @@
    }
   },
   {
-   "step": 44,
+   "step": 50,
    "as": "alice",
    "tool": "skills",
    "answer": {
@@ -2835,7 +3030,7 @@
    }
   },
   {
-   "step": 45,
+   "step": 51,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2846,7 +3041,7 @@
    }
   },
   {
-   "step": 46,
+   "step": 52,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2857,7 +3052,7 @@
    }
   },
   {
-   "step": 47,
+   "step": 53,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2868,7 +3063,7 @@
    }
   },
   {
-   "step": 48,
+   "step": 54,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2879,7 +3074,7 @@
    }
   },
   {
-   "step": 49,
+   "step": 55,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2890,7 +3085,7 @@
    }
   },
   {
-   "step": 50,
+   "step": 56,
    "as": "alice",
    "tool": "search",
    "answer": {
@@ -2908,7 +3103,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8e7bb327db6bd378554b16e068e173e3"
+        "requestId": "b60d750aedf8a1ac6c192c6020b5c3da"
        }
       ],
       "message": "query is needed."
@@ -2917,7 +3112,7 @@
    }
   },
   {
-   "step": 51,
+   "step": 57,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -2985,7 +3180,7 @@
    }
   },
   {
-   "step": 52,
+   "step": 58,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -3083,7 +3278,7 @@
    }
   },
   {
-   "step": 53,
+   "step": 59,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -3095,7 +3290,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "8d2f94fc3ec783249627e9d068ab4d29"
+        "requestId": "ae40363b99e8545772e86cadecd8efbe"
        }
       ],
       "message": "{\"calls\":[{\"error\":\"tools.nothing.here isn't a tool's path. search gives each exactly, as tools.gmail.search.\",\"ok\":false,\"path\":\"tools.nothing.here\"}]}"
@@ -3104,7 +3299,7 @@
    }
   },
   {
-   "step": 54,
+   "step": 60,
    "as": "alice",
    "tool": "call",
    "answer": {
@@ -3122,7 +3317,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "105b5fa8f7c018060a76cbf9ada1c26c"
+        "requestId": "da458e9314b41cd43d9efd82f6c920cf"
        }
       ],
       "message": "calls: Expected any of the schemata to match but none did."
@@ -3131,7 +3326,7 @@
    }
   },
   {
-   "step": 55,
+   "step": 61,
    "as": "alice",
    "tool": "open",
    "answer": {
@@ -3144,7 +3339,7 @@
    }
   },
   {
-   "step": 56,
+   "step": 62,
    "as": "alice",
    "tool": "open",
    "answer": {
@@ -3165,7 +3360,7 @@
    }
   },
   {
-   "step": 57,
+   "step": 63,
    "as": "alice",
    "tool": "open",
    "answer": {
@@ -3178,7 +3373,7 @@
    }
   },
   {
-   "step": 58,
+   "step": 64,
    "as": "alice",
    "tool": "open",
    "answer": {
@@ -3191,7 +3386,7 @@
    }
   },
   {
-   "step": 59,
+   "step": 65,
    "as": "alice",
    "tool": "open",
    "answer": {
@@ -3203,7 +3398,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "bb657bbf4dba0272d68962d290cbb364"
+        "requestId": "c05d72a98b3448dcd7609af879ea84c3"
        }
       ],
       "message": "There's no app named nothing-by-this-name"
@@ -3212,7 +3407,211 @@
    }
   },
   {
-   "step": 60,
+   "step": 66,
+   "as": "alice",
+   "tool": "services",
+   "answer": {
+    "structuredContent": {
+     "names": {
+      "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b": "server",
+      "c13fe7c500ebca1405fb680723abe82c2698a17af5288b1147643f3473ba952b": "runtime"
+     },
+     "server": "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b",
+     "servers": [
+      "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b",
+      "c13fe7c500ebca1405fb680723abe82c2698a17af5288b1147643f3473ba952b"
+     ],
+     "services": [
+      {
+       "app": "android-emulator",
+       "auto": false,
+       "called": "Android Emulator's emulators",
+       "lacks": {},
+       "needs": "A Linux x86 machine with KVM (/dev/kvm) and pasta (the passt package), and Java. It runs Android emulators as the user this server runs as, about 2 GB of memory and a CPU or two each while they run. It uses the Android SDK where ANDROID_HOME or ~/Android/Sdk has one, and otherwise installs Google's command-line tools, emulator and an Android 16 system image in its own folder, accepting Google's SDK licences, the first time it's used (a few GB). Each phone has a network of its own, reaching the internet but nothing on this machine.",
+       "os": [
+        "linux"
+       ],
+       "servers": [],
+       "service": "AndroidEmulator.Emulator"
+      },
+      {
+       "app": "chrome",
+       "auto": true,
+       "called": "Chrome's browsers",
+       "lacks": {},
+       "needs": "Podman, to run each browser in a container of its own, about 4 GB of memory each while it runs, or else the network's Cloudflare fallback, which runs each as a Cloudflare Container. The first browser on a server loads Chrome's image (about 1.2 GB) from the network's bucket.",
+       "os": [
+        "linux"
+       ],
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "Chrome.Browser"
+      },
+      {
+       "app": "containers",
+       "auto": true,
+       "called": "Containers' Podman",
+       "lacks": {},
+       "needs": "A Linux machine with Podman (rootless is best), which pulls images and runs containers as the user this server runs as, for everyone this server acts for. Containers get no host files, no host network and no privileges unless someone asks for a folder of this machine by name. A container that starts again after a reboot (restart: always) needs Podman's podman-restart user service enabled and the user lingering, which creating one enables: systemctl --user enable podman-restart.service and loginctl enable-linger.",
+       "os": [
+        "linux"
+       ],
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "Containers.Podman"
+      },
+      {
+       "app": "greptimedb",
+       "auto": true,
+       "called": "GreptimeDB",
+       "lacks": {},
+       "needs": "Podman, to run GreptimeDB's container where this server is the network's active one.",
+       "os": null,
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "GreptimeDB.Server"
+      },
+      {
+       "app": "iphone-simulator",
+       "auto": false,
+       "called": "iPhone Simulator's simulators",
+       "lacks": {},
+       "needs": "A network server, which keeps where each simulator is in its life. The simulators run on its people's Macs, each asked through the One App open there: Apple silicon, macOS 15 or later, Xcode 26 or later with an iOS runtime, and uv, about 2 GB of memory each while one runs.",
+       "os": [
+        "linux"
+       ],
+       "servers": [],
+       "service": "IphoneSimulator.Simulator"
+      },
+      {
+       "app": "sandbox",
+       "auto": true,
+       "called": "Sandbox's wall",
+       "lacks": {},
+       "needs": "Podman (bubblewrap on the Cloudflare fallback), which runs each untrusted app in a container of its own, with no network, none of the machine's files but what One Core hands it, and 1 GB of memory at most. The first on a server loads the app's image (about 80 MB) from the network's bucket.",
+       "os": [
+        "linux"
+       ],
+       "servers": [
+        "0d9811053fb4c41f17e3db932dafb99c90ea63513b497e8efc5d0bf87449467b"
+       ],
+       "service": "Sandbox.Wall"
+      }
+     ]
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 67,
+   "as": "alice",
+   "tool": "install_service",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ddd03dbd213df798b26e34b2c33bf3cf"
+       }
+      ],
+      "message": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 68,
+   "as": "alice",
+   "tool": "uninstall_service",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e3484f8bbe3aea8cdb4426ea73de6a07"
+       }
+      ],
+      "message": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 69,
+   "as": "alice",
+   "tool": "install_service",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "09856f6438ad112a33838b3b23840c52"
+       }
+      ],
+      "message": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 70,
+   "as": "alice",
+   "tool": "add_server",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5c3f037562def0e6ae00e4d12a11e8e8"
+       }
+      ],
+      "message": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 71,
+   "as": "alice",
+   "tool": "remove_server",
+   "answer": {
+    "isError": true,
+    "text": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c2d38f1a7ef075ed86e67167e51dfc34"
+       }
+      ],
+      "message": "users/alice isn't an owner of network. Whoever owns it shares it, with permissions_share."
+     }
+    }
+   }
+  },
+  {
+   "step": 72,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -3221,14 +3620,14 @@
       "if-none-match": "*"
      },
      "method": "PUT",
-     "upload": "uploads/918c1d7267431fd66b0b41ea5a83e61a",
-     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/918c1d7267431fd66b0b41ea5a83e61a?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T065939Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=df6723198d33eb752a4c1b08ab94b12f0ed4ea85d274576b50deef1f35dec822"
+     "upload": "uploads/482b5d1914e32ce2274cc85cbce79bb9",
+     "url": "http://127.0.0.1:23095/network-5757249631d534c9/users/alice/own/gmail/uploads/482b5d1914e32ce2274cc85cbce79bb9?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential=a899d77a8820577a%2F20261205%2Fauto%2Fs3%2Faws4_request&X-Amz-Date=20261205T070202Z&X-Amz-Expires=60&X-Amz-SignedHeaders=host%3Bif-none-match&X-Amz-Signature=338db6d7afd2863fb7c1d7b6a0ff4fd21fe76c42ff1e83763f0a0e52f25bea3a"
     },
     "page": {}
    }
   },
   {
-   "step": 61,
+   "step": 73,
    "as": "alice",
    "tool": "upload",
    "answer": {
@@ -3240,7 +3639,7 @@
       "details": [
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "4978ba3f7bd41e00f1b0533c426f7068"
+        "requestId": "869654b667509e4293746950ea0f83bf"
        }
       ],
       "message": "There's no app named nothing"
@@ -3249,7 +3648,7 @@
    }
   },
   {
-   "step": 62,
+   "step": 74,
    "as": "owner",
    "tool": "apps",
    "answer": {
@@ -3267,7 +3666,7 @@
        },
        {
         "@type": "type.googleapis.com/google.rpc.RequestInfo",
-        "requestId": "e656ecc596eceeef8e7a2c7efbe88e48"
+        "requestId": "47badd2fd8cf65f5c8664b4415bdd295"
        }
       ],
       "message": "name is text, not a whole number."

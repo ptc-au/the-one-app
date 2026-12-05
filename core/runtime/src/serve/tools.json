@@ -474,5 +474,280 @@
     }
    }
   }
+ },
+ {
+  "name": "add_server",
+  "description": "Puts a server back on the network's list, for an owner of the network. A server given the network's keys puts\nitself there as it first starts; one taken off with `remove_server` stays off until this puts it back.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "key"
+   ],
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "The server's key, which it says when it's started"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "server",
+    "for"
+   ],
+   "properties": {
+    "server": {
+     "type": "string",
+     "description": "The server's key"
+    },
+    "for": {
+     "type": "string",
+     "description": "Who it acts for, or no longer does"
+    }
+   }
+  }
+ },
+ {
+  "name": "remove_server",
+  "description": "Takes a server off the network's list, for an owner of the network.\nIt no longer acts for the network, and is handed nothing of its.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "key"
+   ],
+   "properties": {
+    "key": {
+     "type": "string",
+     "description": "The server's key"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "server",
+    "for"
+   ],
+   "properties": {
+    "server": {
+     "type": "string",
+     "description": "The server's key"
+    },
+    "for": {
+     "type": "string",
+     "description": "Who it acts for, or no longer does"
+    }
+   }
+  }
+ },
+ {
+  "name": "services",
+  "description": "Lists the services your apps have, what each needs of a machine, and the servers that run it, with\nwhat each server's machine is called. A service that runs by itself says so (`auto`), and each server whose machine\ncan't run it says what it lacks (`lacks`). A service is a part of an app that runs on particular machines,\nfor what is only there.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "server",
+    "servers",
+    "names",
+    "services"
+   ],
+   "properties": {
+    "server": {
+     "type": "string",
+     "description": "The key of the server that answered"
+    },
+    "services": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "app",
+       "service",
+       "called",
+       "needs",
+       "servers",
+       "auto",
+       "lacks"
+      ],
+      "properties": {
+       "auto": {
+        "type": "boolean",
+        "description": "Whether it runs by itself on each server whose machine has what it needs, with none installing it"
+       },
+       "os": {
+        "type": [
+         "array",
+         "null"
+        ],
+        "description": "The systems it runs on, as npm's os field names them: darwin, linux, win32. Null for any",
+        "items": {
+         "type": "string"
+        }
+       },
+       "service": {
+        "type": "string"
+       },
+       "called": {
+        "type": "string",
+        "description": "What it's called where a person reads it"
+       },
+       "app": {
+        "type": "string"
+       },
+       "servers": {
+        "type": "array",
+        "description": "The keys of the servers running it",
+        "items": {
+         "type": "string"
+        }
+       },
+       "needs": {
+        "type": "string",
+        "description": "What it needs of a machine"
+       },
+       "lacks": {
+        "type": "object",
+        "description": "For each server whose machine can't run it, by its key, what the machine lacks, in words",
+        "additionalProperties": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    },
+    "names": {
+     "type": "object",
+     "description": "What each server's machine is called, by its key",
+     "additionalProperties": {
+      "type": [
+       "string",
+       "null"
+      ]
+     }
+    },
+    "servers": {
+     "type": "array",
+     "description": "The keys of the servers acting for you",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "install_service",
+  "description": "Runs an app's service on a server from now on. A service that runs by itself (`services` says) is run on every server that can, and isn't installed.\nThat is the server's owner's to decide, knowing what the service needs of the machine, which `services` says.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "service"
+   ],
+   "properties": {
+    "service": {
+     "type": "string",
+     "description": "The service's name, as `services` lists it"
+    },
+    "server": {
+     "type": "string",
+     "description": "The server's key. The server that answers, if left out"
+    },
+    "app": {
+     "type": "string",
+     "description": "The app's name"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "service",
+    "server"
+   ],
+   "properties": {
+    "service": {
+     "type": "string"
+    },
+    "server": {
+     "type": "string",
+     "description": "The key of the server it runs on, or no longer does"
+    },
+    "app": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "uninstall_service",
+  "description": "Stops running an app's service on a server.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "service"
+   ],
+   "properties": {
+    "service": {
+     "type": "string",
+     "description": "The service's name, as `services` lists it"
+    },
+    "server": {
+     "type": "string",
+     "description": "The server's key. The server that answers, if left out"
+    },
+    "app": {
+     "type": "string",
+     "description": "The app's name"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "service",
+    "server"
+   ],
+   "properties": {
+    "service": {
+     "type": "string"
+    },
+    "server": {
+     "type": "string",
+     "description": "The key of the server it runs on, or no longer does"
+    },
+    "app": {
+     "type": "string"
+    }
+   }
+  }
  }
 ]

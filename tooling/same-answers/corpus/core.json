@@ -227,6 +227,49 @@
   },
   {
    "as": "owner",
+   "tool": "services",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "install_service",
+   "args": {
+    "app": "gmail",
+    "service": "Gmail.Anything"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "uninstall_service",
+   "args": {
+    "app": "gmail",
+    "service": "Gmail.Anything"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "install_service",
+   "args": {
+    "app": "nothing-by-this-name",
+    "service": "X"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "add_server",
+   "args": {
+    "key": "not-a-key"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "remove_server",
+   "args": {
+    "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+   }
+  },
+  {
+   "as": "owner",
    "tool": "upload",
    "args": {
     "app": "gmail"
@@ -460,6 +503,49 @@
    "tool": "open",
    "args": {
     "name": "nothing-by-this-name"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "services",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "install_service",
+   "args": {
+    "app": "gmail",
+    "service": "Gmail.Anything"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "uninstall_service",
+   "args": {
+    "app": "gmail",
+    "service": "Gmail.Anything"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "install_service",
+   "args": {
+    "app": "nothing-by-this-name",
+    "service": "X"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "add_server",
+   "args": {
+    "key": "not-a-key"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "remove_server",
+   "args": {
+    "key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
    }
   },
   {

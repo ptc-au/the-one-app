@@ -55,6 +55,22 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
             },
+            "services" => match self.services().await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
+            "install_service" | "uninstall_service" => match self.service(name, args, who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
+            "add_server" => match self.add_server(args["key"].as_str().unwrap_or_default(), who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
+            "remove_server" => match self.remove_server(args["key"].as_str().unwrap_or_default(), who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => refused(why),
+            },
             "call" => self.code_calls(&args["calls"], who).await,
             "skills" => match self.skills_run(args) {
                 Ok(answer) => mcp::answered(answer),
@@ -270,4 +286,94 @@ impl Server {
 fn opened() -> String {
     let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
     json!({ "at": at }).to_string()
+}
+
+impl Server {
+    /// Whether whoever asked may act for the network as an owner of it, as the apps that validate `reach` say.
+    async fn owns_network(&self, who: &Principal) -> Result<(), String> {
+        let actor = who.actor.as_deref().unwrap_or("network");
+        self.reaches(actor, "owner", "network").await
+    }
+
+    /// `services`: the servers acting for the network, what each machine is called, and the services of the apps. An app
+    /// here keeps its programs running itself (`env.PROGRAM`), so none declares a service to install.
+    async fn services(&self) -> Result<Value, String> {
+        let servers = self.servers().await?;
+        let keys: Vec<&Value> = servers.as_array().into_iter().flatten().map(|s| &s["key"]).collect();
+        let names: Map<String, Value> = servers
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((s["key"].as_str()?.to_string(), s["name"].clone())))
+            .collect();
+        Ok(json!({ "server": self.config.key, "servers": keys, "names": names, "services": [] }))
+    }
+
+    /// `install_service` and `uninstall_service`: an owner of the network starts or stops an app's service on a server. No app
+    /// here declares one, so what's refused is the app's having none.
+    async fn service(&self, tool: &str, args: &Value, who: &Principal) -> Result<Value, String> {
+        self.owns_network(who).await?;
+        let name = args["app"].as_str().unwrap_or_default();
+        self.served(name).ok_or_else(|| format!("There's no app named {name}"))?;
+        if tool == "install_service" {
+            Err(format!("network/apps/{name} has no services"))
+        } else {
+            Err(format!("{} of network/apps/{name} isn't installed on this server", args["service"].as_str().unwrap_or_default()))
+        }
+    }
+
+    /// `add_server`: the network's edge puts a server on its list for an owner whose device signed this call: being on
+    /// it is being handed its people's keys, which a hacked server alone mustn't choose.
+    async fn add_server(&self, key: &str, who: &Principal) -> Result<Value, String> {
+        self.owns_network(who).await?;
+        let asker = who.actor.clone().or(who.subject.clone());
+        let mut asked = json!({ "ask": "add_server", "who": asker, "server": key });
+        if who.caller["client"]["signed"].is_object() {
+            asked["signed"] = who.caller["client"]["signed"].clone();
+            asked["asker"] = json!(asker);
+        }
+        if self.config.address.is_none() {
+            return Err("The network has no address, so no edge to add a server at.".into());
+        }
+        let (status, answer) = self.ask_edge("/sign-in/ask", asked.to_string()).await?;
+        match answer["error"].as_str() {
+            Some(why) => return Err(why.to_string()),
+            None if status == 200 => {}
+            None => return Err(format!("The network's edge answered {status}")),
+        }
+        let joined = json!({ "server": key, "for": "network", "by": self.config.key });
+        // Told to the apps that observe it: Sign-In puts the server's owner on it. Nothing it does fails the call.
+        let _ = self.heard("collect", "joined", joined, who).await;
+        Ok(json!({ "server": key, "for": "network" }))
+    }
+
+    /// `remove_server`: an owner of the network takes a server off its list, which keeps its last.
+    async fn remove_server(&self, key: &str, who: &Principal) -> Result<Value, String> {
+        self.owns_network(who).await?;
+        let (bucket, key) = (self.config.bucket.clone(), key.to_string());
+        let kept = key.clone();
+        let failed = tokio::task::spawn_blocking(move || -> Result<Option<String>, String> {
+            use crate::database::bucket::BucketStore;
+            let refused = std::sync::Mutex::new(None);
+            bucket
+                .update("network/servers", &|was| {
+                    let listed: Vec<String> = was.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
+                    if listed.len() == 1 && listed[0] == key {
+                        *refused.lock().unwrap() = Some("The network keeps a server. Add another before this one goes.".to_string());
+                        return was.unwrap_or_default().to_vec();
+                    }
+                    let left: Vec<&String> = listed.iter().filter(|k| **k != key).collect();
+                    serde_json::to_vec(&left).unwrap_or_default()
+                })
+                .map_err(|e| e.to_string())?;
+            let why = refused.lock().unwrap().take();
+            Ok(why)
+        })
+        .await
+        .map_err(|e| e.to_string())??;
+        match failed {
+            Some(why) => Err(why),
+            None => Ok(json!({ "server": kept, "for": "network" })),
+        }
+    }
 }

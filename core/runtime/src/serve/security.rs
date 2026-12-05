@@ -200,7 +200,7 @@ impl Server {
 
     /// `env.NETWORK.servers()`: the network's own servers, as its list says them, each acting for it (`members`), with
     /// what its machine is called.
-    async fn servers(&self) -> Result<Value, String> {
+    pub(super) async fn servers(&self) -> Result<Value, String> {
         let bucket = self.config.bucket.clone();
         tokio::task::spawn_blocking(move || {
             let read =

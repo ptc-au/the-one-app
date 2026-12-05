@@ -33,6 +33,12 @@ export function generate(b: Builder) {
     b.add(as, "open", { name: "google-docs", denied: ["google-account"] });
     b.add(as, "open", { name: "google-docs" });
     b.add(as, "open", { name: "nothing-by-this-name" });
+    b.add(as, "services");
+    b.add(as, "install_service", { app: "gmail", service: "Gmail.Anything" });
+    b.add(as, "uninstall_service", { app: "gmail", service: "Gmail.Anything" });
+    b.add(as, "install_service", { app: "nothing-by-this-name", service: "X" });
+    b.add(as, "add_server", { key: "not-a-key" });
+    b.add(as, "remove_server", { key: "a".repeat(64) });
     b.add(as, "upload", { app: "gmail" });
     b.add(as, "upload", { app: "nothing" });
   }
