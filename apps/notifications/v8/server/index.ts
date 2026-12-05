@@ -87,7 +87,7 @@ async function trustedNetworkCaller(env: Env<"APPS">, ctx: CallContext): Promise
 
 /** The app that called, or where a trusted network app notifies about another app's thing, the app it names. */
 async function senderApp(env: Env<"APPS">, ctx: CallContext, named: string | undefined): Promise<string | null> {
-  const caller = ctx.caller.kind === "person" ? (ctx.caller.app ?? null) : null;
+  const caller = ctx.caller.kind === "link" ? null : (ctx.caller.app ?? null);
   if (named === undefined || named === caller) return caller;
   if (await trustedNetworkCaller(env, ctx)) return named;
   throw new RefusedError("Only a trusted network app can notify on behalf of another app.");

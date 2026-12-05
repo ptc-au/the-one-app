@@ -178,7 +178,7 @@ impl Server {
                     .map(|(k, v)| (k.clone(), v.clone()))
                     .collect();
                 let mut who = who.clone();
-                if who.caller["kind"] == "person" {
+                if matches!(who.caller["kind"].as_str(), Some("person" | "housekeeping")) {
                     who.caller["app"] = json!(call.app);
                 }
                 self.apps_call("notifications", "send", Value::Object(asked), &who).await?;
