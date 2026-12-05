@@ -61,10 +61,21 @@ defmodule OneCore.Apps.Store do
         do: with({:ok, text, _tag} <- read, do: {:ok, text})
   end
 
+  # The paths of a build's files, which its deploy writes with it (`listed/7`), so a server that starts on a new disk reads
+  # one blob for each app instead of listing its files, which is a Class A operation on a bucket that bills them. A build
+  # from before it had one is listed once, and the server that may write it keeps the list.
+  defp manifest(artifact, code), do: folder(artifact, code) <> "manifest"
+
   @doc "The paths of the set of the app `artifact`'s files named `code`, without reading them."
   def paths(artifact, code) do
+    with {:ok, manifest, _tag} <- Bucket.read(manifest(artifact, code)), do: JSON.decode!(manifest), else: (:absent -> listed_paths(artifact, code))
+  end
+
+  defp listed_paths(artifact, code) do
     prefix = build(artifact, code)
-    for blob <- Bucket.list(prefix), do: String.replace_prefix(blob, prefix, "")
+    paths = for blob <- Bucket.list(prefix), do: String.replace_prefix(blob, prefix, "")
+    if OneCore.Servers.here?(OneCore.User.owner(artifact)), do: Bucket.write(manifest(artifact, code), JSON.encode!(paths))
+    paths
   end
 
   @doc "An app's files from what `deploy` takes: each one's text, or `%{\"base64\" => ...}` for one that isn't text."
@@ -294,7 +305,7 @@ defmodule OneCore.Apps.Store do
 
     # Each blob is written at once beside the others, as a bucket at an address takes a round trip for each.
     writes =
-      [fn -> Bucket.write(source_key(artifact, code), zip) end | also] ++
+      [fn -> Bucket.write(source_key(artifact, code), zip) end, fn -> Bucket.write(manifest(artifact, code), JSON.encode!(Enum.sort(Map.keys(files)))) end | also] ++
         for({path, text} <- files, do: fn -> Bucket.write(prefix <> path, text) end)
 
     Stream.run(Task.async_stream(writes, & &1.(), max_concurrency: 16, timeout: :infinity))
@@ -517,7 +528,7 @@ defmodule OneCore.Apps.Store do
       File.touch(kept)
       files
     else
-      _ -> tap(read(build(artifact, code)), &BuildCache.write(kept, :erlang.term_to_binary(&1)))
+      _ -> tap(read(build(artifact, code), paths(artifact, code)), &BuildCache.write(kept, :erlang.term_to_binary(&1)))
     end
   end
 
@@ -528,12 +539,10 @@ defmodule OneCore.Apps.Store do
   end
 
 
-  defp read(prefix) do
-    paths = Bucket.list(prefix)
-
+  defp read(prefix, paths) do
     paths
-    |> Task.async_stream(&Bucket.read/1, max_concurrency: 16, timeout: :infinity)
-    |> Enum.zip_with(paths, fn {:ok, {:ok, text, _tag}}, path -> {String.replace_prefix(path, prefix, ""), text} end)
+    |> Task.async_stream(&Bucket.read(prefix <> &1), max_concurrency: 16, timeout: :infinity)
+    |> Enum.zip_with(paths, fn {:ok, {:ok, text, _tag}}, path -> {path, text} end)
     |> Map.new()
   end
 
