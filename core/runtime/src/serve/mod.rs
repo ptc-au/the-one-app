@@ -12,9 +12,10 @@ pub mod platform;
 pub mod reach;
 pub mod renames;
 pub mod resources;
-pub mod servers;
 pub mod security;
+pub mod servers;
 pub mod timer;
+pub mod tools;
 
 use crate::apps::{self, Built, Route};
 use crate::mcp;
@@ -119,23 +120,6 @@ impl Served {
     }
 }
 
-/// One Core's `upload`, as `core/server/lib/one_core/tools/definitions.ex` lists it.
-static UPLOAD: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
-    json!({
-        "name": "upload",
-        "description": "Gives somewhere to send a file that's too large to go in a call: a link that takes it once, within a minute.\nSend the file as the link says, by its `method` to its `url` with its `headers`, then give `upload`, its\nname, to the app's tool that takes one. `one <app> <tool> --<input>-from <path>` does all of this.\n",
-        "inputSchema": { "type": "object", "properties": { "app": { "type": "string", "description": "The app whose tool the file is for" } }, "required": ["app"] },
-        "outputSchema": {
-            "type": "object",
-            "properties": {
-                "method": { "type": "string" }, "url": { "type": "string" }, "headers": { "type": "object" },
-                "upload": { "type": "string", "description": "The file's name, which the tool takes" },
-            },
-            "required": ["method", "url", "headers", "upload"],
-        },
-    })
-});
-
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
 pub const DEVICE_BINDINGS: [&str; 7] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "DEVICE"];
 
@@ -146,7 +130,10 @@ pub fn placed(app: &str, described: &Value, bindings: &BTreeMap<String, Vec<Stri
     for f in described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule") {
         let cron = f["cron"].as_str().unwrap_or_default();
         if let Err(e) = cron.parse::<croner::Cron>() {
-            anyhow::bail!("{app}'s {} has the cron \"{cron}\", which isn't one: {e}", f["export"].as_str().unwrap_or_default());
+            anyhow::bail!(
+                "{app}'s {} has the cron \"{cron}\", which isn't one: {e}",
+                f["export"].as_str().unwrap_or_default()
+            );
         }
     }
     for f in functions.filter(|f| f["placement"] == "server") {
@@ -245,8 +232,10 @@ impl Server {
             let process = crate::untrusted::Untrusted::start(&self.config.isolate).await?;
             let described: Value = serde_json::from_str(&process.load(&built.app, &built.files, &built.entry).await?)?;
             let functions = described["tools"].as_array().into_iter().chain(described["triggers"].as_array()).flatten();
-            let mut permissions: Vec<String> =
-                functions.flat_map(|f| f["permissions"].as_array().into_iter().flatten()).filter_map(|p| p.as_str().map(String::from)).collect();
+            let mut permissions: Vec<String> = functions
+                .flat_map(|f| f["permissions"].as_array().into_iter().flatten())
+                .filter_map(|p| p.as_str().map(String::from))
+                .collect();
             permissions.sort();
             permissions.dedup();
             process.permit(permissions);
@@ -262,7 +251,18 @@ impl Server {
         if !trusted || !built.bindings.values().flatten().any(|b| b == "PROGRAM") {
             self.held.programs.stop_all(&built.app);
         }
-        let served = Served { name: built.app.clone(), code, described, routes: built.routes, bindings: built.bindings, folder, client, commit, from, untrusted };
+        let served = Served {
+            name: built.app.clone(),
+            code,
+            described,
+            routes: built.routes,
+            bindings: built.bindings,
+            folder,
+            client,
+            commit,
+            from,
+            untrusted,
+        };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())
     }
@@ -306,7 +306,9 @@ impl Server {
                 return Err("A sharing link's holder asks for nobody else".into());
             }
             if !(s == "network" || s.starts_with("groups/") || s.starts_with("users/")) {
-                return Err("A request is for a user, a group or the network: users/<name>, groups/<name> or network".into());
+                return Err(
+                    "A request is for a user, a group or the network: users/<name>, groups/<name> or network".into()
+                );
             }
         }
         let caller = match &actor {
@@ -316,7 +318,8 @@ impl Server {
                 if let Some(device) = meta["device"].as_str() {
                     c["device"] = json!(device);
                 }
-                let (client, x_wing) = security::client(meta, meta["one/iroh"] == true, trusted, meta["device"].as_str());
+                let (client, x_wing) =
+                    security::client(meta, meta["one/iroh"] == true, trusted, meta["device"].as_str());
                 // Their agent, where the program they called from names itself and isn't the One App, its web app or
                 // `one` in a terminal, as One Core's Vault tells them apart (`Vault.SignIns.began/1`).
                 let named = client["name"].as_str();
@@ -366,9 +369,11 @@ impl Server {
             answer.await?
         } else if app.on_device(def) {
             let device = self.device_for(who, &name, &args)?;
-            self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60)).await?
+            self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
+                .await?
         } else {
-            let (_task, answer) = self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
+            let (_task, answer) =
+                self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
             answer.await?
         };
         self.changed(app, def);
@@ -428,7 +433,7 @@ impl Server {
                     "serverInfo": { "name": "one-runtime", "version": env!("CARGO_PKG_VERSION") },
                 }),
             ),
-            "tools/list" => mcp::reply(&id, json!({ "tools": self.listed(&who) })),
+            "tools/list" => mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str()) })),
             "tools/call" => mcp::reply(&id, self.tools_call(params, &who).await),
             "resources/list" => mcp::reply(&id, json!({ "resources": self.resources() })),
             "resources/read" => match self.read(params["uri"].as_str().unwrap_or_default()) {
@@ -445,7 +450,7 @@ impl Server {
 
     /// Every tool of every app this server runs, as whoever asks may call them: a sharing link's holder, only those
     /// that say `byLink`.
-    pub fn listed(&self, who: &Principal) -> Vec<Value> {
+    pub fn listed(&self, who: &Principal, mode: Option<&str>) -> Vec<Value> {
         let link = who.actor.as_deref().is_some_and(is_link);
         let build = self.build();
         let mut out = vec![];
@@ -469,10 +474,15 @@ impl Server {
                 }
             }
         }
-        if !link {
-            out.push(UPLOAD.clone());
+        if link {
+            return out;
         }
-        out
+        // One Core's own come first, and are all there is in code mode, where a script finds the rest by searching.
+        let mut all = tools::listed(mode);
+        if mode != Some("code") {
+            all.extend(out);
+        }
+        all
     }
 
     /// `upload`: somewhere to send a file too large to go in a call, a link that takes it once within a minute, in
@@ -496,11 +506,8 @@ impl Server {
         let name = params["name"].as_str().unwrap_or_default();
         let mut args = params["arguments"].clone();
         let show = args.as_object_mut().and_then(|a| a.remove("show"));
-        if name == "upload" {
-            return match self.upload(args["app"].as_str().unwrap_or_default(), who) {
-                Ok(link) => mcp::answered(link),
-                Err(why) => mcp::failed(&why, 9, None),
-            };
+        if let Some(result) = self.core_call(name, &args, who).await {
+            return result;
         }
         let Some((app, tool)) = self.of(name) else { return mcp::failed(&format!("There's no tool {name}."), 2, None) };
         let route = app.route(&tool).cloned();
@@ -598,7 +605,8 @@ impl Server {
             return None;
         }
         let built = path.strip_prefix("client/").and_then(|p| served.client.as_ref().map(|c| c.join(p)));
-        let data = built.and_then(|b| std::fs::read(b).ok()).or_else(|| std::fs::read(served.folder.join(path)).ok())?;
+        let data =
+            built.and_then(|b| std::fs::read(b).ok()).or_else(|| std::fs::read(served.folder.join(path)).ok())?;
         self.contents(uri, &data, path)
     }
 
@@ -618,7 +626,8 @@ impl Server {
 
     /// Serves HTTP at `listen` on `workers` threads until the process ends.
     pub fn serve(self: &Arc<Self>, listen: &str, workers: usize) -> Result<()> {
-        let http = Arc::new(tiny_http::Server::http(listen).map_err(|e| anyhow::anyhow!("listening at {listen}: {e}"))?);
+        let http =
+            Arc::new(tiny_http::Server::http(listen).map_err(|e| anyhow::anyhow!("listening at {listen}: {e}"))?);
         eprintln!("READY http://{listen}");
         let threads: Vec<_> = (0..workers)
             .map(|_| {
@@ -664,12 +673,18 @@ impl Server {
             (_, at) if at.starts_with("/webhooks/") => {
                 let mut body = vec![];
                 let _ = std::io::Read::read_to_end(request.as_reader(), &mut body);
-                let headers: serde_json::Map<String, Value> =
-                    request.headers().iter().map(|h| (h.field.to_string().to_lowercase(), json!(h.value.as_str()))).collect();
-                let (status, headers, body) = self.rt.block_on(self.webhooked(at, &method.to_string(), Value::Object(headers), body));
+                let headers: serde_json::Map<String, Value> = request
+                    .headers()
+                    .iter()
+                    .map(|h| (h.field.to_string().to_lowercase(), json!(h.value.as_str())))
+                    .collect();
+                let (status, headers, body) =
+                    self.rt.block_on(self.webhooked(at, &method.to_string(), Value::Object(headers), body));
                 let mut response = tiny_http::Response::from_data(body).with_status_code(status);
                 for (k, v) in headers.as_object().into_iter().flatten() {
-                    if let Ok(h) = tiny_http::Header::from_bytes(k.as_bytes(), v.as_str().unwrap_or_default().as_bytes()) {
+                    if let Ok(h) =
+                        tiny_http::Header::from_bytes(k.as_bytes(), v.as_str().unwrap_or_default().as_bytes())
+                    {
                         response.add_header(h);
                     }
                 }

@@ -37,7 +37,8 @@ pub async fn call(name: &str, windows: Option<&dyn Windows>, call: PlatformCall)
         return Err(refused(if listed.is_empty() {
             "No native window is open on this device.".to_owned()
         } else {
-            "Say which native window, by the `window` that `windows` lists: none or more than one is open here.".to_owned()
+            "Say which native window, by the `window` that `windows` lists: none or more than one is open here."
+                .to_owned()
         }));
     };
     request.remove("device");

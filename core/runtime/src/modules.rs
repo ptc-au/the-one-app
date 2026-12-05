@@ -61,7 +61,8 @@ thread_local! {
 
 /// A `.wasm` file imported as Workers have it: its default export a `WebAssembly.Module`, compiled once per isolate.
 fn wasm<'s>(scope: &mut v8::PinScope<'s, '_>, path: &str, bytes: &[u8]) -> anyhow::Result<v8::Local<'s, v8::Module>> {
-    let compiled = v8::WasmModuleObject::compile(scope, bytes).ok_or_else(|| anyhow::anyhow!("{path} isn't WebAssembly"))?;
+    let compiled =
+        v8::WasmModuleObject::compile(scope, bytes).ok_or_else(|| anyhow::anyhow!("{path} isn't WebAssembly"))?;
     let name = v8::String::new(scope, path).unwrap();
     let default = v8::String::new(scope, "default").unwrap();
     let module = v8::Module::create_synthetic_module(scope, name, &[default], wasm_exports);
@@ -75,7 +76,10 @@ fn wasm<'s>(scope: &mut v8::PinScope<'s, '_>, path: &str, bytes: &[u8]) -> anyho
     Ok(module)
 }
 
-fn wasm_exports<'s>(context: v8::Local<'s, v8::Context>, module: v8::Local<v8::Module>) -> Option<v8::Local<'s, v8::Value>> {
+fn wasm_exports<'s>(
+    context: v8::Local<'s, v8::Context>,
+    module: v8::Local<v8::Module>,
+) -> Option<v8::Local<'s, v8::Value>> {
     v8::callback_scope!(unsafe scope, context);
     let value = WASM.with(|w| {
         let w = w.borrow();
@@ -330,11 +334,11 @@ impl Modules {
             let imports = imports.into_iter().map(|(s, c)| (s, self.modules[&c].global.clone())).collect();
             let url = format!("app:///{path}");
             LINKS.with(|links| {
-                links
-                    .borrow_mut()
-                    .entry(module.get_identity_hash().get())
-                    .or_default()
-                    .push(Linked { module: global.clone(), url, imports })
+                links.borrow_mut().entry(module.get_identity_hash().get()).or_default().push(Linked {
+                    module: global.clone(),
+                    url,
+                    imports,
+                })
             });
             self.modules.insert(id, Module { global, held: 0 });
         }

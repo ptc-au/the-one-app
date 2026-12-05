@@ -14,14 +14,17 @@
 //!   convert token <base64-erlang-token>
 //!   convert hash <version|asked|etag|skills> [json-file]
 use anyhow::{Context, Result, anyhow, bail};
-use base64::{Engine as _, engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD}};
+use base64::{
+    Engine as _,
+    engine::general_purpose::{URL_SAFE, URL_SAFE_NO_PAD},
+};
 use eetf::Term;
 use runtime::actor::{ActorHost, ActorId};
 use runtime::apps;
 use runtime::database::bucket::{BucketStore, Codec, S3Bucket};
 use runtime::database::format::{
-    FolderToken, LogEntry, SQLITE_MAGIC, log_key, parse_numbered_key, skills_fingerprint_hash,
-    snapshot_key, tools_etag_hash, version_code_hash, writes_asked_hash,
+    FolderToken, LogEntry, SQLITE_MAGIC, log_key, parse_numbered_key, skills_fingerprint_hash, snapshot_key,
+    tools_etag_hash, version_code_hash, writes_asked_hash,
 };
 use runtime::database::lease::Seen;
 use runtime::database::storage::{apply_entries, migrate};
@@ -89,7 +92,9 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let env = |name: &str| std::env::var(name).with_context(|| format!("{name} is needed in the environment"));
     let s3 = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
     if s3.read(&format!("{RUNTIME}switched"))?.is_some() {
-        bail!("This network runs on the runtime already ({RUNTIME}switched): converting again would lose what was written since");
+        bail!(
+            "This network runs on the runtime already ({RUNTIME}switched): converting again would lose what was written since"
+        );
     }
     let names: Vec<String> = match flags.get("apps") {
         Some(list) => list.split(',').map(String::from).collect(),
@@ -111,10 +116,8 @@ fn cmd_network(args: &[String]) -> Result<()> {
         (None, None) => None,
         _ => bail!("--address and --key must be given together to convert encrypted databases"),
     };
-    let rt = edge_auth
-        .as_ref()
-        .map(|_| tokio::runtime::Builder::new_current_thread().enable_all().build())
-        .transpose()?;
+    let rt =
+        edge_auth.as_ref().map(|_| tokio::runtime::Builder::new_current_thread().enable_all().build()).transpose()?;
 
     // Every key of the bucket but the runtime's own, once: a network's few hundred thousand fit in memory.
     let started = std::time::Instant::now();
@@ -209,17 +212,24 @@ fn cmd_network(args: &[String]) -> Result<()> {
             let blobs = || -> Result<Vec<(String, Vec<u8>)>> {
                 let made = format!("{owner}/made/{}/", app.app);
                 let theirs = |k: &&String| {
-                    (k.starts_with(&prefix) && !k[prefix.len()..].starts_with("log/") && !k[prefix.len()..].starts_with("snapshot/"))
+                    (k.starts_with(&prefix)
+                        && !k[prefix.len()..].starts_with("log/")
+                        && !k[prefix.len()..].starts_with("snapshot/"))
                         || k.starts_with(&made)
                 };
                 // What an encrypted app made is encrypted with its artifact's keys, all but each artifact's `keys/`
                 // (`Encryption.Codec`): one that doesn't open stops it, rather than leave out what it holds.
-                let sealed = |k: &str| matches!(codec, Codec::Encrypted { .. }) && k.starts_with(&made) && !k.contains("/keys/");
+                let sealed =
+                    |k: &str| matches!(codec, Codec::Encrypted { .. }) && k.starts_with(&made) && !k.contains("/keys/");
                 keys.iter()
                     .filter(theirs)
                     .map(|k| {
                         let raw = s3.read(k)?.map(|b| b.0).unwrap_or_default();
-                        let body = if sealed(k) { codec.open(k, &raw).with_context(|| format!("{k} doesn't open with its keys"))? } else { raw };
+                        let body = if sealed(k) {
+                            codec.open(k, &raw).with_context(|| format!("{k} doesn't open with its keys"))?
+                        } else {
+                            raw
+                        };
                         Ok((k.clone(), body))
                     })
                     .collect()
@@ -243,7 +253,9 @@ fn cmd_network(args: &[String]) -> Result<()> {
                 }
             };
             // Written again from the start, so running again replaces what an earlier run wrote.
-            for stale in runtime.list(&prefix)?.into_iter().chain(runtime.list(&format!("alarms/{}/{owner}/", app.app))?) {
+            for stale in
+                runtime.list(&prefix)?.into_iter().chain(runtime.list(&format!("alarms/{}/{owner}/", app.app))?)
+            {
                 runtime.remove(&stale)?;
             }
             let schema: Vec<&str> = app.migrations.iter().map(String::as_str).collect();
@@ -429,8 +441,10 @@ fn build(
         let both: Vec<String> = columns("main")?.intersection(&columns("old")?).map(|c| format!("\"{c}\"")).collect();
         let both = both.join(", ");
         // What a migration put in a table (Agent Board's schemas, say) gives way to what the network had.
-        db.execute_batch(&format!("insert or replace into main.\"{table}\" ({both}) select {both} from old.\"{table}\""))
-            .with_context(|| format!("copying {table}"))?;
+        db.execute_batch(&format!(
+            "insert or replace into main.\"{table}\" ({both}) select {both} from old.\"{table}\""
+        ))
+        .with_context(|| format!("copying {table}"))?;
     }
     if let Some(map) = map {
         if map.contains("blobs") {
@@ -492,7 +506,9 @@ fn rows(file: &Path) -> Result<BTreeMap<String, Vec<String>>> {
         let mut stmt = db.prepare(&format!("select * from \"{table}\""))?;
         let width = stmt.column_count();
         let mut rows: Vec<String> = stmt
-            .query_map([], |r| (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>())?
+            .query_map([], |r| {
+                (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>()
+            })?
             .map(|row| row.map(|values| format!("{values:?}")))
             .collect::<rusqlite::Result<_>>()?;
         rows.sort();
@@ -574,10 +590,7 @@ fn term_to_i64(term: &Term) -> Result<i64> {
 /// and prints the new URL-safe base64 JSON token.
 fn cmd_token(args: &[String]) -> Result<()> {
     let raw_b64 = args.first().ok_or_else(|| anyhow!("missing <base64-erlang-token>"))?;
-    let bytes = URL_SAFE
-        .decode(raw_b64)
-        .or_else(|_| URL_SAFE_NO_PAD.decode(raw_b64))
-        .context("decode base64 token")?;
+    let bytes = URL_SAFE.decode(raw_b64).or_else(|_| URL_SAFE_NO_PAD.decode(raw_b64)).context("decode base64 token")?;
     let term = Term::decode(Cursor::new(bytes)).context("decode ETF folder token")?;
     let Term::Tuple(t) = term else {
         bail!("expected 4-tuple for folder token");
@@ -619,7 +632,8 @@ fn cmd_hash(args: &[String]) -> Result<()> {
     let hash = match kind {
         "version" => version_code_hash(&val),
         "asked" => {
-            let name = val["name"].as_str().ok_or_else(|| anyhow!("asked input needs {{\"name\": ..., \"inputs\": ...}}"))?;
+            let name =
+                val["name"].as_str().ok_or_else(|| anyhow!("asked input needs {{\"name\": ..., \"inputs\": ...}}"))?;
             writes_asked_hash(name, &val["inputs"])
         }
         "etag" => tools_etag_hash(&val),

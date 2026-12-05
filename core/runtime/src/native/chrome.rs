@@ -102,7 +102,8 @@ impl Chrome {
                     "send" => plain(self.send(&key, args).await?),
                     "quit" => plain(self.quit(&key, &folder).await?),
                     "packed" => {
-                        let tarball = std::fs::read(folder.join(PACKED)).map_err(|_| refused(format!("{session} hasn't been quit, so there's nothing packed.")))?;
+                        let tarball = std::fs::read(folder.join(PACKED))
+                            .map_err(|_| refused(format!("{session} hasn't been quit, so there's nothing packed.")))?;
                         Ok((Value::Null, Some(tarball.into())))
                     }
                     "close" => {
@@ -124,8 +125,11 @@ impl Chrome {
                         plain(json!(names))
                     }
                     "download" => {
-                        let file = folder.join("Downloads").join(plain_name(args["name"].as_str().unwrap_or_default())?);
-                        let text = std::fs::read_to_string(&file).map_err(|_| refused(format!("{} isn't downloaded.", args["name"].as_str().unwrap_or_default())))?;
+                        let file =
+                            folder.join("Downloads").join(plain_name(args["name"].as_str().unwrap_or_default())?);
+                        let text = std::fs::read_to_string(&file).map_err(|_| {
+                            refused(format!("{} isn't downloaded.", args["name"].as_str().unwrap_or_default()))
+                        })?;
                         if args["remove"] == true {
                             let _ = std::fs::remove_file(&file);
                         }
@@ -138,19 +142,22 @@ impl Chrome {
     }
 
     async fn running(&self, key: &str, session: &str) -> Result<Arc<Browser>, String> {
-        let browser = self.running.lock().await.get(key).cloned().ok_or_else(|| refused(format!("{session} isn't running.")))?;
+        let browser =
+            self.running.lock().await.get(key).cloned().ok_or_else(|| refused(format!("{session} isn't running.")))?;
         browser.used();
         Ok(browser)
     }
 
     /// The browsers with a folder here: each session's, and whether it runs.
     async fn list(&self, folders: &Path) -> Value {
-        let app = folders.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let app =
+            folders.parent().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut listed = Vec::new();
         for entry in std::fs::read_dir(folders).into_iter().flatten().flatten() {
             let session = entry.file_name().to_string_lossy().into_owned();
             let running = self.running.lock().await.get(&format!("{app}/{session}")).cloned();
-            let created = entry.metadata().ok().and_then(|m| m.created().or(m.modified()).ok()).map(millis).unwrap_or_default();
+            let created =
+                entry.metadata().ok().and_then(|m| m.created().or(m.modified()).ok()).map(millis).unwrap_or_default();
             let (created, used, running) = match &running {
                 Some(browser) => {
                     let ago = browser.used.lock().expect("no panics").elapsed().as_millis();
@@ -165,7 +172,13 @@ impl Chrome {
 
     /// Starts the browser for `session` (nothing if it runs): from its folder as it was, or from `user_data`, a gzipped
     /// tar as `quit` packed it, if the folder isn't there yet.
-    async fn launch(self: &Arc<Self>, key: &str, folder: &Path, headed: bool, user_data: Option<&[u8]>) -> Result<(), String> {
+    async fn launch(
+        self: &Arc<Self>,
+        key: &str,
+        folder: &Path,
+        headed: bool,
+        user_data: Option<&[u8]>,
+    ) -> Result<(), String> {
         if let Some(browser) = self.running.lock().await.get(key).cloned() {
             if browser.alive().await {
                 browser.used();
@@ -173,7 +186,8 @@ impl Chrome {
             }
             browser.stop().await;
         }
-        let chrome = chrome().ok_or_else(|| refused("Google Chrome isn't installed on this computer: google.com/chrome has it."))?;
+        let chrome = chrome()
+            .ok_or_else(|| refused("Google Chrome isn't installed on this computer: google.com/chrome has it."))?;
         let io = |e: std::io::Error| refused(format!("Couldn't prepare the browser's folder: {e}"));
         let profile = folder.join("profile");
         let fresh = !profile.exists();
@@ -182,10 +196,14 @@ impl Chrome {
         if let (true, Some(bytes)) = (fresh, user_data) {
             let tarball = folder.join("handed.tar.gz");
             std::fs::write(&tarball, bytes).map_err(io)?;
-            let unpacked = Command::new("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&profile).output().await.map_err(io)?;
+            let unpacked =
+                Command::new("tar").arg("-xzf").arg(&tarball).arg("-C").arg(&profile).output().await.map_err(io)?;
             let _ = std::fs::remove_file(&tarball);
             if !unpacked.status.success() {
-                return Err(refused(format!("Couldn't open the profile {key} was handed: {}", String::from_utf8_lossy(&unpacked.stderr).trim())));
+                return Err(refused(format!(
+                    "Couldn't open the profile {key} was handed: {}",
+                    String::from_utf8_lossy(&unpacked.stderr).trim()
+                )));
             }
         }
         downloads_to(&profile, &folder.join("Downloads")).map_err(io)?;
@@ -209,7 +227,11 @@ impl Chrome {
             command.arg("--password-store=basic");
         }
         command.args(QUIET).arg("about:blank");
-        command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(std::fs::File::create(&log).map_err(io)?).kill_on_drop(true);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).map_err(io)?)
+            .kill_on_drop(true);
         let mut child = command.spawn().map_err(|e| refused(format!("Couldn't start {}: {e}", chrome.display())))?;
         let port = match devtools(&profile, &mut child, &log).await {
             Ok(port) => port,
@@ -233,7 +255,13 @@ impl Chrome {
             }
             let _ = std::fs::remove_file(profile.join(COOKIES));
         }
-        let browser = Arc::new(Browser { child: child.into(), cdp, folder: folder.to_owned(), created: millis(SystemTime::now()), used: Std::new(Instant::now()) });
+        let browser = Arc::new(Browser {
+            child: child.into(),
+            cdp,
+            folder: folder.to_owned(),
+            created: millis(SystemTime::now()),
+            used: Std::new(Instant::now()),
+        });
         self.running.lock().await.insert(key.to_owned(), browser.clone());
         // It stops once unused for `IDLE`, whether or not anything's asked after, and starts again from its folder.
         let (me, key, unused) = (Arc::downgrade(self), key.to_owned(), Arc::downgrade(&browser));
@@ -287,7 +315,8 @@ impl Chrome {
         self.running.lock().await.remove(key);
         let preferences = profile.join("Default/Preferences");
         if let Ok(was) = std::fs::read_to_string(&preferences) {
-            std::fs::write(&preferences, was.replace(r#""exit_type":"Crashed""#, r#""exit_type":"Normal""#)).map_err(|e| refused(e.to_string()))?;
+            std::fs::write(&preferences, was.replace(r#""exit_type":"Crashed""#, r#""exit_type":"Normal""#))
+                .map_err(|e| refused(e.to_string()))?;
         }
         let tarball = folder.join(PACKED);
         let mut tar = Command::new("tar");
@@ -300,7 +329,10 @@ impl Chrome {
         let packed = tar.output().await.map_err(|e| refused(e.to_string()))?;
         // A Chrome that writes a file as it's read is still packed (tar says 1).
         if !matches!(packed.status.code(), Some(0 | 1)) {
-            return Err(refused(format!("Couldn't pack {session}'s user data dir: {}", String::from_utf8_lossy(&packed.stderr).trim())));
+            return Err(refused(format!(
+                "Couldn't pack {session}'s user data dir: {}",
+                String::from_utf8_lossy(&packed.stderr).trim()
+            )));
         }
         let size = std::fs::metadata(&tarball).map_err(|e| refused(e.to_string()))?.len();
         Ok(json!({ "size": size }))
@@ -309,7 +341,11 @@ impl Chrome {
 
 /// Writes the browser's cookies into its profile (`COOKIES`), for whatever starts from it next.
 async fn cookies_out(browser: &Browser) -> Result<(), String> {
-    let got = browser.cdp.send(None, "Storage.getCookies", json!({})).await.map_err(|why| format!("Couldn't read the browser's cookies: {why}"))?;
+    let got = browser
+        .cdp
+        .send(None, "Storage.getCookies", json!({}))
+        .await
+        .map_err(|why| format!("Couldn't read the browser's cookies: {why}"))?;
     std::fs::write(browser.folder.join("profile").join(COOKIES), got["cookies"].to_string()).map_err(|e| e.to_string())
 }
 
@@ -360,7 +396,9 @@ impl Cdp {
             .await
             .map_err(|e| format!("Chrome's DevTools said what isn't JSON: {e}"))?;
         let url = version["webSocketDebuggerUrl"].as_str().ok_or("Chrome's DevTools gave no WebSocket.")?;
-        let (socket, _) = tokio_tungstenite::connect_async(url).await.map_err(|e| format!("Couldn't connect to Chrome's DevTools: {e}"))?;
+        let (socket, _) = tokio_tungstenite::connect_async(url)
+            .await
+            .map_err(|e| format!("Couldn't connect to Chrome's DevTools: {e}"))?;
         let (mut write, mut read) = socket.split();
         let (to, mut out) = mpsc::unbounded_channel::<String>();
         let waiting: Arc<Std<HashMap<u64, oneshot::Sender<Value>>>> = Default::default();
@@ -460,7 +498,9 @@ fn chrome() -> Option<PathBuf> {
             .collect(),
         _ => {
             let path = std::env::var_os("PATH").unwrap_or_default();
-            std::iter::once(PathBuf::from("/opt/google/chrome/chrome")).chain(std::env::split_paths(&path).map(|d| d.join("google-chrome"))).collect()
+            std::iter::once(PathBuf::from("/opt/google/chrome/chrome"))
+                .chain(std::env::split_paths(&path).map(|d| d.join("google-chrome")))
+                .collect()
         }
     };
     candidates.into_iter().find(|path| path.exists())
@@ -469,7 +509,8 @@ fn chrome() -> Option<PathBuf> {
 /// The user agent a person's Chrome of this version says on this kind of computer, which a hidden Chrome is to say
 /// too (it says HeadlessChrome): reduced to its major version, and a Mac's says Intel and 10_15_7 whatever it is.
 async fn agent(chrome: &Path) -> String {
-    let major = version(chrome).await.and_then(|v| v.split('.').next().map(str::to_owned)).unwrap_or_else(|| "140".into());
+    let major =
+        version(chrome).await.and_then(|v| v.split('.').next().map(str::to_owned)).unwrap_or_else(|| "140".into());
     let system = match std::env::consts::OS {
         "macos" => "Macintosh; Intel Mac OS X 10_15_7",
         "windows" => "Windows NT 10.0; Win64; x64",
@@ -482,7 +523,11 @@ async fn agent(chrome: &Path) -> String {
 /// folder named for it beside its program.
 async fn version(chrome: &Path) -> Option<String> {
     let said = if cfg!(windows) {
-        std::fs::read_dir(chrome.parent()?).ok()?.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).find(|n| n.contains('.'))?
+        std::fs::read_dir(chrome.parent()?)
+            .ok()?
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .find(|n| n.contains('.'))?
     } else {
         String::from_utf8_lossy(&Command::new(chrome).arg("--version").output().await.ok()?.stdout).into_owned()
     };
@@ -501,7 +546,10 @@ async fn devtools(profile: &Path, chrome: &mut Child, log: &Path) -> Result<u16,
         if let Ok(Some(status)) = chrome.try_wait() {
             let said = std::fs::read_to_string(log).unwrap_or_default();
             let last: Vec<&str> = said.lines().filter(|line| !line.trim().is_empty()).collect();
-            return Err(format!("Chrome ended at once ({status}): {}", last[last.len().saturating_sub(3)..].join("\n")));
+            return Err(format!(
+                "Chrome ended at once ({status}): {}",
+                last[last.len().saturating_sub(3)..].join("\n")
+            ));
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -512,7 +560,8 @@ async fn devtools(profile: &Path, chrome: &mut Child, log: &Path) -> Result<u16,
 fn downloads_to(profile: &Path, downloads: &Path) -> std::io::Result<()> {
     let file = profile.join("Default/Preferences");
     std::fs::create_dir_all(profile.join("Default"))?;
-    let mut preferences: Value = std::fs::read(&file).ok().and_then(|was| serde_json::from_slice(&was).ok()).unwrap_or_else(|| json!({}));
+    let mut preferences: Value =
+        std::fs::read(&file).ok().and_then(|was| serde_json::from_slice(&was).ok()).unwrap_or_else(|| json!({}));
     preferences["download"] = json!({ "default_directory": downloads, "prompt_for_download": false });
     std::fs::write(&file, preferences.to_string())
 }

@@ -105,7 +105,11 @@ impl Model for OpenModel {
 fn model_check_open_encrypted() {
     let checker = OpenModel.checker().spawn_bfs().join();
     checker.assert_properties();
-    assert!(checker.unique_state_count() > 50, "expected non-trivial state space, got {}", checker.unique_state_count());
+    assert!(
+        checker.unique_state_count() > 50,
+        "expected non-trivial state space, got {}",
+        checker.unique_state_count()
+    );
 }
 
 #[test]
@@ -121,17 +125,26 @@ fn refusal_wording_matches_one_core_encryption_ex() {
     // 2. Someone else's key not set up -> NO_SERVER_OPENS_KEY.
     let (reason, msg) = unopened_refusal("users/alice/made/vault/items", "users/alice", Some("users/bob"), false);
     assert_eq!(reason, "NO_SERVER_OPENS_KEY");
-    assert_eq!(msg, "users/alice/made/vault/items is encrypted, and the network's edge doesn't hold alice's key for it yet.");
+    assert_eq!(
+        msg,
+        "users/alice/made/vault/items is encrypted, and the network's edge doesn't hold alice's key for it yet."
+    );
 
     // 3. Network key not set up -> "the network's".
     let (reason, msg) = unopened_refusal("network/made/vault/items", "network", Some("users/owner"), false);
     assert_eq!(reason, "NO_SERVER_OPENS_KEY");
-    assert_eq!(msg, "network/made/vault/items is encrypted, and the network's edge doesn't hold the network's key for it yet.");
+    assert_eq!(
+        msg,
+        "network/made/vault/items is encrypted, and the network's edge doesn't hold the network's key for it yet."
+    );
 
     // 4. Group key not set up -> "fam's".
     let (reason, msg) = unopened_refusal("groups/fam/made/vault/items", "groups/fam", Some("users/alice"), false);
     assert_eq!(reason, "NO_SERVER_OPENS_KEY");
-    assert_eq!(msg, "groups/fam/made/vault/items is encrypted, and the network's edge doesn't hold fam's key for it yet.");
+    assert_eq!(
+        msg,
+        "groups/fam/made/vault/items is encrypted, and the network's edge doesn't hold fam's key for it yet."
+    );
 
     // 5. Edge holds slot, didn't hand it for this call -> NO_SERVER_OPENS_KEY with exact text.
     let (reason, msg) = unopened_refusal("users/alice/made/vault/items", "users/alice", Some("users/alice"), true);

@@ -32,11 +32,7 @@ pub fn owner_of(name: &str) -> Option<&str> {
     let mut parts = name.splitn(3, '/');
     let kind = parts.next()?;
     let who = parts.next()?;
-    if matches!(kind, "users" | "groups") && !who.is_empty() {
-        Some(&name[..kind.len() + 1 + who.len()])
-    } else {
-        None
-    }
+    if matches!(kind, "users" | "groups") && !who.is_empty() { Some(&name[..kind.len() + 1 + who.len()]) } else { None }
 }
 
 /// The owner and app of what an app keeps for someone: its own artifact (`<owner>/own/<app>`) or one it made
@@ -54,11 +50,7 @@ pub fn keeper(artifact: &str) -> Option<(&str, &str)> {
 }
 
 fn whom(owner: &str) -> &str {
-    if owner == "network" {
-        "the network"
-    } else {
-        owner.rsplit('/').next().unwrap_or(owner)
-    }
+    if owner == "network" { "the network" } else { owner.rsplit('/').next().unwrap_or(owner) }
 }
 
 fn whose(owner: &str) -> String {
@@ -81,7 +73,8 @@ pub fn unopened_refusal(
             ),
         )
     } else {
-        let said = format!("{artifact} is encrypted, and the network's edge doesn't hold {} key for it yet.", whose(owner));
+        let said =
+            format!("{artifact} is encrypted, and the network's edge doesn't hold {} key for it yet.", whose(owner));
         if actor == Some(owner) {
             (
                 "KEY_NOT_SET_UP",
@@ -150,20 +143,12 @@ pub fn open_step(state: &OpenState, ctx: &OpenContext, event: OpenEvent) -> Open
 }
 
 fn refusal_reason(is_own_call: bool, edge_holds_slot: bool) -> &'static str {
-    if !edge_holds_slot && is_own_call {
-        "KEY_NOT_SET_UP"
-    } else {
-        "NO_SERVER_OPENS_KEY"
-    }
+    if !edge_holds_slot && is_own_call { "KEY_NOT_SET_UP" } else { "NO_SERVER_OPENS_KEY" }
 }
 
 /// The name `artifact` had when its owner's key was made (under `keyed_owner`, if renamed since).
 pub fn keyed_name(artifact: &str, owner: &str, keyed_owner: &str) -> String {
-    if keyed_owner == owner {
-        artifact.to_string()
-    } else {
-        format!("{keyed_owner}{}", &artifact[owner.len()..])
-    }
+    if keyed_owner == owner { artifact.to_string() } else { format!("{keyed_owner}{}", &artifact[owner.len()..]) }
 }
 
 /// Opens an artifact's keys from the base64 `sealed` blob the edge returned for `server_key` and `keyed_artifact`.
@@ -207,7 +192,8 @@ pub fn reencrypt_blobs(
         if was >= epoch {
             continue;
         }
-        let plaintext = codec.open(name, &raw).map_err(|e| format!("{name} doesn't open with its artifact's keys: {e:#}"))?;
+        let plaintext =
+            codec.open(name, &raw).map_err(|e| format!("{name} doesn't open with its artifact's keys: {e:#}"))?;
         let sealed = codec.seal(name, &plaintext).map_err(|e| e.to_string())?;
         if matches!(bucket.write_if_match(&full, &sealed, Some(&etag)).map_err(|e| e.to_string())?, WriteStatus::Ok) {
             count += 1;
@@ -218,11 +204,7 @@ pub fn reencrypt_blobs(
 
 /// Builds a `Codec::Encrypted` from keys opened for `owner` (whose key was made under `keyed_owner`).
 pub fn codec_from_keys(keys: Vec<cipher::Key>, owner: &str, keyed_owner: &str) -> Codec {
-    Codec::Encrypted {
-        keys: Arc::new(keys),
-        prefix: format!("{owner}/"),
-        keyed: format!("{keyed_owner}/"),
-    }
+    Codec::Encrypted { keys: Arc::new(keys), prefix: format!("{owner}/"), keyed: format!("{keyed_owner}/") }
 }
 
 fn principal_from(subject: &str, caller: Option<&str>) -> Principal {
@@ -230,11 +212,7 @@ fn principal_from(subject: &str, caller: Option<&str>) -> Principal {
     Principal {
         actor: caller_val["user"].as_str().or(caller_val["link"].as_str()).map(String::from),
         subject: Some(subject.to_string()),
-        caller: if caller_val.is_null() {
-            json!({ "kind": "housekeeping", "permissions": [] })
-        } else {
-            caller_val
-        },
+        caller: if caller_val.is_null() { json!({ "kind": "housekeeping", "permissions": [] }) } else { caller_val },
     }
 }
 
@@ -375,9 +353,7 @@ impl Server {
             return false;
         };
         let Ok(answer) = serde_json::from_slice::<Value>(&bytes) else { return false };
-        answer["result"]["structuredContent"]["artifacts"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty())
+        answer["result"]["structuredContent"]["artifacts"].as_array().is_some_and(|a| !a.is_empty())
     }
 
     /// Opens an encrypted artifact's codec and epoch for `who`: asks the edge, falls back to an online key-holding
@@ -425,11 +401,13 @@ impl Server {
                 OpenState::AskDevice { index, .. } => {
                     let (ref device, ref addr) = holders[index];
                     let handed = self.ask_holder(device, addr, signed).await;
-                    state = open_step(&state, &ctx, if handed { OpenEvent::DeviceHanded } else { OpenEvent::DeviceNoHand });
+                    state =
+                        open_step(&state, &ctx, if handed { OpenEvent::DeviceHanded } else { OpenEvent::DeviceNoHand });
                 }
                 OpenState::Opened => unreachable!(),
                 OpenState::Refused { .. } => {
-                    let (reason, message) = unopened_refusal(artifact, owner, who.actor.as_deref(), last_edge_holds_slot);
+                    let (reason, message) =
+                        unopened_refusal(artifact, owner, who.actor.as_deref(), last_edge_holds_slot);
                     return Err(json!({
                         "name": "StatusError",
                         "code": "failed_precondition",
@@ -500,7 +478,9 @@ impl Server {
             prefixes.push(format!("{artifact}/"));
         }
         let blobs = tokio::task::spawn_blocking(move || -> Result<u64, String> {
-            prefixes.iter().try_fold(0, |total, under| Ok(total + reencrypt_blobs(&*bucket, under, &prefix, &codec, epoch)?))
+            prefixes
+                .iter()
+                .try_fold(0, |total, under| Ok(total + reencrypt_blobs(&*bucket, under, &prefix, &codec, epoch)?))
         })
         .await
         .map_err(|e| e.to_string())??;
@@ -545,10 +525,8 @@ pub async fn edge_codec(
         .ok_or_else(|| format!("{artifact}/keys/chosen is absent"))?
         .0;
     let chosen: Chosen = serde_json::from_slice(&chosen_bytes).map_err(|e| format!("bad keys/chosen: {e}"))?;
-    let slot = chosen
-        .slots
-        .get(&edge_key)
-        .ok_or_else(|| format!("edge {edge_key} has no slot in {artifact}/keys/chosen"))?;
+    let slot =
+        chosen.slots.get(&edge_key).ok_or_else(|| format!("edge {edge_key} has no slot in {artifact}/keys/chosen"))?;
     let keyed_owner = bucket
         .read(&format!("{owner}/made/encryption/key/name"))
         .ok()
@@ -585,11 +563,8 @@ pub fn rebuild_encrypted_elixir_db(
     decode_etf: impl Fn(&[u8]) -> anyhow::Result<LogEntry>,
 ) -> anyhow::Result<bool> {
     let numbers = |kind: &str| -> anyhow::Result<Vec<u64>> {
-        let mut n: Vec<u64> = bucket
-            .list(&format!("{prefix}{kind}/"))?
-            .iter()
-            .filter_map(|k| parse_numbered_key(k))
-            .collect();
+        let mut n: Vec<u64> =
+            bucket.list(&format!("{prefix}{kind}/"))?.iter().filter_map(|k| parse_numbered_key(k)).collect();
         n.sort();
         Ok(n)
     };
@@ -625,11 +600,8 @@ pub fn read_back_encrypted_runtime_db(
     out_file: &Path,
 ) -> anyhow::Result<()> {
     let numbers = |kind: &str| -> anyhow::Result<Vec<u64>> {
-        let mut n: Vec<u64> = bucket
-            .list(&format!("{prefix}{kind}/"))?
-            .iter()
-            .filter_map(|k| parse_numbered_key(k))
-            .collect();
+        let mut n: Vec<u64> =
+            bucket.list(&format!("{prefix}{kind}/"))?.iter().filter_map(|k| parse_numbered_key(k)).collect();
         n.sort();
         Ok(n)
     };
@@ -666,7 +638,9 @@ pub fn compare_sqlite_rows(a: &Path, b: &Path) -> anyhow::Result<bool> {
             let mut stmt = db.prepare(&format!("select * from \"{table}\""))?;
             let width = stmt.column_count();
             let mut list: Vec<String> = stmt
-                .query_map([], |r| (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>())?
+                .query_map([], |r| {
+                    (0..width).map(|i| r.get::<_, rusqlite::types::Value>(i)).collect::<rusqlite::Result<Vec<_>>>()
+                })?
                 .map(|row| row.map(|values| format!("{values:?}")))
                 .collect::<rusqlite::Result<_>>()?;
             list.sort();

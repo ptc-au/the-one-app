@@ -8,16 +8,30 @@ fn main() {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let lock = std::fs::read_to_string(format!("{manifest}/../../Cargo.lock")).expect("the workspace's Cargo.lock");
     let home = std::env::var("CARGO_HOME").unwrap_or_else(|_| format!("{}/.cargo", std::env::var("HOME").unwrap()));
-    let registries: Vec<_> = std::fs::read_dir(format!("{home}/registry/src")).expect("Cargo's registry").map(|e| e.unwrap().path()).collect();
+    let registries: Vec<_> = std::fs::read_dir(format!("{home}/registry/src"))
+        .expect("Cargo's registry")
+        .map(|e| e.unwrap().path())
+        .collect();
     let mut sources = String::from("pub static SOURCES: &[(&str, &str)] = &[\n");
     for name in ["deno_web", "deno_webidl", "deno_crypto"] {
-        let at = lock.find(&format!("name = \"{name}\"\nversion = \"")).expect("a Deno extension the runtime uses is locked");
+        let at = lock
+            .find(&format!("name = \"{name}\"\nversion = \""))
+            .expect("a Deno extension the runtime uses is locked");
         let version = lock[at..].lines().nth(1).unwrap().trim_start_matches("version = ").trim_matches('"');
-        let dir = registries.iter().map(|r| r.join(format!("{name}-{version}"))).find(|d| d.exists()).expect("Cargo unpacked it");
-        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|x| x == "js")).collect();
+        let dir = registries
+            .iter()
+            .map(|r| r.join(format!("{name}-{version}")))
+            .find(|d| d.exists())
+            .expect("Cargo unpacked it");
+        let mut files: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|x| x == "js"))
+            .collect();
         files.sort();
         for f in files {
-            writeln!(sources, "    ({:?}, include_str!({:?})),", f.display().to_string(), f.display().to_string()).unwrap();
+            writeln!(sources, "    ({:?}, include_str!({:?})),", f.display().to_string(), f.display().to_string())
+                .unwrap();
         }
     }
     let ours = format!("{manifest}/js/runtime.js");

@@ -59,16 +59,33 @@ impl Device {
         let plain = |v: Value| Ok((v, None));
         Ok(match call.what.as_str() {
             "shell.run" => Box::pin(async move { plain(run(&call.args).await?) }),
-            "files.read" => Box::pin(async move { tokio::task::spawn_blocking(move || read(&call.args)).await.map_err(|e| e.to_string())? }),
+            "files.read" => Box::pin(async move {
+                tokio::task::spawn_blocking(move || read(&call.args)).await.map_err(|e| e.to_string())?
+            }),
             "files.write" => Box::pin(async move {
                 let body = call.body.clone().unwrap_or_default();
-                tokio::task::spawn_blocking(move || write(&call.args, &body)).await.map_err(|e| e.to_string())?.map(|v| (v, None))
+                tokio::task::spawn_blocking(move || write(&call.args, &body))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|v| (v, None))
             }),
-            "files.copy" => Box::pin(async move { tokio::task::spawn_blocking(move || copy(&call.args)).await.map_err(|e| e.to_string())?.map(|v| (v, None)) }),
-            "files.append" => Box::pin(async move { tokio::task::spawn_blocking(move || append(&call.args)).await.map_err(|e| e.to_string())?.map(|v| (v, None)) }),
+            "files.copy" => Box::pin(async move {
+                tokio::task::spawn_blocking(move || copy(&call.args))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|v| (v, None))
+            }),
+            "files.append" => Box::pin(async move {
+                tokio::task::spawn_blocking(move || append(&call.args))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|v| (v, None))
+            }),
             what if what.starts_with("program.") => Box::pin(async move { me.programs.answer(&call).await }),
             "device.open" => Box::pin(async move { plain(json!(me.open(&call.args)?)) }),
-            what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => me.native.call(call),
+            what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => {
+                me.native.call(call)
+            }
             _ => return Err(call),
         })
     }
@@ -79,8 +96,11 @@ impl Device {
         let (Some(sealed), Some(handle)) = (args["sealed"].as_str(), args["handle"].as_str()) else {
             return Err(refused("A secret is given sealed, with its handle."));
         };
-        let sealed = base64::engine::general_purpose::STANDARD.decode(sealed).map_err(|_| refused("A sealed secret is base64."))?;
-        let opened = client::sealed::open(&self.key, &format!("one/vault/1/handle\n{handle}"), &sealed).map_err(|e| refused(format!("{e:#}")))?;
+        let sealed = base64::engine::general_purpose::STANDARD
+            .decode(sealed)
+            .map_err(|_| refused("A sealed secret is base64."))?;
+        let opened = client::sealed::open(&self.key, &format!("one/vault/1/handle\n{handle}"), &sealed)
+            .map_err(|e| refused(format!("{e:#}")))?;
         String::from_utf8(opened).map_err(|_| refused("A secret is text."))
     }
 }
@@ -231,7 +251,8 @@ fn mode(_metadata: &std::fs::Metadata) -> Option<u32> {
 fn set_mode(path: &Path, mode: Option<u64>, raw: &str) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     match mode {
-        Some(mode) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode as u32)).map_err(|why| said("set permissions on", raw, why)),
+        Some(mode) => std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode as u32))
+            .map_err(|why| said("set permissions on", raw, why)),
         None => Ok(()),
     }
 }
@@ -388,7 +409,8 @@ fn append(args: &Value) -> Result<Value, String> {
     if let Some(folder) = path.parent() {
         std::fs::create_dir_all(folder).map_err(|why| said("create folder for", raw, why))?;
     }
-    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|why| said("write", raw, why))?;
+    let mut file =
+        std::fs::OpenOptions::new().create(true).append(true).open(&path).map_err(|why| said("write", raw, why))?;
     file.write_all(args["text"].as_str().unwrap_or_default().as_bytes()).map_err(|why| said("write", raw, why))?;
     Ok(Value::Null)
 }

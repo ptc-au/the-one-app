@@ -21,10 +21,15 @@ impl Server {
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             bucket.write(&format!("servers/{key}/address"), &address)?;
             bucket.write(&format!("servers/{key}/name"), json!(name).to_string().as_bytes())?;
-            if bucket.write_if_absent(&format!("servers/{key}/members"), json!([NETWORK]).to_string().as_bytes())? == WriteStatus::Exists {
+            if bucket.write_if_absent(&format!("servers/{key}/members"), json!([NETWORK]).to_string().as_bytes())?
+                == WriteStatus::Exists
+            {
                 let (members, _) = bucket.read(&format!("servers/{key}/members"))?.unwrap_or_default();
                 let members: Vec<String> = serde_json::from_slice(&members).unwrap_or_default();
-                anyhow::ensure!(members.iter().any(|m| m == NETWORK), "this server's key chose {members:?} before, not the network");
+                anyhow::ensure!(
+                    members.iter().any(|m| m == NETWORK),
+                    "this server's key chose {members:?} before, not the network"
+                );
             }
             bucket.update(&format!("{NETWORK}/servers"), &|was| {
                 let mut listed: Vec<String> = was.and_then(|w| serde_json::from_slice(w).ok()).unwrap_or_default();
@@ -46,12 +51,15 @@ impl Server {
         let bucket = self.config.bucket.clone();
         tokio::task::spawn_blocking(move || {
             let read = |key: &str| bucket.read(key).ok().flatten().map(|(b, _)| b);
-            let listed: Vec<String> = read(&format!("{NETWORK}/servers")).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            let listed: Vec<String> =
+                read(&format!("{NETWORK}/servers")).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
             listed
                 .into_iter()
                 .filter(|k| *k != me)
                 .filter(|k| {
-                    let members: Vec<String> = read(&format!("servers/{k}/members")).and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+                    let members: Vec<String> = read(&format!("servers/{k}/members"))
+                        .and_then(|b| serde_json::from_slice(&b).ok())
+                        .unwrap_or_default();
                     members.iter().any(|m| m == NETWORK)
                 })
                 .find_map(|k| Some((k.clone(), serde_json::from_slice(&read(&format!("servers/{k}/address"))?).ok()?)))
@@ -63,7 +71,13 @@ impl Server {
 
     /// Calls `app`'s `tool` on one of One Core's servers, acting for whoever `who` is, made by the app their caller
     /// names (as its artifact's name, as `OneCore.Mcp` takes `caller`), or by its person: what it answered, or why not.
-    pub(super) async fn one_core_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
+    pub(super) async fn one_core_call(
+        &self,
+        app: &str,
+        tool: &str,
+        args: Value,
+        who: &Principal,
+    ) -> Result<Value, String> {
         let calling = who.caller["app"].as_str().map(|a| format!("network/apps/{a}"));
         let refused = |why: &str| json!({ "name": "RefusedError", "message": why }).to_string();
         let (key, address) = self.one_core().await.map_err(|e| refused(&e))?;
@@ -104,7 +118,11 @@ impl Server {
     /// the network is set up, so Permissions' tuple that makes them its owner is there.
     pub(super) async fn tell_owner(&self) -> anyhow::Result<()> {
         let Value::String(who) = self.network_owner().await.map_err(anyhow::Error::msg)? else { return Ok(()) };
-        let network = Principal { actor: None, subject: Some(NETWORK.into()), caller: json!({ "kind": "housekeeping", "permissions": [] }) };
+        let network = Principal {
+            actor: None,
+            subject: Some(NETWORK.into()),
+            caller: json!({ "kind": "housekeeping", "permissions": [] }),
+        };
         self.hook("collect", "owner", json!({ "who": who }), &network).await.map_err(anyhow::Error::msg)?;
         Ok(())
     }

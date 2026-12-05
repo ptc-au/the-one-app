@@ -89,17 +89,21 @@ impl Model for RouteModel {
                 (OwnerKind::None, Some(p)) => p == FetchPath::Direct,
                 _ => true,
             }),
-            Property::always("person's own item on own device never hops to edge", |_m, s: &RouteState| match (&s.loc, &s.owner, s.path) {
-                (LocationKind::DeviceAlice, OwnerKind::Alice, Some(p)) => p == FetchPath::DeviceLocal,
-                (LocationKind::DeviceBob, OwnerKind::Bob, Some(p)) => p == FetchPath::DeviceLocal,
-                _ => true,
+            Property::always("person's own item on own device never hops to edge", |_m, s: &RouteState| {
+                match (&s.loc, &s.owner, s.path) {
+                    (LocationKind::DeviceAlice, OwnerKind::Alice, Some(p)) => p == FetchPath::DeviceLocal,
+                    (LocationKind::DeviceBob, OwnerKind::Bob, Some(p)) => p == FetchPath::DeviceLocal,
+                    _ => true,
+                }
             }),
-            Property::always("network/group items and server calls always go via edge", |_m, s: &RouteState| match (&s.loc, &s.owner, s.path) {
-                (_, OwnerKind::Network | OwnerKind::GroupTeam, Some(p)) => p == FetchPath::Edge,
-                (LocationKind::Server, OwnerKind::Alice | OwnerKind::Bob, Some(p)) => p == FetchPath::Edge,
-                (LocationKind::DeviceAlice, OwnerKind::Bob, Some(p)) => p == FetchPath::Edge,
-                (LocationKind::DeviceBob, OwnerKind::Alice, Some(p)) => p == FetchPath::Edge,
-                _ => true,
+            Property::always("network/group items and server calls always go via edge", |_m, s: &RouteState| {
+                match (&s.loc, &s.owner, s.path) {
+                    (_, OwnerKind::Network | OwnerKind::GroupTeam, Some(p)) => p == FetchPath::Edge,
+                    (LocationKind::Server, OwnerKind::Alice | OwnerKind::Bob, Some(p)) => p == FetchPath::Edge,
+                    (LocationKind::DeviceAlice, OwnerKind::Bob, Some(p)) => p == FetchPath::Edge,
+                    (LocationKind::DeviceBob, OwnerKind::Alice, Some(p)) => p == FetchPath::Edge,
+                    _ => true,
+                }
             }),
         ]
     }
@@ -167,7 +171,8 @@ fn device_local_path_opens_injects_refreshes_and_blots_without_edge() {
     let enc_rt = seal_local_field(&key, "refresh_token", "rt-device-secret").unwrap();
 
     let mut fields = BTreeMap::new();
-    fields.insert("access_token".to_string(), LocalField::Encrypted { nonce_and_ct: enc_at, aad: "access_token".into() });
+    fields
+        .insert("access_token".to_string(), LocalField::Encrypted { nonce_and_ct: enc_at, aad: "access_token".into() });
 
     let item = ResolvedItem::Local(LocalVaultItem {
         artifact: artifact.into(),
@@ -192,11 +197,7 @@ fn device_local_path_opens_injects_refreshes_and_blots_without_edge() {
         local_oauth_client_secret: None,
     });
 
-    let resolver = Arc::new(MockResolver {
-        item,
-        saved_local: Mutex::new(vec![]),
-        saved_edge: Mutex::new(vec![]),
-    });
+    let resolver = Arc::new(MockResolver { item, saved_local: Mutex::new(vec![]), saved_edge: Mutex::new(vec![]) });
 
     let transport = Arc::new(MockTransport {
         seen: Mutex::new(vec![]),
@@ -217,15 +218,12 @@ fn device_local_path_opens_injects_refreshes_and_blots_without_edge() {
                 });
             }
             assert!(req.url.starts_with("https://gmail.googleapis.com/gmail/v1/users/me/messages?q=hello"));
-            let auth = req.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.as_str());
+            let auth =
+                req.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("authorization")).map(|(_, v)| v.as_str());
             assert_eq!(auth, Some("Bearer fresh-device-token-xyz"));
             let mut hdrs = BTreeMap::new();
             hdrs.insert("x-echo".into(), "echo=fresh-device-token-xyz".into());
-            Ok(RawHttpResponse {
-                status: 200,
-                headers: hdrs,
-                body: b"ok fresh-device-token-xyz".to_vec(),
-            })
+            Ok(RawHttpResponse { status: 200, headers: hdrs, body: b"ok fresh-device-token-xyz".to_vec() })
         }),
     });
 
@@ -253,12 +251,7 @@ fn device_local_path_opens_injects_refreshes_and_blots_without_edge() {
                 on_behalf_of: None,
                 timeout: Some(15),
             },
-            &FetchContext {
-                subject: Some("users/alice".into()),
-                background: false,
-                signed: None,
-                now_ms: 100_000,
-            },
+            &FetchContext { subject: Some("users/alice".into()), background: false, signed: None, now_ms: 100_000 },
         )
         .unwrap();
 
@@ -301,7 +294,14 @@ fn edge_path_signs_request_and_persists_refreshed_tokens() {
     let mut fields = BTreeMap::new();
     fields.insert(
         "access_token".to_string(),
-        EdgeGiven { value: None, sealed: Some("sealed-at-1".into()), artifact: None, field: None, secret: None, hosts: None },
+        EdgeGiven {
+            value: None,
+            sealed: Some("sealed-at-1".into()),
+            artifact: None,
+            field: None,
+            secret: None,
+            hosts: None,
+        },
     );
     let item = ResolvedItem::Edge(EdgeVaultItem {
         artifact: "network/made/vault/n1".into(),
@@ -310,11 +310,7 @@ fn edge_path_signs_request_and_persists_refreshed_tokens() {
         fields,
     });
 
-    let resolver = Arc::new(MockResolver {
-        item,
-        saved_local: Mutex::new(vec![]),
-        saved_edge: Mutex::new(vec![]),
-    });
+    let resolver = Arc::new(MockResolver { item, saved_local: Mutex::new(vec![]), saved_edge: Mutex::new(vec![]) });
 
     let refreshed_payload = RefreshedTokens {
         sealed: BTreeMap::from([(
@@ -419,7 +415,10 @@ fn device_local_path_blots_binary_bodies_and_refuses_another_subject() {
         key,
         hosts: vec!["api.example.com".into()],
         auth: VaultAuth::Header { name: "x-api-key".into(), prefix: None, field: "api_key".into() },
-        fields: BTreeMap::from([("api_key".to_string(), LocalField::Encrypted { nonce_and_ct: enc, aad: "api_key".into() })]),
+        fields: BTreeMap::from([(
+            "api_key".to_string(),
+            LocalField::Encrypted { nonce_and_ct: enc, aad: "api_key".into() },
+        )]),
         local_oauth_refresh_token: None,
         local_oauth_client_secret: None,
     });
@@ -452,7 +451,8 @@ fn device_local_path_blots_binary_bodies_and_refuses_another_subject() {
         on_behalf_of: None,
         timeout: None,
     };
-    let ctx = |subject: &str| FetchContext { subject: Some(subject.into()), background: false, signed: None, now_ms: 0 };
+    let ctx =
+        |subject: &str| FetchContext { subject: Some(subject.into()), background: false, signed: None, now_ms: 0 };
 
     let res = binding.fetch(&request, &ctx("users/alice")).unwrap();
     let bytes = B64.decode(res.body_base64.expect("not UTF-8, so base64")).unwrap();
@@ -471,7 +471,14 @@ fn edge_refusal_is_an_error_and_a_sites_403_is_an_answer() {
         auth: VaultAuth::Header { name: "x-api-key".into(), prefix: None, field: "api_key".into() },
         fields: BTreeMap::from([(
             "api_key".to_string(),
-            EdgeGiven { value: None, sealed: Some("sealed-k".into()), artifact: None, field: None, secret: None, hosts: None },
+            EdgeGiven {
+                value: None,
+                sealed: Some("sealed-k".into()),
+                artifact: None,
+                field: None,
+                secret: None,
+                hosts: None,
+            },
         )]),
     });
     let resolver = Arc::new(MockResolver { item, saved_local: Mutex::new(vec![]), saved_edge: Mutex::new(vec![]) });
@@ -484,14 +491,22 @@ fn edge_refusal_is_an_error_and_a_sites_403_is_an_answer() {
             if refused {
                 headers.insert("x-one-vault-refused".into(), "1".into());
             }
-            let body = if refused { br#"{"error":"what was signed doesn't name this use"}"#.to_vec() } else { br#"{"site":"no"}"#.to_vec() };
+            let body = if refused {
+                br#"{"error":"what was signed doesn't name this use"}"#.to_vec()
+            } else {
+                br#"{"site":"no"}"#.to_vec()
+            };
             Ok(RawHttpResponse { status: 403, headers, body })
         }),
     });
     let binding = FetchBinding {
         location: RuntimeLocation::Server,
         resolver,
-        edge: Some(EdgeSigner { edge_url: "https://one.example.com".into(), signing_key: SigningKey::from_bytes(&[9u8; 32]), outside: None }),
+        edge: Some(EdgeSigner {
+            edge_url: "https://one.example.com".into(),
+            signing_key: SigningKey::from_bytes(&[9u8; 32]),
+            outside: None,
+        }),
         transport,
     };
     let ask = |url: &str| {
@@ -508,7 +523,12 @@ fn edge_refusal_is_an_error_and_a_sites_403_is_an_answer() {
                 on_behalf_of: None,
                 timeout: None,
             },
-            &FetchContext { subject: Some("users/alice".into()), background: false, signed: Some(json!({ "by": "dev-alice" })), now_ms: 1 },
+            &FetchContext {
+                subject: Some("users/alice".into()),
+                background: false,
+                signed: Some(json!({ "by": "dev-alice" })),
+                now_ms: 1,
+            },
         )
     };
     let err = ask("https://api.example.com/refused").unwrap_err();

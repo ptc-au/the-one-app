@@ -25,7 +25,10 @@ pub struct Signed {
 }
 
 fn unhex(s: &str) -> anyhow::Result<Vec<u8>> {
-    (0..s.len()).step_by(2).map(|i| Ok(u8::from_str_radix(s.get(i..i + 2).ok_or_else(|| anyhow::anyhow!("odd hex"))?, 16)?)).collect()
+    (0..s.len())
+        .step_by(2)
+        .map(|i| Ok(u8::from_str_radix(s.get(i..i + 2).ok_or_else(|| anyhow::anyhow!("odd hex"))?, 16)?))
+        .collect()
 }
 
 impl Manifest {
@@ -35,7 +38,11 @@ impl Manifest {
 
     pub fn sign(self, key: &SigningKey) -> Signed {
         let signature = key.sign(&self.bytes());
-        Signed { manifest: self, key: hex(&key.verifying_key().to_bytes()), signature: signature.to_bytes().iter().map(|b| format!("{b:02x}")).collect() }
+        Signed {
+            manifest: self,
+            key: hex(&key.verifying_key().to_bytes()),
+            signature: signature.to_bytes().iter().map(|b| format!("{b:02x}")).collect(),
+        }
     }
 }
 
@@ -45,7 +52,8 @@ impl Signed {
         let key: [u8; 32] = unhex(&self.key)?.try_into().map_err(|_| anyhow::anyhow!("a key is 32 bytes"))?;
         let key = VerifyingKey::from_bytes(&key)?;
         anyhow::ensure!(trusted.contains(&key), "{} isn't a trusted publisher", self.key);
-        let signature: [u8; 64] = unhex(&self.signature)?.try_into().map_err(|_| anyhow::anyhow!("a signature is 64 bytes"))?;
+        let signature: [u8; 64] =
+            unhex(&self.signature)?.try_into().map_err(|_| anyhow::anyhow!("a signature is 64 bytes"))?;
         key.verify(&self.manifest.bytes(), &Signature::from_bytes(&signature))?;
         Ok(&self.manifest)
     }

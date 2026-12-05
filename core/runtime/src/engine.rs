@@ -642,7 +642,10 @@ impl Engine {
             })?;
             self.host.borrow_mut().files.insert(code, (name.to_string(), files, entry.to_string()));
             let described: serde_json::Value = serde_json::from_str(&self.describe(code)?)?;
-            self.host.borrow_mut().databases.insert(name.to_string(), bindings::DatabaseOf::of(&described["app"]).map_err(anyhow::Error::msg)?);
+            self.host
+                .borrow_mut()
+                .databases
+                .insert(name.to_string(), bindings::DatabaseOf::of(&described["app"]).map_err(anyhow::Error::msg)?);
         }
         let actions = self.host.borrow_mut().sched.step(Event::Load { app, code });
         self.apply(actions)?;
@@ -977,7 +980,10 @@ impl Engine {
             return;
         }
         if let Err(e) = actors.commit(&id) {
-            let why = format!("{{\"name\":\"Error\",\"message\":\"Couldn't keep what it wrote: {}\"}}", e.to_string().replace('"', "'"));
+            let why = format!(
+                "{{\"name\":\"Error\",\"message\":\"Couldn't keep what it wrote: {}\"}}",
+                e.to_string().replace('"', "'")
+            );
             let mut h = self.host.borrow_mut();
             match h.settled.iter_mut().find(|(t, _)| *t == task) {
                 Some(settled) => settled.1 = Err(why),

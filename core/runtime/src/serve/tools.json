@@ -1,0 +1,183 @@
+[
+ {
+  "name": "apps",
+  "description": "Lists the apps that run for you, as `npm ls` does packages: your own, your groups' and the network's, and asked\nfor a group, its own and the network's. Each with the name it runs by, who it runs `for`, its artifact (`app`),\nand of the app, the same for everyone it runs for: the `commit` its live build is from, whether it's `trusted` or\nruns in a sandbox, the other apps it `requires` and the ones it's `required_by`, and the git repo it was deployed\nfrom (`from`): its `source`, the `ref` asked for, the `commit`, and whether it had changes not committed\n(`dirty`). Nothing\nwatches a repo: `apps_update` takes an app to its repo's latest commit. With `name`, only the apps by that\nname, as `npm ls <package>` lists one.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "Only the apps by this name"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "for",
+    "apps"
+   ],
+   "properties": {
+    "for": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "Whoever they're listed for"
+    },
+    "apps": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "for",
+       "app",
+       "requires"
+      ],
+      "properties": {
+       "name": {
+        "type": "string",
+        "description": "The name it runs by"
+       },
+       "requires": {
+        "type": "object",
+        "description": "The other apps it requires, by name, each with why: {\"google-account\": \"to reach your mail\"}",
+        "additionalProperties": {
+         "type": "string"
+        }
+       },
+       "for": {
+        "type": "string",
+        "description": "Who it runs for"
+       },
+       "app": {
+        "type": "string",
+        "description": "Its artifact"
+       },
+       "from": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "description": "The git repo it was deployed from, if it was",
+        "properties": {
+         "dirty": {
+          "type": "boolean"
+         },
+         "source": {
+          "type": "string"
+         },
+         "ref": {
+          "type": [
+           "string",
+           "null"
+          ]
+         },
+         "commit": {
+          "type": "string"
+         }
+        }
+       },
+       "trusted": {
+        "type": [
+         "boolean",
+         "null"
+        ],
+        "description": "Whether the app is trusted, or runs in a sandbox"
+       },
+       "commit": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The git commit its live build is from, the same for everyone it runs for"
+       },
+       "platform": {
+        "type": [
+         "object",
+         "null"
+        ],
+        "description": "Whether its version runs on this server's platform, worked out from the two versions: runs or waiting_for_server (it needs a newer platform), and why. Null where no server has described it",
+        "properties": {
+         "state": {
+          "type": "string",
+          "enum": [
+           "runs",
+           "waiting_for_server"
+          ]
+         },
+         "why": {
+          "type": [
+           "string",
+           "null"
+          ],
+          "description": "As a person reads it: gmail waits for the servers' update: it requires core >= 0.21.0, and this server is on 0.20.3"
+         }
+        }
+       },
+       "required_by": {
+        "type": "array",
+        "description": "The apps that run for the same owner that require it, directly or through another",
+        "items": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "upload",
+  "description": "Gives somewhere to send a file that's too large to go in a call: a link that takes it once, within a minute.\nSend the file as the link says, by its `method` to its `url` with its `headers`, then give `upload`, its\nname, to the app's tool that takes one. `one <app> <tool> --<input>-from <path>` does all of this.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The app whose tool the file is for"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "method",
+    "url",
+    "headers",
+    "upload"
+   ],
+   "properties": {
+    "url": {
+     "type": "string"
+    },
+    "headers": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "method": {
+     "type": "string"
+    },
+    "upload": {
+     "type": "string",
+     "description": "The file's name, which the tool takes"
+    }
+   }
+  }
+ }
+]

@@ -3,9 +3,9 @@
 //! its first owner (`env.USERS`), who called by the program they called from (`ctx.caller.client`, `xWing`), and the
 //! Vault's secrets, which only the network's edge opens (`env.SECRETS`).
 use super::{Principal, Server};
+use crate::bindings::edge;
 use crate::bindings::{PlatformAnswer, PlatformCall};
 use crate::database::bucket::BucketStore;
-use crate::bindings::edge;
 use serde_json::{Value, json};
 
 /// What the call that asks shows of its person's asking: what their device signed, which the edge checks.
@@ -15,7 +15,8 @@ fn signed(who: &Principal) -> Value {
 
 /// The bindings this module answers.
 pub fn answers(what: &str) -> bool {
-    ["network.edge", "network.servers", "edge.fetch", "users.firstOwner", "users.rename"].contains(&what) || what.starts_with("secrets.")
+    ["network.edge", "network.servers", "edge.fetch", "users.firstOwner", "users.rename"].contains(&what)
+        || what.starts_with("secrets.")
 }
 
 fn refused(why: impl Into<String>) -> String {
@@ -53,7 +54,9 @@ impl Server {
         let answer = match call.what.as_str() {
             "network.servers" => self.servers().await?,
             "users.firstOwner" => self.network_owner().await?,
-            "users.rename" => self.rename(args["from"].as_str().unwrap_or_default(), args["to"].as_str().unwrap_or_default()).await?,
+            "users.rename" => {
+                self.rename(args["from"].as_str().unwrap_or_default(), args["to"].as_str().unwrap_or_default()).await?
+            }
             "network.edge" => {
                 // The edge's key and the X-Wing key it published, signed by it (`apps/encryption/edge/worker.ts`).
                 let (status, edge) = self.ask_edge("/encryption/keys/edge", "{}".into()).await?;
@@ -95,7 +98,9 @@ impl Server {
             "secrets.handOver" => {
                 let (secret, to) = (&args["secret"], &args["to"]);
                 let to = json!({ "device": to["device"], "x_wing": to["xWing"], "about": to["handle"] });
-                let artifact = secret["item"].as_str().ok_or_else(|| refused("Only a Vault item's secret is handed to a device"))?;
+                let artifact = secret["item"]
+                    .as_str()
+                    .ok_or_else(|| refused("Only a Vault item's secret is handed to a device"))?;
                 let body = json!({ "artifact": artifact, "field": secret["field"], "sealed": secret["sealed"], "to": to, "signed": signed(who) });
                 self.vault("open", body).await?["sealed"].take()
             }
@@ -117,15 +122,21 @@ impl Server {
             }
             "secrets.token" => {
                 let asked = &args["request"];
-                let secret: serde_json::Map<String, Value> =
-                    asked["secret"].as_object().into_iter().flatten().map(|(field, kept)| (field.clone(), json!({ "sealed": kept["sealed"] }))).collect();
+                let secret: serde_json::Map<String, Value> = asked["secret"]
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .map(|(field, kept)| (field.clone(), json!({ "sealed": kept["sealed"] })))
+                    .collect();
                 let body = json!({
                     "artifact": args["item"], "url": asked["url"], "form": asked["form"], "secret": secret,
                     "hosts": asked["hosts"], "signed": signed(who),
                 });
                 let answer = self.vault("token", body).await?;
                 let mut given = json!({ "status": answer["status"] });
-                for (from, to) in [("error", "error"), ("sealed", "sealed"), ("expires_in", "expiresIn"), ("claims", "claims")] {
+                for (from, to) in
+                    [("error", "error"), ("sealed", "sealed"), ("expires_in", "expiresIn"), ("claims", "claims")]
+                {
                     if !answer[from].is_null() {
                         given[to] = answer[from].clone();
                     }
@@ -170,10 +181,17 @@ impl Server {
     async fn servers(&self) -> Result<Value, String> {
         let bucket = self.config.bucket.clone();
         tokio::task::spawn_blocking(move || {
-            let read = |key: &str| bucket.read(key).ok().flatten().and_then(|(b, _)| serde_json::from_slice::<Value>(&b).ok());
-            let listed = read("network/servers").and_then(|l| serde_json::from_value::<Vec<String>>(l).ok()).unwrap_or_default();
-            let own = listed.into_iter().filter(|k| read(&format!("servers/{k}/members")).is_some_and(|m| m.as_array().is_some_and(|m| m.iter().any(|m| m == "network"))));
-            Value::Array(own.map(|k| json!({ "key": k, "device": null, "name": read(&format!("servers/{k}/name")) })).collect())
+            let read =
+                |key: &str| bucket.read(key).ok().flatten().and_then(|(b, _)| serde_json::from_slice::<Value>(&b).ok());
+            let listed =
+                read("network/servers").and_then(|l| serde_json::from_value::<Vec<String>>(l).ok()).unwrap_or_default();
+            let own = listed.into_iter().filter(|k| {
+                read(&format!("servers/{k}/members"))
+                    .is_some_and(|m| m.as_array().is_some_and(|m| m.iter().any(|m| m == "network")))
+            });
+            Value::Array(
+                own.map(|k| json!({ "key": k, "device": null, "name": read(&format!("servers/{k}/name")) })).collect(),
+            )
         })
         .await
         .map_err(|e| e.to_string())

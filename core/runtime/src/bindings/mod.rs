@@ -315,11 +315,7 @@ pub fn check_permission(permissions: &[String], name: &str, args: &Value) -> Res
         "fetch" => {
             if let Some(vault) = args["vault"].as_str() {
                 let needed = format!("vault:{vault}");
-                if has(&needed) {
-                    Ok(())
-                } else {
-                    Err(format!("{needed} isn't among this app's permissions"))
-                }
+                if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
             } else {
                 let raw = args["url"].as_str().ok_or_else(|| "fetch needs a url".to_string())?;
                 let parsed = url::Url::parse(raw).map_err(|e| format!("invalid fetch url: {e}"))?;
@@ -478,7 +474,11 @@ pub fn op_binding(
                     app: app_name.clone(),
                     subject: running.and_then(|r| r.log.subject.clone()),
                     caller: running.and_then(|r| r.caller.clone()),
-                    what: if name == "fetch" { "fetch".into() } else { args["what"].as_str().unwrap_or_default().into() },
+                    what: if name == "fetch" {
+                        "fetch".into()
+                    } else {
+                        args["what"].as_str().unwrap_or_default().into()
+                    },
                     args: args.clone(),
                     body,
                 };

@@ -110,7 +110,9 @@ impl Server {
         let Some(at) = Utc.timestamp_millis_opt(now).single() else { return };
         let apps: Vec<_> = self.apps.read().unwrap().values().cloned().collect();
         for app in apps {
-            for trigger in app.described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule") {
+            for trigger in
+                app.described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule")
+            {
                 let export = trigger["export"].as_str().unwrap_or_default().to_string();
                 let Ok(cron) = trigger["cron"].as_str().unwrap_or_default().parse::<croner::Cron>() else { continue };
                 let Ok(due) = cron.find_previous_occurrence(&at, true) else { continue };

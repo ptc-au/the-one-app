@@ -28,11 +28,19 @@ fn main() -> Result<()> {
     let flag = |name: &str| flags.get(name).cloned();
     let needed = |name: &str| flag(name).with_context(|| format!("--{name} is needed"));
     let env = |name: &str| std::env::var(name).with_context(|| format!("{name} is needed in the environment"));
-    let list = |name: &str| flag(name).map(|v| v.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default();
+    let list = |name: &str| {
+        flag(name).map(|v| v.split(',').filter(|s| !s.is_empty()).map(String::from).collect()).unwrap_or_default()
+    };
     let outside = match std::env::var("ONE_OUTSIDE") {
         Ok(path) => {
-            let read: serde_json::Value = std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            read["rewrite"].as_object().into_iter().flatten().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect()
+            let read: serde_json::Value =
+                std::fs::read(&path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            read["rewrite"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string()))
+                .collect()
         }
         Err(_) => Default::default(),
     };

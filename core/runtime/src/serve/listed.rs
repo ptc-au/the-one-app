@@ -13,7 +13,10 @@ pub const EVERY: u64 = 30;
 impl Server {
     /// The apps deployed here, by name: where each came from, whether it's trusted, and which listing lists it.
     pub(super) fn deployed_here(&self) -> serde_json::Map<String, Value> {
-        std::fs::read(self.config.work.join("deployed.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        std::fs::read(self.config.work.join("deployed.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
     }
 
     /// Stops serving `app`: calls to it are refused from now, and its programs on this server end, as its process does.
@@ -40,11 +43,13 @@ impl Server {
     pub(super) async fn load_deployed(&self, name: &str, kept: &Value) -> anyhow::Result<()> {
         let from = kept["from"].clone();
         let repo = self.source(from["source"].as_str().unwrap_or_default());
-        let (commit, path) = (from["commit"].as_str().unwrap_or_default().to_string(), from["path"].as_str().unwrap_or("").to_string());
+        let (commit, path) =
+            (from["commit"].as_str().unwrap_or_default().to_string(), from["path"].as_str().unwrap_or("").to_string());
         let (name, builds) = (name.to_string(), self.config.work.join("builds"));
         let built = {
             let name = name.clone();
-            tokio::task::spawn_blocking(move || crate::apps::build_from(&repo, &commit, &path, &name, &builds)).await??
+            tokio::task::spawn_blocking(move || crate::apps::build_from(&repo, &commit, &path, &name, &builds))
+                .await??
         };
         self.load(built, from, kept["trusted"] != false).await
     }

@@ -312,12 +312,8 @@ impl Model for Tasks {
             }
             Act::Restart => {
                 w.restarts += 1;
-                let queued: Vec<Task> = w
-                    .sent
-                    .iter()
-                    .copied()
-                    .filter(|t| !w.js.contains_key(t) && !w.answered.contains_key(t))
-                    .collect();
+                let queued: Vec<Task> =
+                    w.sent.iter().copied().filter(|t| !w.js.contains_key(t) && !w.answered.contains_key(t)).collect();
                 w.event(Event::Restart);
                 if !w.js.is_empty() || !w.working.is_empty() || w.instance.is_some() {
                     w.wrong("something outlived its isolate".into());
@@ -390,7 +386,12 @@ fn untrusted_permissions_enforced_before_binding() {
 
     struct Spy(Rc<RefCell<Vec<(String, String, Value)>>>);
     impl Forward for Spy {
-        fn call(&self, app: String, name: String, args: Value) -> std::pin::Pin<Box<dyn std::future::Future<Output = Got>>> {
+        fn call(
+            &self,
+            app: String,
+            name: String,
+            args: Value,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Got>>> {
             self.0.borrow_mut().push((app, name, args));
             Box::pin(async { Got::Value(json!({ "status": 200, "headers": {}, "body": "" })) })
         }
@@ -431,7 +432,8 @@ export const go = query({
         assert!(seen.borrow().is_empty(), "binding must not be called on refused host");
 
         // 2. Untrusted: undeclared vault item refused BEFORE binding runs.
-        let r = call(&mut engine, "untrusted-app", json!({ "url": "https://gmail.googleapis.com/x", "vault": "gmail" }));
+        let r =
+            call(&mut engine, "untrusted-app", json!({ "url": "https://gmail.googleapis.com/x", "vault": "gmail" }));
         engine.settle().await.unwrap();
         let err = r.await.unwrap().unwrap_err();
         assert!(err.contains("vault:gmail"), "expected vault refusal, got: {err}");

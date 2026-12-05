@@ -60,7 +60,9 @@ impl Server {
             let folder = self.config.repo.join("core/ui/dist");
             let files: Vec<(String, String)> = files(&folder)
                 .into_iter()
-                .filter_map(|path| Some((path.clone(), hex::encode(Sha256::digest(std::fs::read(folder.join(&path)).ok()?)))))
+                .filter_map(|path| {
+                    Some((path.clone(), hex::encode(Sha256::digest(std::fs::read(folder.join(&path)).ok()?))))
+                })
                 .collect();
             let mut all = Sha256::new();
             for (path, hash) in &files {
@@ -112,6 +114,7 @@ impl Server {
     /// A file of the UI library's build, `ui://ui/<code>/<path>`, where `code` is its build's.
     pub fn library_file(&self, code: &str, path: &str) -> Option<(Vec<u8>, String)> {
         let library = self.library();
-        (code == library.code && library.files.iter().any(|(p, _)| p == path)).then(|| Some((std::fs::read(library.folder.join(path)).ok()?, kind(path))))?
+        (code == library.code && library.files.iter().any(|(p, _)| p == path))
+            .then(|| Some((std::fs::read(library.folder.join(path)).ok()?, kind(path))))?
     }
 }

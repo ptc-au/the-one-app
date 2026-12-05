@@ -24,7 +24,8 @@ pub fn listed_tool(app: &str, tool: &Value) -> Value {
         listed["outputSchema"] = tool["returns"].clone();
     }
     if let Some(changes) = tool["changes"].as_array() {
-        listed["_meta"]["changes"] = json!(changes.iter().filter_map(|c| c.as_str()).map(|c| format!("{app}_{c}")).collect::<Vec<_>>());
+        listed["_meta"]["changes"] =
+            json!(changes.iter().filter_map(|c| c.as_str()).map(|c| format!("{app}_{c}")).collect::<Vec<_>>());
     }
     listed
 }
@@ -209,8 +210,12 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
             }
             "required" => {
                 if let (Some(obj), Some(req)) = (value.as_object(), rule.as_array()) {
-                    let missing: Vec<String> =
-                        req.iter().filter_map(Value::as_str).filter(|k| !obj.contains_key(*k)).map(|k| join(at, k)).collect();
+                    let missing: Vec<String> = req
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|k| !obj.contains_key(*k))
+                        .map(|k| join(at, k))
+                        .collect();
                     if !missing.is_empty() {
                         let needs = if missing.len() == 1 { "is needed" } else { "are needed" };
                         wrong.push(format!("{} {needs}.", missing.join(", ")));
@@ -286,7 +291,11 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
                 if let (Some(text), Some(bound)) = (value.as_str(), rule.as_u64()) {
                     let len = text.chars().count() as u64;
                     if key == "minLength" && len < bound {
-                        wrong.push(if bound == 1 { format!("{at} can't be empty.") } else { format!("{at} is {bound} characters or more.") });
+                        wrong.push(if bound == 1 {
+                            format!("{at} can't be empty.")
+                        } else {
+                            format!("{at} is {bound} characters or more.")
+                        });
                     } else if key == "maxLength" && len > bound {
                         wrong.push(format!("{at} is {bound} characters or fewer."));
                     }
@@ -306,7 +315,11 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
                 if let (Some(items), Some(bound)) = (value.as_array(), rule.as_u64()) {
                     let len = items.len() as u64;
                     if key == "minItems" && len < bound {
-                        wrong.push(if bound == 1 { format!("{at} can't be empty.") } else { format!("{at} has {bound} or more.") });
+                        wrong.push(if bound == 1 {
+                            format!("{at} can't be empty.")
+                        } else {
+                            format!("{at} has {bound} or more.")
+                        });
                     } else if key == "maxItems" && len > bound {
                         wrong.push(format!("{at} has {bound} or fewer."));
                     }
@@ -339,7 +352,12 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
                     } else if key == "oneOf" && fits == 0 {
                         wrong.push(rare(at, "Expected exactly one of the schemata to match, but none of them did."));
                     } else if key == "oneOf" && fits > 1 {
-                        let fit: Vec<String> = options.iter().enumerate().filter(|(_, o)| check(o, value).is_ok()).map(|(i, _)| i.to_string()).collect();
+                        let fit: Vec<String> = options
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, o)| check(o, value).is_ok())
+                            .map(|(i, _)| i.to_string())
+                            .collect();
                         wrong.push(rare(at, &format!("Expected exactly one of the schemata to match, but the schemata at the following indexes did: {}.", fit.join(", "))));
                     }
                 }
@@ -366,7 +384,13 @@ pub fn reply(id: &Value, result: Value) -> Value {
 
 /// A JSON-RPC error answering `id`, its `data` the status it is.
 pub fn error(id: &Value, code: i64, why: &str) -> Value {
-    let status_code = if code == -32602 { 3 } else if code == -32601 { 12 } else { 2 };
+    let status_code = if code == -32602 {
+        3
+    } else if code == -32601 {
+        12
+    } else {
+        2
+    };
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": why, "data": status(status_code, why, None) } })
 }
 

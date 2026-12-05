@@ -49,7 +49,12 @@ impl OnDevice {
             device: Some(device.said()),
             ..Default::default()
         };
-        let runtime = Arc::new(OnDevice { node: Node::start(threads, 2, options), apps: RwLock::default(), device, client: OnceLock::new() });
+        let runtime = Arc::new(OnDevice {
+            node: Node::start(threads, 2, options),
+            apps: RwLock::default(),
+            device,
+            client: OnceLock::new(),
+        });
         let _ = me.set(Arc::downgrade(&runtime));
         let builds = work.join("builds");
         std::fs::create_dir_all(&builds)?;
@@ -57,11 +62,26 @@ impl OnDevice {
         for app in apps {
             let built = apps::build(&repo, &commit, app, &builds).with_context(|| format!("building {app}"))?;
             let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
-            let described: Value = serde_json::from_str(&runtime.node.load(&built.app, built.files, &built.entry).await?)?;
+            let described: Value =
+                serde_json::from_str(&runtime.node.load(&built.app, built.files, &built.entry).await?)?;
             super::placed(app, &described, &built.bindings)?;
-            let served = Served { name: app.clone(), code, described, routes: vec![], bindings: built.bindings, folder: built.folder, client: None, commit: built.commit, from: Value::Null, untrusted: None };
+            let served = Served {
+                name: app.clone(),
+                code,
+                described,
+                routes: vec![],
+                bindings: built.bindings,
+                folder: built.folder,
+                client: None,
+                commit: built.commit,
+                from: Value::Null,
+                untrusted: None,
+            };
             runtime.apps.write().unwrap().insert(app.clone(), Arc::new(served));
-            tools.push(Arc::new(AppTools { app: Box::leak(app.clone().into_boxed_str()), runtime: Arc::downgrade(&runtime) }));
+            tools.push(Arc::new(AppTools {
+                app: Box::leak(app.clone().into_boxed_str()),
+                runtime: Arc::downgrade(&runtime),
+            }));
         }
         let client = client::Client::open(home, "runtime", vec![], tools).await?;
         let _ = runtime.client.set(client.clone());
@@ -73,15 +93,24 @@ impl OnDevice {
     /// Runs `export` of `app`, one of its functions that runs on a device, for whoever its server says.
     async fn call(&self, app: &str, export: &str, arguments: Value) -> Result<Value, String> {
         let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
-        let served = self.apps.read().unwrap().get(app).cloned().ok_or_else(|| refused(format!("There's no app {app} on this device.")))?;
+        let served = self
+            .apps
+            .read()
+            .unwrap()
+            .get(app)
+            .cloned()
+            .ok_or_else(|| refused(format!("There's no app {app} on this device.")))?;
         let def = served.tools().find(|t| t["export"] == export).filter(|t| served.on_device(t));
-        let Some(def) = def else { return Err(refused(format!("{app}_{export} isn't a function that runs on a device."))) };
+        let Some(def) = def else {
+            return Err(refused(format!("{app}_{export} isn't a function that runs on a device.")));
+        };
         let args = if arguments["args"].is_null() { json!({}) } else { arguments["args"].clone() };
         if let Err(why) = crate::mcp::check(&def["args"], &args) {
             return Err(json!({ "name": "InvalidInput", "message": why }).to_string());
         }
         let caller = &arguments["caller"];
-        let (_task, answer) = self.node.call_as(app, export, &args, arguments["subject"].as_str(), (!caller.is_null()).then_some(caller));
+        let (_task, answer) =
+            self.node.call_as(app, export, &args, arguments["subject"].as_str(), (!caller.is_null()).then_some(caller));
         answer.await
     }
 }

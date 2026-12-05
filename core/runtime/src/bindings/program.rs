@@ -61,15 +61,30 @@ struct Running {
 
 impl Programs {
     /// The program `name` of `app`: started from `command` if it isn't running, or the one that is.
-    pub fn start(&self, app: &str, name: &str, command: &str, args: &[String], cwd: Option<&str>, env: &BTreeMap<String, String>) -> Result<(u32, u16), String> {
+    pub fn start(
+        &self,
+        app: &str,
+        name: &str,
+        command: &str,
+        args: &[String],
+        cwd: Option<&str>,
+        env: &BTreeMap<String, String>,
+    ) -> Result<(u32, u16), String> {
         let mut running = self.0.lock().unwrap();
         let key = (app.to_string(), name.to_string());
         if let Some(was) = running.get(&key).filter(|r| r.ended.borrow().is_none()) {
             return Ok((was.pid, was.port));
         }
-        let port = std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
+        let port =
+            std::net::TcpListener::bind("127.0.0.1:0").and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port();
         let mut cmd = tokio::process::Command::new(command);
-        cmd.args(args).envs(env).env("PORT", port.to_string()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+        cmd.args(args)
+            .envs(env)
+            .env("PORT", port.to_string())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
         #[cfg(unix)]
         cmd.process_group(0);
         if let Some(cwd) = cwd {
@@ -77,7 +92,11 @@ impl Programs {
         }
         let mut child = cmd.spawn().map_err(|e| format!("{command} didn't start: {e}"))?;
         let pid = child.id().unwrap_or_default();
-        let (stdin, mut out, mut err) = (child.stdin.take().expect("piped"), child.stdout.take().expect("piped"), child.stderr.take().expect("piped"));
+        let (stdin, mut out, mut err) = (
+            child.stdin.take().expect("piped"),
+            child.stdout.take().expect("piped"),
+            child.stderr.take().expect("piped"),
+        );
         let (printed, stdout) = tokio::sync::mpsc::channel(UNREAD);
         tokio::spawn(async move {
             let mut buf = vec![0; 64 * 1024];
@@ -131,7 +150,12 @@ impl Programs {
     }
 
     fn running(&self, app: &str, name: &str) -> Result<Arc<Running>, String> {
-        self.0.lock().unwrap().get(&(app.to_string(), name.to_string())).cloned().ok_or_else(|| format!("No program {name} was started"))
+        self.0
+            .lock()
+            .unwrap()
+            .get(&(app.to_string(), name.to_string()))
+            .cloned()
+            .ok_or_else(|| format!("No program {name} was started"))
     }
 
     /// Gives `input` to the program `name`'s standard input.
@@ -164,18 +188,28 @@ impl Programs {
     pub async fn answer(&self, call: &crate::bindings::PlatformCall) -> crate::bindings::PlatformAnswer {
         let args = &call.args;
         let text = |k: &str| args[k].as_str().unwrap_or_default();
-        let listed: Vec<String> = args["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
-        let env: BTreeMap<String, String> =
-            args["env"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect();
+        let listed: Vec<String> =
+            args["args"].as_array().into_iter().flatten().filter_map(|a| a.as_str().map(String::from)).collect();
+        let env: BTreeMap<String, String> = args["env"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+            .collect();
         let refused = |why: String| serde_json::json!({ "name": "RefusedError", "message": why }).to_string();
         Ok(match call.what.as_str() {
             "program.output" => {
-                let (code, stdout, stderr) = output(text("command"), &listed, args["cwd"].as_str(), &env, call.body.clone()).await.map_err(refused)?;
+                let (code, stdout, stderr) =
+                    output(text("command"), &listed, args["cwd"].as_str(), &env, call.body.clone())
+                        .await
+                        .map_err(refused)?;
                 let stderr = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, stderr);
                 (serde_json::json!({ "code": code, "stderr": stderr }), Some(stdout.into()))
             }
             "program.start" => {
-                let (pid, port) = self.start(&call.app, text("name"), text("command"), &listed, args["cwd"].as_str(), &env).map_err(refused)?;
+                let (pid, port) = self
+                    .start(&call.app, text("name"), text("command"), &listed, args["cwd"].as_str(), &env)
+                    .map_err(refused)?;
                 (serde_json::json!({ "pid": pid, "port": port }), None)
             }
             "program.stop" => {

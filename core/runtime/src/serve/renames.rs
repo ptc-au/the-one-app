@@ -27,7 +27,9 @@ fn value(value: &Value, old: &str, new: &str) -> Value {
     match value {
         Value::String(s) => Value::String(text(s, old, new)),
         Value::Array(a) => Value::Array(a.iter().map(|v| self::value(v, old, new)).collect()),
-        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (text(k, old, new), self::value(v, old, new))).collect()),
+        Value::Object(o) => {
+            Value::Object(o.iter().map(|(k, v)| (text(k, old, new), self::value(v, old, new))).collect())
+        }
         other => other.clone(),
     }
 }
@@ -89,7 +91,12 @@ impl Server {
             for blob in blobs {
                 let Some((data, _)) = bucket.read(&blob).map_err(|e| e.to_string())? else { continue };
                 if String::from_utf8_lossy(&data).contains(&from) {
-                    let renamed = value(&serde_json::from_slice(&data).map_err(|e| format!("{blob} isn't JSON: {e}"))?, &from, &to).to_string();
+                    let renamed = value(
+                        &serde_json::from_slice(&data).map_err(|e| format!("{blob} isn't JSON: {e}"))?,
+                        &from,
+                        &to,
+                    )
+                    .to_string();
                     bucket.write(&blob, renamed.as_bytes()).map_err(|e| e.to_string())?;
                 }
             }
@@ -98,7 +105,8 @@ impl Server {
             for owner in &owners {
                 apps.extend(folders(&*bucket, &format!("{owner}apps/"))?);
             }
-            let mut renamed: Vec<(String, String)> = apps.iter().map(|a| (format!("{a}installed/{from}"), format!("{a}installed/{to}"))).collect();
+            let mut renamed: Vec<(String, String)> =
+                apps.iter().map(|a| (format!("{a}installed/{from}"), format!("{a}installed/{to}"))).collect();
             for key in bucket.list(&format!("network/deployed/{from}/")).map_err(|e| e.to_string())? {
                 let at = key.replacen(&format!("network/deployed/{from}/"), &format!("network/deployed/{to}/"), 1);
                 renamed.push((key, at));
@@ -122,7 +130,11 @@ impl Server {
             .chain(listed.iter().filter(|o| o.starts_with("groups/")).map(|g| g.trim_end_matches('/').to_string()));
         let mut unheard = vec![];
         for scope in scopes {
-            let who = Principal { actor: None, subject: Some(scope), caller: json!({ "kind": "housekeeping", "permissions": [] }) };
+            let who = Principal {
+                actor: None,
+                subject: Some(scope),
+                caller: json!({ "kind": "housekeeping", "permissions": [] }),
+            };
             let (_heard, failed) = self.heard("collect", "renamed", json!({ "who": old, "to": new }), &who).await?;
             for (app, why) in failed {
                 if !unheard.iter().any(|u: &Value| u["app"] == app.as_str()) {
@@ -143,7 +155,11 @@ impl Server {
         };
         for entry in deployed.values_mut() {
             if let Some(listing) = entry["listing"].as_str() {
-                entry["listing"] = json!(listing.replacen(&format!("network/deployed/{old}/"), &format!("network/deployed/{new}/"), 1));
+                entry["listing"] = json!(listing.replacen(
+                    &format!("network/deployed/{old}/"),
+                    &format!("network/deployed/{new}/"),
+                    1
+                ));
             }
         }
         std::fs::write(&file, serde_json::to_vec(&deployed)?)

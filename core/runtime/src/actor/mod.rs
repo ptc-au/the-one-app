@@ -119,7 +119,13 @@ impl ActorHost {
     }
 
     /// `ctx.storage.sql.exec` in `id`'s open transaction: the rows, and how many it wrote.
-    pub fn exec(&self, id: &ActorId, sql: &str, params: &[Value], reading: bool) -> Result<(Vec<Map<String, Value>>, u64)> {
+    pub fn exec(
+        &self,
+        id: &ActorId,
+        sql: &str,
+        params: &[Value],
+        reading: bool,
+    ) -> Result<(Vec<Map<String, Value>>, u64)> {
         self.with_tx(id, |tx| {
             let rows = tx.exec(sql, params, reading)?;
             Ok((rows, tx.written()))

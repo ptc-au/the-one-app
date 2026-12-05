@@ -365,10 +365,7 @@ pub fn seal_local_field(key: &[u8; 32], aad: &str, plaintext: &str) -> Result<Ve
     let mut nonce_bytes = [0u8; 12];
     getrandom::fill(&mut nonce_bytes).map_err(|e| e.to_string())?;
     let ct = cipher
-        .encrypt(
-            Nonce::from_slice(&nonce_bytes),
-            Payload { msg: plaintext.as_bytes(), aad: aad.as_bytes() },
-        )
+        .encrypt(Nonce::from_slice(&nonce_bytes), Payload { msg: plaintext.as_bytes(), aad: aad.as_bytes() })
         .map_err(|_| "failed to encrypt local Vault field".to_string())?;
     let mut out = Vec::with_capacity(12 + ct.len());
     out.extend_from_slice(&nonce_bytes);
@@ -383,10 +380,7 @@ pub fn open_local_field(key: &[u8; 32], aad: &str, blob: &[u8]) -> Result<String
     }
     let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| e.to_string())?;
     let plain = cipher
-        .decrypt(
-            Nonce::from_slice(&blob[..12]),
-            Payload { msg: &blob[12..], aad: aad.as_bytes() },
-        )
+        .decrypt(Nonce::from_slice(&blob[..12]), Payload { msg: &blob[12..], aad: aad.as_bytes() })
         .map_err(|_| "failed to decrypt local Vault field".to_string())?;
     String::from_utf8(plain).map_err(|_| "local Vault field is not valid UTF-8".to_string())
 }
@@ -468,7 +462,8 @@ fn secret_forms(secret: &str) -> Vec<String> {
     // As JavaScript's encodeURIComponent writes a space.
     let uri_component = url_encoded.replace('+', "%20");
     let b64_url_padded = b64.replace('+', "-").replace('/', "_");
-    let mut forms = vec![secret.to_string(), json_inner, url_encoded, uri_component, b64, b64_nopad, b64_url, b64_url_padded];
+    let mut forms =
+        vec![secret.to_string(), json_inner, url_encoded, uri_component, b64, b64_nopad, b64_url, b64_url_padded];
     forms.sort_by(|a, b| b.len().cmp(&a.len()));
     forms.dedup();
     forms
@@ -529,7 +524,9 @@ impl FetchBinding {
             },
             FetchPath::Edge => match resolved {
                 ResolvedItem::Edge(item) => self.fetch_edge(req, &method, &item, ctx),
-                ResolvedItem::Local(_) => Err("Server or non-owner runtime cannot open a local Vault item directly.".to_string()),
+                ResolvedItem::Local(_) => {
+                    Err("Server or non-owner runtime cannot open a local Vault item directly.".to_string())
+                }
             },
         }
     }
@@ -571,7 +568,10 @@ impl FetchBinding {
         }
         // Holding the key proves the device is theirs; the call must be theirs too, not another subject's it runs.
         if ctx.subject.as_deref() != Some(user.as_str()) {
-            return Err(format!("A call of {} cannot use {user}'s Vault item.", ctx.subject.as_deref().unwrap_or("nobody")));
+            return Err(format!(
+                "A call of {} cannot use {user}'s Vault item.",
+                ctx.subject.as_deref().unwrap_or("nobody")
+            ));
         }
 
         let mut url = Url::parse(&req.url).map_err(|e| format!("invalid url: {e}"))?;
@@ -662,10 +662,8 @@ impl FetchBinding {
     }
 
     fn refresh_local_oauth(&self, item: &LocalVaultItem, oauth: &OAuthConfig, now_ms: u64) -> Result<String, String> {
-        let rt_field = item
-            .local_oauth_refresh_token
-            .as_ref()
-            .ok_or("OAuth item has no refresh token. Sign in again.")?;
+        let rt_field =
+            item.local_oauth_refresh_token.as_ref().ok_or("OAuth item has no refresh token. Sign in again.")?;
         let refresh_token = open_field(&item.key, rt_field)?;
         let token_url = Url::parse(&oauth.token_url).map_err(|e| format!("invalid token url: {e}"))?;
         check_allowed_host(&token_url, &item.hosts, "refresh_token")?;
@@ -701,14 +699,11 @@ impl FetchBinding {
             return Err(format!("OAuth token refresh failed ({}: {code}).", raw.status));
         };
         let new_refresh = parsed.get("refresh_token").and_then(Value::as_str);
-        let expires_at = parsed
-            .get("expires_in")
-            .and_then(Value::as_u64)
-            .map(|s| now_ms.saturating_add(s.saturating_mul(1000)));
+        let expires_at =
+            parsed.get("expires_in").and_then(Value::as_u64).map(|s| now_ms.saturating_add(s.saturating_mul(1000)));
         let scope = parsed.get("scope").and_then(Value::as_str);
 
-        self.resolver
-            .save_local_tokens(&item.artifact, access_token, new_refresh, expires_at, scope)?;
+        self.resolver.save_local_tokens(&item.artifact, access_token, new_refresh, expires_at, scope)?;
         Ok(access_token.to_string())
     }
 
@@ -720,10 +715,7 @@ impl FetchBinding {
         item: &EdgeVaultItem,
         ctx: &FetchContext,
     ) -> Result<FetchResponse, String> {
-        let signer = self
-            .edge
-            .as_ref()
-            .ok_or("No edge signer configured for Vault edge fetch.")?;
+        let signer = self.edge.as_ref().ok_or("No edge signer configured for Vault edge fetch.")?;
 
         let mut url = Url::parse(&req.url).map_err(|e| format!("invalid url: {e}"))?;
         append_query(&mut url, &req.query);
@@ -731,14 +723,9 @@ impl FetchBinding {
         // On its person's own device, the runtime signs what it asks for this request alone, as a bound call
         // (`apps/vault/edge/fetch.ts`'s `Use`), so nobody who sees it can use it for anything else.
         let signed = match &self.location {
-            RuntimeLocation::Device { .. } if !ctx.background => Some(bound_call(
-                &signer.signing_key,
-                ctx,
-                &item.artifact,
-                &url,
-                method,
-                &request_body(req, method)?,
-            )?),
+            RuntimeLocation::Device { .. } if !ctx.background => {
+                Some(bound_call(&signer.signing_key, ctx, &item.artifact, &url, method, &request_body(req, method)?)?)
+            }
             _ => ctx.signed.clone(),
         };
         let mut payload = json!({
@@ -880,11 +867,8 @@ fn raw_to_response(raw: RawHttpResponse, secrets: &[String]) -> FetchResponse {
     let body = if secrets.is_empty() { raw.body } else { blot(&raw.body, secrets) };
     match String::from_utf8(body) {
         Ok(text) => FetchResponse { status: raw.status, headers, body: Some(text), body_base64: None },
-        Err(err) => FetchResponse {
-            status: raw.status,
-            headers,
-            body: None,
-            body_base64: Some(B64.encode(err.into_bytes())),
-        },
+        Err(err) => {
+            FetchResponse { status: raw.status, headers, body: None, body_base64: Some(B64.encode(err.into_bytes())) }
+        }
     }
 }

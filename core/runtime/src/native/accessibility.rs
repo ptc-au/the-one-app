@@ -13,7 +13,8 @@ pub async fn call(call: PlatformCall) -> PlatformAnswer {
     #[cfg(target_os = "android")]
     {
         let (what, args) = (call.what, call.args);
-        let answered = tokio::task::spawn_blocking(move || android::act(&what, &args)).await.map_err(|e| e.to_string())?;
+        let answered =
+            tokio::task::spawn_blocking(move || android::act(&what, &args)).await.map_err(|e| e.to_string())?;
         answered.map(|v| (v, None)).map_err(|e| refused(format!("{e:#}")))
     }
     #[cfg(not(target_os = "android"))]
@@ -26,10 +27,10 @@ pub async fn call(call: PlatformCall) -> PlatformAnswer {
 #[cfg(target_os = "android")]
 mod android {
     use super::*;
-    use serde_json::Value;
     use anyhow::{Context, Result, bail};
     use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue, JValueOwned};
     use jni::{JNIEnv, JavaVM};
+    use serde_json::Value;
     use std::sync::OnceLock;
 
     /// `accessibility.screen`, or `accessibility.perform` of one of Computer Use's actions, on a thread of its own, which
@@ -37,10 +38,17 @@ mod android {
     pub fn act(what: &str, args: &Value) -> Result<Value> {
         if what == "accessibility.screen" {
             let screen: Value = serde_json::from_str(&with(|env, class, context| {
-                let said = env.call_static_method(class, "screen", "(Landroid/content/Context;)Ljava/lang/String;", &[context.into()])?;
+                let said = env.call_static_method(
+                    class,
+                    "screen",
+                    "(Landroid/content/Context;)Ljava/lang/String;",
+                    &[context.into()],
+                )?;
                 string(env, said.l()?)
             })?)?;
-            return Ok(json!({ "width": screen["width"], "height": screen["height"], "on": screen["on"], "tv": screen["tv"] }));
+            return Ok(
+                json!({ "width": screen["width"], "height": screen["height"], "on": screen["on"], "tv": screen["tv"] }),
+            );
         }
         let inputs = &args["inputs"];
         let int = |name: &str| inputs[name].as_i64().map(|n| n as i32).with_context(|| format!("give {name}"));
@@ -49,7 +57,12 @@ mod android {
         Ok(match args["action"].as_str().unwrap_or_default() {
             "screenshot" => {
                 let png = with(|env, class, context| {
-                    let png = env.call_static_method(class, "screenshot", "(Landroid/content/Context;)[B", &[context.into()])?;
+                    let png = env.call_static_method(
+                        class,
+                        "screenshot",
+                        "(Landroid/content/Context;)[B",
+                        &[context.into()],
+                    )?;
                     env.convert_byte_array(JByteArray::from(png.l()?))
                 })?;
                 json!({ "png": data_encoding::BASE64.encode(&png) })
@@ -59,10 +72,17 @@ mod android {
                 done(say("click", "IILjava/lang/String;", vec![Int(int("x")?), Int(int("y")?), Text(button)])?)
             }
             "double_click" => done(say("doubleClick", "II", vec![Int(int("x")?), Int(int("y")?)])?),
-            "move" => bail!("A phone has no pointer to move, and nothing on it shows what's under one: tap with click, or drag."),
+            "move" => bail!(
+                "A phone has no pointer to move, and nothing on it shows what's under one: tap with click, or drag."
+            ),
             "drag" => {
-                let path = inputs["path"].as_array().context("give path")?.iter().flat_map(|at| [at["x"].as_i64(), at["y"].as_i64()]);
-                let path = path.map(|n| n.map(|n| n as i32).context("give each point's x and y")).collect::<Result<_>>()?;
+                let path = inputs["path"]
+                    .as_array()
+                    .context("give path")?
+                    .iter()
+                    .flat_map(|at| [at["x"].as_i64(), at["y"].as_i64()]);
+                let path =
+                    path.map(|n| n.map(|n| n as i32).context("give each point's x and y")).collect::<Result<_>>()?;
                 done(say("drag", "[I", vec![Ints(path)])?)
             }
             "scroll" => {
@@ -100,7 +120,8 @@ mod android {
                     }
                 });
             }
-            let all: Vec<JValue> = [JValue::from(context)].into_iter().chain(given.iter().map(JValueOwned::borrow)).collect();
+            let all: Vec<JValue> =
+                [JValue::from(context)].into_iter().chain(given.iter().map(JValueOwned::borrow)).collect();
             let signature = format!("(Landroid/content/Context;{takes})Ljava/lang/String;");
             let said = env.call_static_method(class, method, signature, &all)?;
             string(env, said.l()?)
@@ -128,7 +149,9 @@ mod android {
             None => {
                 let loader = env.call_method(&context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])?.l()?;
                 let name = JObject::from(env.new_string("app.theone.client.ComputerUse")?);
-                let class = env.call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?.l()?;
+                let class = env
+                    .call_method(&loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[(&name).into()])?
+                    .l()?;
                 CLASS.get_or_init(|| env.new_global_ref(class).expect("a class has a global reference")).clone()
             }
         };

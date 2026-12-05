@@ -99,7 +99,8 @@ impl Server {
             "fetch" => self.vault_fetch(&call, &who).await,
             "apps.call" => {
                 let (app, tool) = (args["app"].as_str().unwrap_or_default(), args["tool"].as_str().unwrap_or_default());
-                let mutation = self.served(app).and_then(|s| s.tool(tool).map(|t| t["kind"] == "mutation")).unwrap_or(false);
+                let mutation =
+                    self.served(app).and_then(|s| s.tool(tool).map(|t| t["kind"] == "mutation")).unwrap_or(false);
                 if args["reading"] == true && mutation {
                     return Err(refused(format!("A query only reads, so it calls no mutation: {app}_{tool} is one.")));
                 }
@@ -134,7 +135,8 @@ impl Server {
                 // One of the app's own functions that run on a device, by its export, or else one of the device's
                 // built-in tools, by its name.
                 let named = args["tool"].as_str().unwrap_or_default();
-                let own = self.served(&call.app).is_some_and(|s| s.tools().any(|t| t["export"] == named && s.on_device(t)));
+                let own =
+                    self.served(&call.app).is_some_and(|s| s.tools().any(|t| t["export"] == named && s.on_device(t)));
                 let tool = if own { format!("{}_{named}", call.app) } else { named.to_string() };
                 let device = args["device"].as_str().unwrap_or_default();
                 plain(self.device_call(device, &tool, args["args"].clone(), &who, DEVICE_WAITS).await?)
@@ -153,7 +155,9 @@ impl Server {
         let Some(subject) = subject.filter(|s| Some(*s) != who.subject.as_deref()) else { return Ok(who.clone()) };
         if who.subject.as_deref() != Some("network") {
             let asking = who.actor.as_deref().or(who.subject.as_deref()).unwrap_or("network");
-            self.reaches(asking, "member", subject).await.map_err(|why| refused(format!("This call can't run for {subject}: {why}")))?;
+            self.reaches(asking, "member", subject)
+                .await
+                .map_err(|why| refused(format!("This call can't run for {subject}: {why}")))?;
         }
         Ok(Principal { subject: Some(subject.to_string()), ..who.clone() })
     }
@@ -182,13 +186,20 @@ impl Server {
         let (answer, unheard) = self.heard(kind, hook, about, who).await?;
         if !unheard.is_empty() {
             let named: Vec<String> = unheard.iter().map(|(app, why)| format!("{app} ({why})")).collect();
-            return Err(json!({ "name": "Error", "message": format!("{hook} wasn't heard by {}", named.join(", ")) }).to_string());
+            return Err(json!({ "name": "Error", "message": format!("{hook} wasn't heard by {}", named.join(", ")) })
+                .to_string());
         }
         Ok(answer)
     }
 
     /// `hook`, giving with the answer each app that subscribes to a `collect` and failed, and why.
-    pub(super) async fn heard(&self, kind: &str, hook: &str, about: Value, who: &Principal) -> Result<(Value, Vec<(String, String)>), String> {
+    pub(super) async fn heard(
+        &self,
+        kind: &str,
+        hook: &str,
+        about: Value,
+        who: &Principal,
+    ) -> Result<(Value, Vec<(String, String)>), String> {
         let apps: Vec<Arc<Served>> = self.apps.read().unwrap().values().cloned().collect();
         let mut collected = serde_json::Map::new();
         let mut about = about;
@@ -202,7 +213,8 @@ impl Server {
                 .filter_map(|t| t["export"].as_str().map(String::from))
                 .collect();
             for export in subscribed {
-                let (_task, answer) = self.node.call_as(&app.name, &export, &about, who.subject.as_deref(), Some(&who.caller));
+                let (_task, answer) =
+                    self.node.call_as(&app.name, &export, &about, who.subject.as_deref(), Some(&who.caller));
                 let answer = match answer.await {
                     Ok(answer) => answer,
                     Err(why) if kind == "collect" => {
@@ -285,7 +297,9 @@ impl Server {
                     .flatten()
                     .map(|s| {
                         let mut s = s.clone();
-                        if let Some(badge) = s["badge"].as_str().and_then(|b| app.tool(b)).and_then(|t| t["name"].as_str()) {
+                        if let Some(badge) =
+                            s["badge"].as_str().and_then(|b| app.tool(b)).and_then(|t| t["name"].as_str())
+                        {
                             s["badge"] = json!(badge);
                         }
                         s
@@ -354,11 +368,8 @@ impl Server {
     async fn vault_fetch(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
         let vault = args["vault"].as_str().unwrap_or_default();
-        let items: Vec<Value> = who
-            .subject
-            .as_deref()
-            .and_then(|s| self.config.vault[s][vault].as_array().cloned())
-            .unwrap_or_default();
+        let items: Vec<Value> =
+            who.subject.as_deref().and_then(|s| self.config.vault[s][vault].as_array().cloned()).unwrap_or_default();
         let emails: Vec<&str> = items.iter().filter_map(|i| i["account"].as_str()).collect();
         let name = args["account"].as_str().unwrap_or_default();
         let email = match (emails.first(), name) {
@@ -404,7 +415,8 @@ impl Server {
             .filter(|(from, _)| link.starts_with(from.as_str()))
             .max_by_key(|(from, _)| from.len())
             .map_or(link.clone(), |(from, to)| format!("{to}{}", &link[from.len()..]));
-        let method = reqwest::Method::from_bytes(args["method"].as_str().unwrap_or("GET").as_bytes()).map_err(|e| e.to_string())?;
+        let method = reqwest::Method::from_bytes(args["method"].as_str().unwrap_or("GET").as_bytes())
+            .map_err(|e| e.to_string())?;
         let mut request = reqwest::Client::new().request(method, sent);
         for (k, v) in args["headers"].as_object().into_iter().flatten() {
             request = request.header(k, v.as_str().unwrap_or_default());
@@ -429,7 +441,9 @@ impl Server {
         let name = call.args["name"].as_str().unwrap_or_default();
         let relation = call.args["relation"].as_str().unwrap_or("viewer");
         if !matches!(relation, "viewer" | "editor" | "owner") {
-            return Err(refused(format!("An artifact's blobs are opened as its viewer, editor or owner, not {relation}")));
+            return Err(refused(format!(
+                "An artifact's blobs are opened as its viewer, editor or owner, not {relation}"
+            )));
         }
         let parts = name.split('/').collect::<Vec<_>>();
         let made = parts.iter().position(|p| *p == "made").is_some_and(|at| at > 0 && parts.len() > at + 2);
@@ -441,7 +455,11 @@ impl Server {
         // them or an app's own; whoever asked is asked about, and the app too for what another app made.
         let subject = call.subject.as_deref().unwrap_or("network");
         let asking = who.actor.as_deref().unwrap_or(subject);
-        let kind: Vec<&str> = if parts[0] == "network" { parts[1..].iter().take(2).copied().collect() } else { parts[2..].iter().take(2).copied().collect() };
+        let kind: Vec<&str> = if parts[0] == "network" {
+            parts[1..].iter().take(2).copied().collect()
+        } else {
+            parts[2..].iter().take(2).copied().collect()
+        };
         let app = format!("network/apps/{}", call.app);
         let about: Vec<&str> = if call.app == "encryption"
             && super::encryption::owner_of(name) == Some(subject)
@@ -509,8 +527,13 @@ impl Server {
             }
             "move" => {
                 let to_path = |p: &str| format!("{}/", p.trim_end_matches('/'));
-                let (from, to) = (to_path(args["from"].as_str().unwrap_or_default()), to_path(args["to"].as_str().unwrap_or_default()));
-                tokio::task::spawn_blocking(move || super::bindings::moved(&*bucket, &from, &to)).await.map_err(|e| e.to_string())??;
+                let (from, to) = (
+                    to_path(args["from"].as_str().unwrap_or_default()),
+                    to_path(args["to"].as_str().unwrap_or_default()),
+                );
+                tokio::task::spawn_blocking(move || super::bindings::moved(&*bucket, &from, &to))
+                    .await
+                    .map_err(|e| e.to_string())??;
                 return Ok((Value::Null, None));
             }
             "list" => {
@@ -519,7 +542,10 @@ impl Server {
                 let base = self.blob_key(call, &artifact, "")?;
                 let within = args["prefix"].as_str().unwrap_or_default().to_string();
                 let full = format!("{base}{within}");
-                let keys = tokio::task::spawn_blocking(move || bucket.list(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                let keys = tokio::task::spawn_blocking(move || bucket.list(&full))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
                 let skip = base.len();
                 let after = args["cursor"].as_str().or(args["startAfter"].as_str()).unwrap_or_default().to_string();
                 let limit = args["limit"].as_u64().map_or(1000, |l| l.clamp(1, 1000)) as usize;
@@ -529,7 +555,9 @@ impl Server {
                 while objects.len() + folders.len() < limit {
                     let Some(key) = keys.next() else { break };
                     last = Some(key.to_string());
-                    match delimiter.and_then(|d| key[within.len()..].find(d).map(|at| &key[..within.len() + at + d.len()])) {
+                    match delimiter
+                        .and_then(|d| key[within.len()..].find(d).map(|at| &key[..within.len() + at + d.len()]))
+                    {
                         Some(folder) => {
                             folders.insert(folder.to_string());
                         }
@@ -565,7 +593,10 @@ impl Server {
         let base = if raw_artifacts { String::new() } else { self.blob_artifact(call, &artifact) };
         match what.as_str() {
             "head" | "get" => {
-                let read = tokio::task::spawn_blocking(move || bucket.read(&full)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+                let read = tokio::task::spawn_blocking(move || bucket.read(&full))
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map_err(|e| e.to_string())?;
                 Ok(match read {
                     None => (Value::Null, None),
                     Some((bytes, etag)) => {
@@ -599,7 +630,9 @@ impl Server {
                 };
                 let written = tokio::task::spawn_blocking(move || match condition {
                     None => bucket.write(&full, &stored).map(|_| true),
-                    Some(tag) => bucket.write_if_match(&full, &stored, tag.as_deref()).map(|w| matches!(w, WriteStatus::Ok)),
+                    Some(tag) => {
+                        bucket.write_if_match(&full, &stored, tag.as_deref()).map(|w| matches!(w, WriteStatus::Ok))
+                    }
                 })
                 .await
                 .map_err(|e| e.to_string())?

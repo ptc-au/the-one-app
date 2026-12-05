@@ -2,9 +2,11 @@
 //! environment's names, the app's container (`env.CONTAINER`), its telemetry (`env.TELEMETRY`), the push services
 //! (`env.PUSH`), whose a device is (`env.DEVICES.owner`), which server the edge names active (`env.NETWORK.active`), and
 //! deploying an app from a repo (`env.APPS.deploy`).
-use crate::database::bucket::BucketStore;
 use super::{Principal, Server};
-use crate::bindings::{PlatformAnswer, PlatformCall, container::Containers, edge, program, push, runtime::Observe, telemetry};
+use crate::bindings::{
+    PlatformAnswer, PlatformCall, container::Containers, edge, program, push, runtime::Observe, telemetry,
+};
+use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -24,7 +26,14 @@ pub struct Held {
 
 impl Held {
     pub fn new(key: &str) -> Self {
-        Self { observe: Arc::default(), containers: Containers::new(key), programs: Default::default(), reach: Default::default(), edge: Default::default(), silent: Default::default() }
+        Self {
+            observe: Arc::default(),
+            containers: Containers::new(key),
+            programs: Default::default(),
+            reach: Default::default(),
+            edge: Default::default(),
+            silent: Default::default(),
+        }
     }
 }
 
@@ -60,8 +69,12 @@ impl Server {
                 self.set_owner(text("change"), text("owner"), who).await?;
                 Value::Null
             }
-            "runtime.wall" if self.here(&args["server"]) => json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() }),
-            what if what.starts_with("runtime.") && !self.here(&args["server"]) => return self.elsewhere(call, who).await,
+            "runtime.wall" if self.here(&args["server"]) => {
+                json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() })
+            }
+            what if what.starts_with("runtime.") && !self.here(&args["server"]) => {
+                return self.elsewhere(call, who).await;
+            }
             "runtime.isolates" => {
                 let heaps = self.node.heaps().await;
                 let (app, subject) = (text("app"), text("subject"));
@@ -154,8 +167,13 @@ impl Server {
             // What an app tells a person, through Notifications' `send`, as the app that sends it.
             "notify.send" => {
                 let asked = json!({ "title": args["title"], "text": args["body"], "to": args["subject"] });
-                let asked: serde_json::Map<String, Value> =
-                    asked.as_object().into_iter().flatten().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())).collect();
+                let asked: serde_json::Map<String, Value> = asked
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                    .filter(|(_, v)| !v.is_null())
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect();
                 let mut who = who.clone();
                 if who.caller["kind"] == "person" {
                     who.caller["app"] = json!(call.app);
@@ -335,10 +353,11 @@ impl Server {
     /// network. An app of a git repo of this network is trusted, and so is one for the network or a group, which only
     /// an owner deploys. Any other, someone's own from outside, runs behind the wall.
     async fn trusted(&self, source: &str, subject: &str) -> Result<bool, String> {
-        let repo = regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
-            .expect("a pattern")
-            .captures(source)
-            .map(|c| format!("{}/repo.json", &c[1]));
+        let repo =
+            regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
+                .expect("a pattern")
+                .captures(source)
+                .map(|c| format!("{}/repo.json", &c[1]));
         let bucket = self.config.bucket.clone();
         let ours = match repo {
             Some(key) => tokio::task::spawn_blocking(move || bucket.read(&key).map(|r| r.is_some()))
@@ -381,7 +400,8 @@ impl Server {
             let triggers = to.described["triggers"].as_array().cloned().unwrap_or_default();
             for t in triggers.iter().filter(|t| t["kind"] == "event" && t["event"] == named.as_str()) {
                 let export = t["export"].as_str().unwrap_or_default();
-                let (_task, answer) = self.node.call_as(&to.name, export, payload, who.subject.as_deref(), Some(&who.caller));
+                let (_task, answer) =
+                    self.node.call_as(&to.name, export, payload, who.subject.as_deref(), Some(&who.caller));
                 answer.await?;
             }
         }
@@ -400,7 +420,11 @@ impl Server {
     /// `env.WEBHOOKS.create`: the address outside services post to, which the app's `webhook` named `name` answers
     /// for whoever the call is for: `<address>/webhooks/<owner>/<app>/<token>`, the same each time it's asked.
     async fn webhook(&self, app: &str, name: &str, who: &Principal) -> Result<Value, String> {
-        let address = self.config.address.as_deref().ok_or_else(|| refused("This network has no address for a webhook to be at"))?;
+        let address = self
+            .config
+            .address
+            .as_deref()
+            .ok_or_else(|| refused("This network has no address for a webhook to be at"))?;
         let owner = who.subject.clone().unwrap_or_else(|| "network".into());
         let bucket = self.config.bucket.clone();
         let (prefix, named) = (self.config.prefix.clone(), Self::named_key(&owner, app, name));
@@ -413,7 +437,9 @@ impl Server {
                 let token = hex::encode(random);
                 let hooked = Hooked { owner: owner.clone(), app: app.into(), name: name.into() };
                 let at = format!("{prefix}{}", Self::hooked_key(&token));
-                bucket.write(&at, &serde_json::to_vec(&hooked).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                bucket
+                    .write(&at, &serde_json::to_vec(&hooked).map_err(|e| e.to_string())?)
+                    .map_err(|e| e.to_string())?;
                 bucket.write(&format!("{prefix}{named}"), token.as_bytes()).map_err(|e| e.to_string())?;
                 token
             }
@@ -427,7 +453,9 @@ impl Server {
         let (bucket, prefix) = (self.config.bucket.clone(), self.config.prefix.clone());
         let named = format!("{prefix}{}", Self::named_key(&owner, app, name));
         if let Some((token, _)) = bucket.read(&named).map_err(|e| e.to_string())? {
-            bucket.remove(&format!("{prefix}{}", Self::hooked_key(&String::from_utf8_lossy(&token)))).map_err(|e| e.to_string())?;
+            bucket
+                .remove(&format!("{prefix}{}", Self::hooked_key(&String::from_utf8_lossy(&token))))
+                .map_err(|e| e.to_string())?;
             bucket.remove(&named).map_err(|e| e.to_string())?;
         }
         Ok(())
@@ -438,27 +466,40 @@ impl Server {
     pub async fn webhooked(&self, path: &str, method: &str, headers: Value, body: Vec<u8>) -> (u16, Value, Vec<u8>) {
         let token = path.rsplit('/').next().unwrap_or_default();
         let at = format!("{}{}", self.config.prefix, Self::hooked_key(token));
-        let hooked: Option<Hooked> = self.config.bucket.read(&at).ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok());
+        let hooked: Option<Hooked> =
+            self.config.bucket.read(&at).ok().flatten().and_then(|(b, _)| serde_json::from_slice(&b).ok());
         let Some(hooked) = hooked.filter(|h| path == format!("/webhooks/{}/{}/{token}", h.owner, h.app)) else {
             return (404, json!({}), b"There's no webhook at this address".to_vec());
         };
         let export = self.served(&hooked.app).and_then(|s| {
             let triggers = s.described["triggers"].as_array()?.clone();
-            triggers.iter().find(|t| t["kind"] == "webhook" && t["name"] == hooked.name.as_str())?["export"].as_str().map(String::from)
+            triggers.iter().find(|t| t["kind"] == "webhook" && t["name"] == hooked.name.as_str())?["export"]
+                .as_str()
+                .map(String::from)
         });
-        let Some(export) = export else { return (404, json!({}), format!("{} has no webhook {}", hooked.app, hooked.name).into_bytes()) };
+        let Some(export) = export else {
+            return (404, json!({}), format!("{} has no webhook {}", hooked.app, hooked.name).into_bytes());
+        };
         let caller = if hooked.owner.starts_with("users/") {
             json!({ "kind": "person", "user": hooked.owner })
         } else {
             json!({ "kind": "housekeeping", "permissions": [] })
         };
         let url = format!("{}{path}", self.config.address.as_deref().unwrap_or_default());
-        let request = json!({ "url": url, "method": method, "headers": headers, "body": String::from_utf8_lossy(&body) });
+        let request =
+            json!({ "url": url, "method": method, "headers": headers, "body": String::from_utf8_lossy(&body) });
         let (_task, answer) = self.node.call_as(&hooked.app, &export, &request, Some(&hooked.owner), Some(&caller));
         match answer.await {
             Ok(r) => {
-                let body = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, r["$response"]["base64"].as_str().unwrap_or_default());
-                (r["$response"]["status"].as_u64().unwrap_or(200) as u16, r["$response"]["headers"].clone(), body.unwrap_or_default())
+                let body = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    r["$response"]["base64"].as_str().unwrap_or_default(),
+                );
+                (
+                    r["$response"]["status"].as_u64().unwrap_or(200) as u16,
+                    r["$response"]["headers"].clone(),
+                    body.unwrap_or_default(),
+                )
             }
             Err(why) => (500, json!({}), why.into_bytes()),
         }
@@ -472,7 +513,9 @@ pub(super) fn moved(bucket: &dyn BucketStore, from: &str, to: &str) -> Result<()
     for blob in &blobs {
         let at = format!("{to}{}", &blob[from.len()..]);
         let Some((data, _)) = bucket.read(blob).map_err(|e| e.to_string())? else { continue };
-        if let crate::database::bucket::WriteStatus::Exists = bucket.write_if_absent(&at, &data).map_err(|e| e.to_string())? {
+        if let crate::database::bucket::WriteStatus::Exists =
+            bucket.write_if_absent(&at, &data).map_err(|e| e.to_string())?
+        {
             if bucket.read(&at).map_err(|e| e.to_string())?.is_some_and(|(there, _)| there != data) {
                 return Err(format!("{at} is there already, and isn't the same"));
             }
@@ -486,8 +529,14 @@ impl Server {
     /// owner is set.
     pub(super) async fn network_owner(&self) -> Result<Value, String> {
         let bucket = self.config.bucket.clone();
-        let read = tokio::task::spawn_blocking(move || bucket.read("network/owner")).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
-        Ok(read.map(|(who, _)| String::from_utf8_lossy(&who).to_string()).filter(|w| w.starts_with("users/")).map_or(Value::Null, Value::String))
+        let read = tokio::task::spawn_blocking(move || bucket.read("network/owner"))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        Ok(read
+            .map(|(who, _)| String::from_utf8_lossy(&who).to_string())
+            .filter(|w| w.starts_with("users/"))
+            .map_or(Value::Null, Value::String))
     }
 
     /// `env.NETWORK.setOwner`: tells the network's edge `owner` is added or removed, as the call's caller asked, with
@@ -503,7 +552,9 @@ impl Server {
             asked["signed"] = who.caller["client"]["signed"].clone();
             asked["asker"] = json!(asker);
         }
-        let (status, answer) = edge::ask(address, "/sign-in/ask", asked.to_string(), &self.secret().map_err(refused)?, self.first_owner()).await?;
+        let (status, answer) =
+            edge::ask(address, "/sign-in/ask", asked.to_string(), &self.secret().map_err(refused)?, self.first_owner())
+                .await?;
         match answer["error"].as_str() {
             Some(why) => Err(refused(why)),
             None if status == 200 => Ok(()),
@@ -521,8 +572,13 @@ impl Server {
         let at = key.clone();
         let address = tokio::task::spawn_blocking(move || {
             let read = |k: &str| bucket.read(k).ok().flatten().map(|(b, _)| b);
-            let listed: Vec<String> = read("network/servers").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            listed.contains(&at).then(|| read(&format!("servers/{at}/address"))).flatten().and_then(|b| serde_json::from_slice::<::iroh::EndpointAddr>(&b).ok())
+            let listed: Vec<String> =
+                read("network/servers").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+            listed
+                .contains(&at)
+                .then(|| read(&format!("servers/{at}/address")))
+                .flatten()
+                .and_then(|b| serde_json::from_slice::<::iroh::EndpointAddr>(&b).ok())
         })
         .await
         .map_err(|e| e.to_string())?;
@@ -532,7 +588,10 @@ impl Server {
             "jsonrpc": "2.0", "id": 1, "method": "one/runtime",
             "params": { "app": call.app, "what": call.what, "args": call.args, "_meta": { "actor": who.actor, "subject": who.subject } },
         });
-        let answer = reached.ask(message.to_string().as_bytes(), |_| {}).await.map_err(|e| refused(format!("{key} can't be reached: {e:?}")))?;
+        let answer = reached
+            .ask(message.to_string().as_bytes(), |_| {})
+            .await
+            .map_err(|e| refused(format!("{key} can't be reached: {e:?}")))?;
         let answer: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
         match answer["error"]["message"].as_str() {
             Some(why) => Err(refused(format!("{key} didn't answer: {why}"))),

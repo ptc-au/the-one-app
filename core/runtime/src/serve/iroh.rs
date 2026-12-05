@@ -121,7 +121,8 @@ impl Server {
                 match serde_json::from_value::<EndpointAddr>(params["address"].clone()) {
                     Ok(address) => {
                         let was = devices.get(&device).map(|w| (w.name.clone(), w.os.clone()));
-                        let (name, os) = was.or_else(|| self.named.lock().unwrap().get(&device).cloned()).unwrap_or_default();
+                        let (name, os) =
+                            was.or_else(|| self.named.lock().unwrap().get(&device).cloned()).unwrap_or_default();
                         devices.insert(device, Watching { user, address, name, os, seen: Instant::now() });
                         self.watching.notify_waiters();
                     }
@@ -132,7 +133,10 @@ impl Server {
                 json!({})
             }
             "one/device" => {
-                let said = (params["name"].as_str().unwrap_or_default().to_string(), params["os"].as_str().unwrap_or_default().to_string());
+                let said = (
+                    params["name"].as_str().unwrap_or_default().to_string(),
+                    params["os"].as_str().unwrap_or_default().to_string(),
+                );
                 // The device's two messages come on streams of their own, so this can come before it's said it's watching.
                 self.named.lock().unwrap().insert(device.clone(), said.clone());
                 let mut devices = self.devices.lock().unwrap();
@@ -158,7 +162,8 @@ impl Server {
         if self.served(&app).is_none() {
             return Err(format!("There's no app {app} on this network"));
         }
-        let body = params["body"].as_str().map(|b| b64.decode(b)).transpose().map_err(|e| e.to_string())?.map(Into::into);
+        let body =
+            params["body"].as_str().map(|b| b64.decode(b)).transpose().map_err(|e| e.to_string())?.map(Into::into);
         let call = crate::bindings::PlatformCall {
             app,
             subject: who.subject.clone(),
@@ -174,7 +179,8 @@ impl Server {
     /// The devices `who` may reach, as `env.DEVICES.list()` lists them: the subject's own, or for one of the network's
     /// owners asking for it, every device.
     pub(super) fn reachable(&self, who: &Principal) -> Vec<(String, Watching)> {
-        let everyone = who.subject.as_deref() == Some("network") && who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a));
+        let everyone = who.subject.as_deref() == Some("network")
+            && who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a));
         let subject = who.subject.clone().unwrap_or_default();
         self.devices
             .lock()
@@ -196,7 +202,14 @@ impl Server {
             return Err(json!({ "name": "RefusedError", "message": format!("Only {user} and the network's owners list {user}'s devices.") }).to_string());
         }
         let watching: Vec<(String, Watching)> = match user {
-            Some(user) => self.devices.lock().unwrap().iter().filter(|(_, w)| w.user == user).map(|(k, w)| (k.clone(), w.clone())).collect(),
+            Some(user) => self
+                .devices
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(_, w)| w.user == user)
+                .map(|(k, w)| (k.clone(), w.clone()))
+                .collect(),
             None => self.reachable(who),
         };
         let os = |os: &str| match os {
@@ -247,7 +260,14 @@ impl Server {
     /// Calls `tool` (`<app>_<function>`) on `device`, for `who`, waiting up to `timeout`: its structured answer, or a
     /// refusal for what it couldn't do, as it said (`{error}` as the old device tools say it, or a failure as
     /// `js/runtime.js` writes one).
-    pub(super) async fn device_call(&self, device: &str, tool: &str, args: Value, who: &Principal, timeout: Duration) -> Result<Value, String> {
+    pub(super) async fn device_call(
+        &self,
+        device: &str,
+        tool: &str,
+        args: Value,
+        who: &Principal,
+        timeout: Duration,
+    ) -> Result<Value, String> {
         let message = json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
             "params": {
@@ -259,9 +279,7 @@ impl Server {
         // A device that can't be reached is woken by the apps that can (the hook `wake`, as Notifications does by a push)
         // and asked again once it watches, as One Core's `Server.ask_device/3` does.
         let mut asked = self.ask_device(device, who, &message, timeout).await;
-        if matches!(asked, Err(Unreached(_)))
-            && self.wake(device, who).await
-        {
+        if matches!(asked, Err(Unreached(_))) && self.wake(device, who).await {
             asked = self.ask_device(device, who, &message, timeout).await;
         }
         let answer = match asked {
@@ -295,7 +313,13 @@ impl Server {
 
     /// `message` asked of `device`: its answer, or why it couldn't be asked (`Unreached`, which waking it may mend) or
     /// answered (`Failed`).
-    async fn ask_device(&self, device: &str, who: &Principal, message: &Value, timeout: Duration) -> Result<Value, Asked> {
+    async fn ask_device(
+        &self,
+        device: &str,
+        who: &Principal,
+        message: &Value,
+        timeout: Duration,
+    ) -> Result<Value, Asked> {
         let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
         let Some((_, watching)) = self.reachable(who).into_iter().find(|(id, _)| id == device) else {
             return Err(Unreached(refused(format!("{device} isn't a device of yours that's online."))));
@@ -318,7 +342,11 @@ impl Server {
         let watching = self.watching.notified();
         tokio::pin!(watching);
         watching.as_mut().enable();
-        let network = Principal { actor: None, subject: Some("network".into()), caller: json!({ "kind": "housekeeping", "permissions": [] }) };
+        let network = Principal {
+            actor: None,
+            subject: Some("network".into()),
+            caller: json!({ "kind": "housekeeping", "permissions": [] }),
+        };
         let Ok(woken) = self.hook("collect", "wake", json!({ "device": device }), &network).await else { return false };
         if !woken.as_object().is_some_and(|parts| parts.values().any(|part| part["woken"] == true)) {
             return false;
@@ -341,8 +369,13 @@ impl Server {
         if let Some(open) = self.reached.lock().unwrap().get(key).filter(|r| r.open()) {
             return Ok(open.clone());
         }
-        let endpoint: &Endpoint = self.endpoint.get().ok_or("this server isn't reached over iroh, so reaches nothing")?;
-        let reached = Arc::new(Reached::connect(endpoint, address.clone(), CONNECT).await.map_err(|e| format!("It can't be reached: {e:?}"))?);
+        let endpoint: &Endpoint =
+            self.endpoint.get().ok_or("this server isn't reached over iroh, so reaches nothing")?;
+        let reached = Arc::new(
+            Reached::connect(endpoint, address.clone(), CONNECT)
+                .await
+                .map_err(|e| format!("It can't be reached: {e:?}"))?,
+        );
         self.reached.lock().unwrap().insert(key.to_string(), reached.clone());
         Ok(reached)
     }

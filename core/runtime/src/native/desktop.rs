@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use crate::bindings::{PlatformAnswer, PlatformCall};
 use anyhow::{Context, Result, bail};
 use client::stdio::Server;
-use crate::bindings::{PlatformAnswer, PlatformCall};
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -106,14 +106,18 @@ impl Desktop {
         // Its own state, apart from any other Cua Driver on the computer, and neither telemetry nor update checks.
         command.env("CUA_DRIVER_RS_HOME", folder.join("cua-driver-home"));
         command.env("CUA_DRIVER_RS_TELEMETRY_ENABLED", "0").env("CUA_DRIVER_RS_UPDATE_CHECK", "0");
-        let cua = Server::start(command, &folder.join(format!("cua-{name}.log"))).await.context("Cua Driver didn't start")?;
+        let cua =
+            Server::start(command, &folder.join(format!("cua-{name}.log"))).await.context("Cua Driver didn't start")?;
         let tools = cua.request("tools/list", json!({})).await?;
         let takes = tools["tools"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(|tool| {
-                let takes = tool["inputSchema"]["properties"].as_object().map(|p| p.keys().cloned().collect()).unwrap_or_default();
+                let takes = tool["inputSchema"]["properties"]
+                    .as_object()
+                    .map(|p| p.keys().cloned().collect())
+                    .unwrap_or_default();
                 Some((tool["name"].as_str()?.to_owned(), takes))
             })
             .collect();
@@ -143,13 +147,17 @@ async fn driver(folder: &std::path::Path) -> Result<PathBuf> {
         (os, "aarch64") => format!("{os}-aarch64"),
         (os, _) => format!("{os}-x86_64"),
     };
-    let (_, file, sha) = BUILDS.iter().find(|(k, _, _)| *k == kind).with_context(|| format!("Cua Driver {CUA} has no build for {kind}"))?;
+    let (_, file, sha) = BUILDS
+        .iter()
+        .find(|(k, _, _)| *k == kind)
+        .with_context(|| format!("Cua Driver {CUA} has no build for {kind}"))?;
     let within = folder.join(format!("cua-driver-{CUA}"));
     let name = if cfg!(windows) { "cua-driver.exe" } else { "cua-driver" };
     let program = within.join(name);
     if !program.exists() {
         std::fs::create_dir_all(folder)?;
-        let url = format!("https://github.com/trycua/cua/releases/download/cua-driver-rs-v{CUA}/cua-driver-rs-{CUA}-{file}");
+        let url =
+            format!("https://github.com/trycua/cua/releases/download/cua-driver-rs-v{CUA}/cua-driver-rs-{CUA}-{file}");
         let archive = client::web()?.get(&url).send().await?.error_for_status()?.bytes().await?;
         let got: String = <sha2::Sha256 as sha2::Digest>::digest(&archive).iter().map(|b| format!("{b:02x}")).collect();
         if got != *sha {
@@ -171,7 +179,11 @@ async fn driver(folder: &std::path::Path) -> Result<PathBuf> {
     }
     for other in std::fs::read_dir(folder)?.flatten() {
         let other_name = other.file_name().to_string_lossy().into_owned();
-        if other_name.starts_with("cua-driver-") && other.path() != within && other.path().is_dir() && !other_name.ends_with("home") {
+        if other_name.starts_with("cua-driver-")
+            && other.path() != within
+            && other.path().is_dir()
+            && !other_name.ends_with("home")
+        {
             let _ = std::fs::remove_dir_all(other.path());
         }
     }
@@ -186,7 +198,9 @@ async fn started(program: &std::path::Path, folder: &std::path::Path) -> Result<
     }
     let published: Value = serde_json::from_str(include_str!("../../../../apps/computer-use/server/checksums.json"))?;
     let build = &published["server/bin/helper/macos-aarch64"];
-    let (Some(url), Some(sha)) = (build["url"].as_str(), build["sha256"].as_str()) else { bail!("Computer Use's helper isn't published") };
+    let (Some(url), Some(sha)) = (build["url"].as_str(), build["sha256"].as_str()) else {
+        bail!("Computer Use's helper isn't published")
+    };
     let within = folder.join(format!("helper-{sha}"));
     if !within.exists() {
         std::fs::create_dir_all(folder)?;

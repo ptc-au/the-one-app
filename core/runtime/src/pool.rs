@@ -153,7 +153,8 @@ pub fn op_worker_post(
     let (app, files, replaying) = {
         let h = host.borrow();
         let running = h.tasks.get(&task).ok_or_else(|| JsErrorBox::generic("killed"))?;
-        let (app, files, _) = h.files.get(&running.code).cloned().ok_or_else(|| JsErrorBox::generic("its code is gone"))?;
+        let (app, files, _) =
+            h.files.get(&running.code).cloned().ok_or_else(|| JsErrorBox::generic("its code is gone"))?;
         if !files.contains_key(&entry) {
             return Err(JsErrorBox::generic(format!("no worker script {entry}")));
         }
@@ -178,12 +179,7 @@ pub fn op_worker_post(
     if !replaying {
         let pool = pool.unwrap();
         let job = Job { app, files, entry, data: data.to_vec(), cancel, answer };
-        let sent = pool
-            .jobs
-            .lock()
-            .unwrap()
-            .as_ref()
-            .is_some_and(|tx| tx.send(job).is_ok());
+        let sent = pool.jobs.lock().unwrap().as_ref().is_some_and(|tx| tx.send(job).is_ok());
         if !sent {
             if let Some(abort) = host.borrow_mut().aborts.remove(&(id as u64)) {
                 abort.abort();

@@ -3,7 +3,7 @@
 //! tool for a group or the network (`OneCore.Apps.Calls`), and deploying for someone. An answer that lets it is kept, until an app that validates `reach` changes what it knows
 //! (any mutation of it); one that refuses is asked again each time. Where no app validates `reach`, only the network's
 //! first owner may do anything, but in a network being built.
-use super::{Principal, Server, Served};
+use super::{Principal, Served, Server};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Mutex;
@@ -13,7 +13,11 @@ use std::sync::Mutex;
 pub struct Kept(Mutex<HashSet<(String, String, String)>>);
 
 fn housekeeping() -> Principal {
-    Principal { actor: None, subject: Some("network".into()), caller: json!({ "kind": "housekeeping", "permissions": [] }) }
+    Principal {
+        actor: None,
+        subject: Some("network".into()),
+        caller: json!({ "kind": "housekeeping", "permissions": [] }),
+    }
 }
 
 impl Server {
@@ -31,7 +35,10 @@ impl Server {
         if !self.decides() {
             return match self.config.development || self.config.owners.first().is_some_and(|o| o == who) {
                 true => Ok(()),
-                false => Err("Nothing here decides who may do what, so only the network's first owner may do anything".into()),
+                false => {
+                    Err("Nothing here decides who may do what, so only the network's first owner may do anything"
+                        .into())
+                }
             };
         }
         let about = json!({ "who": who, "relation": relation, "artifact": artifact });

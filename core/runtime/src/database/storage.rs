@@ -97,7 +97,10 @@ impl SqlTx<'_> {
             other => SqlVal::Text(other.to_string()),
         });
         let mut stmt = self.conn.prepare_cached(sql).with_context(|| format!("prepare SQL: {sql}"))?;
-        anyhow::ensure!(!reading || stmt.readonly(), "A query only reads, so its answers can be kept and asked again: write in a mutation. ({sql})");
+        anyhow::ensure!(
+            !reading || stmt.readonly(),
+            "A query only reads, so its answers can be kept and asked again: write in a mutation. ({sql})"
+        );
         let names: Vec<String> = stmt.column_names().map(String::from).collect();
         let mut rows = stmt.query(rusqlite::params_from_iter(params))?;
         let mut out = Vec::new();
@@ -313,7 +316,10 @@ impl DatabaseStorage {
                 match timers::check_armed(at, armed, epoch, written) {
                     ArmedDecision::Ok => break,
                     ArmedDecision::UpdateArmed { armed, epoch } => {
-                        db.execute("update actor_alarm set armed = ?1, epoch = ?2", rusqlite::params![armed, epoch as i64])?;
+                        db.execute(
+                            "update actor_alarm set armed = ?1, epoch = ?2",
+                            rusqlite::params![armed, epoch as i64],
+                        )?;
                         break;
                     }
                     ArmedDecision::NeedAlarm { at, epoch } => {

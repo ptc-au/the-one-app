@@ -143,7 +143,10 @@ fn checkout(repo: &Path, commit: &str, work: &Path) -> Result<PathBuf> {
     let _ = std::fs::remove_dir_all(&writing);
     std::fs::create_dir_all(&writing)?;
     let archive = run(
-        Command::new("git").arg("-C").arg(repo).args(["archive", commit, "--"])
+        Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["archive", commit, "--"])
             .args([":(glob)apps/*/v8/**", ":(glob)apps/*/SKILL.md"])
             .args([
                 ":(glob)apps/*/*.svg",
@@ -198,8 +201,10 @@ pub fn build_from(repo: &Path, commit: &str, path: &str, app: &str, work: &Path)
 /// An app's `v8/` folder made ready to bundle: its `package.json` dependencies installed and its `build` script run,
 /// once, as npm's deploys do (Images builds its WebAssembly so).
 fn prepare(folder: &Path, app: &str, work: &Path) -> Result<()> {
-    let manifest: Value =
-        std::fs::read(folder.join("package.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let manifest: Value = std::fs::read(folder.join("package.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default();
     let has_dependencies = manifest["dependencies"].as_object().is_some_and(|d| !d.is_empty());
     if has_dependencies && !folder.join("node_modules").is_dir() {
         run(
@@ -260,7 +265,14 @@ fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) ->
         run(
             Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
                 .arg(images.join("server/raster.worker.ts"))
-                .args(["--bundle", "--format=esm", "--platform=neutral", "--external:*.wasm", "--log-level=warning", "--legal-comments=none"])
+                .args([
+                    "--bundle",
+                    "--format=esm",
+                    "--platform=neutral",
+                    "--external:*.wasm",
+                    "--log-level=warning",
+                    "--legal-comments=none",
+                ])
                 .arg(format!("--outdir={}", out.display())),
             "bundling Images' raster code",
         )?;
@@ -268,7 +280,8 @@ fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) ->
     let routes =
         run(Command::new("bun").arg(runtime.join("check/routes.ts")).arg(&folder), &format!("{app}'s screens"))?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
-    let bindings = run(Command::new("bun").arg(runtime.join("check/bindings.ts")).arg(&folder), &format!("{app}'s bindings"))?;
+    let bindings =
+        run(Command::new("bun").arg(runtime.join("check/bindings.ts")).arg(&folder), &format!("{app}'s bindings"))?;
     let bindings = serde_json::from_slice(&bindings).context("the bindings' list")?;
     let mut files = BTreeMap::new();
     for entry in &entries {
@@ -282,7 +295,15 @@ fn bundle(folder: &Path, images: &Path, commit: &str, app: &str, work: &Path) ->
         files.insert("server/raster.worker.ts".into(), std::fs::read(out.join("raster.worker.js"))?);
         files.insert("server/raster.wasm".into(), std::fs::read(images.join("server/raster.wasm"))?);
     }
-    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server/index.ts".into(), routes, bindings, folder })
+    Ok(Built {
+        app: app.into(),
+        commit: commit.into(),
+        files,
+        entry: "server/index.ts".into(),
+        routes,
+        bindings,
+        folder,
+    })
 }
 
 /// Its screens' page, built in `work`: `client/index.html`, made by `check/page.ts` (a route table from `client/routes/`,
@@ -295,9 +316,16 @@ pub fn page(repo: &Path, built: (&str, &str, &Path, &[Route]), work: &Path) -> R
         return Ok((!routes.is_empty()).then_some(out));
     }
     let source = work.join(format!("{commit}-{app}-page"));
-    run(Command::new("bun").arg(runtime_dir().join("check/page.ts")).arg(folder).arg(&source).arg(app), "making the screens' page")?;
     run(
-        Command::new("bun").arg(repo.join("core/ui/app.js")).arg(source.join("client")).arg(&out).arg(format!("apps/{app}/v8/client")),
+        Command::new("bun").arg(runtime_dir().join("check/page.ts")).arg(folder).arg(&source).arg(app),
+        "making the screens' page",
+    )?;
+    run(
+        Command::new("bun")
+            .arg(repo.join("core/ui/app.js"))
+            .arg(source.join("client"))
+            .arg(&out)
+            .arg(format!("apps/{app}/v8/client")),
         &format!("building {app}'s screens"),
     )?;
     Ok(Some(out))

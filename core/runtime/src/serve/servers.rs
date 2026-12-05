@@ -24,7 +24,9 @@ impl Server {
         let bucket = self.config.bucket.clone();
         let at = format!("servers/{key}/address");
         let address = tokio::task::spawn_blocking(move || bucket.read(&at).ok().flatten()).await.ok().flatten();
-        let Some(address) = address.and_then(|(b, _)| serde_json::from_slice::<::iroh::EndpointAddr>(&b).ok()) else { return false };
+        let Some(address) = address.and_then(|(b, _)| serde_json::from_slice::<::iroh::EndpointAddr>(&b).ok()) else {
+            return false;
+        };
         if self.endpoint.get().is_none() {
             return true;
         }
