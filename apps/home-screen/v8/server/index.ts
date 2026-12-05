@@ -1,11 +1,11 @@
 // Home Screen: each owner's pages of apps and widgets (kept in `env.DB`), their App Library across narrower-to-broader
 // scopes, group Home Screen ordering, and once-only onboarding tips.
 import {
+  CATEGORIES,
   defineApp,
   mutation,
   query,
   RefusedError,
-  type AppCategory,
   type AppEntrypoint,
   type CallContext,
   type Env,
@@ -13,17 +13,6 @@ import {
   type Subject,
 } from "one";
 
-const CATEGORIES: readonly AppCategory[] = [
-  "Connectors",
-  "Privacy & Security",
-  "Data",
-  "AI",
-  "Agent tools",
-  "Devices",
-  "Developer tools",
-  "Utilities",
-  "Admin",
-];
 const CATEGORY_SET = new Set<string>(CATEGORIES);
 const TIPS = ["connect-ai", "get-app", "pull-home", "shortcut", "vault", "vault-unlock", "welcome"] as const;
 

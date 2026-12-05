@@ -1,18 +1,6 @@
 // App Store: lists every deployed app visible to the caller in two sections (network repos and outside URLs),
 // deduplicated to the broadest copy, with forks, disambiguated titles, and requirements.
-import { defineApp, query, RefusedError, type AppCategory, type DeployedApp, type Env, type Subject } from "one";
-
-const CATEGORIES: readonly AppCategory[] = [
-  "Connectors",
-  "Privacy & Security",
-  "Data",
-  "AI",
-  "Agent tools",
-  "Devices",
-  "Developer tools",
-  "Utilities",
-  "Admin",
-];
+import { CATEGORIES, defineApp, query, RefusedError, type DeployedApp, type Env, type Subject } from "one";
 
 const requirementSchema = {
   type: "object",

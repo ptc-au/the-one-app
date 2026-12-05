@@ -65,7 +65,7 @@ async function declared(env: Env<"APPS">, ctx: CallContext): Promise<DeclaredSec
         id: `${a.name}/${s.component}`,
         app: a.name,
         title: a.title || a.name,
-        icon: s.icon && a.code ? `ui://${a.name}/${a.code}/${s.icon}` : s.icon ?? null,
+        icon: s.icon ? `ui://${a.name}/${a.code}/${s.icon}` : null,
         app_icon: a.icon,
         component: s.component,
         in: s.in,

@@ -342,7 +342,7 @@ export interface InstalledApp {
   readonly subtitle?: string;
   readonly category: AppCategory;
   readonly icon: string | null;
-  readonly code?: string;
+  readonly code: string;
   readonly trusted: boolean;
   readonly settings?: readonly SettingsDeclaration[];
   readonly entrypoints?: readonly AppEntrypoint[];
@@ -719,6 +719,9 @@ export type AppCategory =
   | "Developer tools"
   | "Utilities"
   | "Admin";
+
+/** Every category, in the order a Home Screen's App Library and the App Store show them. */
+export declare const CATEGORIES: readonly AppCategory[];
 
 export interface EventDeclaration {
   readonly name: string;

@@ -5,6 +5,7 @@ import type { RouteSectionProps } from "one";
 import { Empty, Errored, Image, List, Loading, open, Row, Screen, Section, Spinner, styles, tokens } from "ui";
 import { pages } from "../../server/index.ts";
 
+export const category = "launcher";
 export const description = "Your Home Screen: your pages of apps and widgets, everyone's and your groups'";
 
 const look = styles({
