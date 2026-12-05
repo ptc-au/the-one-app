@@ -52,6 +52,8 @@ pub struct Served {
     pub described: Value,
     pub routes: Vec<Route>,
     pub folder: PathBuf,
+    /// Its screens' page, built: what's under `client/` of its files.
+    pub client: Option<PathBuf>,
 }
 
 impl Served {
@@ -127,7 +129,7 @@ impl Server {
         let code = hex::encode(&Sha256::digest(&built.files[&built.entry])[..8]);
         let described: Value = serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?;
         let folder = built.folder.parent().map(std::path::Path::to_path_buf).unwrap_or(built.folder);
-        let served = Served { name: built.app.clone(), code, described, routes: built.routes, folder };
+        let served = Served { name: built.app.clone(), code, described, routes: built.routes, folder, client: built.client };
         self.apps.write().unwrap().insert(built.app, Arc::new(served));
         Ok(())
     }
@@ -367,7 +369,8 @@ impl Server {
         if path.contains("..") {
             return None;
         }
-        let data = std::fs::read(served.folder.join(path)).ok()?;
+        let built = path.strip_prefix("client/").and_then(|p| served.client.as_ref().map(|c| c.join(p)));
+        let data = built.and_then(|b| std::fs::read(b).ok()).or_else(|| std::fs::read(served.folder.join(path)).ok())?;
         self.contents(uri, &data, path)
     }
 

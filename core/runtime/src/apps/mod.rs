@@ -95,6 +95,8 @@ pub struct Built {
     pub routes: Vec<Route>,
     /// Its `v8/` folder in the checkout the build was made from.
     pub folder: PathBuf,
+    /// Its screens' page, built (`client/index.html` and what it loads), where it has screens.
+    pub client: Option<PathBuf>,
 }
 
 fn run(command: &mut Command, what: &str) -> Result<Vec<u8>> {
@@ -176,7 +178,67 @@ pub fn build(repo: &Path, commit: &str, app: &str, work: &Path) -> Result<Built>
     )?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
     let files = BTreeMap::from([("server.js".to_string(), std::fs::read(&out)?)]);
-    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server.js".into(), routes, folder })
+    let client = if routes.is_empty() {
+        None
+    } else {
+        let out = work.join(format!("{commit}-{app}-client"));
+        if !out.join("index.html").is_file() {
+            page(repo, &folder, app, &routes, &out)?;
+        }
+        Some(out)
+    };
+    Ok(Built { app: app.into(), commit: commit.into(), files, entry: "server.js".into(), routes, folder, client })
+}
+
+/// Its screens' page: `client/index.html`, whose `app.tsx` draws `<Router routes={routes} />` from a route table made
+/// from `client/routes/` as SolidStart's file routes are (a folder's layout route, `receipts.tsx` beside `receipts/`,
+/// draws its child), built by the UI library's builder (`core/ui/app.js`) as One Core builds an app's pages.
+fn page(repo: &Path, folder: &Path, app: &str, routes: &[Route], out: &Path) -> Result<()> {
+    let client = folder.join("client");
+    let mut imports = vec![];
+    // Each route's path from `client/routes/`, without `.tsx` and `index`; a layout's children are the routes beneath it.
+    let paths: Vec<(String, String)> = routes
+        .iter()
+        .enumerate()
+        .map(|(i, r)| {
+            imports.push(format!("import R{i} from \"./routes/{}\"", r.file));
+            (r.route(), format!("R{i}"))
+        })
+        .collect();
+    // A route's layout is the longest other route its path is beneath (none for the first screen, ``).
+    fn parent<'a>(paths: &'a [(String, String)], path: &str) -> Option<&'a str> {
+        paths.iter().map(|(p, _)| p.as_str()).filter(|p| !p.is_empty() && path.starts_with(&format!("{p}/"))).max_by_key(|p| p.len())
+    }
+    fn table(paths: &[(String, String)], under: Option<&str>) -> String {
+        let rows: Vec<String> = paths
+            .iter()
+            .filter(|(path, _)| parent(paths, path) == under)
+            .map(|(path, component)| {
+                let at = match under {
+                    Some(under) => path[under.len() + 1..].to_string(),
+                    None => format!("/{path}"),
+                };
+                let children = table(paths, Some(path));
+                let children = if children == "[]" { String::new() } else { format!(", children: {children}") };
+                format!("{{ path: {at:?}, component: {component}{children} }}")
+            })
+            .collect();
+        format!("[{}]", rows.join(", "))
+    }
+    std::fs::write(
+        client.join("app.tsx"),
+        format!(
+            "// Made by the runtime from client/routes/.\nimport {{ render, Router }} from \"ui\"\n{}\nconst routes = {}\nrender(() => <Router routes={{routes}} />)\n",
+            imports.join("\n"),
+            table(&paths, None)
+        ),
+    )?;
+    std::fs::write(client.join("index.html"), "<!doctype html><script type=\"module\" src=\"./app.tsx\"></script>\n")?;
+    run(
+        Command::new("bun").arg(repo.join("core/ui/app.js")).arg(&client).arg(out).arg(format!("apps/{app}/v8/client")),
+        &format!("building {app}'s screens"),
+    )?;
+    Ok(())
 }
 
 /// Installs the runtime's bundler and route lister where they aren't yet.
