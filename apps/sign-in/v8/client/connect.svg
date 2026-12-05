@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="0.55" stop-color="#f4f1fc"/><stop offset="1" stop-color="#dcd4f2"/></linearGradient>
+<radialGradient id="hl" cx=".5" cy="-.05" r=".85"><stop offset="0" stop-color="#fff" stop-opacity=".38"/><stop offset=".55" stop-color="#fff" stop-opacity=".06"/><stop offset="1" stop-color="#fff" stop-opacity="0"/></radialGradient>
+<linearGradient id="lo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"/><stop offset="0.6" stop-color="#000" stop-opacity="0"/><stop offset="1" stop-color="#000" stop-opacity="0.14"/></linearGradient>
+
+<linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"/><stop offset="1" stop-color="#fdfdff"/></linearGradient>
+<filter id="sh" x="-30%" y="-30%" width="160%" height="170%" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="2.6" stdDeviation="2.6" flood-color="#7a3fd0" flood-opacity=".55"/><feDropShadow dx="0" dy=".7" stdDeviation=".5" flood-color="#7a3fd0" flood-opacity=".35"/></filter>
+<linearGradient id="s1" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c45cff"/><stop offset="0.55" stop-color="#9b4dff"/><stop offset="1" stop-color="#ff4f9e"/></linearGradient><linearGradient id="s2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7f6bff"/><stop offset="1" stop-color="#c24dff"/></linearGradient><linearGradient id="s3" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff7ab8"/><stop offset="1" stop-color="#ff4f8a"/></linearGradient></defs>
+<path d="M0 0H100V100H0Z" fill="url(#bg)"/><g><path d="M0 0H100V100H0Z" fill="url(#hl)"/><path d="M0 0H100V100H0Z" fill="url(#lo)"/>
+<g filter="url(#sh)"><g transform="translate(50 50) scale(1.15) translate(-50 -50)"><path d="M44 30Q49.0 50.0 69 55Q49.0 60.0 44 80Q39.0 60.0 19 55Q39.0 50.0 44 30Z" fill="url(#s1)"/><path d="M70 18Q72.2 26.8 81 29Q72.2 31.2 70 40Q67.8 31.2 59 29Q67.8 26.8 70 18Z" fill="url(#s2)"/><path d="M73 59.5Q74.3 64.7 79.5 66Q74.3 67.3 73 72.5Q71.7 67.3 66.5 66Q71.7 64.7 73 59.5Z" fill="url(#s3)"/></g></g>
+</g></svg>

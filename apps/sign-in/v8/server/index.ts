@@ -130,7 +130,9 @@ async function invites(env: Env<"BLOBS">) {
 
 /** Whoever asked, or whoever the call runs for with nobody asking. */
 function asking(ctx: CallContext): string | null {
-  return ctx.caller.kind === "person" ? ctx.caller.user : ctx.subject;
+  if (ctx.caller.kind === "person") return ctx.caller.user;
+  if (ctx.caller.kind === "link") return ctx.caller.link;
+  return ctx.subject;
 }
 
 /** Whether whoever asked is in the network, as whoever says who reaches what answers the `reach` hook. */
@@ -370,7 +372,7 @@ export const everyone = query({
     },
     required: ["people", "invitations"],
   },
-  handler: async (_args, env: Env<"EDGE" | "APPS" | "BLOBS" | "USERS" | "HOOKS">, ctx) => {
+  handler: async (_args, env: Env<"EDGE" | "BLOBS" | "USERS" | "HOOKS">, ctx) => {
     await refuseOutsiders(env, ctx, "Only a member of the network sees who's in it.");
     const [first, { people, invitations }] = await Promise.all([
       env.USERS.firstOwner(),
@@ -387,7 +389,7 @@ export const domains = query({
     "Says which Google Workspace domains' people join the network by signing in with Google, with no invitation (`set_domains`). Everyone else joins by an invitation",
   args: none,
   returns: domainsSchema,
-  handler: async (_args, env: Env<"EDGE" | "APPS" | "HOOKS">, ctx) => {
+  handler: async (_args, env: Env<"EDGE" | "HOOKS">, ctx) => {
     await refuseOutsiders(env, ctx, "Only a member of the network sees who joins it.");
     return { domains: (await ask<{ domains: string[] }>(env, { ask: "domains" })).domains };
   },
@@ -421,7 +423,7 @@ export const network = query({
     "Says the network's name, icon and logo, as its sign-in page and its web app show them and as its own apps are finished with, and its own iPhone app's ID and Android app's package name, which its passkeys and links are trusted to (`set_network`). Without them, it's the One App's",
   args: none,
   returns: networkSchema,
-  handler: async (_args, env: Env<"EDGE" | "APPS" | "HOOKS">, ctx) => {
+  handler: async (_args, env: Env<"EDGE" | "HOOKS">, ctx) => {
     await refuseOutsiders(env, ctx, "Only a member of the network sees what it's called.");
     return networkSays(env, {});
   },
@@ -554,7 +556,7 @@ export const people = query({
   // Whoever may see who's in the network sees who each of them is. Everyone sees who they are themselves, and a
   // scheduled job, which nobody asks, sees who it runs for. A call that runs for the network or a group, with nobody
   // asking, has no one of its own: it names whom it wants.
-  handler: async (args, env: Env<"APPS" | "BLOBS" | "HOOKS">, ctx) => {
+  handler: async (args, env: Env<"BLOBS" | "HOOKS">, ctx) => {
     const who = asking(ctx);
     const users = args.users ?? (who?.startsWith("users/") ? [who] : null);
     if (!users) throw new RefusedError("This is a person's to ask: name the `users` you want, as no person is asking.");
@@ -753,8 +755,8 @@ export const add_passkey = mutation({
       title: "Add a passkey",
       text: "Open Sign In & Security and tap Add Passkey.",
       to: who,
+      app: "sign-in",
       section: "passkeys",
-      ...(ctx.caller.kind === "person" && ctx.caller.app && { app: ctx.caller.app }),
     });
     return { message: "Your person was notified: Sign In & Security, on a device of theirs, makes it. The link is shown only there." };
   },
@@ -1096,7 +1098,8 @@ export const renamed = onHook({
     for (const key of [`people/${old}`, ...objects.map(({ key }) => key)]) {
       const blob = await env.BLOBS.get(key);
       if (!blob) continue;
-      await env.BLOBS.put(key.replace(old, now), await blob.arrayBuffer(), { httpMetadata: blob.httpMetadata ?? {} });
+      const next = key === `people/${old}` ? `people/${now}` : `pictures/${now}/${key.slice(`pictures/${old}/`.length)}`;
+      await env.BLOBS.put(next, blob.body, { httpMetadata: blob.httpMetadata ?? {} });
       await env.BLOBS.delete(key);
     }
     return null;
