@@ -428,7 +428,7 @@ export const revoke = mutation({
 export const reencrypt = mutation({
   description:
     "Encrypts again with the newest keys each blob of what's encrypted for you that's encrypted with an older\nepoch's, so keys a server held before a device took them off at a new epoch open none of it. A device of\nyours does it as it takes servers' keys off; it's done for your call alone, as the edge hands the keys for it.\n",
-  args: { type: "object" },
+  args: { type: "object", properties: {} },
   returns: {
     type: "object",
     properties: {
@@ -495,7 +495,7 @@ async function checking(env: Env<"DB" | "BLOBS" | "NETWORK" | "TELEMETRY">, ctx:
 export const check = mutation({
   description:
     "Says in the network's telemetry how what's encrypted for you stands, as the clock does every 10 minutes: a\nrecord `one.encryption.access` for each artifact, `incomplete` while the network's edge is waiting for your\nkey, or a server holds it, and `one.encryption.wraps`, how many of what's handed over is encrypted with\nX-Wing and how many with X25519, as before it. Answers as `key`'s `access`.\n",
-  args: { type: "object" },
+  args: { type: "object", properties: {} },
   returns: {
     type: "object",
     properties: {
@@ -526,7 +526,7 @@ export const renamed = onHook<{ who: string; to: string }, null, "DB">({
     const sql = env.DB.sql;
     if (ctx.subject === about.to) {
       sql.exec("update key set name = ? where name is null", about.who);
-      sql.exec("update encrypted set artifact = ? || substr(artifact, ?) where artifact like ? || '/%'", about.to, about.who.length + 1, about.who);
+      sql.exec("update or replace encrypted set artifact = ? || substr(artifact, ?) where substr(artifact, 1, ?) = ?", about.to, about.who.length + 1, about.who.length + 1, `${about.who}/`);
     } else sql.exec("update or replace owners set who = ? where who = ?", about.to, about.who);
     return null;
   },
