@@ -605,6 +605,10 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
 
   // Tokens a refresh gave go back even where what follows fails: a rotated refresh token is in no other answer.
   let refreshed: RefreshedTokens | undefined;
+  // The account the item is, where it says one in the open (a Google account's address), so an answer or a refusal
+  // ("needs signing in again") names which, as `one-vault-account`.
+  const plain = asked.fields?.account;
+  const account = plain && plain.secret !== true && typeof plain.value === "string" && !/[\r\n]/.test(plain.value) ? plain.value : null;
   try {
     const owner = itemOwner(String(asked.artifact ?? ""));
     if (!owner) throw new Refused("That isn't a Vault item.", 400);
@@ -750,6 +754,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       outHeaders.set(name, forms.length > 0 ? blotText(value, forms) : value);
     });
     if (refreshed) outHeaders.set("x-one-vault-refreshed", carried(refreshed));
+    if (account) outHeaders.set("one-vault-account", account);
 
     const outBody =
       upstream.body && secretValues.length > 0
@@ -762,6 +767,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       // Said to be this edge's, so a runtime tells its refusal from what a site answered.
       const answer = Response.json({ error: error.message, ...(error.extra ?? {}) }, { status: error.status, headers: { "x-one-vault-refused": "1" } });
       if (refreshed) answer.headers.set("x-one-vault-refreshed", carried(refreshed));
+      if (account) answer.headers.set("one-vault-account", account);
       return answer;
     }
     throw error;
