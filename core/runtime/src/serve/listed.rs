@@ -123,6 +123,21 @@ impl Server {
         tokio::task::spawn_blocking(move || listing.unpack(&*bucket, &work)).await?
     }
 
+    /// Unpacks every other app the bucket lists, as `listings` does before it builds any: a deployed app imports others'
+    /// code from beside its own, which a server that hasn't looked at the listings since they changed hasn't there.
+    pub(super) async fn unpack_listed_apps(&self, except: &str) {
+        let (bucket, mut known) = (self.config.bucket.clone(), self.etags.lock().unwrap().clone());
+        let read = tokio::task::spawn_blocking(move || read(&*bucket, &mut known)).await;
+        let Ok(Ok(read)) = read else { return };
+        for (name, listing) in wanted(read) {
+            if name != except {
+                if let Err(e) = self.unpack_listed(&listing).await {
+                    eprintln!("{name} deployed as {} wasn't unpacked: {e:#}", listing.code);
+                }
+            }
+        }
+    }
+
     /// Loads the app `listing` names from its kept build. Fails where it has no code (`code`).
     async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<()> {
         let (tools, images, builds) = (self.code().tools.clone(), self.images(), self.config.work.join("builds"));

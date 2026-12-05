@@ -249,6 +249,7 @@ impl Server {
         }
         let generation = was.as_ref().and_then(|(_, _, l)| l["generation"].as_u64()).unwrap_or(0) + 1;
         let code = format!("{}.{generation}", source.commit);
+        self.unpack_listed_apps(name).await;
         let (work, tools, images, builds) =
             (self.config.work.clone(), self.code().tools.clone(), self.images(), self.config.work.join("builds"));
         let (app, built_code, zip) = (name.to_string(), code.clone(), source.zip.clone());
