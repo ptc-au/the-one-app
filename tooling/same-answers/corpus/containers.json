@@ -1,0 +1,506 @@
+{
+ "app": "containers",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "containers_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "containers_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "containers_machines",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "containers_images",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "containers_images",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "containers_create",
+   "args": {
+    "image": "docker.io/library/ubuntu:24.04",
+    "name": "scratch",
+    "description": "a first one"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "containers_create",
+   "args": {
+    "image": "desktop",
+    "name": "Not A Name",
+    "description": "bad name"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_create",
+   "args": {
+    "image": "desktop",
+    "name": "browser"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_start",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_stop",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_remove",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_logs",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_exec",
+   "args": {
+    "container": "missing",
+    "command": "ls"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_exec",
+   "args": {
+    "container": "missing",
+    "command": "  "
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_exec",
+   "args": {
+    "container": "missing",
+    "command": "ls",
+    "timeout": 9999
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_read_file",
+   "args": {
+    "container": "missing",
+    "path": "/etc/hostname"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_write_file",
+   "args": {
+    "container": "missing",
+    "path": "/tmp/a",
+    "text": "hi"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_write_file",
+   "args": {
+    "container": "missing",
+    "path": "/tmp/a"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_commit",
+   "args": {
+    "container": "missing",
+    "name": "saved"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_remove_image",
+   "args": {
+    "name": "saved"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_request",
+   "args": {
+    "container": "missing",
+    "port": 8080
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_screen",
+   "args": {
+    "container": "missing",
+    "action": "screenshot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_screen",
+   "args": {
+    "container": "missing",
+    "action": "resize",
+    "width": 800,
+    "height": 600
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_screen",
+   "args": {
+    "container": "missing",
+    "action": "stream"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "containers_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "containers_download",
+   "args": {
+    "link": {
+     "url": "november delta kilo charlie",
+     "headers": {},
+     "method": "echo foxtrot delta charlie"
+    },
+    "path": "kilo india bravo delta",
+    "key": "alpha india mike delta",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_create",
+   "args": {
+    "command": [
+     "bravo alpha mike echo",
+     "mike hotel november juliet"
+    ],
+    "env": {},
+    "name": "charlie juliet november bravo",
+    "description": "november charlie foxtrot bravo",
+    "image": "foxtrot echo juliet hotel"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_stop",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_read_file",
+   "args": {
+    "path": "delta charlie echo mike",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_logs",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_exec",
+   "args": {
+    "timeout": 301,
+    "command": "juliet juliet bravo hotel",
+    "dir": "hotel charlie lima delta",
+    "container": "missing",
+    "secrets": {}
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_remove_image",
+   "args": {
+    "name": "mike alpha charlie alpha"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "containers_download",
+   "args": {
+    "link": {
+     "url": "kilo mike bravo delta",
+     "headers": {},
+     "method": "mike lima lima delta"
+    },
+    "path": "bravo charlie foxtrot hotel",
+    "key": "echo mike echo mike",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_remove_image",
+   "args": {
+    "name": "juliet delta foxtrot echo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_exec",
+   "args": {
+    "command": "echo bravo alpha kilo",
+    "container": "missing",
+    "secrets": {}
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_request",
+   "args": {
+    "port": 526,
+    "path": "foxtrot juliet echo delta",
+    "headers": {},
+    "container": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_screen",
+   "args": {
+    "y": 354,
+    "keys": "india alpha mike hotel",
+    "action": "scroll",
+    "width": 757,
+    "amount": 7,
+    "direction": "up",
+    "button": "middle",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "containers_write_file",
+   "args": {
+    "data": "echo hotel mike bravo",
+    "path": "bravo charlie juliet alpha",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "containers_machines",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "containers_images",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "containers_remove",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_create",
+   "args": {
+    "env": {},
+    "name": "alpha charlie india delta",
+    "ports": [],
+    "restart": "on-failure",
+    "description": "india alpha alpha alpha",
+    "image": "foxtrot juliet juliet lima"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_list",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "containers_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "containers_upload",
+   "args": {
+    "link": {
+     "url": "alpha lima hotel hotel",
+     "headers": {},
+     "method": "foxtrot bravo bravo juliet"
+    },
+    "path": {
+     "wrong": true
+    },
+    "key": "juliet mike golf kilo",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_images",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "containers_start",
+   "args": {
+    "container": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_machines",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "containers_remove",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_commit",
+   "args": {
+    "name": "lima india golf india",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "containers_commit",
+   "args": {
+    "name": "charlie november juliet alpha",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_stop",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_write_file",
+   "args": {
+    "path": "alpha golf echo november",
+    "text": "india golf alpha india",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "containers_read_file",
+   "args": {
+    "path": "charlie juliet mike india",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "containers_start",
+   "args": {
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_request",
+   "args": {
+    "port": 716,
+    "headers": {},
+    "container": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "containers_screen",
+   "args": {
+    "y": 7,
+    "action": "key",
+    "width": 851,
+    "amount": 12,
+    "button": "left",
+    "container": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "containers_logs",
+   "args": {
+    "tail": 54,
+    "container": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "containers_list",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "containers_upload",
+   "args": {
+    "link": {
+     "url": "juliet charlie juliet lima",
+     "headers": {},
+     "method": "juliet golf bravo foxtrot"
+    },
+    "path": "mike golf mike november",
+    "key": "india charlie india india",
+    "container": "missing"
+   }
+  }
+ ]
+}

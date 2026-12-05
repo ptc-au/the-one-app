@@ -1,0 +1,346 @@
+{
+ "app": "android-emulator",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "android-emulator_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_machines",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_machines",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_emulator",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_create",
+   "args": {
+    "name": "pixel-1",
+    "description": "a first one"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_create",
+   "args": {
+    "name": "Not A Name",
+    "description": "bad name"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_create",
+   "args": {
+    "name": "pixel-1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_start",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_stop",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_remove",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_screen",
+   "args": {
+    "emulator": "missing",
+    "action": "screenshot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_open_url",
+   "args": {
+    "emulator": "missing",
+    "url": "https://example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_open_url",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_install",
+   "args": {
+    "emulator": "missing",
+    "url": "https://example.com/app.apk"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "args": {
+    "emulator": "missing",
+    "command": "pm list packages"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "args": {
+    "emulator": "missing",
+    "command": "ls",
+    "timeout": 9999
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_screen",
+   "args": {
+    "emulator": "missing",
+    "action": "click",
+    "x": 10,
+    "y": 20
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_screen",
+   "args": {
+    "emulator": "missing",
+    "action": "stream"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_stop",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "args": {
+    "command": "echo charlie juliet hotel",
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_open_url",
+   "args": {
+    "emulator": "missing",
+    "url": "kilo golf kilo november"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_start",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_create",
+   "args": {
+    "machine": "delta charlie kilo india",
+    "name": "bravo delta alpha india",
+    "description": "mike delta november kilo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_start",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_emulator",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_open_url",
+   "args": {
+    "emulator": "missing",
+    "url": "bravo alpha mike echo"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_emulator",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_machines",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_list",
+   "args": {
+    "show": false
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_remove",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_install",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_create",
+   "args": {
+    "machine": "charlie echo mike echo",
+    "name": "charlie juliet hotel echo",
+    "description": "bravo bravo alpha echo"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_remove",
+   "args": {
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_screen",
+   "args": {
+    "emulator": "missing",
+    "y": 28,
+    "path": [
+     {
+      "x": 330,
+      "y": 721
+     },
+     {
+      "x": 866,
+      "y": 93
+     }
+    ],
+    "action": "double_click",
+    "offer": "mike lima lima delta",
+    "button": "left"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_machines",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "args": {
+    "command": "echo mike mike india",
+    "emulator": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_screen",
+   "args": {
+    "emulator": "missing",
+    "x": 36,
+    "y": 784,
+    "keys": "foxtrot delta charlie lima",
+    "path": [],
+    "action": "stream",
+    "direction": "left",
+    "offer": "foxtrot juliet echo delta",
+    "button": "right"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_stop",
+   "args": {
+    "emulator": {
+     "wrong": true
+    }
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "android-emulator_list",
+   "args": {
+    "show": true
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "android-emulator_install",
+   "args": {
+    "emulator": "missing",
+    "apk": "echo india alpha mike"
+   }
+  }
+ ]
+}

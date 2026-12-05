@@ -1,0 +1,875 @@
+{
+ "app": "android-emulator",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "android-emulator_list",
+   "answer": {
+    "structuredContent": {
+     "emulators": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "android-emulator_list",
+   "answer": {
+    "structuredContent": {
+     "emulators": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "android-emulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "bob",
+   "tool": "android-emulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "android-emulator_emulator",
+   "answer": {
+    "isError": true,
+    "text": "No emulator is called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No emulator is called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "531aa9ec5a0c0b970bf3583f1dc96af9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "android-emulator_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e9da18a4e7f27e51ba5be149f0940676"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "alice",
+   "tool": "android-emulator_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9eb6a50a3459e1674ad8cf1ac3294e33"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "android-emulator_create",
+   "answer": {
+    "isError": true,
+    "text": "description is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "description is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "560efb268458a2798cf3bdf6029c956d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "android-emulator_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "72de54b71745e15b1a81bd5a83105529"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "android-emulator_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "124c38ec1617d536a29b2d9c30320460"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "android-emulator_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "87558fb49c77d4a48a8e3df188bc2777"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "android-emulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0649ed4f054c7eac2f7a3ef4f3763280"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "android-emulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7599de7464dc3912878d1dff255a0479"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "android-emulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "url is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "url is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "05642abd527c95e3ac61d88b2aae8334"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "android-emulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "alice",
+   "tool": "android-emulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "android-emulator_install",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d536b3af404607e9c12f49c1b72f4ed0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8ea662109f67ea05017353dfd54f7662"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "answer": {
+    "isError": true,
+    "text": "timeout is 600 or less.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "timeout is 600 or less.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "169f0a30ac88df6db3e4f46e15168251"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "android-emulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2d1ce766569fae882aa4cc5807c7cd82"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "android-emulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "43a4c475aceb121f1b2a4f4814fe26f0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "alice",
+   "tool": "android-emulator_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "64f6fea911d377c7238b4c8df3e31c05"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ad297398f3b36645d955d61d5c6e621e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "bob",
+   "tool": "android-emulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1ae0d9c069dd4f1c659054501c3af205"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "android-emulator_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "930db69e687994749e654a026137dd26"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "owner",
+   "tool": "android-emulator_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "47096075c8915395d51ad26d397cb361"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "bob",
+   "tool": "android-emulator_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5be8adf346fee64e0506ecc03b73ef74"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "bob",
+   "tool": "android-emulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 28,
+   "as": "bob",
+   "tool": "android-emulator_emulator",
+   "answer": {
+    "isError": true,
+    "text": "No emulator is called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No emulator is called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cdc68b04383a3b2e1f4edc2c6eb419c9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "alice",
+   "tool": "android-emulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fe0529e944110d980aa41ec6ced35edc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "android-emulator_emulator",
+   "answer": {
+    "isError": true,
+    "text": "No emulator is called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No emulator is called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fa50db09db68a67db69d25111016c8d0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "bob",
+   "tool": "android-emulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 32,
+   "as": "alice",
+   "tool": "android-emulator_list",
+   "answer": {
+    "structuredContent": {
+     "emulators": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "alice",
+   "tool": "android-emulator_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "34b3b988369aed2925e252fa3a6fdc25"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "alice",
+   "tool": "android-emulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 35,
+   "as": "bob",
+   "tool": "android-emulator_install",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "497e004ba677e42f2013d34eb75e77ab"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "alice",
+   "tool": "android-emulator_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs Android emulators yet. None of your Linux machines with the One App open has what it needs: KVM, pasta and Java.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cda07f8c8b2d23596720c5a9d34ae81c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "alice",
+   "tool": "android-emulator_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "fa20ec10d8385ded0bbdfe55357670c0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "alice",
+   "tool": "android-emulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "bc2abe569eb92a9bf25b7521b9ff4d5a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "android-emulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 40,
+   "as": "owner",
+   "tool": "android-emulator_shell",
+   "answer": {
+    "isError": true,
+    "text": "You have no emulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no emulator called missing",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "718c7f534ba8024d15468ed9407081cf"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 41,
+   "as": "bob",
+   "tool": "android-emulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "path has 2 or more.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "path has 2 or more.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e9dbce860b1161d2e56e6d6307b0845d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 42,
+   "as": "alice",
+   "tool": "android-emulator_stop",
+   "answer": {
+    "isError": true,
+    "text": "emulator is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "emulator is text, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "11c95141177b7fd9febd614e057e8847"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "bob",
+   "tool": "android-emulator_list",
+   "answer": {
+    "structuredContent": {
+     "emulators": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 44,
+   "as": "alice",
+   "tool": "android-emulator_install",
+   "answer": {
+    "isError": true,
+    "text": "apk is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--apk-from <path>` in a command.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "apk is the name of a file the `upload` tool took (`uploads/…`), not a path or a file's name. Send the file with `upload`, or with `--apk-from <path>` in a command.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "619a4d3012fc977080c5c15b3cd25ac0"
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

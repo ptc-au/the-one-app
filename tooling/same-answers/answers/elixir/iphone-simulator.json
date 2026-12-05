@@ -1,0 +1,816 @@
+{
+ "app": "iphone-simulator",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "iphone-simulator_list",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "simulators": []
+    },
+    "page": {
+     "page": "iphone-simulator/client/index.html",
+     "tool": "iphone-simulator_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "iphone-simulator_list",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "simulators": []
+    },
+    "page": {
+     "page": "iphone-simulator/client/index.html",
+     "tool": "iphone-simulator_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "iphone-simulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "bob",
+   "tool": "iphone-simulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "owner",
+   "tool": "iphone-simulator_simulator",
+   "answer": {
+    "isError": true,
+    "text": "No simulator is called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a81fc2008b3c27712dc647d86a7058ad"
+       }
+      ],
+      "message": "No simulator is called missing"
+     },
+     "page": "iphone-simulator/client/index.html",
+     "tool": "iphone-simulator_simulator",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "iphone-simulator_create",
+   "answer": {
+    "isError": true,
+    "text": "None of your Macs has the One App open.",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dc60fd382f8be97c17040b360b746f56"
+       }
+      ],
+      "message": "None of your Macs has the One App open."
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "alice",
+   "tool": "iphone-simulator_create",
+   "answer": {
+    "isError": true,
+    "text": "name: Does not match pattern \"^[a-z0-9][a-z0-9_.-]*$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "8279ebf2c084fd326efeeb224979366e"
+       }
+      ],
+      "message": "name: Does not match pattern \"^[a-z0-9][a-z0-9_.-]*$\"."
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "iphone-simulator_create",
+   "answer": {
+    "isError": true,
+    "text": "description is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d09b6f7ae2a54308d0b6b33e05746c70"
+       }
+      ],
+      "message": "description is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "iphone-simulator_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "716b7d05e8cc55b951e330765776db81"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "iphone-simulator_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b5e9d904579030715a82ec7f2ea94ee7"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "iphone-simulator_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4574ef2b8279698802dc6e3d1e7c1f89"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "iphone-simulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "56862a1c3a9439a0654fb26ea26e0bd7"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "iphone-simulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "49f2275de000560879e1de1e0267e6b8"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "iphone-simulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "url is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0bf6c4f5894e1c0ff3e5f2023f67cc71"
+       }
+      ],
+      "message": "url is needed."
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "iphone-simulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "stopped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 15,
+   "as": "alice",
+   "tool": "iphone-simulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "stopped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "iphone-simulator_install",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e6f9d1ad2c2c9f6a4d51e5419e032883"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "iphone-simulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f8a9ab7e59fbb06c6105fee50c64d4b7"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "iphone-simulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e40d3c70d83bc208b8e717c1d5eb0217"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "iphone-simulator_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d00e7c5607877b8029695485b9aeb0f4"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "alice",
+   "tool": "iphone-simulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5ce8e9e4f14ee7f1bf91e1f3f4c014f6"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "bob",
+   "tool": "iphone-simulator_install",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "37fef180aaf575d1d803b52920e40b92"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "iphone-simulator_create",
+   "answer": {
+    "isError": true,
+    "text": "name: Does not match pattern \"^[a-z0-9][a-z0-9_.-]*$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "267f6be9e0ddfb032742f5bacfb8b887"
+       }
+      ],
+      "message": "name: Does not match pattern \"^[a-z0-9][a-z0-9_.-]*$\"."
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "bob",
+   "tool": "iphone-simulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "stopped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 24,
+   "as": "alice",
+   "tool": "iphone-simulator_simulator",
+   "answer": {
+    "isError": true,
+    "text": "No simulator is called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d374f0b206982b9caf41624c64e295b5"
+       }
+      ],
+      "message": "No simulator is called missing"
+     },
+     "page": "iphone-simulator/client/index.html",
+     "tool": "iphone-simulator_simulator",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 25,
+   "as": "bob",
+   "tool": "iphone-simulator_create",
+   "answer": {
+    "isError": true,
+    "text": "name: Does not match pattern \"^[a-z0-9][a-z0-9_.-]*$\".",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "95493ba8d8c2fcf898c4f3294af430a5"
+       }
+      ],
+      "message": "name: Does not match pattern \"^[a-z0-9][a-z0-9_.-]*$\"."
+     }
+    }
+   }
+  },
+  {
+   "step": 26,
+   "as": "alice",
+   "tool": "iphone-simulator_install",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3b7ed73f2a435c9bfea5b8e3ef975bc2"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "alice",
+   "tool": "iphone-simulator_simulator",
+   "answer": {
+    "isError": true,
+    "text": "No simulator is called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "008e51195a541b30cb8edc08e505bffd"
+       }
+      ],
+      "message": "No simulator is called missing"
+     },
+     "page": "iphone-simulator/client/index.html",
+     "tool": "iphone-simulator_simulator",
+     "show": true
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "owner",
+   "tool": "iphone-simulator_list",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "simulators": []
+    },
+    "page": {
+     "page": "iphone-simulator/client/index.html",
+     "tool": "iphone-simulator_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "bob",
+   "tool": "iphone-simulator_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2e8b4b36e483bd1e8f616a143638fa20"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "iphone-simulator_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "stopped": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 31,
+   "as": "bob",
+   "tool": "iphone-simulator_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9f5214edf60141dfc2e8e527d33442af"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "iphone-simulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 33,
+   "as": "bob",
+   "tool": "iphone-simulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "action is one of screenshot, click, double_click, move, drag, scroll, type, key, stream.\naction is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b985c83158ab785cbaf6e9726249b772"
+       }
+      ],
+      "message": "action is one of screenshot, click, double_click, move, drag, scroll, type, key, stream.\naction is text, not a set of named values."
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "iphone-simulator_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "723b6b05126763bcc935b0a94a0db391"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "alice",
+   "tool": "iphone-simulator_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 36,
+   "as": "bob",
+   "tool": "iphone-simulator_open_url",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "73dbf9af0930cd1f1bd08a204250a8fd"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "bob",
+   "tool": "iphone-simulator_screen",
+   "answer": {
+    "isError": true,
+    "text": "double_click needs more: Computer Use's tools say what each action takes",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3214601bf1c052e6e0467778f60095cb"
+       }
+      ],
+      "message": "double_click needs more: Computer Use's tools say what each action takes"
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "owner",
+   "tool": "iphone-simulator_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b5304cec70873e17cc07ff7aca5514ee"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "iphone-simulator_list",
+   "answer": {
+    "structuredContent": {
+     "failed": {},
+     "simulators": []
+    },
+    "page": {
+     "page": "iphone-simulator/client/index.html",
+     "tool": "iphone-simulator_list",
+     "show": false
+    }
+   }
+  },
+  {
+   "step": 40,
+   "as": "alice",
+   "tool": "iphone-simulator_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no simulator called missing",
+    "page": {
+     "error": {
+      "code": 2,
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "14447e593f3a3e29a2527977f07c0fe6"
+       }
+      ],
+      "message": "You have no simulator called missing"
+     }
+    }
+   }
+  }
+ ]
+}

@@ -1,0 +1,1202 @@
+{
+ "app": "containers",
+ "seed": 1,
+ "answers": [
+  {
+   "step": 0,
+   "as": "owner",
+   "tool": "containers_list",
+   "answer": {
+    "structuredContent": {
+     "containers": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 1,
+   "as": "alice",
+   "tool": "containers_list",
+   "answer": {
+    "structuredContent": {
+     "containers": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 2,
+   "as": "owner",
+   "tool": "containers_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 3,
+   "as": "owner",
+   "tool": "containers_images",
+   "answer": {
+    "structuredContent": {
+     "images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 4,
+   "as": "bob",
+   "tool": "containers_images",
+   "answer": {
+    "structuredContent": {
+     "images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 5,
+   "as": "owner",
+   "tool": "containers_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "b55e4e4f0026300887f8c80b92a887b3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 6,
+   "as": "alice",
+   "tool": "containers_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3428d56cdfb0a736a2fe737f587db09e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 7,
+   "as": "owner",
+   "tool": "containers_create",
+   "answer": {
+    "isError": true,
+    "text": "description is needed.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "description is needed.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5d9bb97d72a17a263717c0925f2efc19"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 8,
+   "as": "owner",
+   "tool": "containers_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "66b98d6b6cb20ac18b55ad92da4e17ec"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 9,
+   "as": "owner",
+   "tool": "containers_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3150ee47564f185bcaab9183324d7a50"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 10,
+   "as": "owner",
+   "tool": "containers_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2b65cb99e7d36e305a3c1fe7f1fae539"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 11,
+   "as": "owner",
+   "tool": "containers_logs",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "94b0e8a25c684b29cc71ab45c9c5db88"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 12,
+   "as": "owner",
+   "tool": "containers_exec",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0da331da1628a990a24aaf44c6577dda"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 13,
+   "as": "owner",
+   "tool": "containers_exec",
+   "answer": {
+    "isError": true,
+    "text": "Give a command",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give a command",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "355bd87e153a39caa7bb7f14a4f1324e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 14,
+   "as": "owner",
+   "tool": "containers_exec",
+   "answer": {
+    "isError": true,
+    "text": "timeout is 3600 or less.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "timeout is 3600 or less.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "93fd0d31ffe479ab47ed9999dac4d362"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 15,
+   "as": "owner",
+   "tool": "containers_read_file",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5ea82d720d9592b519288ce37e3caaea"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 16,
+   "as": "owner",
+   "tool": "containers_write_file",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "55d375bfbaead60e0f7c7d2ae4547818"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 17,
+   "as": "owner",
+   "tool": "containers_write_file",
+   "answer": {
+    "isError": true,
+    "text": "Give its text, or its data as base64",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "Give its text, or its data as base64",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4fd2d8eee0493ea65267dfc8967065ea"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 18,
+   "as": "owner",
+   "tool": "containers_commit",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a33d29a626d59cbd6e31dd91500af9a8"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 19,
+   "as": "owner",
+   "tool": "containers_remove_image",
+   "answer": {
+    "isError": true,
+    "text": "You have no image called saved",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no image called saved",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "3c7a2867584bca6b5cc65fb545ea71af"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 20,
+   "as": "owner",
+   "tool": "containers_request",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e06fc739f37fe558a4e0acca65855fe7"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 21,
+   "as": "owner",
+   "tool": "containers_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1b0b7033d7e4dabcce3b835a85bb6ff8"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 22,
+   "as": "owner",
+   "tool": "containers_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "80aec39c92f9207c3bde1eefe65e6bfc"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 23,
+   "as": "owner",
+   "tool": "containers_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "4f6e0370a6c2e65cec8de995565b0b2c"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 24,
+   "as": "owner",
+   "tool": "containers_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "removed": [],
+     "pruned_images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 25,
+   "as": "alice",
+   "tool": "containers_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "removed": [],
+     "pruned_images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 26,
+   "as": "bob",
+   "tool": "containers_download",
+   "answer": {
+    "isError": true,
+    "text": "There's no tool containers_download.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no tool containers_download.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "2dd6648cf604f2892f017f36c761b6b9"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 27,
+   "as": "owner",
+   "tool": "containers_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "1d5ff2a9877f6b481601b9b7ada1b721"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 28,
+   "as": "bob",
+   "tool": "containers_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "521a13b129bb778222ce9d143b5f6ec3"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 29,
+   "as": "owner",
+   "tool": "containers_read_file",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "d700eeb2478c0124dc03bff16c5e481f"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 30,
+   "as": "owner",
+   "tool": "containers_logs",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "ce06d8624284a14aaf5dce2a65c36981"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 31,
+   "as": "bob",
+   "tool": "containers_exec",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9a77de1056b011d1d08449da6c7c8d30"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 32,
+   "as": "owner",
+   "tool": "containers_remove_image",
+   "answer": {
+    "isError": true,
+    "text": "You have no image called mike alpha charlie alpha",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no image called mike alpha charlie alpha",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "7636c417ea8678bd979a55d34d14af10"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 33,
+   "as": "alice",
+   "tool": "containers_download",
+   "answer": {
+    "isError": true,
+    "text": "There's no tool containers_download.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no tool containers_download.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "5a6993d7faef1de1d0af0ba3b1d6c343"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 34,
+   "as": "owner",
+   "tool": "containers_remove_image",
+   "answer": {
+    "isError": true,
+    "text": "You have no image called juliet delta foxtrot echo",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no image called juliet delta foxtrot echo",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "058dbbb2f92545553b2bca531b7b305e"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 35,
+   "as": "owner",
+   "tool": "containers_exec",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a77e939014d9c73c3b1251dce1dba748"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 36,
+   "as": "bob",
+   "tool": "containers_request",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "282c3afabbaee2882548d0ff3fe429ca"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 37,
+   "as": "bob",
+   "tool": "containers_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "f8a6c7d20b765f991bb133438fdd5cf6"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 38,
+   "as": "alice",
+   "tool": "containers_write_file",
+   "answer": {
+    "isError": true,
+    "text": "data: Expected the content to be base64-encoded.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "data: Expected the content to be base64-encoded.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "be2f8a36e36a25131f227ac74c6e243a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 39,
+   "as": "owner",
+   "tool": "containers_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "removed": [],
+     "pruned_images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 40,
+   "as": "bob",
+   "tool": "containers_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 41,
+   "as": "owner",
+   "tool": "containers_images",
+   "answer": {
+    "structuredContent": {
+     "images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 42,
+   "as": "alice",
+   "tool": "containers_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "48bb442c1b8fca2ec108cae4fa67b9dd"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 43,
+   "as": "bob",
+   "tool": "containers_create",
+   "answer": {
+    "isError": true,
+    "text": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "No computer runs containers. Containers runs on each of your Linux machines with the One App open that has Podman, and none is on.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "901396e4377648719526ca2189213c88"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 44,
+   "as": "owner",
+   "tool": "containers_list",
+   "answer": {
+    "structuredContent": {
+     "containers": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 45,
+   "as": "bob",
+   "tool": "containers_stop_idle",
+   "answer": {
+    "structuredContent": {
+     "stopped": [],
+     "removed": [],
+     "pruned_images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 46,
+   "as": "owner",
+   "tool": "containers_upload",
+   "answer": {
+    "isError": true,
+    "text": "There's no tool containers_upload.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no tool containers_upload.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "0e65767c37f9dacee44d8bcbcd757310"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 47,
+   "as": "bob",
+   "tool": "containers_images",
+   "answer": {
+    "structuredContent": {
+     "images": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 48,
+   "as": "owner",
+   "tool": "containers_start",
+   "answer": {
+    "isError": true,
+    "text": "container is text, not a set of named values.",
+    "page": {
+     "error": {
+      "code": 3,
+      "message": "container is text, not a set of named values.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+        "domain": "core",
+        "metadata": {},
+        "reason": "INVALID_PARAMS"
+       },
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "40ea002fab7c58ea2faac9ab1ca84226"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 49,
+   "as": "bob",
+   "tool": "containers_machines",
+   "answer": {
+    "structuredContent": {
+     "machines": []
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 50,
+   "as": "bob",
+   "tool": "containers_remove",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "186a0f4857163c2927603718768b2344"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 51,
+   "as": "owner",
+   "tool": "containers_commit",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "94a33d65f57c83e37f31f5ee9100b10a"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 52,
+   "as": "alice",
+   "tool": "containers_commit",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "cbec8d9ad8178463dbb207d3a332fded"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 53,
+   "as": "owner",
+   "tool": "containers_stop",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "9f036e37b3ac9d39c5a867eb40cf9f76"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 54,
+   "as": "bob",
+   "tool": "containers_write_file",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "6a63226db1864dd14477fa15d0c93add"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 55,
+   "as": "alice",
+   "tool": "containers_read_file",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "dfafb3c764f757be6f4aee83233a984d"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 56,
+   "as": "alice",
+   "tool": "containers_start",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "a0f5e76fb94ea7d8ea4d6fed487836c0"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 57,
+   "as": "owner",
+   "tool": "containers_request",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "31d6ac0a988e1914555165454dae0d69"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 58,
+   "as": "owner",
+   "tool": "containers_screen",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c13fe7d9708edeed9b6716b266b4f59b"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 59,
+   "as": "bob",
+   "tool": "containers_logs",
+   "answer": {
+    "isError": true,
+    "text": "You have no container called missing. You have none",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "You have no container called missing. You have none",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "c23469bb413b34c0b48b75464bc19189"
+       }
+      ]
+     }
+    }
+   }
+  },
+  {
+   "step": 60,
+   "as": "alice",
+   "tool": "containers_list",
+   "answer": {
+    "structuredContent": {
+     "containers": [],
+     "failed": {}
+    },
+    "page": {}
+   }
+  },
+  {
+   "step": 61,
+   "as": "bob",
+   "tool": "containers_upload",
+   "answer": {
+    "isError": true,
+    "text": "There's no tool containers_upload.",
+    "page": {
+     "error": {
+      "code": 2,
+      "message": "There's no tool containers_upload.",
+      "details": [
+       {
+        "@type": "type.googleapis.com/google.rpc.RequestInfo",
+        "requestId": "e16f50377a34e4d1f2cf00cc7854512a"
+       }
+      ]
+     }
+    }
+   }
+  }
+ ]
+}

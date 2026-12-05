@@ -1,0 +1,321 @@
+{
+ "app": "iphone-simulator",
+ "seed": 1,
+ "steps": [
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_list",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_list",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_machines",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_machines",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_simulator",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_create",
+   "args": {
+    "name": "pixel-1",
+    "description": "a first one"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_create",
+   "args": {
+    "name": "Not A Name",
+    "description": "bad name"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_create",
+   "args": {
+    "name": "pixel-1"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_start",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_stop",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_remove",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_screen",
+   "args": {
+    "simulator": "missing",
+    "action": "screenshot"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_open_url",
+   "args": {
+    "simulator": "missing",
+    "url": "https://example.com"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_open_url",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_install",
+   "args": {
+    "simulator": "missing",
+    "url": "https://example.com/app.zip"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_screen",
+   "args": {
+    "simulator": "missing",
+    "action": "click",
+    "x": 10,
+    "y": 20
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_screen",
+   "args": {
+    "simulator": "missing",
+    "action": "stream"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_start",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_open_url",
+   "args": {
+    "url": "foxtrot india lima echo",
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_install",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_create",
+   "args": {
+    "machine": "kilo november delta kilo",
+    "name": "charlie echo foxtrot delta",
+    "description": "charlie kilo india bravo"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_simulator",
+   "args": {
+    "show": false,
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_create",
+   "args": {
+    "machine": "juliet november mike juliet",
+    "name": "mike lima november bravo",
+    "description": "alpha mike echo mike"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_install",
+   "args": {
+    "url": "juliet november bravo november",
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_simulator",
+   "args": {
+    "show": true,
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_list",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_stop",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_stop_idle",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_remove",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_machines",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_screen",
+   "args": {
+    "keys": "bravo hotel hotel charlie",
+    "path": [
+     {
+      "x": 252,
+      "y": 992
+     },
+     {
+      "x": 954,
+      "y": 870
+     }
+    ],
+    "action": {
+     "wrong": true
+    },
+    "text": "charlie alpha november echo",
+    "amount": 37,
+    "direction": "right",
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_start",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_machines",
+   "args": {}
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_open_url",
+   "args": {
+    "url": "hotel echo mike echo",
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "bob",
+   "tool": "iphone-simulator_screen",
+   "args": {
+    "keys": "charlie echo bravo alpha",
+    "path": [
+     {
+      "x": 387,
+      "y": 243
+     },
+     {
+      "x": 148,
+      "y": 822
+     }
+    ],
+    "action": "double_click",
+    "text": "mike hotel foxtrot juliet",
+    "amount": 18,
+    "direction": "up",
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_stop",
+   "args": {
+    "simulator": "missing"
+   }
+  },
+  {
+   "as": "owner",
+   "tool": "iphone-simulator_list",
+   "args": {
+    "show": false
+   }
+  },
+  {
+   "as": "alice",
+   "tool": "iphone-simulator_remove",
+   "args": {
+    "simulator": "missing"
+   }
+  }
+ ]
+}
