@@ -36,7 +36,7 @@ export const app = defineApp({
   migrations: [
     `create table key (id integer primary key check (id = 1), "check" text not null, name text)`,
     "create table devices (device text primary key, name text not null, slot text not null)",
-    "create table asking (device text primary key, name text not null, x_wing text not null)",
+    "create table asking (device text primary key, name text not null, x_wing text)",
     "create table owners (who text primary key, slot text not null)",
     "create table encrypted (artifact text primary key)",
   ],
@@ -226,7 +226,7 @@ export const key = query({
       check: found?.check ?? null,
       slot,
       devices: sql.exec<{ device: string; name: string }>("select device, name from devices order by device").toArray(),
-      asking: sql.exec<{ device: string; name: string; x_wing: string }>("select device, name, x_wing from asking order by device").toArray(),
+      asking: sql.exec<{ device: string; name: string; x_wing: string | null }>("select device, name, x_wing from asking order by device").toArray(),
       wrapped,
       access: await standings(env, subject, await encrypted(env, subject)),
     };
