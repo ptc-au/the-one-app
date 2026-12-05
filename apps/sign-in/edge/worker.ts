@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { problem } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, secretOpened, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, secretOpened, spent, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -219,6 +219,11 @@ export class Who extends WorkerEntrypoint {
 
   vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number) {
     return said(() => vaultSealed(artifact, field, value, hosts, made), "Who/vaultSealed");
+  }
+
+  /** Whether `key`, a bound call's use or a server's request's nonce, is spent for the first time (`spent`), so neither proves anything twice. */
+  spent(key: string) {
+    return said(() => spent(key), "Who/spent");
   }
 
   /**
