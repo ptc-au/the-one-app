@@ -76,6 +76,8 @@ writeFileSync(
   `// Made by the runtime: a screen's call of its server is a call of its tool.\nimport { call } from "ui"\n${stubs.join("\n")}\n`,
 );
 const routes = routesOf(app);
+// An app with no screens has no page of its own, only the modules its client/package.json exports.
+if (routes.length === 0) process.exit(0);
 const imports = routes.map((r, i) => `import R${i} from "./routes/${r.file}"`);
 writeFileSync(
   join(source, "client/app.tsx"),

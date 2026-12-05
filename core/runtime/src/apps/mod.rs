@@ -377,10 +377,15 @@ fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app
 
 /// Its screens' page, built in `work`: `client/index.html`, made by `check/page.ts` (a route table from `client/routes/`,
 /// and a `server/index.ts` whose exports call the app's tools) and built by the UI library's builder (`core/ui/app.js`)
-/// as One Core builds an app's pages. Its files by path, none where it has no screens.
+/// as One Core builds an app's pages. Its files by path, none where it has no screens or exports.
 fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) -> Result<BTreeMap<String, Vec<u8>>> {
     let (app, commit, folder, routes) = built;
-    if routes.is_empty() {
+    // An app with no screens still builds the modules its `client/package.json` exports, for another app's page to import.
+    let exports = std::fs::read(folder.join("client/package.json"))
+        .ok()
+        .and_then(|manifest| serde_json::from_slice::<serde_json::Value>(&manifest).ok())
+        .is_some_and(|manifest| manifest["exports"].as_object().is_some_and(|exports| !exports.is_empty()));
+    if routes.is_empty() && !exports {
         return Ok(BTreeMap::new());
     }
     let out = work.join(format!("{commit}-{app}-client"));
