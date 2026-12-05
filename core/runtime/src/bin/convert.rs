@@ -218,9 +218,14 @@ fn cmd_network(args: &[String]) -> Result<()> {
                         || k.starts_with(&made)
                 };
                 // What an encrypted app made is encrypted with its artifact's keys, all but each artifact's `keys/`
-                // (`Encryption.Codec`): one that doesn't open stops it, rather than leave out what it holds.
-                let sealed =
-                    |k: &str| matches!(codec, Codec::Encrypted { .. }) && k.starts_with(&made) && !k.contains("/keys/");
+                // (`Encryption.Codec`) and a Vault item's `contents/`, which its client sealed under a key the item's
+                // record holds (`Vault.write_contents`): one that doesn't open stops it, rather than leave out what it holds.
+                let sealed = |k: &str| {
+                    matches!(codec, Codec::Encrypted { .. })
+                        && k.starts_with(&made)
+                        && !k.contains("/keys/")
+                        && !k.contains("/contents/")
+                };
                 keys.iter()
                     .filter(theirs)
                     .map(|k| {
