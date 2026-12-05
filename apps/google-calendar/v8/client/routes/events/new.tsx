@@ -83,7 +83,7 @@ export default function NewEvent(props: RouteSectionProps<typeof args>) {
                 heading="Couldn't add it"
                 text={why()}
                 action={
-                  reason((why() as { status?: RpcStatus }).status) === "GOOGLE_ACCOUNT_NOT_SIGNED_IN" ? (
+                  ["GOOGLE_ACCOUNT_NOT_SIGNED_IN", "GOOGLE_ACCOUNT_NEEDS_SIGN_IN"].includes(reason((why() as { status?: RpcStatus }).status) ?? "") ? (
                     <Button onPress={() => open("settings#section&app=vault&section=accounts")}>Sign In</Button>
                   ) : undefined
                 }
