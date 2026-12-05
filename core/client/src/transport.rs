@@ -579,7 +579,9 @@ impl Client {
         let reads = self.watched.lock().expect("no view panics").reads().clone();
         let said = async {
             let here = address(&link.endpoint, link.network.as_ref()).ok()?;
-            let mut watch = json!({"jsonrpc": "2.0", "method": WATCH, "params": {"address": here, "reads": &reads}});
+            // What it's called and runs on, which the runtime's servers list a device by (`env.DEVICES.list`).
+            let params = json!({"address": here, "reads": &reads, "name": crate::name(), "os": std::env::consts::OS});
+            let mut watch = json!({"jsonrpc": "2.0", "method": WATCH, "params": params});
             self.say(&mut watch);
             open.ask(&open.said(&watch), |_| {}).await.ok()
         };
@@ -614,7 +616,8 @@ impl Client {
             return json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": refused.message, "data": refused}});
         }
         let name = request["params"]["name"].as_str().unwrap_or_default();
-        let found = self.tools.iter().find_map(|tools| Some((tools, name.strip_prefix(tools.app())?.strip_prefix('_')?)));
+        let meta = &request["params"]["_meta"];
+        let found = self.tools.iter().find_map(|tools| Some((tools, tools.tool(name, meta)?)));
         let Some((tools, tool)) = found.filter(|_| request["method"] == "tools/call") else {
             return error(-32601, format!("This device has no {} {name}", request["method"].as_str().unwrap_or("method")));
         };

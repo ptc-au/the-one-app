@@ -236,7 +236,9 @@ impl crate::DeviceTools for Programs {
 }
 
 impl Programs {
-    async fn forward(&self, app: &str, arguments: &Value) -> Result<Value> {
+    /// Calls the tool `arguments.tool` of `app`'s program `arguments.server` (its build's `url`, `sha256` and
+    /// `program`) with `arguments.arguments`: its result, MCP's `CallToolResult`.
+    pub async fn forward(&self, app: &str, arguments: &Value) -> Result<Value> {
         let server = &arguments["server"];
         let (Some(url), Some(sha), Some(program)) = (server["url"].as_str(), server["sha256"].as_str(), server["program"].as_str()) else {
             bail!("say the server's url, sha256 and program");

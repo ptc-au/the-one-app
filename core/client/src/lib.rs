@@ -113,6 +113,12 @@ pub trait DeviceTools: Send + Sync {
     /// The app whose tools these are.
     fn app(&self) -> &'static str;
 
+    /// Which of these tools `name`, as the network names it, is, asked with `meta` (the request's `_meta`): `name`
+    /// without its app's name, or none where it isn't one of these.
+    fn tool<'a>(&self, name: &'a str, _meta: &Value) -> Option<&'a str> {
+        name.strip_prefix(self.app())?.strip_prefix('_')
+    }
+
     /// Calls the tool named `tool`, without its app's name, with `arguments`, and gives its result, as MCP's
     /// `CallToolResult`. An error is its result too, with `isError`.
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>>;
