@@ -56,6 +56,8 @@ impl Server {
         let address = client::address(&endpoint, None)?;
         let _ = self.endpoint.set(endpoint.clone());
         self.join(&endpoint.id().to_string(), &address).await?;
+        // Once it's on the network's list, which the edge asks of what Sign-In's hook asks it.
+        anyhow::Context::context(self.tell_owner().await, "telling the apps who the network's first owner is")?;
         let me = self.clone();
         tokio::spawn(async move {
             while let Some(incoming) = endpoint.accept().await {

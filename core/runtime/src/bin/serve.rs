@@ -77,6 +77,8 @@ fn main() -> Result<()> {
         threads,
         isolate: std::env::current_exe()?.with_file_name("isolate"),
     };
+    // The key it answers by, which an owner puts on the network's list of servers (`one add_server --key`).
+    eprintln!("server {}", config.key);
     let listen = flag("listen").unwrap_or_else(|| "127.0.0.1:4100".into());
     let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
     let started = std::time::Instant::now();

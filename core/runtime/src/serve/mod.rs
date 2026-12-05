@@ -229,7 +229,6 @@ impl Server {
         }
         server.start_timer();
         server.listings().await.context("the apps deployed here before")?;
-        server.tell_owner().await.context("telling the apps who the network's first owner is")?;
         Ok(server)
     }
 
