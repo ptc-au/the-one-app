@@ -50,8 +50,6 @@ pub struct Config {
     pub prefix: String,
     /// Where an outside service's address leads, in a network being built (`tooling/emulate`): its `outside.json`.
     pub outside: BTreeMap<String, String>,
-    /// Each subject's Vault items, in a network being built, as `platform::Vault` reads them.
-    pub vault: Value,
     /// What this server's machine is called, as the network's list of servers names it.
     pub name: String,
     pub threads: usize,

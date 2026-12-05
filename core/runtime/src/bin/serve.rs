@@ -1,5 +1,5 @@
 //! Serves apps on the runtime beside a network's servers: `serve --repo <checkout> --commit <rev> --apps a,b,...
-//! --work <folder> --listen 127.0.0.1:<port> [--owners users/a,...] [--address https://...] [--vault vault.json]
+//! --work <folder> --listen 127.0.0.1:<port> [--owners users/a,...] [--address https://...]
 //! [--development] [--threads n] [--name <machine>] [--iroh <port>] [--servers <file>]`. The network's bucket and
 //! tokens come from the environment a server's env file gives (`BUCKET`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`,
 //! `TUNNEL_TOKEN`, and in a network being built `ONE_OUTSIDE`), as `tooling/network` writes them. It joins the network
@@ -62,10 +62,6 @@ fn main() -> Result<()> {
         eprintln!("READY device, {} apps in {:?}", apps.len(), started.elapsed());
         return rt.block_on(std::future::pending());
     }
-    let vault = match flag("vault") {
-        Some(path) => serde_json::from_slice(&std::fs::read(&path).with_context(|| format!("reading {path}"))?)?,
-        None => serde_json::Value::Null,
-    };
     let bucket = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
     let config = Config {
         repo: needed("repo")?.into(),
@@ -80,7 +76,6 @@ fn main() -> Result<()> {
         bucket,
         prefix: flag("prefix").unwrap_or_else(|| "runtime/".into()),
         outside,
-        vault,
         name: flag("name").unwrap_or_else(|| "runtime".into()),
         threads,
         isolate: std::env::current_exe()?.with_file_name("isolate"),

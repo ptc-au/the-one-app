@@ -362,76 +362,46 @@ impl Server {
         }
     }
 
-    /// `env.FETCH(url, { vault, account })` in a network being built: the subject's Vault item (`config.vault`) is
-    /// the emulated service's token for its user (`tooling/emulate`), sent as a bearer token, to the emulator the
-    /// address leads to (`outside.json`). The account is chosen as `google_account.ex`'s `account/2` does.
+    /// `env.FETCH(url, { vault, account })`: a request the Vault makes with its item `vault` (one of the app's, picked
+    /// by `account`), on behalf of the app that asks, as One Core's apps ask `vault_fetch`
+    /// (`OneCore.Call.tool(call, "vault", "fetch", request, on_behalf_of: call.caller)`): so whether the app may use it,
+    /// renewing its sign-in and what a use while its person is away asks are the Vault's alone.
     async fn vault_fetch(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
-        let vault = args["vault"].as_str().unwrap_or_default();
-        let items: Vec<Value> =
-            who.subject.as_deref().and_then(|s| self.config.vault[s][vault].as_array().cloned()).unwrap_or_default();
-        let emails: Vec<&str> = items.iter().filter_map(|i| i["account"].as_str()).collect();
-        let name = args["account"].as_str().unwrap_or_default();
-        let email = match (emails.first(), name) {
-            (None, _) => {
-                return Err(status(
-                    "failed_precondition",
-                    "GOOGLE_ACCOUNT_NOT_SIGNED_IN",
-                    "Sign in to a Google account first: google-account_sign_in gives the link.",
-                ));
-            }
-            (Some(first), "") => *first,
-            (_, name) => {
-                let wanted = name.to_lowercase();
-                let containing: Vec<&&str> = emails.iter().filter(|e| e.to_lowercase().contains(&wanted)).collect();
-                match emails.iter().find(|e| e.to_lowercase() == wanted) {
-                    Some(e) => *e,
-                    None if containing.len() == 1 => containing[0],
-                    None => {
-                        return Err(refused(format!(
-                            "No one account matches \"{name}\". They are: {}.",
-                            emails.join(", ")
-                        )));
-                    }
+        let mut link = url::Url::parse(args["url"].as_str().unwrap_or_default())
+            .map_err(|e| refused(format!("That isn't a web address: {e}")))?;
+        for (k, v) in args["query"].as_object().into_iter().flatten() {
+            for v in v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]) {
+                if !v.is_null() && v != "" {
+                    link.query_pairs_mut().append_pair(k, &v.as_str().map_or_else(|| v.to_string(), String::from));
                 }
             }
+        }
+        let mut request = json!({ "item": args["vault"], "url": link.as_str(), "method": args["method"].as_str().unwrap_or("GET"), "headers": args["headers"] });
+        if let Some(account) = args["account"].as_str() {
+            request["account"] = json!(account);
+        }
+        // A body of text is sent as it is, so the Vault fills in its `{{field}}`s; any other as its bytes.
+        match call.body.as_deref().map(std::str::from_utf8) {
+            Some(Ok(text)) => request["body"] = json!(text),
+            Some(Err(_)) => {
+                use base64::Engine;
+                request["body_base64"] =
+                    json!(base64::engine::general_purpose::STANDARD.encode(call.body.as_deref().unwrap_or_default()));
+            }
+            None => {}
+        }
+        let mut on_behalf = who.clone();
+        on_behalf.caller["app"] = json!(call.app);
+        let answer = self.apps_call("vault", "fetch", request, &on_behalf).await?;
+        let bytes = match (answer["body_base64"].as_str(), answer["body"].as_str()) {
+            (Some(b64), _) => {
+                use base64::Engine;
+                base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?
+            }
+            (None, body) => body.unwrap_or_default().as_bytes().to_vec(),
         };
-        let item = items.iter().find(|i| i["account"] == email).expect("chosen from them");
-        let mut link = url::Url::parse(args["url"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
-        if let Some(query) = args["query"].as_object() {
-            for (k, v) in query {
-                for v in v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]) {
-                    if !v.is_null() {
-                        link.query_pairs_mut().append_pair(k, &v.as_str().map_or_else(|| v.to_string(), String::from));
-                    }
-                }
-            }
-        }
-        let link = link.to_string();
-        let sent = self
-            .config
-            .outside
-            .iter()
-            .filter(|(from, _)| link.starts_with(from.as_str()))
-            .max_by_key(|(from, _)| from.len())
-            .map_or(link.clone(), |(from, to)| format!("{to}{}", &link[from.len()..]));
-        let method = reqwest::Method::from_bytes(args["method"].as_str().unwrap_or("GET").as_bytes())
-            .map_err(|e| e.to_string())?;
-        let mut request = reqwest::Client::new().request(method, sent);
-        for (k, v) in args["headers"].as_object().into_iter().flatten() {
-            request = request.header(k, v.as_str().unwrap_or_default());
-        }
-        request = request.bearer_auth(item["token"].as_str().unwrap_or_default());
-        if let Some(body) = &call.body {
-            request = request.body(body.clone());
-        }
-        let response = request.send().await.map_err(|e| e.to_string())?;
-        let status = response.status().as_u16();
-        let mut headers: serde_json::Map<String, Value> =
-            response.headers().iter().map(|(k, v)| (k.to_string(), json!(v.to_str().unwrap_or_default()))).collect();
-        headers.insert("one-vault-account".into(), json!(email));
-        let bytes = response.bytes().await.map_err(|e| e.to_string())?;
-        Ok((json!({ "status": status, "headers": headers }), Some(bytes)))
+        Ok((json!({ "status": answer["status"], "headers": answer["headers"] }), Some(bytes.into())))
     }
 
     /// `env.BLOBS.open(name, relation)`: another artifact's blobs, where whoever the call is by may reach it so: one

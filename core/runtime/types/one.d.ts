@@ -144,7 +144,8 @@ export type Caller =
     }
   /** A sharing link's holder, as permissions name it: `<owner>/links/<sha256 hex of the link>`. */
   | { readonly kind: "link"; readonly link: `${string}/links/${string}` }
-  | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] };
+  /** `app`: the app whose job it is, where it asks another (as `env.FETCH` with a Vault item asks the Vault). */
+  | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[]; readonly app?: string };
 
 /** What an untrusted app or a housekeeping function may reach, which a network's owners see before it runs. */
 export type Permission =
@@ -273,11 +274,13 @@ export interface Blobs extends Artifact {
 }
 
 /**
- * `env.FETCH`: `fetch`, recorded. With `vault`, the edge adds that Vault item's secret or OAuth token (refreshed with
- * the scopes apps ask for), so app code never sees it; `account` picks one where the item holds several. For an item
- * of named fields (a key's id and token), a `{{field}}` in the URL, a header or a text body is replaced by that field's
- * value (as JSON string text in a body whose `content-type` is JSON), and a secret the site says back is blotted out.
- * Only the Vault reaches every item of its subject; any other app only those switched on for it. Its response says which account it was made as in its `one-vault-account` header, for what the app says of it.
+ * `env.FETCH`: `fetch`, recorded. With `vault`, the Vault makes it (its `vault_fetch`, for this app) with that item, or
+ * with one of the items this app keeps where `vault` is its name and `account` picks which: the edge fills in a
+ * `{{field}}` in the URL, a header or a text body with that field's value (as JSON string text in a body whose
+ * `content-type` is JSON), and a secret the site says back is blotted out. An item of a sign-in is sent with
+ * `authorization: Bearer {{access_token}}` where the request has none, its tokens renewed first where they've ended,
+ * so app code never sees a secret. Only items switched on for the app are used. Its response says which account it
+ * was made as in its `one-vault-account` header, for what the app says of it.
  */
 export type Fetch = (
   input: string | URL | Request,
@@ -841,7 +844,26 @@ export interface Secrets {
     readonly sealed?: Readonly<Record<string, SealedSecret>>;
     readonly expiresIn?: number;
     readonly claims?: JsonObject;
+    readonly unproven?: string;
   }>;
+  /**
+   * A web request with the item `item`'s `fields` (each sealed, or a value that isn't secret) filled in where it says
+   * `{{field}}`: in the URL, a header or a text body (as JSON string text in a JSON body), made where they open, only to
+   * the sites each secret was sealed for. Gives what the site said, any secret it said back blotted out, and `unproven`:
+   * why a secret was opened for nobody's asking, where one was.
+   */
+  fetch(
+    item: string,
+    fields: Readonly<Record<string, { readonly sealed: string } | { readonly value: string }>>,
+    request: {
+      readonly url: string;
+      readonly method?: string;
+      readonly headers?: Readonly<Record<string, string>>;
+      readonly body?: string;
+      readonly body_base64?: string;
+      readonly timeout?: number;
+    },
+  ): Promise<{ readonly response: Response; readonly unproven: string | null }>;
 }
 
 /** `env.DEVICE` (device only): the device this runs on. */

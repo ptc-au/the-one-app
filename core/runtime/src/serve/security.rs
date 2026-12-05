@@ -120,6 +120,23 @@ impl Server {
                 });
                 self.vault(what, body).await?["data"].take()
             }
+            "secrets.fetch" => {
+                // A web request with the item's fields filled in where it says `{{field}}`, made by the edge
+                // (`Vault.Secrets.fetch/4`): what the site said, any secret it said back blotted out, and why the edge
+                // opened a secret for nobody's asking, where it did.
+                let body = json!({ "artifact": args["item"], "fields": args["fields"], "request": args["request"], "signed": signed(who) });
+                let answer = self.vault("fetch", body).await?;
+                let bytes = match answer["body_base64"].as_str() {
+                    Some(b64) => {
+                        use base64::Engine;
+                        base64::engine::general_purpose::STANDARD.decode(b64).map_err(|e| e.to_string())?
+                    }
+                    None => answer["body"].as_str().unwrap_or_default().as_bytes().to_vec(),
+                };
+                let said =
+                    json!({ "status": answer["status"], "headers": answer["headers"], "unproven": answer["unproven"] });
+                return Ok((said, Some(bytes.into())));
+            }
             "secrets.token" => {
                 let asked = &args["request"];
                 let secret: serde_json::Map<String, Value> = asked["secret"]
@@ -134,9 +151,13 @@ impl Server {
                 });
                 let answer = self.vault("token", body).await?;
                 let mut given = json!({ "status": answer["status"] });
-                for (from, to) in
-                    [("error", "error"), ("sealed", "sealed"), ("expires_in", "expiresIn"), ("claims", "claims")]
-                {
+                for (from, to) in [
+                    ("error", "error"),
+                    ("sealed", "sealed"),
+                    ("expires_in", "expiresIn"),
+                    ("claims", "claims"),
+                    ("unproven", "unproven"),
+                ] {
                     if !answer[from].is_null() {
                         given[to] = answer[from].clone();
                     }

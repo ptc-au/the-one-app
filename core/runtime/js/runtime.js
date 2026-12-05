@@ -511,6 +511,11 @@ function serverBindings(app) {
         return Uint8Array.from(base64.atob(answer), (c) => c.charCodeAt(0)).buffer;
       },
       token: (item, request) => platform("secrets.token", { item, request }),
+      async fetch(item, fields, request) {
+        const r = await platform("secrets.fetch", { item, fields, request });
+        const response = new Response(new HostBlob(r.blob), { status: r.status, headers: r.headers ?? {} });
+        return { response, unproven: r.unproven ?? null };
+      },
     }),
     RUNTIME: Object.freeze({
       app: (name, subject) => platform("runtime.app", { name, subject }),
