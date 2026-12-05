@@ -309,6 +309,10 @@ defmodule OneCore.Mcp do
   defp meta(%{"_meta" => %{} = meta}), do: meta
   defp meta(_params), do: %{}
 
+  # The build a device's ask for its token (`one/token`) says it is, which it says in `build`, as no `_meta` of it does.
+  defp built(%{"build" => %{"build" => build}}), do: build
+  defp built(_params), do: nil
+
   # What a request's caller has seen (`OneCore.Call.session/2`): each key's newest number, of those it says rightly.
   defp session(%{"session" => %{} = session}),
     do: Map.filter(session, fn {key, number} -> is_binary(key) and is_integer(number) and number >= 0 end)
@@ -397,7 +401,7 @@ defmodule OneCore.Mcp do
 
         {:error, -32022, why, %{supported: Protocol.range(), requested: theirs, version: Builds.build()}}
 
-      Builds.too_old?(meta(params)["version"]) ->
+      Builds.too_old?(meta(params)["version"] || built(params)) ->
         # A client built before the network's oldest (`Builds.oldest/0`) is refused as one whose protocol the network no
         # longer speaks, saying the newest it speaks: a client that shows that for a protocol behind shows it's too old,
         # and one at the newest shows the message. The edge refuses the same (`tooOld` in `core/edge/mcp/mcp.ts`).

@@ -493,7 +493,9 @@ async function forward(
   const meta = call.params?._meta ?? {};
   const modern = headers && (VERSION in meta || (headers.get("mcp-protocol-version") ?? "") >= "2026-07-28");
   if ("device" in from) {
-    const refused = await tooOld(env, headers?.get("host"), call.id, meta.version, modern);
+    // A call says its build in its `_meta`, and a device's ask for its token (`one/token`) in its `build`, which no `_meta` carries.
+    const built = meta.version ?? (call.params as { build?: { build?: unknown } } | undefined)?.build?.build;
+    const refused = await tooOld(env, headers?.get("host"), call.id, built, modern);
     if (refused) return refused;
   }
   const mismatch = modern && mismatched(headers, call);
