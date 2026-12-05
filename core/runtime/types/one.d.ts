@@ -126,7 +126,14 @@ export type Subject = `users/${string}` | `groups/${string}` | "network" | `link
 
 /** Who made the call: a person, a sharing link, or housekeeping, which has no subject and declares `permissions`. */
 export type Caller =
-  | { readonly kind: "person"; readonly user: `users/${string}`; readonly device?: string; readonly app?: string }
+  | {
+      readonly kind: "person";
+      readonly user: `users/${string}`;
+      readonly device?: string;
+      readonly app?: string;
+      /** The X-Wing key the calling device published, signed by it: only an app's device has one, not a browser or an assistant. */
+      readonly xWing?: string;
+    }
   | { readonly kind: "link"; readonly link: `links/${string}` }
   | { readonly kind: "housekeeping"; readonly permissions: readonly Permission[] };
 
@@ -238,6 +245,12 @@ export interface Artifact {
     readonly truncated: boolean;
     readonly cursor?: string;
   }>;
+  /**
+   * Encrypts again with the newest keys, which the network's edge hands for this call of its owner's, each blob of an
+   * encrypted artifact that's encrypted with an older epoch's, where nobody wrote it meanwhile. Gives the newest epoch
+   * and how many it encrypted again; throws `RefusedError` where the artifact isn't encrypted or the edge won't hand them.
+   */
+  reencrypt(): Promise<{ readonly epoch: number; readonly blobs: number }>;
   /** A short-lived presigned URL to download `key`, saved as `filename` if given, valid for `expiresIn` seconds. */
   link(key: string, options?: { readonly filename?: string; readonly expiresIn?: number }): Promise<{ readonly url: string }>;
 }
@@ -474,7 +487,9 @@ export interface Network {
   /** This network's public address (e.g. `https://one.example.com`), or `null` when it has none. */
   readonly address: string | null;
   /** The servers currently acting for this network, with each server's own device id if it has one. */
-  servers(): Promise<readonly { readonly key: string; readonly device?: string | null }[]>;
+  servers(): Promise<readonly { readonly key: string; readonly device?: string | null; readonly name?: string | null }[]>;
+  /** The network's edge, which alone holds encrypted artifacts' keys: its key and the X-Wing key it published, signed by it; `null` in a network being built, with no edge. */
+  edge(): Promise<{ readonly key: string; readonly xWing: string } | null>;
   /** This server's key. */
   readonly self: string;
   /** The server the network's edge names as active, in the edge's epoch (which only rises), or `null` before it says. */
