@@ -28,6 +28,24 @@ export const scopes = onHook({
   handler: () => ["https://www.googleapis.com/auth/drive"],
 });
 
+const str = (description: string) => ({ type: "string", description });
+
+// A file as Drive's File resource gives it, with the fields asked for: those it gives if none are, here.
+const fileSchema = {
+  type: "object",
+  description: "Drive's File resource, with the fields asked for",
+  properties: {
+    id: { type: "string" },
+    name: { type: "string" },
+    mimeType: str("application/vnd.google-apps.folder for a folder"),
+    parents: { type: "array", items: { type: "string" }, description: "Its folders' ids" },
+    modifiedTime: str("ISO 8601"),
+    size: str("In bytes, as Drive gives it: a string"),
+    webViewLink: str("Opens it"),
+    trashed: { type: "boolean" },
+  },
+} as const;
+
 const fileId = {
   type: "string",
   description: "A file's or folder's id, from google-drive_files_list, or the part after /d/ or /folders/ in its address. root is My Drive",
@@ -62,6 +80,7 @@ function decodeBase64(data: string): Uint8Array<ArrayBuffer> {
 export const files_get = query({
   description: `One file's or folder's metadata, as Drive's files.get gives it: ${ONE_FILE} if fields is left out (webViewLink opens it, size is in bytes, times are ISO 8601). Google Docs and Sheets read their contents; other files' contents aren't read here.`,
   args: { type: "object", properties: { account, fileId, fields: fieldsArg(ONE_FILE) }, required: ["fileId"] },
+  returns: fileSchema,
   handler(args, env: Env<"FETCH">) {
     return drive<JsonObject>(env, args.account, "GET", `files/${segment(args.fileId)}`, {
       query: { fields: args.fields ?? ONE_FILE, supportsAllDrives: true },
@@ -82,6 +101,14 @@ export const drives_list = query({
       pageSize: { type: "integer", description: "At most this many, 1 to 100. 10 if left out" },
       fields: fieldsArg(DRIVES),
     },
+  },
+  returns: {
+    type: "object",
+    description: "As Drive's drives.list gives it, with the fields asked for",
+    properties: {
+      drives: { type: "array", items: { type: "object", properties: { id: { type: "string" }, name: { type: "string" } }, required: ["id", "name"] } },
+    },
+    required: ["drives"],
   },
   handler(args, env: Env<"FETCH">) {
     return drive<JsonObject>(env, args.account, "GET", "drives", {
@@ -114,6 +141,14 @@ export const files_list = query({
       includeItemsFromAllDrives: { type: "boolean", description: "Search shared drives too, with corpora user or domain. False if left out" },
     },
   },
+  returns: {
+    type: "object",
+    description: "As Drive's files.list gives it, with the fields asked for",
+    properties: {
+      files: { type: "array", items: fileSchema },
+      nextPageToken: str("Where there are more, the next page's pageToken"),
+    },
+  },
   handler(args, env: Env<"FETCH">) {
     return drive<JsonObject>(env, args.account, "GET", "files", {
       query: {
@@ -143,6 +178,7 @@ export const files_create = mutation({
     },
     required: ["body"],
   },
+  returns: fileSchema,
   handler(args, env: Env<"FETCH">) {
     return drive<JsonObject>(env, args.account, "POST", "files", {
       json: args.body,
@@ -167,6 +203,7 @@ export const files_upload = mutation({
     },
     required: ["metadata"],
   },
+  returns: fileSchema,
   async handler(args, env: Env<"FETCH" | "BLOBS">) {
     let body: BodyInit;
     if (args.upload !== undefined) {
@@ -222,6 +259,7 @@ export const files_update = mutation({
     },
     required: ["fileId"],
   },
+  returns: fileSchema,
   handler(args, env: Env<"FETCH">) {
     return drive<JsonObject>(env, args.account, "PATCH", `files/${segment(args.fileId)}`, {
       json: args.body ?? {},
@@ -244,6 +282,7 @@ export const generate_ids = query({
     properties: { account, count: { type: "integer", description: "How many, 1 to 1000" } },
     required: ["count"],
   },
+  returns: { type: "object", properties: { ids: { type: "array", items: { type: "string" } } }, required: ["ids"] },
   async handler(args, env: Env<"FETCH">) {
     const { ids } = await drive<{ ids: string[] }>(env, args.account, "GET", "files/generateIds", {
       query: { count: args.count, space: "drive", type: "files" },

@@ -141,6 +141,17 @@ export const read = query({
     },
     required: ["presentationId"],
   },
+  returns: {
+    type: "object",
+    properties: {
+      id: { type: "string", description: "The presentation's id" },
+      title: { type: "string" },
+      url: { type: "string", description: "Its address" },
+      slides: { type: "integer", description: "How many slides it has" },
+      text: { type: "string", description: "Each slide's title, text and speaker notes, as markdown" },
+    },
+    required: ["id", "title", "url", "slides", "text"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const id = driveId(args.presentationId, "presentationId", "presentation");
     const pres = await googleJson<Presentation>(env, "Google Slides", args.account, "GET", `${API}presentations/${segment(id)}`, {

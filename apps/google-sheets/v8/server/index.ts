@@ -27,6 +27,8 @@ const spreadsheetId = {
 } as const;
 
 const cellValue = { type: ["string", "number", "boolean", "null"] } as const;
+const str = (description: string) => ({ type: "string", description });
+
 const rowsSchema = (description: string) => ({ type: "array", items: { type: "array", items: cellValue }, description }) as const;
 const ROWS =
   'each an array of values, like [["Date", "Amount"], ["2026-11-03", 42]]. Text is read as if typed (valueInputOption USER_ENTERED), so =SUM(A1:A3) is a formula and 3/11 a date';
@@ -66,6 +68,29 @@ export const spreadsheet = query({
   description:
     "A spreadsheet's title, address, time zone and sheets (tabs), each with its size (Sheets' spreadsheets.get, trimmed): {id, title, url, timeZone, sheets: [{title, id, rows, columns}]}. Sheet titles are what ranges start with.",
   args: { type: "object", properties: { account, spreadsheetId }, required: ["spreadsheetId"] },
+  returns: {
+    type: "object",
+    properties: {
+      id: str("The spreadsheet's id"),
+      title: { type: "string" },
+      url: str("Its address"),
+      timeZone: str("An IANA time zone"),
+      sheets: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            title: str("What ranges start with"),
+            id: { type: "integer" },
+            rows: { type: ["integer", "null"] },
+            columns: { type: ["integer", "null"] },
+          },
+          required: ["title", "id", "rows", "columns"],
+        },
+      },
+    },
+    required: ["id", "title", "url", "timeZone", "sheets"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const sheet = await sheetsApi<RawSheet>(env, args.account, "GET", sheetPath(args.spreadsheetId), {
       query: { fields: "spreadsheetId,spreadsheetUrl,properties(title,timeZone,locale),sheets.properties(sheetId,title,index,gridProperties)" },
@@ -103,6 +128,14 @@ export const read = query({
     },
     required: ["spreadsheetId"],
   },
+  returns: {
+    type: "object",
+    properties: {
+      range: str("The range they came from, in A1 notation"),
+      values: { type: "array", items: { type: "array", items: cellValue }, description: "A row per array, as valueRenderOption asked" },
+    },
+    required: ["range", "values"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const range = await resolveRange(env, args.account, args.spreadsheetId, args.range);
     const found = await sheetsApi<{ range: string; values?: unknown[][] }>(
@@ -132,6 +165,11 @@ export const append = mutation({
       values: rowsSchema(`Rows, ${ROWS}`),
     },
     required: ["spreadsheetId", "values"],
+  },
+  returns: {
+    type: "object",
+    properties: { updatedRange: str("Where they went, in A1 notation"), updatedRows: { type: "integer" } },
+    required: ["updatedRange", "updatedRows"],
   },
   async handler(args, env: Env<"FETCH">) {
     const range = await resolveRange(env, args.account, args.spreadsheetId, args.range);
@@ -167,6 +205,11 @@ export const update = mutation({
     },
     required: ["spreadsheetId", "range", "values"],
   },
+  returns: {
+    type: "object",
+    properties: { updatedRange: str("The cells written, in A1 notation"), updatedCells: { type: "integer" } },
+    required: ["updatedRange", "updatedCells"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const updated = await sheetsApi<{ updatedRange?: string; updatedCells?: number }>(
       env,
@@ -195,6 +238,11 @@ export const create = mutation({
       values: rowsSchema(`Rows to put in the first sheet, from A1: rows, ${ROWS}`),
     },
     required: ["title"],
+  },
+  returns: {
+    type: "object",
+    properties: { id: str("The spreadsheet's id"), title: { type: "string" }, url: str("Its address") },
+    required: ["id", "title", "url"],
   },
   async handler(args, env: Env<"FETCH">) {
     const tabs = (args.sheets ?? []).map((title) => ({ properties: { title } }));

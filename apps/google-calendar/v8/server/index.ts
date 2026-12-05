@@ -48,6 +48,63 @@ const eventTime = (what: string, more: string) =>
     },
   }) as const;
 
+const str = (description: string) => ({ type: "string", description });
+const nullable = (description?: string) => ({ type: ["string", "null"], ...(description ? { description } : {}) }) as const;
+const orNull = <const S extends object>(schema: S) => ({ anyOf: [schema, { type: "null" }] }) as const;
+const nextPage = { type: ["string", "null"], description: "The next page's pageToken, if there are more" } as const;
+
+// An event as the tools answer it: Calendar's Event resource, with the fields they pass on.
+const person = {
+  type: "object",
+  properties: { email: { type: "string" }, displayName: { type: "string" } },
+  required: ["email"],
+} as const;
+
+const listedSchema = {
+  type: "object",
+  properties: {
+    id: str("The event's id"),
+    status: str("confirmed, tentative or cancelled"),
+    summary: nullable("Its title"),
+    start: orNull(eventTime("When it starts", "")),
+    end: orNull(eventTime("When it ends", ", the day after its last for a whole day")),
+    location: nullable(),
+    recurringEventId: nullable("The repeating event this is one repeat of"),
+    attendees: {
+      type: "array",
+      items: {
+        ...person,
+        properties: {
+          ...person.properties,
+          responseStatus: str("needsAction, declined, tentative or accepted"),
+          optional: { type: "boolean" },
+          self: { type: "boolean", description: "Whether it's you, the account's own" },
+        },
+      },
+    },
+    htmlLink: str("Its link in Google Calendar"),
+    colorId: nullable("Its colour, as Calendar's colors.get numbers them (1 to 11); null where it has its calendar's"),
+    eventType: nullable("default, outOfOffice, focusTime, workingLocation, birthday or fromGmail"),
+    hangoutLink: nullable("Its Meet link"),
+    conferenceData: {
+      ...orNull({ type: "object" }),
+      description: "Its call, as Calendar's ConferenceData: entryPoints, each with its entryPointType (video, phone, sip or more) and uri",
+    },
+  },
+  required: ["id", "status", "summary", "start", "end", "location", "recurringEventId", "attendees", "htmlLink", "colorId", "eventType", "hangoutLink", "conferenceData"],
+} as const;
+
+const wholeSchema = {
+  ...listedSchema,
+  properties: {
+    ...listedSchema.properties,
+    description: nullable("Its notes"),
+    recurrence: { type: "array", items: { type: "string" }, description: "How it repeats, as RFC 5545 lines" },
+    organizer: orNull(person),
+  },
+  required: [...listedSchema.required, "description", "recurrence", "organizer"],
+} as const;
+
 const fields = {
   calendarId,
   summary: { type: "string", description: "The event's title, like Dentist" },
@@ -232,6 +289,28 @@ export const calendars = query({
   description:
     "The account's calendars (Calendar's calendarList.list), the primary first: each one's id (what calendarId takes elsewhere), name, your access (owner, writer or reader) and time zone.",
   args: { type: "object", properties: { account } },
+  returns: {
+    type: "object",
+    properties: {
+      calendars: {
+        type: "array",
+        description: "The primary first",
+        items: {
+          type: "object",
+          properties: {
+            id: str("What calendarId takes elsewhere"),
+            summary: str("Its name, as the person sees it"),
+            primary: { type: "boolean" },
+            accessRole: str("Your access: owner, writer, reader or freeBusyReader"),
+            timeZone: str("An IANA time zone"),
+            hidden: { type: "boolean", description: "Whether it's hidden in Google Calendar's list" },
+          },
+          required: ["id", "summary", "primary", "accessRole", "timeZone", "hidden"],
+        },
+      },
+    },
+    required: ["calendars"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const { items = [] } = await calApi<{
       items?: { id: string; summary?: string; summaryOverride?: string; primary?: boolean; accessRole: string; timeZone: string; selected?: boolean }[];
@@ -267,6 +346,18 @@ export const events = query({
       maxResults: { type: "integer", description: "At most this many. 50 if left out, and at most 250" },
       pageToken: { type: "string", description: "The next page: the nextPageToken the last events gave, with the same calendarId, timeMin and timeMax" },
     },
+  },
+  returns: {
+    type: "object",
+    properties: {
+      calendar: str("The calendar's name"),
+      timeZone: str("The calendar's time zone"),
+      timeMin: str("The range's start, RFC 3339"),
+      timeMax: str("The range's end, RFC 3339"),
+      events: { type: "array", items: listedSchema, description: "Soonest first, each repeat on its own" },
+      nextPageToken: nextPage,
+    },
+    required: ["calendar", "timeZone", "timeMin", "timeMax", "events", "nextPageToken"],
   },
   async handler(args, env: Env<"FETCH">) {
     const zone = args.timeMin || args.timeMax ? await calendarZone(env, args.account, args.calendarId) : undefined;
@@ -304,6 +395,7 @@ export const events = query({
 export const event = query({
   description: "One event (Calendar's events.get): its summary, when, how it repeats, where, organizer, guests and their answers, its Meet link, its link in Google Calendar and its notes.",
   args: { type: "object", properties: { account, eventId, calendarId }, required: ["eventId"] },
+  returns: wholeSchema,
   async handler(args, env: Env<"FETCH">) {
     const where = `calendars/${calSegment(args.calendarId)}/events/${segment(args.eventId)}`;
     return whole(await existing(env, args.account, where, args.eventId, args.calendarId));
@@ -313,6 +405,7 @@ export const event = query({
 export const create_event = mutation({
   description: "Adds an event to a calendar (Calendar's events.insert). This changes the person's calendar: do it only when they asked. Guests are told only with sendUpdates. Gives the event, with its id and link.",
   args: { type: "object", properties: { account, ...fields }, required: ["summary", "start"] },
+  returns: listedSchema,
   async handler(args, env: Env<"FETCH">) {
     const body = await eventBody(env, args.account, args, "new");
     const created = await calApi<RawEvent>(env, args.account, "POST", `calendars/${calSegment(args.calendarId)}/events`, {
@@ -328,6 +421,7 @@ export const update_event = mutation({
   description:
     "Changes an event (Calendar's events.patch): only what's given changes, and attendees and recurrence, given, replace the whole list. A repeating event's id changes every repeat, and one repeat's id just that one. This changes the person's calendar: do it only when they asked. Guests are told only with sendUpdates.",
   args: { type: "object", properties: { account, eventId, ...fields }, required: ["eventId"] },
+  returns: listedSchema,
   async handler(args, env: Env<"FETCH">) {
     const body = await eventBody(env, args.account, args, "change");
     const updated = await calApi<RawEvent>(env, args.account, "PATCH", `calendars/${calSegment(args.calendarId)}/events/${segment(args.eventId)}`, {
@@ -344,6 +438,15 @@ export const delete_event = mutation({
     "Deletes an event for good (Calendar's events.delete): a repeating event's id deletes every repeat, and one repeat's id just that one. Do it only when the person asked. Guests are told only with sendUpdates.",
   idempotent: true,
   args: { type: "object", properties: { account, eventId, calendarId, sendUpdates }, required: ["eventId"] },
+  returns: {
+    type: "object",
+    properties: {
+      id: str("The event deleted"),
+      summary: nullable(),
+      start: orNull(eventTime("When it started", "")),
+    },
+    required: ["id", "summary", "start"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const where = `calendars/${calSegment(args.calendarId)}/events/${segment(args.eventId)}`;
     const found = await existing(env, args.account, where, args.eventId, args.calendarId);

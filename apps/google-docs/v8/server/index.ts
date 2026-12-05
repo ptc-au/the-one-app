@@ -24,6 +24,8 @@ export const scopes = onHook({
   handler: () => ["https://www.googleapis.com/auth/documents"],
 });
 
+const str = (description: string) => ({ type: "string", description: description });
+
 const documentId = {
   type: "string",
   description: "The document's id, or its address, like https://docs.google.com/document/d/1AbC.../edit. google-drive_files_list finds documents (q mimeType = 'application/vnd.google-apps.document' and name contains '...')",
@@ -197,6 +199,21 @@ export const read = query({
     },
     required: ["documentId"],
   },
+  returns: {
+    type: "object",
+    properties: {
+      id: str("The document's id"),
+      title: { type: "string" },
+      url: str("Its address"),
+      text: str("Its body, as markdown or plain text, as format asked"),
+      tabs: {
+        type: "array",
+        description: "Its tabs, in order, when it has more than one: each tab's id and title (Parent / Child when nested)",
+        items: { type: "object", properties: { id: { type: "string" }, title: { type: "string" } }, required: ["id", "title"] },
+      },
+    },
+    required: ["id", "title", "url", "text"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const id = driveId(args.documentId, "documentId", "document");
     const doc = await docsApi<RawDoc>(env, args.account, "GET", `documents/${segment(id)}`, {
@@ -236,6 +253,11 @@ export const create = mutation({
     },
     required: ["title"],
   },
+  returns: {
+    type: "object",
+    properties: { id: str("The document's id"), title: { type: "string" }, url: str("Its address") },
+    required: ["id", "title", "url"],
+  },
   async handler(args, env: Env<"FETCH">) {
     const doc = await docsApi<RawDoc>(env, args.account, "POST", "documents", { json: { title: args.title } });
     if (args.markdown) {
@@ -260,6 +282,11 @@ export const write = mutation({
       tab: { type: "string", description: "The tab to write: its title (or Parent / Child) or its id, as google-docs_read gives its tabs. Needed where the document has several" },
     },
     required: ["documentId", "markdown"],
+  },
+  returns: {
+    type: "object",
+    properties: { id: str("The document's id"), url: str("Its address"), tab: str("The id of the tab written") },
+    required: ["id", "url", "tab"],
   },
   async handler(args, env: Env<"FETCH">) {
     const id = driveId(args.documentId, "documentId", "document");
@@ -290,6 +317,7 @@ export const append = mutation({
     properties: { account, documentId, text: { type: "string", description: "The text, as plain text: markdown stays as typed" } },
     required: ["documentId", "text"],
   },
+  returns: { type: "object", properties: { id: str("The document's id"), url: str("Its address") }, required: ["id", "url"] },
   async handler(args, env: Env<"FETCH">) {
     const id = driveId(args.documentId, "documentId", "document");
     await batch(env, args.account, id, [{ insertText: { text: `\n${args.text}`, endOfSegmentLocation: {} } }]);
@@ -310,6 +338,14 @@ export const replace = mutation({
       matchCase: { type: "boolean", description: "Match capitals exactly. False if left out" },
     },
     required: ["documentId", "find"],
+  },
+  returns: {
+    type: "object",
+    properties: {
+      id: str("The document's id"),
+      occurrencesChanged: { type: "integer", description: "How many matches were replaced: 0 when none was found" },
+    },
+    required: ["id", "occurrencesChanged"],
   },
   async handler(args, env: Env<"FETCH">) {
     const id = driveId(args.documentId, "documentId", "document");

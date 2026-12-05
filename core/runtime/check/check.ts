@@ -97,6 +97,10 @@ export function lintApp(appDir: string, options: { readonly untrusted?: boolean 
         const kind = callee(d.init);
         if (stmt.type === "ExportNamedDeclaration" && kind && TOOLS.includes(kind) && prop(d.init.arguments[0], "internal")?.value !== true) {
           names.add(d.id.name);
+          // tool-returns: an exposed tool says what it answers, its MCP outputSchema, which its answers are checked against.
+          if (!prop(d.init.arguments[0], "returns")) {
+            findings.push({ file: file.rel, line: lineAt(file.code, d.start), rule: "tool-returns", message: `\`${d.id.name}\` is an MCP tool: say what it answers with \`returns\`` });
+          }
         }
       }
     }
