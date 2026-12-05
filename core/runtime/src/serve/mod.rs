@@ -703,9 +703,11 @@ impl Server {
         if path.contains("..") {
             return None;
         }
-        let built = path.strip_prefix("client/").and_then(|p| served.client.as_ref().map(|c| c.join(p)));
-        let data =
-            built.and_then(|b| std::fs::read(b).ok()).or_else(|| std::fs::read(served.folder.join(path)).ok())?;
+        // Only its pages: their build, or the files beside them (a section's icon), as `OneCore.MCP` serves only
+        // `client/` (`Version.client?`). Its server's source stays its own.
+        let page = path.strip_prefix("client/")?;
+        let built = served.client.as_ref().and_then(|c| std::fs::read(c.join(page)).ok());
+        let data = built.or_else(|| std::fs::read(served.folder.join(path)).ok())?;
         self.contents(uri, &data, path)
     }
 
