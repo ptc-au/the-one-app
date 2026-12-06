@@ -17,14 +17,22 @@ repo=ptc-au/the-one-app
 action=$1 tag=$2 commit=$3 && shift 3
 
 found() {
-  gh api "repos/$repo/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$tag\" and .draft)][0].id // empty"
+  gh api "repos/$repo/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$tag\" and .draft)] | sort_by(.id)[0].id // empty"
 }
 
+# The draft of the tag, made if there's none: one, whatever else makes it at the same moment (parts built at once each
+# sign off), as every one that made one then keeps the lowest id and deletes its own.
 draft() {
-  local id
+  local id made
   id=$(found)
-  [[ -n $id ]] || id=$(gh api -X POST "repos/$repo/releases" -f tag_name="$tag" -f target_commitish="$commit" -f name="$tag" -F draft=true \
+  [[ -n $id ]] || made=$(gh api -X POST "repos/$repo/releases" -f tag_name="$tag" -f target_commitish="$commit" -f name="$tag" -F draft=true \
     -f body="Builds every network takes, and a new network's first server is installed from: \`one serve on --address <address> --owner <name>\` (core/edge/README.md). Each list, \`<target>.json\`, names the newest of each build, linked where it was published." --jq .id)
+  if [[ -z $id ]]; then
+    id=$(found)
+    # The list may not have its own yet: it's the draft then.
+    : "${id:=$made}"
+    [[ $made == "$id" ]] || gh api -X DELETE "repos/$repo/releases/$made" >/dev/null
+  fi
   echo "$id"
 }
 
