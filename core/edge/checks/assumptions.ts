@@ -28,7 +28,7 @@ export const assumptions = [
   },
   {
     id: "do-rpc-cron",
-    says: "A call from one Worker's Durable Object to another's (`Presence.tell` to `Server.look`) may fail or never arrive, and a Worker's cron trigger runs its scheduled handler each minute its expression names, whatever else was or wasn't sent.",
+    says: "A call from one Worker's Durable Object to another's (`Presence.tell` to `Fallback.look`) may fail or never arrive, and a Worker's cron trigger runs its scheduled handler each minute its expression names, whatever else was or wasn't sent.",
     doc: "https://developers.cloudflare.com/durable-objects/best-practices/error-handling/, https://developers.cloudflare.com/workers/configuration/cron-triggers/",
     rulesOut: "the Cloudflare server's start depending on being told: `checks/server.ts` has every telling lost as well as delivered, and no time passes beyond `SAFETY` without its look, which the cron makes",
   },

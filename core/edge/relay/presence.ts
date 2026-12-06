@@ -33,7 +33,7 @@ declare global {
      * The network's Cloudflare server's Durable Object (`server/worker.ts`), where the network has one: `../deployer/deploy.ts` binds
      * it once its Worker is deployed, as Cloudflare refuses a binding to a Worker that isn't there.
      */
-    SERVER?: DurableObjectNamespace<import("../server/worker.ts").Server>;
+    FALLBACK?: DurableObjectNamespace<import("../server/worker.ts").Fallback>;
   }
 }
 
@@ -269,8 +269,8 @@ export class Presence extends DurableObject<Env> {
    * last look's word, or its Worker's cron within a minute. Not waited for, and one that doesn't get there is the cron's.
    */
   tell() {
-    if (!this.cloudflare || !this.env.SERVER) return;
-    this.ctx.waitUntil(durable(this.env.SERVER, "server", (server) => server.look()).catch((error) => console.log(JSON.stringify({ presence: "Cloudflare server not told", error: String(error) }))));
+    if (!this.cloudflare || !this.env.FALLBACK) return;
+    this.ctx.waitUntil(durable(this.env.FALLBACK, "server", (server) => server.look()).catch((error) => console.log(JSON.stringify({ presence: "Cloudflare server not told", error: String(error) }))));
   }
 
   /**

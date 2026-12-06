@@ -388,9 +388,9 @@ async fn listed(status: &Status, from: &Pair) -> bool {
     }
 }
 
-/// Whether this is the network's Cloudflare server (`core/edge/server`), which its Durable Object starts with `ONE_CLOUDFLARE`.
+/// Whether this is the network's Cloudflare server (`core/edge/server`), which its Durable Object starts with `ONE_FALLBACK`.
 pub fn on_cloudflare() -> bool {
-    std::env::var("ONE_CLOUDFLARE").is_ok_and(|value| value == "1")
+    std::env::var("ONE_FALLBACK").is_ok_and(|value| value == "1")
 }
 
 /// How recently a server that isn't connected was seen, in milliseconds, for it to be coming back (`OneCore.Servers`'s `@left`).

@@ -294,7 +294,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     const server = plan.workers.find(({ kind }) => kind === "server");
     bindings.durable_objects = [
       ...(deployer ? [{ name: "DEPLOYER", class_name: "EdgeDeploy", script_name: deployer.name }] : []),
-      ...(server ? [{ name: "SERVER", class_name: "Server", script_name: server.name }] : []),
+      ...(server ? [{ name: "FALLBACK", class_name: "Fallback", script_name: server.name }] : []),
     ];
   }
   if (kind === "server") {
@@ -305,7 +305,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     tag = (await hex(`${tag} ${JSON.stringify(containers)}`)).slice(0, 24);
   }
   // A Worker whose containers have no application yet is deployed again, as below: a Durable Object class has a container
-  // only in a version uploaded after its application was made (6 Dec: `network-server`, a new script, ran with none).
+  // only in a version uploaded after its application was made (6 Dec: `network-fallback`, a new script, ran with none).
   if (!again && live?.tag === tag && live.percentage === 100 && !(containers && (await applicationsMissing(api, account, name, containers)))) return { deployed: false };
   // The release is read only for a Worker that's deployed.
   const files = await deploy.files(folder);
@@ -634,8 +634,8 @@ async function serverImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: s
     }
     digest = await own.tag(tag, manifest);
   }
-  const containers: { name: string; class_name: string; images: Record<string, string> }[] = [{ name: "server", class_name: "Server", images: { server: `registry.cloudflare.com/${account}/${name}@${digest}` } }];
-  const exports = { Server: { type: "durable-object", storage: "sqlite", container: "server" }, AppContainer: { type: "durable-object", storage: "sqlite" } as Record<string, string> };
+  const containers: { name: string; class_name: string; images: Record<string, string> }[] = [{ name: "fallback", class_name: "Fallback", images: { server: `registry.cloudflare.com/${account}/${name}@${digest}` } }];
+  const exports = { Fallback: { type: "durable-object", storage: "sqlite", container: "fallback" }, AppContainer: { type: "durable-object", storage: "sqlite" } as Record<string, string> };
   // A token that may not read R2 (PTC's, 4 Dec) has no app's container on Cloudflare, and the Cloudflare server all the same.
   const apps = await appImages(deploy, api, account, new Registry(`https://registry.cloudflare.com/v2/${account}/${name}-apps`, authorization)).catch((error: Error & { status?: number }) => {
     if (error.status !== 401 && error.status !== 403) throw error;

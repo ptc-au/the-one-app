@@ -1,6 +1,6 @@
-// The network's Cloudflare server (`network-server`, `wrangler.jsonc` beside this): one of the network's own servers,
+// The network's Cloudflare server (`network-fallback`, `wrangler.jsonc` beside this): one of the network's own servers,
 // in a Cloudflare Container, for when none of the others is on, as when the one machine they run on is off. Its
-// Durable Object (`Server`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
+// Durable Object (`Fallback`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
 // or the network's timed jobs are due, and not while another server is ready. It's a replica of the network's tunnel
 // as any network server is (`core/runtime/src/serve/tunnel.rs`), so the edge's calls reach it once it's on, and the
 // edge holds calls meanwhile (`origin.ts`).
@@ -33,7 +33,7 @@ export { AppContainer, Apps } from "./apps.ts";
 
 declare global {
   interface ServerEnv {
-    SERVER: DurableObjectNamespace<Server>;
+    FALLBACK: DurableObjectNamespace<Fallback>;
     PRESENCE: DurableObjectNamespace<Here>;
     NETWORK: Service<Network>;
     /** The network's address, which `../deployer/deploy.ts` gives it. */
@@ -84,9 +84,9 @@ const PLACES = ["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"
  * edge says (`Network.location`): only its first call is placed by the hint, and none is given where the bucket's place
  * is none of those, as where it's up to Cloudflare.
  */
-async function object<R>(env: ServerEnv, call: (server: DurableObjectStub<Server>) => Promise<R>, name = "server") {
+async function object<R>(env: ServerEnv, call: (server: DurableObjectStub<Fallback>) => Promise<R>, name = "server") {
   const place = (await env.NETWORK.location())?.toLowerCase();
-  return durable(env.SERVER, name, call, { hint: PLACES.find((one) => one === place) });
+  return durable(env.FALLBACK, name, call, { hint: PLACES.find((one) => one === place) });
 }
 
 export default {
@@ -95,8 +95,8 @@ export default {
   },
 } satisfies ExportedHandler<ServerEnv>;
 
-export class Server extends DurableObject<ServerEnv> {
-  /** Its container, which every Server has (`wrangler.jsonc`). */
+export class Fallback extends DurableObject<ServerEnv> {
+  /** Its container, which every Fallback has (`wrangler.jsonc`). */
   container = this.ctx.container!;
 
   async alarm() {
@@ -215,7 +215,7 @@ export class Server extends DurableObject<ServerEnv> {
         ...Object.fromEntries(Object.entries(this.env).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[0] !== "ADDRESS")),
         ...environment,
         ONE_ADDRESS: this.env.ADDRESS,
-        ONE_CLOUDFLARE: "1",
+        ONE_FALLBACK: "1",
         ...(identity && { ONE_IDENTITY: identity }),
       },
     });
