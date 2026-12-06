@@ -1,13 +1,10 @@
-//! The network's list of servers (`network/servers`): a server alone only takes one off it, so a hacked one can't put its
-//! own there. One that joined once and never came back stays on it until an owner takes it off (`remove_server`).
+//! The network's list of servers (`network/servers`), where each is reached, and whether it answers.
 use super::Server;
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::sync::Arc;
 
-/// What this server has read of `network/servers` and each server's address, kept in memory: a server that joins, is
-/// taken off or comes back at another address says so (`one/servers`), and each looks again then, and as the edge
+/// What this server has read of `network/servers` and each server's address, kept in memory, and read again as the edge
 /// says one came or went (`presence.rs`).
 #[derive(Default)]
 pub struct Known {
@@ -35,15 +32,6 @@ impl Server {
     /// Reads the list and the addresses again at their next use.
     pub(super) fn forget_servers(&self) {
         *self.known.lock().unwrap() = Known::default();
-    }
-
-    /// `one/servers` from another of the network's servers, `from`, which joined, was taken off or is at another address.
-    pub(super) async fn servers_changed(self: &Arc<Self>, from: &str) -> Result<Value, String> {
-        self.forget_servers();
-        if !self.server_keys().await?.iter().any(|k| k == from) {
-            return Err("Only the network's servers say they changed".into());
-        }
-        Ok(json!({}))
     }
 
     /// Where the server `key` said it's reached (`servers/<key>/address`).
@@ -81,46 +69,5 @@ impl Server {
         }
         let ping = json!({ "jsonrpc": "2.0", "id": 0, "method": "ping" });
         self.asked(key, &address, &ping).await.is_some()
-    }
-
-    /// Tells each of the network's other servers `method`, waiting for each to
-    /// say it's done, and gives those that didn't.
-    pub(super) async fn tell_servers(&self, method: &str, params: Value) -> Vec<String> {
-        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": method, "params": params });
-        let others: Vec<String> =
-            self.server_keys().await.unwrap_or_default().into_iter().filter(|k| *k != self.config.key).collect();
-        let told = futures::future::join_all(others.iter().map(|key| async {
-            let address = self.server_address(key).await?;
-            self.asked(key, &address, &message).await.filter(|answer| answer.get("error").is_none())
-        }))
-        .await;
-        others.into_iter().zip(told).filter(|(_, told)| told.is_none()).map(|(key, _)| key).collect()
-    }
-
-    /// `one/renamed` from another of the network's servers, `from`: lets go of what this server holds of `who`, who is
-    /// moving to another name, and reads again what names them, as One Core's servers do when told.
-    pub(super) async fn renamed_elsewhere(self: &Arc<Self>, from: &str, params: &Value) -> Result<Value, String> {
-        if !self.server_keys().await?.iter().any(|k| k == from) {
-            return Err("Only the network's servers say who was renamed".into());
-        }
-        let who = params["who"].as_str().unwrap_or_default();
-        if !who.starts_with("users/") || who.contains("..") || who.len() <= "users/".len() {
-            return Err(format!("{who:?} isn't a user"));
-        }
-        self.actors.release(who);
-        self.forget_reach();
-        if params["moved"] == true {
-            self.listings().await.map_err(|e| format!("{e:#}"))?;
-        }
-        Ok(json!({}))
-    }
-
-    /// `one/deployed` from another of the network's servers, `from`: it wrote a listing, which this server reads now.
-    pub(super) async fn deployed_elsewhere(self: &Arc<Self>, from: &str) -> Result<Value, String> {
-        if !self.server_keys().await?.iter().any(|k| k == from) {
-            return Err("Only the network's servers say what was deployed".into());
-        }
-        self.listings().await.map_err(|e| format!("{e:#}"))?;
-        Ok(json!({}))
     }
 }

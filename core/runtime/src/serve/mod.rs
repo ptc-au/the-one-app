@@ -162,8 +162,8 @@ impl Served {
     }
 }
 
-/// What the network's servers ask each other over iroh (`iroh.rs`), which any of them answers.
-const SERVERS_ASK: [&str; 4] = ["one/runtime", "one/renamed", "one/deployed", "one/servers"];
+/// What a device asks a server over iroh for its runtime (`iroh.rs`), which any server answers.
+const RUNTIME_ASK: &str = "one/runtime";
 
 /// Why a request by a device that's nobody's is refused (`Server::principal`).
 const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
@@ -575,7 +575,7 @@ impl Server {
     }
 
     /// Whether this server refuses request `message`, as one that isn't the network's active one: that one holds the
-    /// network's databases, so this one takes no request but a `ping`, what servers ask each other (`SERVERS_ASK`) and
+    /// network's databases, so this one takes no request but a `ping`, what a device asks for its runtime (`RUNTIME_ASK`) and
     /// what names it (`_meta.server`), and the edge, or the device, asks again elsewhere. One that took it found the database's lease held by the
     /// other, and answered that (personal network, 6 Dec: the Cloudflare server for 30 s after the main one was active
     /// again).
@@ -583,7 +583,7 @@ impl Server {
         let method = message["method"].as_str().unwrap_or_default();
         message.get("id").is_some()
             && method != "ping"
-            && !SERVERS_ASK.contains(&method)
+            && method != RUNTIME_ASK
             && message["params"]["_meta"]["server"].as_str() != Some(self.config.key.as_str())
             && !self.actors.active()
     }

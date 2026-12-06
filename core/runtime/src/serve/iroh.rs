@@ -60,9 +60,6 @@ impl Server {
         let address = client::address(&endpoint, network.as_ref())?;
         let _ = self.endpoint.set(endpoint.clone());
         self.join(&endpoint.id().to_string(), &address).await?;
-        self.forget_servers();
-        let me = self.clone();
-        tokio::spawn(async move { me.tell_servers("one/servers", json!({})).await });
         // Set up once it's on the network's list, which the edge asks of what Sign-In's hook asks it, beside its start: a
         // server that stopped for it would never be ready for the network's Cloudflare server to step aside.
         let me = self.clone();
@@ -137,14 +134,8 @@ impl Server {
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message["method"].as_str().unwrap_or_default().to_string();
-        if super::SERVERS_ASK.contains(&method.as_str()) {
-            let answer = match method.as_str() {
-                "one/runtime" => self.runtime_for(&from.to_string(), &message["params"]).await,
-                "one/servers" => self.servers_changed(&from.to_string()).await,
-                "one/deployed" => self.deployed_elsewhere(&from.to_string()).await,
-                _ => self.renamed_elsewhere(&from.to_string(), &message["params"]).await,
-            };
-            return Some(match answer {
+        if method == super::RUNTIME_ASK {
+            return Some(match self.runtime_for(&from.to_string(), &message["params"]).await {
                 Ok(answer) => super::mcp::reply(&id, answer),
                 Err(why) => super::mcp::error(&id, -32000, &why),
             });

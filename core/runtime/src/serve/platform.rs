@@ -194,8 +194,7 @@ impl Server {
             || self.reaches(actor, "owner", subject).await.is_ok()
     }
 
-    /// Another app's query or mutation, as the same subject: one this server runs, or else one of One Core's
-    /// servers', which believes which app made it (`Caller`'s `app`).
+    /// Another app's query or mutation, as the same subject: one this server runs.
     pub(super) async fn apps_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
         if let Some(served) = self.served(app) {
             // An app reaches only the apps that run for whoever its call is for, as a person does.
@@ -206,7 +205,7 @@ impl Server {
             }
             return self.call(&served, tool, args, who, true).await;
         }
-        self.one_core_call(app, tool, args, who).await
+        Err(json!({ "name": "RefusedError", "message": format!("There's no tool {app}_{tool}.") }).to_string())
     }
 
     /// Answers each app that subscribes to `hook` with `onHook` gives, by app; for `validate`, the first that

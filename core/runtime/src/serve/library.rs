@@ -121,10 +121,8 @@ impl Server {
         .await
         .map_err(|e| e.to_string())??;
         self.libraries.lock().unwrap().insert(owner.clone(), added);
-        // What runs for them changed: their clients list the apps again, and the network's other servers read it again.
+        // What runs for them changed: their clients list the apps again.
         self.told_apps();
-        let me = self.clone();
-        tokio::spawn(async move { me.tell_servers("one/deployed", json!({})).await });
         Ok(json!({ "app": artifact, "for": owner, "added": add }))
     }
 }

@@ -320,9 +320,6 @@ impl Server {
                         eprintln!("{name}'s earlier container images weren't removed from the bucket: {e}");
                     }
                 }
-                // The network's other servers look at the listings now, where they look only every `listed::EVERY`.
-                let me = self.clone();
-                tokio::spawn(async move { me.tell_servers("one/deployed", json!({})).await });
                 Ok(())
             }
             other => {
