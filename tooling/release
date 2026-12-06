@@ -155,7 +155,11 @@ publish() {
         const listed = source.assets.find(({ name }) => name === `${target}.json`);
         if (!listed) continue;
         const list = (lists[target] ??= {});
-        for (const [what, entry] of Object.entries(asset(listed))) if (!list[what] || count(entry.build) > count(list[what].build)) list[what] = entry;
+        for (const [what, entry] of Object.entries(asset(listed))) {
+          // Servers run on Linux only, so drop any server entries from non-Linux target lists.
+          if (!target.startsWith("linux-") && (what === "server-runtime" || what === "server-code")) continue;
+          if (!list[what] || count(entry.build) > count(list[what].build)) list[what] = entry;
+        }
       }
       return lists;
     };
@@ -163,7 +167,10 @@ publish() {
     const merged = (lists) => {
       const mine = new Set();
       for (const { file, what, kind, build, inputs, serves, bundle, sha256, signature, size } of builds) {
-        for (const target of kind ? [kind] : TARGETS.filter((target) => lists[target] || builds.some((other) => other.kind === target))) {
+        const targets = kind
+          ? [kind]
+          : TARGETS.filter((target) => (what !== "server-code" || target.startsWith("linux-")) && (lists[target] || builds.some((other) => other.kind === target)));
+        for (const target of targets) {
           const list = (lists[target] ??= {});
           const was = list[what];
           if (was && count(was.build) > count(build)) continue;
@@ -546,7 +553,7 @@ survey() {
   names=()
   for want in "${wanted[@]}"; do
     case $want in
-      server) names+=($(jq -r '.servers[].target | "server/" + .' <<<"$builds")) ;;
+      server) names+=($(jq -r '.servers[].target | select(startswith("linux-")) | "server/" + .' <<<"$builds")) ;;
       edge) names+=(edge) ;;
       client) names+=($(jq -r '.devices[].target | select(startswith("linux-")) | "one/" + ., "one-cli/" + .' <<<"$getting")
         $(jq -r '.devices[].target | select(startswith("macos-")) | "one/" + .' <<<"$getting")

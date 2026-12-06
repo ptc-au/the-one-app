@@ -18,7 +18,7 @@ containers it runs with rootless Podman:
     export XDG_RUNTIME_DIR=/run/user/$(id -u)
 
 As that user, install `one` from the core's latest release, which lists each
-kind of machine's builds (`linux-x86_64`, `macos-aarch64`, `windows-x86_64`), give it the network's keys, the same
+kind of Linux server's builds (`linux-x86_64`, `linux-aarch64`), give it the network's keys, the same
 three lines, in `~/.local/share/app.theone.client/server/env` (from the network's secrets manager), and make it the
 network's first server:
 

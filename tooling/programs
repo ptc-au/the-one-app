@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the programs of this repo's apps (`apps/<name>/server/bin/<crate>`, each a Rust crate) for each kind of machine
-# a server runs on, or the kinds given, each beside its source as `apps/<name>/server/bin/<crate>/<kind>`, which
+# a server or device runs on, or the kinds given, each beside its source as `apps/<name>/server/bin/<crate>/<kind>`, which
 # `tooling/publish-programs` publishes:
 #
 #     tooling/programs [kind...]

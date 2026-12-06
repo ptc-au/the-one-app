@@ -31,8 +31,8 @@ behind. `tooling/testflight` is how a build is finished; this is what it and the
   App. Its Apple Development identity, for a development build on the owner's phone, is in a keychain of its own on
   the Mac, `ptc-build`, not the login keychain, whose password is `MAC_BUILD_KEYCHAIN_PASSWORD` in `.env.schema`
   (Infisical `the-one-app`, env `prod`), and on the Mac in `~/.config/ptc/build-keychain-pw`. Its Apple Distribution
-  identity, for TestFlight, and its Developer ID Application identity, which `tooling/release` signs a Mac's server
-  and app with, are each base64-encoded `.p12` secrets in `.env.schema` (`APPLE_DISTRIBUTION_P12_B64`,
+  identity, for TestFlight, and its Developer ID Application identity, which `tooling/release` signs a Mac's app
+  with, are each base64-encoded `.p12` secrets in `.env.schema` (`APPLE_DISTRIBUTION_P12_B64`,
   `DEVELOPER_ID_P12`, with their passwords beside them), the Developer ID one in the repo's GitHub secrets too
   (`DEVELOPER_ID_P12`, `DEVELOPER_ID_P12_PASSWORD`), and on no Mac. The public repo's runs sign nothing for the App
   Store: `tooling/testflight` signs on Linux.

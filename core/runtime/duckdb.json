@@ -2,8 +2,6 @@
   "version": "v2.0.1",
   "builds": {
     "linux-x86_64": { "file": "duckdb-cli-linux-amd64.tar.gz", "sha256": "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca" },
-    "linux-aarch64": { "file": "duckdb-cli-linux-arm64.tar.gz", "sha256": "84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7" },
-    "macos-aarch64": { "file": "duckdb-cli-osx-universal.tar.gz", "sha256": "9d6ea079e8c3b5698f559fc64e7e5e43dd21a51e8a618b29b18de4716299ca40" },
-    "macos-x86_64": { "file": "duckdb-cli-osx-universal.tar.gz", "sha256": "9d6ea079e8c3b5698f559fc64e7e5e43dd21a51e8a618b29b18de4716299ca40" }
+    "linux-aarch64": { "file": "duckdb-cli-linux-arm64.tar.gz", "sha256": "84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7" }
   }
 }

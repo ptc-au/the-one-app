@@ -71,8 +71,7 @@ server, and its Vault items (the skill `live-network`).
   (`permissions couldn't decide it`) is taken by hand, as its program would: download the build `one download --target <kind>` links, unpack it in its
   `server/builds/<build>` past `ONE_BUILD=<build> v8/serve --check` saying that build, set `next` to
   `{"build": <it>, "program": <its one --version>}` and `server_update_status` to `verifying` in `server/state.json`,
-  and restart its unit (`systemctl --user restart one-server-<key's first 12>`, or on a Mac
-  `launchctl kickstart -k gui/$(id -u)/app.theone.server.<key's first 12>`); it goes back by itself if it doesn't
+  and restart its unit (`systemctl --user restart one-server-<key's first 12>`); it goes back by itself if it doesn't
   answer.
 
 ## Report
