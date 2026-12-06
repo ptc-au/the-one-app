@@ -28,6 +28,9 @@ pub struct Program {
     pub start_within: Option<Duration>,
     /// How long it's given to stop before it's killed.
     pub stop_within: Duration,
+    /// How long it may go without telling systemd it's well (`WatchdogSec`) before it's restarted, where it says
+    /// so: any of its processes may tell (`NotifyAccess=all`), as its server's runtime does (`watchdog.rs`).
+    pub watchdog: Option<Duration>,
 }
 
 /// The name systemd knows `name` for the server `key` by, its unit's.
@@ -138,12 +141,16 @@ mod imp {
             Some(within) => format!("Type=notify\nTimeoutStartSec={}\n", within.as_secs()),
             None => String::new(),
         };
+        let watchdog = match program.watchdog {
+            Some(within) => format!("WatchdogSec={}\nNotifyAccess=all\n", within.as_secs()),
+            None => String::new(),
+        };
         // It's started again for as long as it's wanted: a machine that's back from a power cut starts it before its
         // network is up, and a unit that gave up then stays down. systemd's user manager has no `network-online.target`
         // to order it after, so what it needs of the network it waits for itself.
         let text = format!(
             "[Unit]\nDescription={}\nStartLimitIntervalSec=0\n{session}\n\
-             [Service]\n{ready}ExecStart={}\n{env}Restart=always\nRestartSec=10\n\
+             [Service]\n{ready}{watchdog}ExecStart={}\n{env}Restart=always\nRestartSec=10\n\
              KillMode=mixed\nTimeoutStopSec={}\n\n[Install]\nWantedBy={wanted}\n",
             program.description,
             program.command.iter().map(|word| quoted(word).replace('$', "$$")).collect::<Vec<_>>().join(" "),

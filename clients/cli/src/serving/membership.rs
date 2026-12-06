@@ -301,6 +301,9 @@ pub(super) fn kept(here: &Here, key: &str, program: &Path, env: Vec<(&str, Strin
         desktop: false,
         start_within: Some(2 * START + Duration::from_secs(30)),
         stop_within: STOP + Duration::from_secs(10),
+        // A server whose isolates haven't answered for five minutes isn't coming back by itself, and is restarted.
+        // Longer than its runtime takes to start again onto an update, which tells systemd nothing while it does.
+        watchdog: Some(Duration::from_secs(5 * 60)),
     }
 }
 
