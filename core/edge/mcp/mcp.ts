@@ -210,7 +210,7 @@ function caller(request: Request, body: string, who: { device: string; user?: st
   try {
     method = JSON.parse(body)?.method;
   } catch {}
-  const header = (name: string) => request.headers.get(name) ?? undefined;
+  const header = (name: string) => request.headers.get(name) || undefined;
   const by = Object.fromEntries(
     Object.entries({
       "one.device": who.device.slice(0, 8),
