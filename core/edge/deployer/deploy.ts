@@ -400,7 +400,8 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
  * Worker that's only its classes: the target expects them, the source gives them, the target takes them, then renames
  * one. A container application stays with its namespace (tried on throwaway Workers, 6 Dec: the same id, its storage and
  * its container after both), and an application's name can't change, so `fallback`'s is deleted and the deploy makes
- * `server`'s; the server is off till then. The old Worker goes once the edge is bound to the new one.
+ * `server`'s; the server is off till then. The old Worker goes once the edge is bound to the new one. A deploy runs in
+ * the deployer of the release before (its own Worker goes last), so this ran from the release after the one that added it.
  */
 const OLD = "network-fallback";
 /** What the Cloudflare server's Worker says of the class it renamed, as long as it's moving. */
