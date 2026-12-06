@@ -437,16 +437,28 @@ impl Server {
     /// renewing its sign-in and what a use while its person is away asks are the Vault's alone.
     async fn vault_fetch(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
-        let mut link = url::Url::parse(args["url"].as_str().unwrap_or_default())
-            .map_err(|e| refused(format!("That isn't a web address: {e}")))?;
-        for (k, v) in args["query"].as_object().into_iter().flatten() {
-            for v in v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]) {
-                if !v.is_null() && v != "" {
-                    link.query_pairs_mut().append_pair(k, &v.as_str().map_or_else(|| v.to_string(), String::from));
+        let raw_url = args["url"].as_str().unwrap_or_default();
+        url::Url::parse(raw_url).map_err(|e| refused(format!("That isn't a web address: {e}")))?;
+        let extra = {
+            let mut query = url::form_urlencoded::Serializer::new(String::new());
+            for (k, v) in args["query"].as_object().into_iter().flatten() {
+                for v in v.as_array().cloned().unwrap_or_else(|| vec![v.clone()]) {
+                    if !v.is_null() && v != "" {
+                        query.append_pair(k, &v.as_str().map_or_else(|| v.to_string(), String::from));
+                    }
                 }
             }
-        }
-        let mut request = json!({ "item": args["vault"], "url": link.as_str(), "method": args["method"].as_str().unwrap_or("GET"), "headers": args["headers"] });
+            query.finish()
+        };
+        // Keep `{{field}}` placeholders intact for Vault substitution (`url::Url::as_str` percent-encodes `{` and `}`).
+        let url = if extra.is_empty() {
+            raw_url.to_string()
+        } else if raw_url.contains('?') {
+            format!("{raw_url}&{extra}")
+        } else {
+            format!("{raw_url}?{extra}")
+        };
+        let mut request = json!({ "item": args["vault"], "url": url, "method": args["method"].as_str().unwrap_or("GET"), "headers": args["headers"] });
         if let Some(account) = args["account"].as_str() {
             request["account"] = json!(account);
         }
