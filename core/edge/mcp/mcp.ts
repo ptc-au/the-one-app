@@ -570,26 +570,24 @@ async function forward(
   // and not held either: it wakes no sleeping server, and is asked again later (PTC, 5 Dec: each device's renewal
   // every half an hour woke it within a minute of each sleep).
   const background = "device" in from && meta.background === true;
+  // Whether the call is held for a server, which its progress says (`streamed`).
+  const held = { waiting: false };
   const forwarded = notification
     ? relayed(env, message, 0, client?.signal, "notification", client?.by)
     : background
       ? relayed(env, message, 0, client?.signal, "background", client?.by)
-      : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by);
+      : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by, () => (held.waiting = true));
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
   const token = meta.progressToken;
   const streams = "id" in call && (typeof token === "string" || typeof token === "number") && headers?.get("accept")?.includes("text/event-stream");
-  if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(forwarded, call.id, token);
+  if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(env, forwarded, held, call.id, token);
   const reached = await forwarded;
   // None answering is the network asleep, for a request nobody waits on, which the next thing a person does wakes: not an
   // outage, as a device the edge answered isn't offline (`Client::request` in core/client). Or a server on its way, for any
   // request, while one restarts or the Cloudflare server starts, which the device says is waking up and asks again.
-  if (!("answer" in reached)) {
-    const seen = await durable(env.PRESENCE, "network", (presence) => presence.sleeping()).catch(() => null);
-    const reason = seen === "waking" ? "NETWORK_WAKING" : seen === "asleep" && background ? "NETWORK_ASLEEP" : "NO_SERVER_ANSWERED";
-    return refuse(503, reached.why, Code.UNAVAILABLE, reason);
-  }
+  if (!("answer" in reached)) return refuse(503, reached.why, Code.UNAVAILABLE, await unanswered(env, background));
   // A notification has no answer.
   if (reached.answer === "") return new Response(null, { status: 202 });
   // From MCP's 2026-07-28, a version or method a server doesn't have is said in the status too.
@@ -598,24 +596,31 @@ async function forward(
   return new Response(reached.answer, { status: at, headers: { "content-type": "application/json" } });
 }
 
+/** Why none of the network's servers answered, as a client is told (`NETWORK_ASLEEP`, `NETWORK_WAKING`, `NO_SERVER_ANSWERED`). */
+async function unanswered(env: Env, background: boolean) {
+  const seen = await durable(env.PRESENCE, "network", (presence) => presence.sleeping()).catch(() => null);
+  return seen === "waking" ? "NETWORK_WAKING" : seen === "asleep" && background ? "NETWORK_ASLEEP" : "NO_SERVER_ANSWERED";
+}
+
 /**
  * The answer to the request `id`, which carries `token`, as a stream of server-sent events: MCP's progress
  * notification every second while it runs, how far it is being the seconds it's run, as a server says it, and then
- * the answer. Whoever asked closing it stops the telling, and the servers are told it went (`forward`).
+ * the answer. While no server has taken the call (`held`), each says in its `message` that the server is waking up,
+ * which a client shows. Whoever asked closing it stops the telling, and the servers are told it went (`forward`).
  */
-function streamed(forwarded: Promise<Forwarded>, id: unknown, token: string | number) {
+function streamed(env: Env, forwarded: Promise<Forwarded>, held: { waiting: boolean }, id: unknown, token: string | number) {
   let ran = 1;
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const stream = writable.getWriter();
   const send = (message: string) => stream.write(new TextEncoder().encode(`event: message\ndata: ${message}\n\n`));
-  const progress = () => send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: ran++ } }));
+  const progress = () => send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: ran++, ...(held.waiting && { message: "Waking up the server…" }) } }));
   // A stream that can't be written to has ended, and the write of the answer below says so.
   const telling = setInterval(() => progress().catch(() => clearInterval(telling)), PROGRESS);
   (async () => {
     try {
       await progress();
       const reached = await forwarded;
-      await send("answer" in reached ? reached.answer : JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: reached.why } }));
+      await send("answer" in reached ? reached.answer : JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: reached.why, data: status(Code.UNAVAILABLE, await unanswered(env, false), reached.why) } }));
     } finally {
       clearInterval(telling);
       await stream.close();

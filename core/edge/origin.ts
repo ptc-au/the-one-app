@@ -89,9 +89,10 @@ function stamped(env: Env, message: string) {
  * connected, or the one it reached was stopping or gone: for `hold` milliseconds where it's given, or else until
  * `signal`, its caller's, says they went, as an MCP client's own timeout or a person closing the page does, and the edge
  * tells them it's still at it meanwhile (`mcp/mcp.ts`'s `streamed`). Where neither is given, for `HOLD`. The server
- * hears the caller's going as the request's (`origin.rs`). `by` is who it's from, which its span says.
+ * hears the caller's going as the request's (`origin.rs`). `by` is who it's from, which its span says. `waiting` is
+ * called once, as no server takes the call at first and it's held for one.
  */
-export async function forward(env: Env, message: string, hold?: number, signal?: AbortSignal, request: Request = "call", by: Record<string, string> = {}): Promise<Forwarded> {
+export async function forward(env: Env, message: string, hold?: number, signal?: AbortSignal, request: Request = "call", by: Record<string, string> = {}, waiting?: () => void): Promise<Forwarded> {
   const start = Date.now();
   const until = start + (hold ?? (signal ? Infinity : HOLD));
   const body = stamped(env, message);
@@ -118,6 +119,7 @@ export async function forward(env: Env, message: string, hold?: number, signal?:
       step(parent, "origin call", start, { ...by, "one.tries": tries }, why);
       return gaveUp(env, request, why, true);
     }
+    if (tries === 1) waiting?.();
     await scheduler.wait(AGAIN);
   }
 }
