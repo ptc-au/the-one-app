@@ -120,7 +120,7 @@ impl Server {
     /// other's the core's at this build) and the owner is written (`network/owner`, once). Then, as at each start, the
     /// apps that hook `owner` are told who it is, so Permissions' tuple that makes them its owner is there. A collect
     /// leaves out an app that couldn't answer, as One Core's does: one whose database another
-    /// server holds, as the network's fallback does while it's active, is told at the next start. Gives its first owner.
+    /// server holds, as the network's Cloudflare server does while it's active, is told at the next start. Gives its first owner.
     pub(super) async fn set_up(self: &Arc<Self>) -> anyhow::Result<Value> {
         if let Some(owner) = &self.config.first_owner
             && self.network_owner().await.map_err(anyhow::Error::msg)?.is_null()

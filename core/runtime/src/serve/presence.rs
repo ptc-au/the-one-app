@@ -50,7 +50,7 @@ pub struct Lifecycle {
     looking: AtomicBool,
     /// The network's update as the updater last said it.
     update: Mutex<Option<Value>>,
-    /// Whether it's the network's fallback with another of the network's servers ready, so it takes no calls
+    /// Whether it's the network's Cloudflare server with another of the network's servers ready, so it takes no calls
     /// said at the edge, which then takes it as not ready.
     aside: AtomicBool,
     /// The status and build it last wrote in `servers/<key>/build`.
@@ -118,7 +118,7 @@ impl Lifecycle {
         }
     }
 
-    /// Looks at the network's other servers: it takes over the databases of one that's gone, and a fallback steps aside,
+    /// Looks at the network's other servers: it takes over the databases of one that's gone, and a Cloudflare server steps aside,
     /// as it does while another is ready, and back in once none is: it takes no calls then, and the main server takes
     /// them all. Where the edge can't say, it stays as it was.
     async fn look_others(&self) {
@@ -126,8 +126,8 @@ impl Lifecycle {
         match super::switch::others(&self.network, &self.key, &listed, &self.server.config.key).await {
             Ok(others) => {
                 self.server.actors.gone(others.gone);
-                if super::switch::fallback() && self.aside.swap(others.ready, Ordering::SeqCst) != others.ready {
-                    eprintln!("{}", if others.ready { "This fallback steps aside while another of the network's servers is ready" } else { "This fallback is back: no other of the network's servers is ready" });
+                if super::switch::on_cloudflare() && self.aside.swap(others.ready, Ordering::SeqCst) != others.ready {
+                    eprintln!("{}", if others.ready { "This Cloudflare server steps aside while another of the network's servers is ready" } else { "This Cloudflare server is back: no other of the network's servers is ready" });
                 }
             }
             Err(why) => eprintln!("Couldn't tell which of the network's other servers are here, so this server stays as it was: {why:#}"),

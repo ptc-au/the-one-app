@@ -43,12 +43,12 @@
 //     deploying ──the deploy went back, or its time is up, or its Container stopped──► failed, said once, and tried again
 //                 after `RETRIES`, by the alarm, with no person: a deploy fails for what no new build mends (Cloudflare had
 //                 no Container to start, 4 Dec)
-//     failed ──the edge is on the build already: the deploy went live, and a step after it failed (the fallback server,
+//     failed ──the edge is on the build already: the deploy went live, and a step after it failed (the Cloudflare server,
 //              the Logpush job, the deployer)──► failed still, and tried again after `RETRIES` as any deploy is
 //     needs_setup, failed or deployed ──a newer build──► (none), and servers first
 //
 // A server that's asleep or gone as an update begins, or goes while it's under way, is skipped (but one that stopped
-// on purpose, saying so, as the fallback does until it's needed), and caught up under the same rules once it's back:
+// on purpose, saying so, as the Cloudflare server does until it's needed), and caught up under the same rules once it's back:
 // here again and ready, which the next thing the updater hears finds. One that's here but doesn't say it began within
 // a minute of being told (`ANSWER`), as one that can't take a build, or whose list of builds is older than the
 // network's, is behind, and tries again as any does (`RETRIES`): a server that's here says so at once, and one that
@@ -284,7 +284,7 @@ export function update(
   }
   // A server coming or going, or saying what it is, moves it on as anything does, and then the edge's.
   step(state, heard);
-  // One that's gone saying it was stopping, as the fallback stops until it's needed, missed nothing to say: it takes
+  // One that's gone saying it was stopping, as the Cloudflare server stops until it's needed, missed nothing to say: it takes
   // the build as it starts again, as any that's back does (`step`).
   state.skipped = state.skipped.filter((key) => presence[key]?.connected || presence[key]?.said_daemon_status !== "stopping");
   const deploy = updateEdge(state, heard, "edge_deploy" in input ? input.edge_deploy : undefined);
@@ -543,7 +543,7 @@ function updateEdge(state: State, { now, said }: Heard, ended: { build: string; 
   if (state.edge_update?.status === "deploying") return undefined;
   const build = state.latest?.edge;
   // A deploy of this build that failed stays failed though the edge is already on it: the edge goes live part way
-  // through a deploy, and a step after that (the fallback server, the Logpush job, the deployer) may fail, which a
+  // through a deploy, and a step after that (the Cloudflare server, the Logpush job, the deployer) may fail, which a
   // retry of the whole makes whole. Cleared as the edge is on the build, it showed as success (personal and PTC, 5 Dec:
   // the Logpush job's step, for a token that couldn't make it).
   const unfinished = state.edge_update?.status === "failed" && state.edge_update.build === build;

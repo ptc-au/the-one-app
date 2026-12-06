@@ -1,22 +1,22 @@
-// When the network's fallback server runs, in every interleaving: `bun tooling/explore/states.ts core/edge/checks/fallback.ts`.
+// When the network's Cloudflare server runs, in every interleaving: `bun tooling/explore/states.ts core/edge/checks/server.ts`.
 //
-// It runs the real step (`fallback/decide.ts`) as its Durable Object does (`fallback/worker.ts`), each time it looks,
+// It runs the real step (`server/decide.ts`) as its Durable Object does (`server/worker.ts`), each time it looks,
 // against the network's one other server, which may crash, restart onto an update and be back, or come back, or go
 // without a word (its power or its network), whose tunnel replica Cloudflare drops only later, if at all before
 // `Presence` notices it said nothing (`NOTICED`), answering 502 or nothing meanwhile, or whose network comes back; clients making any request the edge
 // passes to the servers (`REQUESTS`), each telling `Presence` as it finds none (`origin.ts`), and the edge's own
 // notifications; the relay's tunnel, run by one server, having none while the relay moves to another; a person's
-// alarm set for later; and time, which passes by a look at a time, or the longer spans the fallback waits for at once
-// (`IDLE`, `WAKE`), but never beyond when the fallback is next to look: when its last look said (`next`), or `SAFETY` after
+// alarm set for later; and time, which passes by a look at a time, or the longer spans the Cloudflare server waits for at once
+// (`IDLE`, `WAKE`), but never beyond when the Cloudflare server is next to look: when its last look said (`next`), or `SAFETY` after
 // it, as its Worker's cron makes it.
 //
 // It looks as it's told something changed (`Presence.tell`: a server coming, going, starting or stopping, or a call that
 // found none), and by its alarm, as its last look said. What's told may be lost: each such step is also the one where it
-// isn't, so every invariant holds for a network whose telling never arrives, as the cron's looks are all it has then. The fallback's own program may restart onto an update as it runs,
+// isn't, so every invariant holds for a network whose telling never arrives, as the cron's looks are all it has then. The Cloudflare server's own program may restart onto an update as it runs,
 // and then says it has taken no call, as what it took is in the program that ended; `Presence` keeps the last it
 // was told, which that program's last word said (`Presence.report`). Each look asks the tunnel first (`Presence.probe`): a server that's
 // ready answers, one restarting has no replica for a moment, and one gone answers 502 or nothing, which `Presence`
-// takes as none once it has lasted `DEAD`, or none once Cloudflare drops its replica, and then takes it as gone. The fallback steps aside while the server is
+// takes as none once it has lasted `DEAD`, or none once Cloudflare drops its replica, and then takes it as gone. The Cloudflare server steps aside while the server is
 // ready as `Presence` has it, and back once it isn't (`core/runtime/src/serve/presence.rs`'s `look_others`), as it looks, by `ASIDE`; aside, it takes
 // no call and is no replica, so the tunnel is the server's alone.
 //
@@ -28,14 +28,14 @@
 // has taken no call for `IDLE`, with no alarm due within it that no other server is ready for; and once it has stepped
 // aside for a server that's ready, it has stopped by the first look `IDLE` after its last call.
 //
-// And, with the same fallback, the alert the edge raises where calls find no server (`relay/outage.ts`), as `Presence`
+// And, with the same Cloudflare server, the alert the edge raises where calls find no server (`relay/outage.ts`), as `Presence`
 // looks each time a call finds none, and every so often (here, as time passes), with a person's app that reconnects
 // to the relay every 250 ms until the person closes it, and calls again every `HOLD` until a server answers or they
-// stop trying, and a fallback that may be unable to start (a network with none, or one that fails): it fires once calls
+// stop trying, and a Cloudflare server that may be unable to start (a network with none, or one that fails): it fires once calls
 // have found no server, each within `ASK` of the last, for `NO_SERVER`, whatever a server's ready flag says, once, and
 // resolves once after it fired, when no call has found none for `ASK`.
 import type { Machine } from "../../../tooling/explore/states.ts";
-import { decide, HOLD, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../fallback/decide.ts";
+import { decide, HOLD, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../server/decide.ts";
 import { ASK, NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
 
 /** `gone`: it went without a word, so it takes no call, but `Presence` has it as ready still. */
@@ -46,7 +46,7 @@ type State = {
   /** Whether Cloudflare still has the replica of a server that's gone. */
   replica: boolean;
   running: boolean;
-  /** Whether the fallback has stepped aside. */
+  /** Whether the Cloudflare server has stepped aside. */
   aside: boolean;
   kept: Kept;
   /** When a call last found no server, as `Presence` keeps it. */
@@ -58,9 +58,9 @@ type State = {
   lost: number | null;
   /** Whether the relay's tunnel has a server: none while it moves to another. */
   relay: boolean;
-  /** When the fallback last took a call. */
+  /** When the Cloudflare server last took a call. */
   called: number | null;
-  /** Whether the fallback's program restarted onto an update since, so it says it has taken no call yet. */
+  /** Whether the Cloudflare server's program restarted onto an update since, so it says it has taken no call yet. */
   forgot: boolean;
   alarm: number | null;
   /** When the server went without a word. */
@@ -69,7 +69,7 @@ type State = {
   outage: Outage | null;
   firing: boolean;
   sent: "no_server" | "no_server_resolved" | null;
-  /** Whether the fallback can't start, as on a network with none. */
+  /** Whether the Cloudflare server can't start, as on a network with none. */
   broken: boolean;
   /** Whether a person's app reconnects to the relay every `AGAIN`, as it does while it finds no server. */
   reconnecting: boolean;
@@ -91,19 +91,19 @@ type State = {
 const AFTER = [LOOK * 3, IDLE * 2];
 /** How long `Presence` takes to notice a server that went without a word: it says nothing for 45 s, and it looks every 15 s. */
 const NOTICED = 60_000;
-/** How often the fallback looks whether to step aside (`core/runtime/src/serve/presence.rs`'s `EVERY`). */
+/** How often the Cloudflare server looks whether to step aside (`core/runtime/src/serve/presence.rs`'s `EVERY`). */
 const ASIDE = 15_000;
 
 /** Whether `Presence` has the server as ready. */
 const said = (state: State) => state.server === "ready" || state.server === "gone";
-/** Whether a call is taken: by the server, or the fallback. */
+/** Whether a call is taken: by the server, or the Cloudflare server. */
 const serving = (state: State) => state.server === "ready" || (state.running && !state.aside);
 /** Whether the tunnel has a replica of the server's: Cloudflare keeps one that went without a word for a while. */
 const replica = (state: State) => state.server === "ready" || (state.server === "gone" && state.replica);
 /** How long the tunnel answers 502 or nothing before `Presence` takes it as having no replica (`DEAD` in `presence.ts`). */
 const DEAD = 5_000;
 /**
- * What asking the tunnel finds: the fallback's own replica where it takes calls; 502 or nothing from a replica whose
+ * What asking the tunnel finds: the Cloudflare server's own replica where it takes calls; 502 or nothing from a replica whose
  * server is gone, which is none once that's lasted `DEAD`; none where there's no replica.
  */
 const probed = (state: State): Tunnel | null =>
@@ -112,7 +112,7 @@ const probed = (state: State): Tunnel | null =>
 const unserving = (state: State) => state.server === "off" || (state.server === "gone" && (!state.replica || state.now - state.went! >= DEAD));
 /** Whether `request` finds no server: the relay's have none while it moves, too. */
 const none = (state: State, request: (typeof REQUESTS)[number]) => !serving(state) || ((request === "relay" || request === "ping") && !state.relay);
-/** Whether `Presence` has a server as ready: the other one, or the fallback, which says so once it runs. */
+/** Whether `Presence` has a server as ready: the other one, or the Cloudflare server, which says so once it runs. */
 const ready = (state: State) => said(state) || state.running;
 /** How often the app reconnects to the relay. */
 const AGAIN = 250;
@@ -129,7 +129,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
   };
   /** Its Durable Object looks, as it does every `LOOK`, and `Presence` with it. */
   const look = (state: State): State => alert(decides(state));
-  /** The fallback's Durable Object asks the tunnel, then `Presence`, then decides. */
+  /** The Cloudflare server's Durable Object asks the tunnel, then `Presence`, then decides. */
   const decides = (state: State): State => {
     const tunnel = probe(state);
     // With no replica, `Presence` takes a server it hadn't heard from since as gone.
@@ -167,14 +167,14 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     // `Presence` notices a server that went without a word by `NOTICED`, as it said nothing.
     const noticed = state.went !== null && now - state.went >= NOTICED;
     const server = noticed ? "off" : state.server;
-    // The fallback looks whether to step aside within `ASIDE`.
+    // The Cloudflare server looks whether to step aside within `ASIDE`.
     const aside = by >= ASIDE ? state.running && said({ ...state, server }) : state.aside;
     // The app's reconnects meanwhile, the last of which `Presence` has as it looks.
     const tried = state.reconnecting && none(state, "relay") ? { unserved: unserved(state.unserved, now - (by % AGAIN), "relay") } : {};
     // And the person's calls, the last of which `Presence` has as it looks.
     const last = now - (by % RETRY);
     const again = state.calling && none({ ...state, ...tried }, "call") ? { unserved: unserved(tried.unserved ?? state.unserved, last, "call"), asked: last } : {};
-    // And the fallback, once it has stepped back, takes them, as it takes any call.
+    // And the Cloudflare server, once it has stepped back, takes them, as it takes any call.
     const taken = state.calling && state.running && !aside && server !== "ready" ? { called: last, forgot: false } : {};
     const after = { ...state, ...tried, ...again, ...taken, calling: "asked" in again, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica, did: false };
     // It looks where it's due to, or where `Presence` noticed a server gone and told it.
@@ -190,19 +190,19 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     ],
     moves: (state) => {
       const moves: [string, State][] = [];
-      // `tells`: the edge tells the fallback it changed (`Presence.tell`), which it may not: both are steps.
+      // `tells`: the edge tells the Cloudflare server it changed (`Presence.tell`), which it may not: both are steps.
       const env = (label: string, after: Partial<State>, looks = false, tells = false) => {
         if (state.left <= 0) return;
         const next = { ...state, sent: null, did: false, ...after, left: state.left - 1 };
         const then = looks ? alert(next) : next;
         moves.push([label, then]);
-        if (tells) moves.push([`${label}, and the edge tells the fallback`, decides(then)]);
+        if (tells) moves.push([`${label}, and the edge tells the Cloudflare server`, decides(then)]);
       };
       if (state.server === "ready") env("the server takes a call", {});
-      if (state.running && !state.aside) env("the fallback takes a call", { called: state.now, forgot: false });
-      if (state.running && !state.forgot) env("the fallback's program restarts onto an update, and says it has taken no call", { forgot: true });
+      if (state.running && !state.aside) env("the Cloudflare server takes a call", { called: state.now, forgot: false });
+      if (state.running && !state.forgot) env("the Cloudflare server's program restarts onto an update, and says it has taken no call", { forgot: true });
       // It hears the server came or went, and looks.
-      if (state.running && state.aside !== said(state)) env(said(state) ? "the fallback steps aside" : "the fallback steps back", { aside: said(state) }, false, true);
+      if (state.running && state.aside !== said(state)) env(said(state) ? "the Cloudflare server steps aside" : "the Cloudflare server steps back", { aside: said(state) }, false, true);
       // A client's request finds no server, whichever it is, or the edge's own notification does. The relay's do while
       // its tunnel has none, as it moves.
       for (const request of REQUESTS) {
@@ -214,7 +214,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       if (state.calling) env("the person stops trying", { calling: false }, false);
       if (!state.calling && none(state, "call")) env(`the person's app calls again every ${RETRY / 1000} s till a server answers`, { calling: true, unserved: unserved(state.unserved, state.now, "call"), asked: state.now }, true, true);
       if (state.reconnecting) env("the person closes the app", { reconnecting: false });
-      if (!state.broken && !state.running) env("the fallback can't start, as on a network with none", { broken: true });
+      if (!state.broken && !state.running) env("the Cloudflare server can't start, as on a network with none", { broken: true });
       if (serving(state) && state.relay) env("the relay moves to another server", { relay: false });
       if (!state.relay) env("the relay's server runs it", { relay: true });
       if (state.server === "ready") {
@@ -237,8 +237,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
         for (const by of [LOOK, ASIDE, IDLE / 2, IDLE, WAKE]) {
           const next = { ...state, ticks: state.ticks - 1 };
           moves.push([`${by / 1000} s pass`, passes(next, by)]);
-          // `Presence` noticing a server gone tells the fallback, which it may not.
-          if (state.went !== null) moves.push([`${by / 1000} s pass, and the edge tells the fallback of a server gone`, passes(next, by, true)]);
+          // `Presence` noticing a server gone tells the Cloudflare server, which it may not.
+          if (state.went !== null) moves.push([`${by / 1000} s pass, and the edge tells the Cloudflare server of a server gone`, passes(next, by, true)]);
         }
       return moves;
     },
@@ -287,7 +287,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
 }
 
 export const machines: Machine<State>[] = [
-  machine("the network's fallback server, run while it's used", decide),
+  machine("the network's Cloudflare server, run while it's used", decide),
   // Mutants: each must break an invariant.
   machine("mutant: the alert fires as soon as a request finds no server", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, since: was.since - NO_SERVER }, seen)),
   machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, true, (was, seen) => alerted(was && seen.unserved !== null && seen.now - seen.unserved >= ASK ? null : was, seen)),

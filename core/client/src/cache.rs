@@ -29,7 +29,7 @@ impl Client {
     /// HTTP's `If-None-Match`), and a server that answers it isn't modified is answered with what's kept: a `one`
     /// command asked for the whole of PTC's tools each time it ran, 780 KB, a second over a relay. Asked in the
     /// `background` (`rpc::background`) where nobody asks it right then, as what a server said changed, which neither
-    /// wakes the network's sleeping fallback server nor keeps it awake.
+    /// wakes the network's sleeping Cloudflare server nor keeps it awake.
     pub async fn fresh(&self, method: &str, params: &Value, background: bool) -> Result<Value> {
         let kept = self.cached(method, params);
         let mut asked = params.clone();

@@ -1,4 +1,4 @@
-// What the edge (`relay.ts`, `presence.ts`) and the network's fallback server's Worker (`fallback/worker.ts`) both say:
+// What the edge (`relay.ts`, `presence.ts`) and the network's Cloudflare server's Worker (`server/worker.ts`) both say:
 // what a server says of itself, and how the Durable Object of who's here is reached.
 import type { Presence as Here } from "./presence.ts";
 /** The protocols the edge speaks, and the cutoff for parts too old to say theirs (`core/protocol.json`). */

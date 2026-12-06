@@ -31,7 +31,7 @@ const SAID: &str = "ONE_MCP_CLIENT";
 /// Once `newer` is done, a newer build of this program is in place, and between calls, with nothing asked running and
 /// nothing read ahead, this program is that one: the agent's client holds this process for as long as it runs, as
 /// hours, and it'd go on as the build it began as, with whatever that did that newer ones don't, as an old build's
-/// foreground `encryption_key` every 10 min kept the network's fallback server up all night (5 Dec). It keeps its
+/// foreground `encryption_key` every 10 min kept the network's Cloudflare server up all night (5 Dec). It keeps its
 /// stdin and stdout, so its client doesn't see it go.
 pub async fn serve(client: Arc<Client>, code: bool, newer: impl Future<Output = String>) -> Result<()> {
     tokio::pin!(newer);

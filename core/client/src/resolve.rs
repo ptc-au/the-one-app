@@ -122,7 +122,7 @@ impl Client {
     }
 
     /// Refreshes what this client knows of the tools in the background, once at a time, as a server said they changed:
-    /// asked in the background (`rpc::background`), so it doesn't wake the network's sleeping fallback server.
+    /// asked in the background (`rpc::background`), so it doesn't wake the network's sleeping Cloudflare server.
     pub fn refresh_listed(&self) {
         let Some(client) = self.me.upgrade() else { return };
         self.runtime.spawn(async move {

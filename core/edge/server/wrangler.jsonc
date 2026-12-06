@@ -1,7 +1,7 @@
 {
-  // The network's fallback server, a Worker of its own (`worker.ts`), with the Container it starts, which the deploy
+  // The network's Cloudflare server, a Worker of its own (`worker.ts`), with the Container it starts, which the deploy
   // deploys only when it or its image changed (`../deployer/deploy.ts`).
-  "name": "network-fallback",
+  "name": "network-server",
   "main": "worker.ts",
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
@@ -10,17 +10,17 @@
   // Workers Logs, which keep its container's own output too: what the server said as it started, where it never
   // reached the network's telemetry (3 Dec: it waited for a clock nothing in a container synchronises).
   "observability": { "enabled": true },
-  // Its containers: the server's (`fallback`), which its Durable Object starts and stops itself (Cloudflare's
+  // Its containers: the server's (`server`), which its Durable Object starts and stops itself (Cloudflare's
   // `durable_object` scheduling policy, under which a deploy leaves a running container as it is, and a sleeping one
   // asleep, to start on the image it's deployed with when it's next asked to), and the apps' (`apps.ts`), each from an
   // image in the account's registry, which the deploy names (`../deployer/deploy.ts`).
   "exports": {
-    "Fallback": { "type": "durable-object", "storage": "sqlite" },
+    "Server": { "type": "durable-object", "storage": "sqlite" },
     "AppContainer": { "type": "durable-object", "storage": "sqlite" }
   },
   "durable_objects": {
     "bindings": [
-      { "name": "FALLBACK", "class_name": "Fallback" },
+      { "name": "SERVER", "class_name": "Server" },
       { "name": "APP_CONTAINER", "class_name": "AppContainer" },
       // The edge's, which says who's here.
       { "name": "PRESENCE", "class_name": "Presence", "script_name": "network-edge" }

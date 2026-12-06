@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the network server's image (`core/edge/server-image/`), which a network's server on Cloudflare runs (its
-# fallback server, `core/edge/fallback/`), for the server runtime of the core's latest release, and pushes it to
+# Cloudflare server, `core/edge/server/`), for the server runtime of the core's latest release, and pushes it to
 # GitHub's registry, `ghcr.io/ptc-au/the-one-app/server:<the runtime's SHA-256>`, where
 # that tag isn't there yet: each network's deploy copies it into its own account's registry by that tag
 # (`core/edge/deployer/deploy.ts`). A release runs it once it's published (`tooling/release`), and where it can't push

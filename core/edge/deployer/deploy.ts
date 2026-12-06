@@ -6,7 +6,7 @@
 // Each Worker is bundled already (`workers/<name>/bundle`), as Wrangler bundles it, and uploaded as Wrangler deploys it
 // (its config made the upload's metadata, `metadata` below), with its static assets, of which only the files Cloudflare
 // hasn't got are sent. A Worker that's live as its build's tag already is left as it is, so a release that changed
-// nothing of it never touches it: the fallback server's above all, which a deploy would otherwise wake.
+// nothing of it never touches it: the Cloudflare server's above all, which a deploy would otherwise wake.
 //
 // It never replaces a newer build with an older one, as a server refuses to go back: it reads the build the edge says
 // it is first, and where that's newer than this build it says both and deploys nothing (`allowDowngrade` goes back on
@@ -40,7 +40,7 @@ export type Step = <T extends Rpc.Serializable<T>>(name: string, run: () => Prom
 /** A Worker of the build, as `edge.js` lists it in `workers.json`: a Worker after the ones it's bound to. */
 interface Built {
   name: string;
-  kind: "logpush" | "part" | "edge" | "fallback" | "deployer";
+  kind: "logpush" | "part" | "edge" | "server" | "deployer";
   tag: string;
   d1: string[];
 }
@@ -100,7 +100,7 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   /** Workers deployed without a binding to a Worker that wasn't there yet, which are deployed again once it is. */
   const again: string[] = [];
   /**
-   * What didn't finish, each as why: the fallback server (the edge's spare), the Logpush job and the deployer. None of
+   * What didn't finish, each as why: the Cloudflare server (the edge's spare), the Logpush job and the deployer. None of
    * them takes the edge back, but the deploy ends failing, so the network's update shows it and tries it again.
    */
   const unfinished: string[] = [];
@@ -121,7 +121,7 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   try {
     for (const worker of workers) {
       if (worker.kind === "deployer") continue;
-      if (worker.kind === "fallback") await upload(worker).catch(unfinishedBy(unfinished, "The fallback server isn't deployed"));
+      if (worker.kind === "server") await upload(worker).catch(unfinishedBy(unfinished, "The Cloudflare server isn't deployed"));
       else await upload(worker);
     }
     const why = await step("check", () => checked(api, plan, at, deployed));
@@ -138,7 +138,7 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   const deployer = workers.find(({ kind }) => kind === "deployer");
   if (deployer) await upload(deployer).catch(unfinishedBy(unfinished, "The network's deployer isn't deployed"));
   // Those deployed without a binding to a Worker that wasn't there yet, now that it is: on a new account, the parts and
-  // the edge, which are bound to each other, and the edge to the fallback server and the deployer.
+  // the edge, which are bound to each other, and the edge to the Cloudflare server and the deployer.
   for (const name of again) {
     const worker = workers.find((one) => one.name === name)!;
     await timed(`deploy ${name} again`, () => uploaded(deploy, api, plan, worker, [...there()], true)).catch(unfinishedBy(unfinished, `${name} isn't bound to every Worker`));
@@ -282,17 +282,17 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   let containers: { name: string; class_name: string; images: Record<string, string> }[] | undefined;
   let exports: Record<string, unknown> | undefined;
   if (kind === "edge") {
-    // The network's deployer, which its update deploys the edge from, and the fallback server, which it tells when a
+    // The network's deployer, which its update deploys the edge from, and the Cloudflare server, which it tells when a
     // server comes or goes (`relay/presence.ts`), each where it's deployed.
     const deployer = plan.workers.find(({ kind }) => kind === "deployer");
-    const fallback = plan.workers.find(({ kind }) => kind === "fallback");
+    const server = plan.workers.find(({ kind }) => kind === "server");
     bindings.durable_objects = [
       ...(deployer ? [{ name: "DEPLOYER", class_name: "EdgeDeploy", script_name: deployer.name }] : []),
-      ...(fallback ? [{ name: "FALLBACK", class_name: "Fallback", script_name: fallback.name }] : []),
+      ...(server ? [{ name: "SERVER", class_name: "Server", script_name: server.name }] : []),
     ];
   }
-  if (kind === "fallback") {
-    const images = await fallbackImages(deploy, api, plan, name);
+  if (kind === "server") {
+    const images = await serverImages(deploy, api, plan, name);
     containers = images.containers;
     exports = images.exports;
     // A new image is a new tag, as is an app's, and the Worker deployed again to take it.
@@ -303,13 +303,13 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   const files = await deploy.files(folder);
   const config = JSON.parse(decoded(files.get(`${folder}wrangler.jsonc`))!);
   exports ??= config.exports;
-  if (kind === "edge" || kind === "fallback") {
-    // The edge reaches the network's servers at its tunnel's address (`origin.ts`), and the fallback server's container
+  if (kind === "edge" || kind === "server") {
+    // The edge reaches the network's servers at its tunnel's address (`origin.ts`), and the Cloudflare server's container
     // runs its connectors, with the tunnels' tokens, the same until a tunnel's made again.
     const [servers, relay] = await Promise.all(["servers", "relay"].map((kind) => tunnel(api, { ...plan.zone, account }, at, kind)));
     Object.assign(secrets, { TUNNEL_TOKEN: servers.token, RELAY_TOKEN: relay.token });
     if (kind === "edge") Object.assign(vars, { ORIGIN: `https://${servers.host}`, RELAY_ORIGIN: `https://${relay.host}` });
-    if (kind === "fallback") vars.ADDRESS = at.origin;
+    if (kind === "server") vars.ADDRESS = at.origin;
   }
   if (kind === "deployer") {
     vars.ADDRESS = at.origin;
@@ -522,7 +522,7 @@ async function checked(api: Cloudflare, plan: Plan, at: URL, deployed: string[])
     if (!deployed.includes(name)) continue;
     const now = await api.live(account, name);
     const was = plan.before[name];
-    const right = kind === "edge" ? now?.build === plan.version : kind === "fallback" || now?.tag === tag;
+    const right = kind === "edge" ? now?.build === plan.version : kind === "server" || now?.tag === tag;
     if (!now || now.percentage !== 100 || now.version === was?.version || !right) return `Cloudflare says ${name} runs ${now ? `${now.version} at ${now.percentage}%` : "nothing"}, not the build deployed`;
   }
   const edge = plan.workers.find(({ kind }) => kind === "edge")!;
@@ -544,7 +544,7 @@ class Registry {
     const headers = new Headers(init.headers);
     headers.set("authorization", this.authorization);
     const answer = await fetch(url, { ...init, headers });
-    // A redirect is where a blob is, which the caller follows (`fallbackImages`).
+    // A redirect is where a blob is, which the caller follows (`serverImages`).
     if (!answer.ok && answer.status !== 404 && (answer.status < 300 || answer.status >= 400)) throw Object.assign(new Error(`${new URL(url).host} refused ${init.method ?? "GET"} ${path.split("?")[0]}: ${answer.status} ${await answer.text()}`), { status: answer.status });
     return answer;
   }
@@ -597,12 +597,12 @@ class Registry {
 }
 
 /**
- * The fallback server's containers, with their images in the account's registry: its own (`server`) is the image of the
+ * The Cloudflare server's containers, with their images in the account's registry: its own (`server`) is the image of the
  * release's server runtime, the network server's image (`tooling/server-image`), copied from GitHub's registry the first time, layer by layer; the
- * apps' (`fallback/apps.ts`) are those the network's servers built and kept in its bucket. Each by its digest, as a
+ * apps' (`server/apps.ts`) are those the network's servers built and kept in its bucket. Each by its digest, as a
  * container of Cloudflare's `durable_object` scheduling policy takes no image from another registry.
  */
-async function fallbackImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: string) {
+async function serverImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: string) {
   const account = plan.account.id;
   const { username, password } = await api.ask(`/accounts/${account}/containers/registries/registry.cloudflare.com/credentials`, { method: "POST", body: JSON.stringify({ expiration_minutes: 30, permissions: ["push", "pull"] }) });
   const authorization = `Basic ${btoa(`${username}:${password}`)}`;
@@ -626,9 +626,9 @@ async function fallbackImages(deploy: Deploy, api: Cloudflare, plan: Plan, name:
     }
     digest = await own.tag(tag, manifest);
   }
-  const containers: { name: string; class_name: string; images: Record<string, string> }[] = [{ name: "fallback", class_name: "Fallback", images: { server: `registry.cloudflare.com/${account}/${name}@${digest}` } }];
-  const exports = { Fallback: { type: "durable-object", storage: "sqlite", container: "fallback" }, AppContainer: { type: "durable-object", storage: "sqlite" } as Record<string, string> };
-  // A token that may not read R2 (PTC's, 4 Dec) has no app's container on Cloudflare, and the fallback all the same.
+  const containers: { name: string; class_name: string; images: Record<string, string> }[] = [{ name: "server", class_name: "Server", images: { server: `registry.cloudflare.com/${account}/${name}@${digest}` } }];
+  const exports = { Server: { type: "durable-object", storage: "sqlite", container: "server" }, AppContainer: { type: "durable-object", storage: "sqlite" } as Record<string, string> };
+  // A token that may not read R2 (PTC's, 4 Dec) has no app's container on Cloudflare, and the Cloudflare server all the same.
   const apps = await appImages(deploy, api, account, new Registry(`https://registry.cloudflare.com/v2/${account}/${name}-apps`, authorization)).catch((error: Error & { status?: number }) => {
     if (error.status !== 401 && error.status !== 403) throw error;
     return {};
@@ -642,7 +642,7 @@ async function fallbackImages(deploy: Deploy, api: Cloudflare, plan: Plan, name:
 }
 
 /**
- * The apps' container images, each by its name in the fallback's Worker (`app-<id>`) and its reference in `registry`,
+ * The apps' container images, each by its name in the Cloudflare server's Worker (`app-<id>`) and its reference in `registry`,
  * where it's copied the first time from the network's bucket, which keeps
  * each as an OCI archive, `containers/<id>.tar`. An image no app uses any more goes from
  * the registry.

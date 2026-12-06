@@ -7,7 +7,7 @@
 //! (`convert network`) while none runs, and writes `runtime/switched` with the switch's `at`, so the others, and its
 //! own later starts, don't again; a switch back to One Core and on to the runtime again moves it again, as One Core's
 //! data is the one written meanwhile. One server converts at a time: the first to write `runtime/converting` for the
-//! switch, which the others wait on. The network's Cloudflare fallback, which wakes while the main server restarts onto
+//! switch, which the others wait on. The network's Cloudflare server, which wakes while the main server restarts onto
 //! the switch, never takes the conversion, nor keeps it, while another of the network's servers is here (`Others`).
 use super::daemon::Daemon;
 use crate::database::bucket::{BucketStore, S3Bucket, WriteStatus};
@@ -25,9 +25,9 @@ const CONVERTING: &str = "runtime/converting";
 /// its time to start again (`Said::Waiting`).
 const WAITING: Duration = Duration::from_secs(10);
 
-/// Whether this is the network's Cloudflare fallback (`core/edge/fallback`), which its Durable Object starts with `ONE_FALLBACK`.
-pub fn fallback() -> bool {
-    std::env::var("ONE_FALLBACK").is_ok_and(|fallback| fallback == "1")
+/// Whether this is the network's Cloudflare server (`core/edge/server`), which its Durable Object starts with `ONE_CLOUDFLARE`.
+pub fn on_cloudflare() -> bool {
+    std::env::var("ONE_CLOUDFLARE").is_ok_and(|value| value == "1")
 }
 
 /// How recently a server that isn't connected was seen, in milliseconds, for it to be coming back (`OneCore.Servers`'s `@left`).
@@ -38,7 +38,7 @@ const LEFT: i64 = 60_000;
 pub struct Others {
     pub ready: bool,
     pub here: bool,
-    /// The servers that aren't here, or are aside (a fallback takes no calls): a database whose lease one holds is taken over.
+    /// The servers that aren't here, or are aside (a Cloudflare server takes no calls): a database whose lease one holds is taken over.
     pub gone: Vec<String>,
 }
 
@@ -74,7 +74,7 @@ fn read(bucket: &S3Bucket, key: &str) -> Result<Value> {
 }
 
 /// How a server reaches the network's edge before it can report as a server (`Lifecycle`): to say it's starting while it
-/// waits on or moves the network's data, which is how the network's fallback sees it's here and leaves that to it.
+/// waits on or moves the network's data, which is how the network's Cloudflare server sees it's here and leaves that to it.
 pub struct Edge<'a> {
     pub network: &'a client::Network,
     pub key: &'a ::iroh::SecretKey,
@@ -104,7 +104,7 @@ impl Edge<'_> {
 
 /// Returns once the network's data is the runtime's for the switch `network/server` says: moved by this server, the
 /// key `me`, running `convert` in the folder `work` with `args`, or by another. A network not switched by
-/// `network/server`, as one being built with the runtime beside One Core, isn't converted. A `fallback`, given how to ask
+/// `network/server`, as one being built with the runtime beside One Core, isn't converted. A Cloudflare server, given how to ask
 /// the edge, leaves the conversion to another of the network's servers that's here, and hands it back as one comes
 /// while it converts: it's moved again by whoever takes it.
 pub async fn converted(
@@ -117,7 +117,7 @@ pub async fn converted(
     edge: &Edge<'_>,
 ) -> Result<()> {
     let yields = || async {
-        if !fallback() {
+        if !on_cloudflare() {
             return anyhow::Ok(false);
         }
         let listed: Vec<String> = serde_json::from_value(read(bucket, "network/servers")?).unwrap_or_default();
@@ -134,7 +134,7 @@ pub async fn converted(
         }
         edge.says(daemon).await;
         if yields().await? {
-            daemon.say(&Said::Waiting { why: "another of the network's servers is here, so this fallback leaves moving the data to the runtime to it".into() });
+            daemon.say(&Said::Waiting { why: "another of the network's servers is here, so this Cloudflare server leaves moving the data to the runtime to it".into() });
             tokio::time::sleep(WAITING).await;
             continue;
         }

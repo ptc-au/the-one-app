@@ -1,5 +1,5 @@
-# The network server's image: what a network's server on Cloudflare runs in, a Container its fallback server starts
-# (`../fallback/worker.ts`): the server runtime of a core's
+# The network server's image: what a network's server on Cloudflare runs in, a Container its Cloudflare server starts
+# (`../server/worker.ts`): the server runtime of a core's
 # release and the programs a server runs beside it, but no build's code, which the server takes from the core's release
 # as it starts, as a home server does (`clients/cli/src/serving/here.rs`'s `take`). So the image changes only when the
 # runtime does: `tooling/server-image` builds it then, tagged by the runtime's SHA-256, and pushes it to GitHub's
@@ -13,7 +13,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends ca-certificates curl jq git bubblewrap util-linux tzdata \
  && rm -rf /var/lib/apt/lists/*
 # What it's called where its owner approves it and among the network's servers, where `one` reads a Linux machine's name.
-RUN echo 'PRETTY_HOSTNAME="Cloudflare fallback"' >/etc/machine-info
+RUN echo 'PRETTY_HOSTNAME="Cloudflare server"' >/etc/machine-info
 ENV ONE_HOME=/data/home ONE_PROGRAM=/data/bin/one ONE_SUBJECT=network
 # The runtime where a server keeps the one it put a build together from (`runtimes/<its build>`), its `one`, and the
 # cloudflared its build pins, each checked by its SHA-256.

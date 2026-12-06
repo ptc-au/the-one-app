@@ -214,9 +214,9 @@ mod system {
     /// and its tokens' expiry with that (linux, 2 Dec: ten hours ahead for 19 s, 213 spans in the future). The kernel
     /// tells nobody when it's synchronised without stepping the clock, so it's asked each second. Until then the unit
     /// says why it's starting (`systemctl --user status`), and systemd starts it again if it's still waiting by
-    /// `TimeoutStartSec`. Only where systemd booted the machine: in a container, as the network's Cloudflare fallback
-    /// is (`core/edge/fallback`), the clock is its host's, and nothing in it ever says it's synchronised, so the
-    /// fallback waited until it was stopped, every time (3 Dec).
+    /// `TimeoutStartSec`. Only where systemd booted the machine: in a container, as the network's Cloudflare server
+    /// is (`core/edge/server`), the clock is its host's, and nothing in it ever says it's synchronised, so the
+    /// Cloudflare server waited until it was stopped, every time (3 Dec).
     pub async fn synchronised() {
         // `adjtimex` with no modes only reads, as anyone may: TIME_ERROR while the clock isn't synchronised.
         let waiting = || unsafe { libc::adjtimex(&mut std::mem::zeroed()) } == libc::TIME_ERROR;

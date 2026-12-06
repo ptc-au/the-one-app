@@ -165,7 +165,7 @@ fn unreached(why: &anyhow::Error) -> bool {
 }
 
 /// Whether `request` is asked in the background (`_meta.background`), as a device's own checks every so often and a page's
-/// refresh on a timer are: it neither wakes the network's sleeping fallback server (`held`) nor keeps it awake
+/// refresh on a timer are: it neither wakes the network's sleeping Cloudflare server (`held`) nor keeps it awake
 /// as what it asks about changes only through calls that do.
 pub(crate) fn background(request: &Value) -> bool {
     request["params"]["_meta"]["background"] == true
@@ -190,7 +190,7 @@ impl Client {
     }
 
     /// Says whether this device's person is away from it, as its program tells: while they are, every request it asks
-    /// is in the background (`background`), which neither wakes the network's sleeping fallback server nor keeps it
+    /// is in the background (`background`), which neither wakes the network's sleeping Cloudflare server nor keeps it
     /// awake (PTC, 5 Dec: Macs nobody had touched for hours reloaded their pages onto every release overnight, and read
     /// every widget again, which kept its server up). An agent's client has no person, so is never away.
     pub fn away(&self, away: bool) {
@@ -362,9 +362,9 @@ impl Client {
                 let open = match self.reached().await {
                     Ok(open) => open,
                     // No server answers over iroh, as when the machine they run on is off or its network dropped: the
-                    // edge holds the request and wakes the network's fallback, which answers it. Not one for a server it
+                    // edge holds the request and wakes the network's Cloudflare server, which answers it. Not one for a server it
                     // names, which nothing else answers, nor one asked in the background (`background`), which nobody
-                    // waits on, so a sleeping fallback isn't woken for it: the edge is asked all the same, and says whether
+                    // waits on, so a sleeping Cloudflare server isn't woken for it: the edge is asked all the same, and says whether
                     // the network is asleep (`asleep`), which the device being offline can't (`held`). The device's relay
                     // connection says nothing here, as the relay is run by one of those servers (`Client::offline`).
                     Err(why) if unreached(&why) && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {

@@ -21,7 +21,7 @@ export type Active = { key: string | null; epoch: number };
  * The network's active server once the edge has looked (`Presence.active`), where `was` was: the one server that runs
  * the network's work, its databases, jobs and calls, and holds what they hold. `was`
  * stays while it `stays`: it's one of the network's own and ready, or restarting onto an update by the same key. Each
- * move would have everything it holds move twice, as the fallback taking over during a release's restart did (personal
+ * move would have everything it holds move twice, as the Cloudflare server taking over during a release's restart did (personal
  * network, 4 Dec, 01:59 and 04:26). Otherwise the first of `ready`, the network's own servers that are ready, becomes
  * it, or none, with the next epoch: a server's work is fenced by it, so an old one cut off knows it's not the active
  * server once it hears the epoch moved.

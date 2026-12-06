@@ -1,7 +1,7 @@
 // Which server is the network's active one, in every interleaving: `bun tooling/explore/states.ts core/edge/checks/active.ts`.
 //
 // It runs the real choice (`relay/holder.ts`'s `active`) as `Presence.active` makes it, each time the edge looks: a
-// home server and the network's Cloudflare fallback, each of which may become ready, step aside (the fallback, once
+// home server and the network's Cloudflare server, each of which may become ready, step aside (the Cloudflare server, once
 // the home server is ready, `core/runtime/src/serve/presence.rs`'s `look_others`), restart onto an update by the same key (taken for restarting for
 // a while, then for stopped), stop, or die, and come back, with the edge looking between any two of those. Each does
 // a few things at most; then everything settles and the edge looks once more.
@@ -14,7 +14,7 @@
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { active, type Active } from "../relay/holder.ts";
 
-const SERVERS = ["home", "fallback"] as const;
+const SERVERS = ["home", "cloudflare"] as const;
 type Server = (typeof SERVERS)[number];
 /** How many things each server does, besides settling at the end. */
 const DOES = 3;
@@ -34,7 +34,7 @@ function machine(name: string, choose: typeof active, breaks = false): Machine<S
   return {
     name,
     breaks,
-    init: [{ active: { key: null, epoch: 0 }, is: { home: "stopped", fallback: "stopped" }, does: { home: DOES, fallback: DOES }, named: { 0: null }, ending: false }],
+    init: [{ active: { key: null, epoch: 0 }, is: { home: "stopped", cloudflare: "stopped" }, does: { home: DOES, cloudflare: DOES }, named: { 0: null }, ending: false }],
     moves: (state) => {
       const looked = look(state, choose);
       // Settled, the edge looks till nothing changes, which is where the run ends.
@@ -43,21 +43,21 @@ function machine(name: string, choose: typeof active, breaks = false): Machine<S
       for (const server of SERVERS) {
         if (state.does[server] === 0) continue;
         const to = (is: Is): State => {
-          // The fallback steps aside while the home server is ready, and back in as it isn't.
-          const fallback = server === "home" && state.is.fallback !== "stopped" ? (is === "ready" ? "aside" : "ready") : state.is.fallback;
-          return { ...state, is: { ...state.is, [server]: is, ...(server === "home" && { fallback }) }, does: { ...state.does, [server]: state.does[server] - 1 } };
+          // The Cloudflare server steps aside while the home server is ready, and back in as it isn't.
+          const cloudflare = server === "home" && state.is.cloudflare !== "stopped" ? (is === "ready" ? "aside" : "ready") : state.is.cloudflare;
+          return { ...state, is: { ...state.is, [server]: is, ...(server === "home" && { cloudflare }) }, does: { ...state.does, [server]: state.does[server] - 1 } };
         };
         const is = state.is[server];
-        if (is === "stopped") moves.push([`${server} starts and is ready`, to(server === "fallback" && state.is.home === "ready" ? "aside" : "ready")]);
+        if (is === "stopped") moves.push([`${server} starts and is ready`, to(server === "cloudflare" && state.is.home === "ready" ? "aside" : "ready")]);
         if (is === "ready" || is === "aside") moves.push([`${server} restarts onto an update`, to("restarting")]);
-        if (is === "restarting") moves.push([`${server} is back on its update`, to(server === "fallback" && state.is.home === "ready" ? "aside" : "ready")]);
+        if (is === "restarting") moves.push([`${server} is back on its update`, to(server === "cloudflare" && state.is.home === "ready" ? "aside" : "ready")]);
         if (is === "restarting") moves.push([`${server} hasn't come back, and is taken for stopped`, to("stopped")]);
         if (is !== "stopped") moves.push([`${server} stops or dies`, to("stopped")]);
       }
       // Everything settles: a server restarting is back, and the edge looks once more.
       const settled = SERVERS.reduce((after, server) => (after.is[server] === "restarting" ? { ...after, is: { ...after.is, [server]: "ready" as Is } } : after), state);
-      const fallback: Is = settled.is.home === "ready" && settled.is.fallback !== "stopped" ? "aside" : settled.is.fallback;
-      moves.push(["everything settles", { ...settled, is: { ...settled.is, fallback }, ending: true }]);
+      const cloudflare: Is = settled.is.home === "ready" && settled.is.cloudflare !== "stopped" ? "aside" : settled.is.cloudflare;
+      moves.push(["everything settles", { ...settled, is: { ...settled.is, cloudflare }, ending: true }]);
       return moves;
     },
     always: (before, label, after) => {

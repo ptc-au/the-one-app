@@ -18,7 +18,7 @@
 // record and certificate, as the name is on a zone of the account it's deployed to.
 //
 // That's the edge's Worker (`wrangler.jsonc`, `edge.ts`), with the web client's files (`clients/web`) as its assets,
-// the network's fallback server's (`fallback/`), and each app's edge function: an app that has one holds an
+// the network's Cloudflare server's (`server/`), and each app's edge function: an app that has one holds an
 // ordinary Worker in the folder `edge` of its own (`apps/<name>/edge`), with a `wrangler.jsonc` and a `package.json` that names the first part of each path it
 // answers (`"paths": ["mcp"]`). The edge's list of them is made here. A part is built in `target/edge-dev-<port>/<name>`
 // or `target/edge-deploy/<name>`, a copy as deep in the repo as the folder it's of, so nothing that building leaves behind
@@ -263,12 +263,12 @@ const full = logged({
 await Bun.write(`${built}/edge.jsonc`, JSON.stringify(full, null, 2));
 const edgeConfig = relative(here, `${built}/edge.jsonc`);
 const partConfigs = workers.map(({ part }) => relative(here, `${part}/wrangler.jsonc`));
-// The network's fallback server, a Worker of its own (`fallback/worker.ts`), only deployed: a local network's servers
+// The network's Cloudflare server, a Worker of its own (`server/worker.ts`), only deployed: a local network's servers
 // are its developer's own. Its containers' images are the deploy's to name (`deployer/deploy.ts`).
-const fallbackWorker = (await import(`${here}/fallback/wrangler.jsonc`)).default;
-const fallback = logged({ ...fallbackWorker, main: relative(built, `${here}/fallback/${fallbackWorker.main}`) });
-await Bun.write(`${built}/fallback.jsonc`, JSON.stringify(fallback, null, 2));
-const fallbackConfig = relative(here, `${built}/fallback.jsonc`);
+const serverWorker = (await import(`${here}/server/wrangler.jsonc`)).default;
+const server = logged({ ...serverWorker, main: relative(built, `${here}/server/${serverWorker.main}`) });
+await Bun.write(`${built}/server.jsonc`, JSON.stringify(server, null, 2));
+const serverConfig = relative(here, `${built}/server.jsonc`);
 // The network's deployer (`deployer/`), which the edge deploys itself from, only deployed.
 const deployerWorker = (await import(`${here}/deployer/wrangler.jsonc`)).default;
 const deployer = logged({ ...deployerWorker, main: relative(built, `${here}/deployer/${deployerWorker.main}`) });
@@ -309,7 +309,7 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
   return { at, shipped, d1 };
 };
 // Each Worker, with its config as written here, what it is, and the folder it's built from: the parts, then the edge,
-// and the fallback server, which is bound to the edge, when it's built to be deployed.
+// and the Cloudflare server, which is bound to the edge, when it's built to be deployed.
 const each = workers.map(({ part, worker, logpush }, at) => [partConfigs[at], logpush ? worker : logged(worker), logpush ? "logpush" : "part", part]);
 const all = [...each, [edgeConfig, full, "edge", built]];
 // A local network's edge runs its Workers as they're deployed, bundled as it starts, which takes a second or two
@@ -347,7 +347,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
   listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), d1 });
 };
-for (const worker of [...all, [fallbackConfig, fallback, "fallback", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
+for (const worker of [...all, [serverConfig, server, "server", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
 await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
 if (what === "build") process.exit(0);
 

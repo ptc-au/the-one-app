@@ -500,7 +500,7 @@ function machine(setup: Setup): Machine<World> {
 const PTC = { a: ["users/andre"], n: ["network"], y: ["groups/systems"] };
 
 export const machines: Machine<World>[] = [
-  // The network's one server, as PTC's is while its fallback is stopped: it's the last for everyone.
+  // The network's one server, as PTC's is while its Cloudflare server is stopped: it's the last for everyone.
   machine({ name: "the network's one server", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 1, fails: 1, alarms: 3 }),
   machine({ name: "two newer builds before an update ends", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
   machine({ name: "a newer build, and a server stopping at any step", actsFor: PTC, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),

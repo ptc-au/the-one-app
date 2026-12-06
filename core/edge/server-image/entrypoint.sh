@@ -1,5 +1,5 @@
 #!/bin/bash
-# The network server's one process, in a Container the fallback server starts (`../fallback/worker.ts`): the network's
+# The network server's one process, in a Container the Cloudflare server starts (`../server/worker.ts`): the network's
 # server, as `one serve run` runs it, kept running as a server machine's systemd unit keeps it (`Restart=always`),
 # until its Durable Object stops it. Its disk is the image's again at each start, and the image holds the core's server
 # runtime, its `one` and cloudflared (`Dockerfile`), so `serve run` downloads only the build's code. It's handed what

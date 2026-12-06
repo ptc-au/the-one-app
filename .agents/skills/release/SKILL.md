@@ -26,7 +26,7 @@ signed off. How it works is in
 `tooling/release`'s header and, for how a network takes a build, `core/edge/updater/updater.ts`.
 
 Run no `one update` for a release: each network's servers take the build by themselves, and the network's edge
-deploys itself and its fallback once every one of them is on it (`core/edge/deployer/`), one deploy at a time. `bun
+deploys itself and its Cloudflare server once every one of them is on it (`core/edge/deployer/`), one deploy at a time. `bun
 edge.js deploy` by hand is for a network's first deploy, and refused while the edge's own is under way. A version names a release and refuses
 nothing: parts talk where their protocols overlap (`core/protocol.json`), so any release mixes with what's live.
 `tooling/release` refuses a build that speaks no protocol a server, the edge or a device that talks with them does:
@@ -37,7 +37,7 @@ drop an old protocol only once none of them speaks only it.
 | One of this repo's apps (`apps/<name>/`) | `one deploy --name <name> --files-from apps/<name>` once it's on `main`, and `ptc deploy` the same where PTC runs it: seconds, and no server restarts. Every network takes it anyway with the next server build, whose active server deploys each of this repo's apps whose folder changed |
 | An app of a network's own repo | `one deploy --name <name> --files-from apps/<name>`, from that repo. If someone else's newer change is live, rebase and deploy again, never `--force` |
 | An app's program (`server/bin/`) | `tooling/programs`, then `tooling/publish-programs` once it's on `main` |
-| An app's container image (`server/<folder>/Dockerfile` or what it copies) | `tooling/publish-images` once it's on `main`, so a network with no server that has Podman (PTC, on its Cloudflare fallback) deploys it; then the app's release as above |
+| An app's container image (`server/<folder>/Dockerfile` or what it copies) | `tooling/publish-images` once it's on `main`, so a network with no server that has Podman (PTC, on its Cloudflare server) deploys it; then the app's release as above |
 | The server and the UI library (`core/runtime/`, `core/ui/`, the rest of `core/` but its edge) | `tooling/release server`: the network's servers restart |
 | The edge (`core/edge/`, `clients/web/`, `clients/app/page/`, an app's `edge/`) | `tooling/release edge`: only the edge deploys, by itself, about a minute after it's published, and no server is built or restarts. `tooling/release` with no argument releases each part that changed |
 | The network server's image (`core/edge/server-image/`), which a release builds only for a new server runtime | `tooling/server-image`, once it's on `main` (`tooling/release server` runs it) |

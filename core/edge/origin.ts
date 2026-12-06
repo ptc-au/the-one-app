@@ -6,12 +6,12 @@
 // network's origin secret (`secret`), which only the edge and the network's servers know (from the tunnel's token), as
 // the tunnel's hostname is on the internet like any other.
 //
-// Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's fallback server is starting,
+// Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's Cloudflare server is starting,
 // or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. Each time any request
-// finds none (530, 502, 503 or 504, `reached`), `Presence` is told (`unserved`), which is what wakes the fallback server (`fallback/decide.ts`), and how
+// finds none (530, 502, 503 or 504, `reached`), `Presence` is told (`unserved`), which is what wakes the Cloudflare server (`server/decide.ts`), and how
 // long held calls have found none is how a server that went without a word is taken as gone.
 import { hex } from "./ask.ts";
-import type { Request } from "./fallback/decide.ts";
+import type { Request } from "./server/decide.ts";
 import { SPEAKS, here } from "./relay/common.ts";
 
 /** A W3C `traceparent`: its trace and span. */
@@ -19,8 +19,8 @@ const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
 
 /**
  * How long a call is held for a server to take it, in milliseconds, where none is connected: a server restarting onto a
- * build is back in 7 to 24 s (PTC, 23 Nov), the network's fallback server is ready about 11 s after it starts, which it
- * does within 5 s of the last server stopping for good (`fallback/worker.ts`), and an MCP client waits 30 s for an
+ * build is back in 7 to 24 s (PTC, 23 Nov), the network's Cloudflare server is ready about 11 s after it starts, which it
+ * does within 5 s of the last server stopping for good (`server/worker.ts`), and an MCP client waits 30 s for an
  * answer (Claude's): it's told the network is starting just within that, rather than seeing its own timeout.
  */
 export const HOLD = 28_000;
@@ -48,9 +48,9 @@ export function step(parent: string | undefined, name: string, start: number, at
 
 /**
  * `answer` from one of the network's tunnels to `request`, having told `Presence` where it found no server to take it,
- * which wakes the network's fallback server for whatever a client asked (`fallback/decide.ts`): none connected (530),
+ * which wakes the network's Cloudflare server for whatever a client asked (`server/decide.ts`): none connected (530),
  * the replica reached couldn't reach its server (502), as Cloudflare's is for a minute after a server went
- * (`tunnel-silent`), or the server reached is stopping or stepped aside (503). On 530 alone, calls the fallback's own
+ * (`tunnel-silent`), or the server reached is stopping or stepped aside (503). On 530 alone, calls the Cloudflare server's own
  * stop left with a replica were held and failed for a minute before one woke it (PTC, 4 Dec).
  */
 export async function reached(env: Env, request: Request, answer: Response): Promise<Response> {

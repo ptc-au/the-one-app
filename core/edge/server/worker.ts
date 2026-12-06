@@ -1,6 +1,6 @@
-// The network's fallback server (`network-fallback`, `wrangler.jsonc` beside this): one of the network's own servers,
+// The network's Cloudflare server (`network-server`, `wrangler.jsonc` beside this): one of the network's own servers,
 // in a Cloudflare Container, for when none of the others is on, as when the one machine they run on is off. Its
-// Durable Object (`Fallback`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
+// Durable Object (`Server`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
 // or the network's timed jobs are due, and not while another server is ready. It's a replica of the network's tunnel
 // as any network server is (`core/runtime/src/serve/tunnel.rs`), so the edge's calls reach it once it's on, and the
 // edge holds calls meanwhile (`origin.ts`).
@@ -31,8 +31,8 @@ import { decide, type Kept } from "./decide.ts";
 export { AppContainer, Apps } from "./apps.ts";
 
 declare global {
-  interface FallbackEnv {
-    FALLBACK: DurableObjectNamespace<Fallback>;
+  interface ServerEnv {
+    SERVER: DurableObjectNamespace<Server>;
     PRESENCE: DurableObjectNamespace<Here>;
     NETWORK: Service<Network>;
     /** The network's address, which `../deployer/deploy.ts` gives it. */
@@ -83,19 +83,19 @@ const PLACES = ["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"
  * edge says (`Network.location`): only its first call is placed by the hint, and none is given where the bucket's place
  * is none of those, as where it's up to Cloudflare.
  */
-async function object(env: FallbackEnv, name = "server") {
+async function object(env: ServerEnv, name = "server") {
   const place = (await env.NETWORK.location())?.toLowerCase();
-  return env.FALLBACK.getByName(name, { locationHint: PLACES.find((one) => one === place) });
+  return env.SERVER.getByName(name, { locationHint: PLACES.find((one) => one === place) });
 }
 
 export default {
   async scheduled(_controller, env) {
     await (await object(env)).look();
   },
-} satisfies ExportedHandler<FallbackEnv>;
+} satisfies ExportedHandler<ServerEnv>;
 
-export class Fallback extends DurableObject<FallbackEnv> {
-  /** Its container, which every Fallback has (`wrangler.jsonc`). */
+export class Server extends DurableObject<ServerEnv> {
+  /** Its container, which every Server has (`wrangler.jsonc`). */
   container = this.ctx.container!;
 
   async alarm() {
@@ -168,7 +168,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
       await this.keep();
       // What its start said, while its server isn't ready: a container's own output reaches no Logpush, so a start
       // that fails before the server is up is read here (`image/entrypoint.sh`).
-      if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ fallback: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
+      if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ server: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
     }
     if (next !== null) await storage.setAlarm(next);
     else await storage.deleteAlarm();
@@ -188,7 +188,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     const started = Date.now();
     this.container.start({ image, instance: INSTANCE, entrypoint: ["true"] });
     await this.container.monitor();
-    console.log(JSON.stringify({ fallback: "warmed", ms: Date.now() - started }));
+    console.log(JSON.stringify({ server: "warmed", ms: Date.now() - started }));
   }
 
   /** What `command` printed in its container, or `null` where it failed. */
@@ -214,7 +214,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
         ...Object.fromEntries(Object.entries(this.env).filter((entry): entry is [string, string] => typeof entry[1] === "string" && entry[0] !== "ADDRESS")),
         ...environment,
         ONE_ADDRESS: this.env.ADDRESS,
-        ONE_FALLBACK: "1",
+        ONE_CLOUDFLARE: "1",
         ...(identity && { ONE_IDENTITY: identity }),
       },
     });
@@ -224,7 +224,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     await this.container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
     const key = await this.ctx.storage.get<string>("key");
     if (key) await asked(this.env.PRESENCE, (presence) => presence.starting(key));
-    console.log(JSON.stringify({ fallback: "started", why, joined: !!identity, environment: Object.keys(environment).length }));
+    console.log(JSON.stringify({ server: "started", why, joined: !!identity, environment: Object.keys(environment).length }));
   }
 
   /** Has the server drain and stop, as the system stops one (SIGTERM), and stops it outright after `STOP`. */
@@ -233,7 +233,7 @@ export class Fallback extends DurableObject<FallbackEnv> {
     container.signal(15);
     const stopped = await Promise.race([container.monitor().then(() => true, () => true), scheduler.wait(STOP).then(() => false)]);
     if (!stopped && container.running) await container.destroy();
-    console.log(JSON.stringify({ fallback: "stopped", why, drained: stopped }));
+    console.log(JSON.stringify({ server: "stopped", why, drained: stopped }));
   }
 
   /**
@@ -243,13 +243,13 @@ export class Fallback extends DurableObject<FallbackEnv> {
   async keep() {
     const { storage } = this.ctx;
     const identity = await this.said(IDENTITY);
-    if (!identity) return void console.log(JSON.stringify({ fallback: "joining", said: await this.said(`tail -n 4 ${HOME}/../joining`) }));
+    if (!identity) return void console.log(JSON.stringify({ server: "joining", said: await this.said(`tail -n 4 ${HOME}/../joining`) }));
     if (identity === (await storage.get<string>("identity"))) return;
     const seed = Uint8Array.from(atob((await this.said(`base64 -w0 ${HOME}/server/home/key`))!), (c) => c.charCodeAt(0));
     const key = await crypto.subtle.importKey("pkcs8", new Uint8Array([...PKCS8, ...seed]), "Ed25519", true, ["sign"]);
     const { x } = (await crypto.subtle.exportKey("jwk", key)) as JsonWebKey;
     const mine = hex.encode(Uint8Array.from(atob(x!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0)));
     await storage.put({ identity, key: mine });
-    console.log(JSON.stringify({ fallback: "kept", key: mine.slice(0, 8) }));
+    console.log(JSON.stringify({ server: "kept", key: mine.slice(0, 8) }));
   }
 }

@@ -97,7 +97,7 @@ export BUILD_SIGNING_KEY
 # it has a server's and `client-v<build>` where it has only clients', which is never edited once it's published, and
 # which is GitHub's latest: every network reads what it takes from `releases/latest/download/<target>.json`. Readers
 # with no GitHub token (each network's edge, on Cloudflare's shared addresses, and a server in the network's
-# Cloudflare fallback) can't list releases through GitHub's API, so the latest's lists carry the newest of everything:
+# Cloudflare server) can't list releases through GitHub's API, so the latest's lists carry the newest of everything:
 # its own builds, and each other one from the newest server and client releases, linked where it was published. A
 # build older than the one already published is left out, so a release that ends late takes nothing back. It's made
 # a draft, which no one reads, its files uploaded, and published once it's whole: a run cut off leaves the draft, which
@@ -242,7 +242,7 @@ tell_edges() {
 # every server that's on runs it, and the network's update is done. Its update starts as its edge hears of a build
 # (`tell_edges`), and goes through the servers one at a time, a few seconds each, with nothing to subscribe to from here,
 # so `one builds` is asked every 10 s. A server that's off (a laptop asleep, `connected` is false) isn't waited for: it
-# catches up once it's back (`core/edge/fallback/decide.ts`). It fails, saying which servers aren't on it and why, at the
+# catches up once it's back (`core/edge/server/decide.ts`). It fails, saying which servers aren't on it and why, at the
 # deadline, which is a server that went back (`went_back`) or didn't answer.
 live() {
   local want=$1 begun=$SECONDS deadline=$((SECONDS + ${ONE_RELEASE_LIVE_SECONDS:-1500})) said behind

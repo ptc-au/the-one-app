@@ -1,5 +1,5 @@
-// When the network's fallback server starts and stops (`worker.ts`): a pure step, what its Durable Object saw as it
-// looked and what it kept in, what to do and what to keep out, which `checks/fallback.ts` runs through every
+// When the network's Cloudflare server starts and stops (`worker.ts`): a pure step, what its Durable Object saw as it
+// looked and what it kept in, what to do and what to keep out, which `checks/server.ts` runs through every
 // interleaving its assumptions allow.
 //
 // It runs only while it's used. It starts as the network's tunnel loses its last replica, as every server's does as
@@ -13,7 +13,7 @@
 // the next alarm one of them saw (a person's timer, `core/runtime/src/serve/timer.rs`), and every `WAKE` for the
 // jobs that are due every
 // so often, which run late meanwhile. It stops once it has taken no call for `IDLE`, unless an alarm is due within it
-// while no other server is ready to run it. Once another server is ready, the fallback steps aside
+// while no other server is ready to run it. Once another server is ready, the Cloudflare server steps aside
 // (`core/runtime/src/serve/presence.rs`): calls and leases go to that one, so it takes none, and the same rule
 // stops it.
 //
@@ -27,7 +27,7 @@
 export const LOOK = 2_000;
 /** How often it looks while it runs: to stop it once it has been idle, and to keep what makes it the same server. */
 export const RUN = 15_000;
-/** The longest it goes between looks, which its Worker's cron makes (`fallback/wrangler.jsonc`), whatever it was told. */
+/** The longest it goes between looks, which its Worker's cron makes (`server/wrangler.jsonc`), whatever it was told. */
 export const SAFETY = 60_000;
 /** How long a call is held at the edge for a server, as `origin.ts` has it: a call that found none longer ago has gone. */
 export const HOLD = 28_000;
@@ -79,7 +79,7 @@ export const REQUESTS = ["call", "listen", "relay", "ping", "notification", "bac
 export type Request = (typeof REQUESTS)[number];
 
 /**
- * When a call, the one request that wakes the fallback, last found no server, as `Presence` keeps it, from `was`, at
+ * When a call, the one request that wakes the Cloudflare server, last found no server, as `Presence` keeps it, from `was`, at
  * `now`: a network whose server sleeps while nobody uses it (PTC's) wakes for what someone does, not for an open
  * window listening, nor the app's own retries of the relay and its probe, which every device with the app makes, and
  * which kept it up all night. The same is what the alert where there's no server counts (`relay/outage.ts`), as a
@@ -129,7 +129,7 @@ function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
     // as another server is ready, which takes the calls.
     const starting = !seen.up && !ready && now - started < START ? now : kept.starting;
     const active = Math.max(seen.called ?? 0, started, starting ?? 0);
-    // An alarm another server that's ready runs isn't the fallback's to wait for.
+    // An alarm another server that's ready runs isn't the Cloudflare server's to wait for.
     const soon = !ready && seen.alarms.some((alarm) => alarm > now && alarm - now < IDLE);
     if (now - active >= IDLE && !soon) return { act: "stop", kept: { started: null, slept: now, served, starting: null }, why: `it has taken no call for ${IDLE / 60_000} min` };
     return { act: "nothing", kept: { ...kept, started, served, starting }, why: "" };

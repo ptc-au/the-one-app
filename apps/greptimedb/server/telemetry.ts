@@ -1,5 +1,5 @@
 // GreptimeDB, standalone, in its container (`image/`) beside the network's active server, as the edge names it: with
-// Podman on a server of the network's own, and as a Cloudflare Container beside the Cloudflare fallback where that's the
+// Podman on a server of the network's own, and as a Cloudflare Container beside the Cloudflare server where that's the
 // active one, so it sleeps with it. The network's telemetry, which every server, client and the edge send their OTLP to,
 // and agents read in SQL. This is the app's database, the network's, held by the active server: it runs GreptimeDB
 // once the one before has stopped its own (`hold.ts`), and keeps it up while it's named, renewing its hold each minute

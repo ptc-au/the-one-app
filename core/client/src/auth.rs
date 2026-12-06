@@ -307,7 +307,7 @@ const HELD: Duration = Duration::from_secs(35);
 
 /**
  * How long a request that isn't in the background is asked of the edge again, each time it says no server took it, for
- * the network's fallback server it woke to start (`Client::held`): a cold wake takes longer than the edge's hold, and PTC's
+ * the network's Cloudflare server it woke to start (`Client::held`): a cold wake takes longer than the edge's hold, and PTC's
  * took over a minute on 6 Dec. The edge says it only where no server took the request, so asking again is safe.
  */
 const WAKE: Duration = Duration::from_secs(300);
@@ -602,7 +602,7 @@ impl Client {
 
     /// Asks its network's edge `message`, signed by this device's key, as it would ask a server, for when none answers
     /// over iroh, as when the machine every server ran on is off or its network dropped: the edge holds it until a
-    /// server takes it (`HOLD` in `core/edge/origin.ts`), and wakes the network's fallback server for it, which then
+    /// server takes it (`HOLD` in `core/edge/origin.ts`), and wakes the network's Cloudflare server for it, which then
     /// answers it. Unanswered (`unanswered`) where the edge found none within its hold or couldn't be asked, or this
     /// network has no edge.
     pub(crate) async fn held(&self, message: &[u8], background: bool) -> Result<Vec<u8>> {
@@ -619,7 +619,7 @@ impl Client {
             // The edge reached and no server on: for a request in the background, which it neither holds nor wakes one
             // for, that's the network asleep.
             let asleep = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"));
-            // One that woke the fallback server waits for it: the edge held it for a server and none took it yet.
+            // One that woke the Cloudflare server waits for it: the edge held it for a server and none took it yet.
             if none && !background && began.elapsed() < WAKE {
                 continue;
             }
@@ -704,7 +704,7 @@ impl Client {
         let Some(mut config) = self.config() else { return AGAIN };
         // No server takes a token that has ended, so that's asked at the address straight away.
         let given = match config.ends() > SystemTime::now() {
-            // In the background (`rpc::background`), so a sleeping fallback isn't woken for a device's own renewal.
+            // In the background (`rpc::background`), so a sleeping Cloudflare server isn't woken for a device's own renewal.
             true => self.request("one/token", json!({"build": device_info(self.terminal()), "_meta": {"background": true}})).await.ok(),
             false => None,
         };

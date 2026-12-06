@@ -9,7 +9,7 @@ metadata:
 ---
 
 The network's telemetry is in GreptimeDB, which runs in a container beside the network's active server (`one builds`
-says which): with Podman on a server of the network's own, and on Cloudflare only where the Cloudflare fallback is the
+says which): with Podman on a server of the network's own, and on Cloudflare only where the Cloudflare server is the
 active one, sleeping with it. When the edge names another server, the one before stops its GreptimeDB before the next
 starts its own, so a query may say it's starting for a minute or two. The server running it writes what it and the
 devices that ask it export each minute; what other servers and the edge export is kept in the app's artifact and sent

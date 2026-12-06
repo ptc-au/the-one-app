@@ -25,7 +25,7 @@ interface DeployerEnv {
   CLOUDFLARE_API_TOKEN?: string;
 }
 
-/** A deploy asked for: the build, until when (ms since 1970), and the network's bucket, which the fallback's apps' images are in. */
+/** A deploy asked for: the build, until when (ms since 1970), and the network's bucket, which the Cloudflare server's apps' images are in. */
 interface Asked {
   build: string;
   until: number;

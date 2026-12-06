@@ -1,6 +1,6 @@
 /**
- * Apps' containers where the network's fallback server stands in: each a Cloudflare Container
- * of its own, beside the fallback server's, from an image `../deployer/deploy.ts` added to this Worker's (`app-<id>`). The fallback
+ * Apps' containers where the network's Cloudflare server stands in: each a Cloudflare Container
+ * of its own, beside the Cloudflare server's, from an image `../deployer/deploy.ts` added to this Worker's (`app-<id>`). The Cloudflare server
  * server's container reaches them at `http://10.0.0.9`, which its Durable Object has Cloudflare send here (`APPS`):
  *
  * - `POST /start`, `{"name", "image", "port", "env", "memory", "idle"}`: the container `name` up, from `image`,
@@ -32,13 +32,13 @@ const STOP = 60_000;
 const MOST = 12 * 1024 ** 3;
 
 declare global {
-  interface FallbackEnv {
+  interface ServerEnv {
     APP_CONTAINER: DurableObjectNamespace<AppContainer>;
   }
 }
 
-/** What the fallback server's container asks of `http://10.0.0.9`, passed to the container it names. */
-export class Apps extends WorkerEntrypoint<FallbackEnv> {
+/** What the Cloudflare server's container asks of `http://10.0.0.9`, passed to the container it names. */
+export class Apps extends WorkerEntrypoint<ServerEnv> {
   async fetch(request: Request) {
     const url = new URL(request.url);
     if (url.pathname === "/start" && request.method === "POST") {
@@ -63,7 +63,7 @@ export class Apps extends WorkerEntrypoint<FallbackEnv> {
 
 type Start = { image: string; port: number; env?: Record<string, string>; memory?: number; idle?: number };
 
-export class AppContainer extends DurableObject<FallbackEnv> {
+export class AppContainer extends DurableObject<ServerEnv> {
   /**
    * Starts its container as `start` says, if it isn't running: `null` once it's up, or why it isn't. A server of a
    * version before says only its image and port: 1 GiB, five minutes.

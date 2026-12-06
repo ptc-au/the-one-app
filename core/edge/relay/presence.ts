@@ -23,16 +23,16 @@ import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { active, holder, type Active } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
-import { unserved, type Request, type Tunnel } from "../fallback/decide.ts";
+import { unserved, type Request, type Tunnel } from "../server/decide.ts";
 import { failing, outage, type Outage } from "./outage.ts";
 
 declare global {
   interface Env {
     /**
-     * The network's fallback server's Durable Object (`fallback/worker.ts`), where the network has one: `../deployer/deploy.ts` binds
+     * The network's Cloudflare server's Durable Object (`server/worker.ts`), where the network has one: `../deployer/deploy.ts` binds
      * it once its Worker is deployed, as Cloudflare refuses a binding to a Worker that isn't there.
      */
-    FALLBACK?: DurableObjectNamespace<import("../fallback/worker.ts").Fallback>;
+    SERVER?: DurableObjectNamespace<import("../server/worker.ts").Server>;
   }
 }
 
@@ -51,7 +51,7 @@ type Delivery = { id: string; subscription: Subscription; body: string; tries: n
 const WAITS = [60_000, 300_000, 1_800_000];
 const TRIES = 5;
 const SENDING = 60_000;
-/** How soon after a call found no server another is let tell the fallback server (`unserved`): a held call finds none every 250 ms. */
+/** How soon after a call found no server another is let tell the Cloudflare server (`unserved`): a held call finds none every 250 ms. */
 const TELL = 2_000;
 
 /**
@@ -72,7 +72,7 @@ const SAID = JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/seen", 
  */
 const STARTING = 60_000;
 const STOPPING = 60_000;
-/** How long `probe` waits for the network's tunnel to answer: under a look of the fallback's (`fallback/decide.ts`). */
+/** How long `probe` waits for the network's tunnel to answer: under a look of the Cloudflare server's (`server/decide.ts`). */
 const PROBE = 1_500;
 /** How long the network's tunnel answers 502 or nothing before it's taken as having no replica (`probe`). */
 const DEAD = 5_000;
@@ -99,8 +99,8 @@ export class Presence extends DurableObject<Env> {
   heard = new Map<string, number>();
   /** The runs of clients connected to the network's relay, by the device each is for, as the server running it last said. */
   devices = new Map<string, string[]>();
-  /** Whether the fallback server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
-  fallback = false;
+  /** Whether the Cloudflare server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
+  cloudflare = false;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -108,7 +108,7 @@ export class Presence extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
-      this.fallback = (await ctx.storage.get<boolean>("fallback")) ?? false;
+      this.cloudflare = (await ctx.storage.get<boolean>("cloudflare")) ?? false;
     });
   }
 
@@ -121,7 +121,7 @@ export class Presence extends DurableObject<Env> {
   async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: Record<string, string[]>) {
     const was = status && (await this.ctx.storage.get<ServerStatus>(`presence ${key}`));
     // The last call it took is kept, as one whose program restarted onto an update says it has taken none: those it
-    // took are in the program that ended, whose last word said when. The network's fallback server, told so, stopped
+    // took are in the program that ended, whose last word said when. The network's Cloudflare server, told so, stopped
     // at once as idle while calls came every few seconds (PTC, 4 Dec).
     const last_call = Math.max(status?.last_call ?? 0, was?.last_call ?? 0) || undefined;
     const now = Date.now();
@@ -263,17 +263,17 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Tells the network's fallback server's Durable Object something changed that its next look may answer differently
-   * to (`fallback/decide.ts`): a server came or went, or a call found none. It looks then, where it would only by its
+   * Tells the network's Cloudflare server's Durable Object something changed that its next look may answer differently
+   * to (`server/decide.ts`): a server came or went, or a call found none. It looks then, where it would only by its
    * last look's word, or its Worker's cron within a minute. Not waited for, and one that doesn't get there is the cron's.
    */
   tell() {
-    if (!this.fallback || !this.env.FALLBACK) return;
-    this.ctx.waitUntil(this.env.FALLBACK.getByName("server").look().catch((error) => console.log(JSON.stringify({ presence: "fallback not told", error: String(error) }))));
+    if (!this.cloudflare || !this.env.SERVER) return;
+    this.ctx.waitUntil(this.env.SERVER.getByName("server").look().catch((error) => console.log(JSON.stringify({ presence: "Cloudflare server not told", error: String(error) }))));
   }
 
   /**
-   * A server is starting, as the network's fallback server is from the moment it's started (`fallback/worker.ts`),
+   * A server is starting, as the network's Cloudflare server is from the moment it's started (`server/worker.ts`),
    * before it can say so itself.
    */
   async starting(key: string) {
@@ -283,22 +283,22 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * `request` found no server to take it (`origin.ts`), now: what wakes the network's fallback server
-   * (`fallback/decide.ts`).
+   * `request` found no server to take it (`origin.ts`), now: what wakes the network's Cloudflare server
+   * (`server/decide.ts`).
    */
   async unserved(request: Request) {
     const was = (await this.ctx.storage.get<number>("unserved at")) ?? null;
     const now = unserved(was, Date.now(), request);
     if (now !== was) await this.ctx.storage.put("unserved at", now);
-    // Only a call wakes the fallback (`unserved`), and one looking for a server again every 250 ms tells it once per `TELL`.
+    // Only a call wakes the Cloudflare server (`unserved`), and one looking for a server again every 250 ms tells it once per `TELL`.
     if (now !== was && (was === null || now! - was >= TELL)) this.tell();
     if (request !== "notification") await this.look();
   }
 
   /**
    * A server says the values of its environment that the network's apps read, as it
-   * starts and as they change: the network's fallback server is given them as its own when it starts
-   * (`fallback/worker.ts`), so a key changed in the servers' environment reaches it as they restart onto it. They're kept
+   * starts and as they change: the network's Cloudflare server is given them as its own when it starts
+   * (`server/worker.ts`), so a key changed in the servers' environment reaches it as they restart onto it. They're kept
    * sealed to the edge's own key, as the Vault's secrets are (`apps/vault/edge/secrets.ts`), so a read of this object's
    * storage shows none.
    */
@@ -380,7 +380,7 @@ export class Presence extends DurableObject<Env> {
     const description =
       cause === "no server"
         ? firing
-          ? `No server has answered the network's requests for ${minutes} min, and its fallback server hasn't taken over.`
+          ? `No server has answered the network's requests for ${minutes} min, and its Cloudflare server hasn't taken over.`
           : `A server answers the network's requests again, after ${minutes} min with none.`
         : firing
           ? `The edge's Worker has failed most of its requests for ${minutes} min.`
@@ -418,15 +418,15 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * What the fallback's Durable Object looks at each time it looks (`fallback/worker.ts`), in one call: whether the
+   * What the Cloudflare server's Durable Object looks at each time it looks (`server/worker.ts`), in one call: whether the
    * network's tunnel has a replica (`probe`, asked first), the network's servers and who's here of them, and when a
    * call last found no server. Each look was four calls to the edge, which Cloudflare bills each. The first look tells
-   * it the fallback server's Durable Object is there to be told (`tell`).
+   * it the Cloudflare server's Durable Object is there to be told (`tell`).
    */
   async looked(): Promise<{ tunnel: Tunnel | null; servers: string[]; presence: Record<string, Here | null>; unserved: number | null }> {
-    if (!this.fallback) {
-      this.fallback = true;
-      await this.ctx.storage.put("fallback", true);
+    if (!this.cloudflare) {
+      this.cloudflare = true;
+      await this.ctx.storage.put("cloudflare", true);
     }
     const tunnel = await this.probe();
     const servers = await listed(reader(this.env));
@@ -434,8 +434,8 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Asks the network's tunnel whether a replica answers, as the fallback's Durable Object does at each look
-   * (`fallback/worker.ts`), and gives what it found, or `null` where it can't tell yet. It asks with no origin secret,
+   * Asks the network's tunnel whether a replica answers, as the Cloudflare server's Durable Object does at each look
+   * (`server/worker.ts`), and gives what it found, or `null` where it can't tell yet. It asks with no origin secret,
    * so a server refuses it at once (403) and runs nothing for it. Where Cloudflare says there's none (530,
    * `tunnel-530`), or the tunnel has answered 502 or nothing within `PROBE` for `DEAD`, every server not heard from
    * since is gone, as one whose machine is off or whose network dropped is, or one stopping for good, but for one

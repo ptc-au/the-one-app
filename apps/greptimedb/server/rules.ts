@@ -42,7 +42,7 @@ const ARRIVING: RuleRow = {
 const BEHIND = 20;
 
 // When the network took a build lately, in seconds, from its telemetry: each server's first spans at a build it hadn't
-// reported in the 4 hours before (the edge's deploy puts the Cloudflare fallback at it too), and each 10 minutes' first
+// reported in the 4 hours before (the edge's deploy puts the Cloudflare server at it too), and each 10 minutes' first
 // update of a device. A candidate that began just after one is judged knowing it (`alerts.ts`), which is how a release's
 // burst is told from a fault.
 const RELEASES = `

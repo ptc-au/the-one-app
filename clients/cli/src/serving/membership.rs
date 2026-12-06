@@ -101,14 +101,14 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> 
 }
 
 /// Whether this machine was given the network's keys: in the env file its secrets manager writes beside its server
-/// (`serving::daemon`), or in its environment, as the fallback server's container is given its Worker's secrets.
+/// (`serving::daemon`), or in its environment, as the Cloudflare server's container is given its Worker's secrets.
 pub(super) fn keyed(here: &Here) -> bool {
     env::var_os("BUCKET").is_some()
         || fs::read_to_string(here.folder.join("env")).is_ok_and(|env| env.lines().any(|line| line.starts_with("BUCKET=")))
 }
 
 /// How long the index of the core's builds may take to read, a small file: the network may stall with the connection open,
-/// which nothing else ends, and a server's start waits on it (the fallback's calls are held 28 s, `core/edge/fallback/decide.ts`).
+/// which nothing else ends, and a server's start waits on it (the Cloudflare server's calls are held 28 s, `core/edge/server/decide.ts`).
 const RELEASED_WITHIN: Duration = Duration::from_secs(10);
 
 /// The core's latest release for this kind of machine (`RELEASES`), which a server takes where no server gives it its

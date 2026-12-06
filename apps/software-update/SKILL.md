@@ -15,7 +15,7 @@ as the platform signed it, and deploys it in a Cloudflare Container of its own, 
 secret of the deployer's Worker alone: no server of the network holds a token that can change the edge. The deploy
 checks Cloudflare says the edge is live as that build and rolls every Worker back if not. `edge_update` says `needs_setup`
 where the deployer has no token, or isn't deployed yet (Update Now tries again), and `failed`, with why, where the
-deploy went back, ran out of time or its Container stopped, or a step after the edge was live (the fallback server, the
+deploy went back, ran out of time or its Container stopped, or a step after the edge was live (the Cloudflare server, the
 Logpush job, the deployer) failed, which leaves the edge on the build and still `failed`: it's tried again by itself, after 1 min, then 5, then every
 15, with `retry_at` saying when. One deploys at a time, whatever build it is: a newer build's waits
 until the one under way ends, or its time is up, by which it's stopped, rolled back or not.

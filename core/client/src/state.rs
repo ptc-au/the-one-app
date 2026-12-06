@@ -218,7 +218,7 @@ pub(crate) async fn reconnecting(client: std::sync::Weak<Client>) {
                 }
                 State::SignedIn { .. } if client.watching.load(Ordering::Relaxed) => {
                     client.connection_moved(Connection::Reconnecting);
-                    // In the background (`rpc::background`), so a sleeping fallback isn't woken for it: as the fallback
+                    // In the background (`rpc::background`), so a sleeping Cloudflare server isn't woken for it: as the Cloudflare server
                     // stops, the network's relay goes with it, so every client watching took itself for offline and
                     // pinged it awake within seconds (PTC, 5 Dec: all day, every 6 minutes). A person trying again asks
                     // in the foreground (`retry`), as their app's own calls do.

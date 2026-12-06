@@ -9,7 +9,7 @@
 // `who(request)` (`apps/sign-in/edge/worker.ts`). With no such app, only devices signing with their key come in.
 import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
-import type { Request as Asked } from "../fallback/decide.ts";
+import type { Request as Asked } from "../server/decide.ts";
 import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
 import { networkApp } from "../presigner/presigner.ts";
 import { SPEAKS } from "../relay/common.ts";
@@ -359,7 +359,7 @@ const WEBHOOK_HOLD = 7_000;
 /**
  * What an address that says `?background` is for: a service whose delivery may wait for the next time the network's
  * server is on, as GitHub's push for a mirror that syncs hourly anyway. It is passed to a server that's on, and wakes
- * none that sleeps (`fallback/decide.ts`). The app doesn't see it in its request's query.
+ * none that sleeps (`server/decide.ts`). The app doesn't see it in its request's query.
  */
 const BACKGROUND = "background";
 /** What's said of a webhook's address that isn't one. */
@@ -520,7 +520,7 @@ async function forward(
   const forwardedMeta = { ...mcp, ...from, ...signed, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }), ...(meta.background === true && { background: true }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
   // A notification, which has no answer (no `id`), as a device telling what it measured, is tried once and not held: it
-  // wakes no sleeping server (`fallback/decide.ts`), and a device keeps what it couldn't tell for next time
+  // wakes no sleeping server (`server/decide.ts`), and a device keeps what it couldn't tell for next time
   // (`core/client/src/telemetry.rs`).
   const notification = !("id" in call);
   // A device's request in the background (`rpc::background` in `core/client`), as its token's renewal, is tried once

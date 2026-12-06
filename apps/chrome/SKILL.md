@@ -10,7 +10,7 @@ metadata:
 
 Chrome is a Google Chrome of your own, on the user's machine, signed in to nothing, that its person can watch. It runs
 hidden on their own computer where the One App is open, else in a container of its own on a network server (or the
-network's Cloudflare fallback), headless (nothing is drawn on anyone's screen or takes focus), with no network of its own:
+network's Cloudflare server), headless (nothing is drawn on anyone's screen or takes focus), with no network of its own:
 its web is a gate that refuses the machine it's on, the networks that machine is on and this network's own address, and
 allows the public internet. Use it for anything that's a web page. For anything that isn't (a desktop app, a phone), or a site that
 blocks automated browsers, use Computer Use instead. To only fetch a page's HTML or an API, an HTTP request is

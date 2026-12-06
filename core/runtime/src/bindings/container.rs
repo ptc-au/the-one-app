@@ -4,8 +4,8 @@
 //! idle time. Each is named and labelled for the server that runs it (`one.server`), since another server on the same
 //! machine shares its Podman, and one a server before this one left is removed as this one starts.
 //!
-//! On the network's Cloudflare fallback, which has no Podman, it's a Cloudflare Container of its own instead, asked of
-//! `http://10.0.0.9` (`core/edge/fallback/apps.ts`), from the image the folder's `published.json` names, as the
+//! On the network's Cloudflare server, which has no Podman, it's a Cloudflare Container of its own instead, asked of
+//! `http://10.0.0.9` (`core/edge/server/apps.ts`), from the image the folder's `published.json` names, as the
 //! network's bucket keeps it (`containers/built/<its hash>`, `{"id", "port"}`) and the edge's deploy adds it
 //! (`app-<id>`). Cloudflare stops it once it's idle.
 use sha2::{Digest, Sha256};
@@ -17,7 +17,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::database::bucket::{BucketStore, S3Bucket};
-use crate::serve::switch::fallback;
+use crate::serve::switch::on_cloudflare;
 
 /// How long a container nobody starts stays up, unless `start` says.
 const IDLE: Duration = Duration::from_secs(600);
@@ -34,14 +34,14 @@ struct Up {
 pub struct Containers {
     server: String,
     up: Arc<Mutex<HashMap<String, Up>>>,
-    /// The network's bucket, at whose root the fallback finds an image, where the edge's deploy takes it from.
+    /// The network's bucket, at whose root the Cloudflare server finds an image, where the edge's deploy takes it from.
     bucket: Arc<S3Bucket>,
 }
 
-/// Where the fallback server's container reaches the apps' containers (`core/edge/fallback/apps.ts`).
+/// Where the Cloudflare server's container reaches the apps' containers (`core/edge/server/apps.ts`).
 const CLOUDFLARE: &str = "http://10.0.0.9";
 
-/// Asks the fallback's Worker of the apps' containers `path` with `body`: its answer, or why it didn't.
+/// Asks the Cloudflare server's Worker of the apps' containers `path` with `body`: its answer, or why it didn't.
 async fn cloudflare(path: &str, body: serde_json::Value) -> Result<String, String> {
     let didnt = |why: String| format!("The app's container didn't {} on Cloudflare: {why}", &path[1..]);
     let answer = reqwest::Client::new()
@@ -108,7 +108,7 @@ impl Containers {
     /// flushes its write-ahead log to its bucket, `apps/greptimedb/server/image/entrypoint.sh`), and stops each of its
     /// own once it's idle.
     pub fn new(server: &str, bucket: Arc<S3Bucket>) -> Self {
-        if fallback() {
+        if on_cloudflare() {
             return Self { server: server.into(), up: Arc::default(), bucket };
         }
         let label = format!("label=one.server={server}");
@@ -161,7 +161,7 @@ impl Containers {
         if path.split('/').any(|p| p == "..") || !context.join("Dockerfile").is_file() {
             return Err(format!("{path} isn't a folder of {app} with a Dockerfile"));
         }
-        if fallback() {
+        if on_cloudflare() {
             return self.on_cloudflare(&name, &context, env, memory, idle).await;
         }
         let dockerfile = std::fs::read_to_string(context.join("Dockerfile")).map_err(|e| e.to_string())?;
@@ -208,7 +208,7 @@ impl Containers {
         Ok(url)
     }
 
-    /// `start` on the fallback: its address once Cloudflare has it up.
+    /// `start` on the Cloudflare server: its address once Cloudflare has it up.
     async fn on_cloudflare(
         &self,
         name: &str,
@@ -218,7 +218,7 @@ impl Containers {
         idle: Option<u64>,
     ) -> Result<String, String> {
         let published = std::fs::read(context.join("published.json")).map_err(|_| {
-            format!("{} has no published image (published.json), which the fallback runs", context.display())
+            format!("{} has no published image (published.json), which the Cloudflare server runs", context.display())
         })?;
         let hash = serde_json::from_slice::<serde_json::Value>(&published).map_err(|e| e.to_string())?["hash"]
             .as_str()
@@ -227,7 +227,7 @@ impl Containers {
         let (bucket, key) = (self.bucket.clone(), format!("containers/built/{hash}"));
         let built = tokio::task::spawn_blocking(move || bucket.read(&key)).await.map_err(|e| e.to_string())?;
         let (built, _) = built.map_err(|e| e.to_string())?.ok_or_else(|| {
-            format!("The network's bucket has no image built from {} yet, which the fallback runs", context.display())
+            format!("The network's bucket has no image built from {} yet, which the Cloudflare server runs", context.display())
         })?;
         let built: serde_json::Value = serde_json::from_slice(&built).map_err(|e| e.to_string())?;
         let id = built["id"].as_str().unwrap_or_default();
@@ -250,7 +250,7 @@ impl Containers {
     /// `stop`: the container of the app's folder `path` stopped now, if it runs.
     pub async fn stop(&self, app: &str, path: &str) -> Result<(), String> {
         let name = self.name(app, path);
-        if fallback() {
+        if on_cloudflare() {
             return cloudflare("/stop", serde_json::json!({ "name": name })).await.map(|_| ());
         }
         if self.up.lock().await.remove(&name).is_some() {

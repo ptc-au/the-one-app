@@ -33,7 +33,7 @@ git, at its build's commit, and makes `--owner` its first owner, saying in its l
 to make their passkey. Its device signs in as any does once they have.
 
 Where the network's Cloudflare token may use Containers ("Containers Edit" on the account), the deploy also puts the
-network's fallback server there (`fallback/worker.ts`), which starts when none of its servers is on. Its first start
+network's Cloudflare server there (`server/worker.ts`), which starts when none of its servers is on. Its first start
 is given the same keys, as its Worker's secrets, and lists itself the same way.
 
 The Worker is TypeScript, which wrangler builds without checking. `bun run typecheck` checks it; `bun run types`

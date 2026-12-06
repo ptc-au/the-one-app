@@ -227,7 +227,7 @@ export class Who extends WorkerEntrypoint {
   }
 
   /**
-   * The values of the servers' environment that the network's fallback server is given (`core/edge/relay/presence.ts`)
+   * The values of the servers' environment that the network's Cloudflare server is given (`core/edge/relay/presence.ts`)
    * are kept sealed to this edge's key, as the Vault's secrets are.
    */
   environmentSealed(name: string, value: string) {

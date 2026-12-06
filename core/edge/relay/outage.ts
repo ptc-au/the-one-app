@@ -1,6 +1,6 @@
 // Whether the network has no server for its people, as the edge sees it: the alert the network can't raise itself, as
 // GreptimeDB's alerts are raised by its servers (`apps/greptimedb`). A pure step, of what `Presence` saw as it looked
-// and what it kept, which `checks/fallback.ts` runs through every interleaving with the fallback server's.
+// and what it kept, which `checks/server.ts` runs through every interleaving with the Cloudflare server's.
 //
 // The network's alert, `network down`, for what its own servers can't say, as GreptimeDB's alerts are raised by them
 // (`apps/greptimedb`): what people feel. A pure step, of what `Presence` saw as it looked and what it kept, which
@@ -11,7 +11,7 @@
 // `NO_SERVER`, each within `ASK` of the one before, whatever a server's ready flag says: a server can say it's ready
 // and answer nobody. A network whose server sleeps and wakes for a call is not down, as the first call is answered in
 // seconds; it resolves once `ASK` passes with no call finding none, once, and only if it fired.
-import { HOLD } from "../fallback/decide.ts";
+import { HOLD } from "../server/decide.ts";
 
 /** How long calls find no server before it's an alert, in milliseconds. */
 export const NO_SERVER = 10 * 60_000;

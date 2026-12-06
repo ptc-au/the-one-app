@@ -519,7 +519,7 @@ impl FetchBinding {
             FetchPath::Direct => self.fetch_direct(req, &method),
             FetchPath::DeviceLocal => match resolved {
                 ResolvedItem::Local(item) => self.fetch_device_local(req, &method, &item, ctx),
-                // Fallback if the device doesn't have the local key yet: route through edge with device signature.
+                // Server if the device doesn't have the local key yet: route through edge with device signature.
                 ResolvedItem::Edge(item) => self.fetch_edge(req, &method, &item, ctx),
             },
             FetchPath::Edge => match resolved {

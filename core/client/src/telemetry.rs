@@ -348,7 +348,7 @@ impl Client {
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|line| line["signal"].is_string())
             .collect();
-        // In the background (`rpc::background`): telemetry neither wakes the network's sleeping fallback server nor keeps
+        // In the background (`rpc::background`): telemetry neither wakes the network's sleeping Cloudflare server nor keeps
         // it up, and waits here for a server that's up.
         let notification = json!({"jsonrpc": "2.0", "method": MEASURED, "params": {"otlp": exports, "_meta": {"background": true}}});
         if !exports.is_empty() && !matches!(timeout(REPORTED, self.ask(notification.to_string().as_bytes())).await, Ok(Ok(_))) {

@@ -159,9 +159,9 @@ async function handleSubscriptions(env: Env, request: Request) {
 
 /**
  * A server says the values of its environment that the network's apps read, `{"environment": {<NAME>: <value>}}`, with a
- * POST, as it starts: the network's fallback server is given them as its own
+ * POST, as it starts: the network's Cloudflare server is given them as its own
  * (`presence.ts`). Only a server on the network's list says them, and a name that isn't one an app reads (an
- * upper-case word) is refused, as is one the fallback server is given its own value of.
+ * upper-case word) is refused, as is one the Cloudflare server is given its own value of.
  */
 async function handleEnvironment(env: Env, request: Request) {
   const admitted = await admit(env, request, await request.text());
@@ -170,12 +170,12 @@ async function handleEnvironment(env: Env, request: Request) {
   const { environment } = admitted.said as { environment?: unknown };
   const given = environment && typeof environment === "object" && !Array.isArray(environment) ? Object.entries(environment) : null;
   const valid = given !== null && given.length <= 200 && given.every(([name, value]) => /^[A-Z][A-Z0-9_]{0,99}$/.test(name) && !OWN.test(name) && typeof value === "string" && value.length <= 8192);
-  if (!valid) return refuse(400, `A server says {"environment": {<NAME>: <value>}}: each name upper case and not one the fallback server sets itself`);
+  if (!valid) return refuse(400, `A server says {"environment": {<NAME>: <value>}}: each name upper case and not one the Cloudflare server sets itself`);
   await relay(env, (presence) => presence.hold(Object.fromEntries(given)));
   return new Response(null, { status: 204 });
 }
 
-/** What the fallback server's container is given by its Worker, which no server's environment changes (`fallback/worker.ts`). */
+/** What the Cloudflare server's container is given by its Worker, which no server's environment changes (`server/worker.ts`). */
 const OWN = /^(ONE_|TUNNEL_TOKEN$|RELAY_TOKEN$|PORT$)/;
 
 /**

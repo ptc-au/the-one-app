@@ -819,7 +819,7 @@ impl Client {
     /// A server that's stuck, or isn't on, still finishes it, and was connected to first, then every request waited
     /// for the hedge (`rpc::HEDGE`) before it went to one that's ready. So one that isn't ready is kept aside, only
     /// for where no ready one connects, and nothing is waited for if the relay can't be asked. If it says none is
-    /// ready, none is connected to: nothing is, as when the network's fallback is asleep and each connection waited
+    /// ready, none is connected to: nothing is, as when the network's Cloudflare server is asleep and each connection waited
     /// out `CONNECT` for a server that wasn't there, so the request goes through the edge at once (`Client::held`),
     /// which wakes it (PTC, 4 Dec: 3 s more than the server's start).
     async fn first(&self, servers: Vec<EndpointAddr>) -> Option<Reached> {

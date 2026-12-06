@@ -64,7 +64,7 @@ impl Server {
         let me = self.clone();
         tokio::spawn(async move { me.tell_servers("one/servers", json!({})).await });
         // Set up once it's on the network's list, which the edge asks of what Sign-In's hook asks it, beside its start: a
-        // server that stopped for it would never be ready for the network's fallback to step aside.
+        // server that stopped for it would never be ready for the network's Cloudflare server to step aside.
         let me = self.clone();
         tokio::spawn(async move {
             match me.set_up().await {
