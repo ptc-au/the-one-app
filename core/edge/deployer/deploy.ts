@@ -411,30 +411,39 @@ async function moved(deploy: Deploy, api: Cloudflare, plan: Plan, server: Built)
   // Where it got to, as Cloudflare says which Worker each namespace is in, so a deploy that stopped part-way goes on.
   const namespaces = await api.ask<{ class: string; script: string }[]>(`/accounts/${account}/workers/durable_objects/namespaces?per_page=1000`);
   const at = (script: string, name: string) => namespaces.some((one) => one.script === script && one.class === name);
-  const applications = await api.ask<{ id: string; name: string }[]>(`/accounts/${account}/containers/applications`);
-  for (const { id } of applications.filter(({ name }) => name === "fallback")) await api.ask(`/accounts/${account}/containers/applications/${id}`, { method: "DELETE" });
   const [given, taken] = [!at(OLD, "Fallback"), at(server.name, "Fallback")];
   if (given && !taken) return false;
   const config = JSON.parse(decoded((await deploy.files(`workers/${server.name}/`)).get(`workers/${server.name}/wrangler.jsonc`))!);
-  const classes = (name: string, exports: Record<string, object>) => {
+  // Each version names the containers the classes had, with their images: a transfer keeps a class's container, and
+  // Cloudflare refuses one whose receiving class declares none.
+  const version = (name: string) => api.ask<{ deployments: { versions: { version_id: string }[] }[] }>(`/accounts/${account}/workers/scripts/${name}/deployments`).then(({ deployments }) => deployments[0].versions[0].version_id);
+  const runtime = (name: string) => version(name).then((id) => api.ask<{ resources: { script_runtime: { containers?: { name: string; class_name: string; images: Record<string, string> }[] } } }>(`/accounts/${account}/workers/scripts/${name}/versions/${id}`));
+  const containers = ((await runtime(given ? server.name : OLD)).resources.script_runtime.containers ?? []).map((one) => ({ ...one, class_name: one.class_name === "Server" ? "Fallback" : one.class_name }));
+  const container = (name: string) => containers.find(({ class_name }) => class_name === name)?.name;
+  const classes = (name: string, exports: Record<string, object>, renamed = false) => {
+    const named = (one: string) => (renamed && one === "Fallback" ? "Server" : one);
     const code = `import { DurableObject } from "cloudflare:workers";\n${Object.entries(exports)
       .filter(([, state]) => !("state" in state) || state.state !== "renamed")
       .map(([name]) => `export class ${name} extends DurableObject {}\n`)
       .join("")}export default { fetch: () => new Response("The Cloudflare server is moving", { status: 503 }) };\n`;
     const form = new FormData();
-    form.set("metadata", JSON.stringify({ main_module: "classes.js", compatibility_date: config.compatibility_date, exports, annotations: { "workers/message": `${plan.version}, moving` } }));
+    const held = exports.Fallback && "state" in exports.Fallback && exports.Fallback.state === "transferred" ? [] : containers.map((one) => ({ ...one, class_name: named(one.class_name) }));
+    form.set("metadata", JSON.stringify({ main_module: "classes.js", compatibility_date: config.compatibility_date, exports, containers: held, annotations: { "workers/message": `${plan.version}, moving` } }));
     form.set("classes.js", new File([code], "classes.js", { type: MODULES.js }));
     return api.ask(`/accounts/${account}/workers/scripts/${name}`, { method: "PUT", body: form });
   };
-  const sqlite = { type: "durable-object", storage: "sqlite" };
-  const both = (state: object) => ({ Fallback: state, AppContainer: state });
+  const sqlite = (name: string) => ({ type: "durable-object", storage: "sqlite", ...(container(name) && { container: container(name) }) });
+  const both = (state: object) => ({ Fallback: { ...sqlite("Fallback"), ...state }, AppContainer: { ...sqlite("AppContainer"), ...state } });
   if (!given) {
-    await classes(server.name, both({ ...sqlite, state: "expecting-transfer", transfer_from: OLD }));
-    await classes(OLD, both({ type: "durable-object", state: "transferred", transferred_to: server.name }));
+    await classes(server.name, both({ state: "expecting-transfer", transfer_from: OLD }));
+    await classes(OLD, { Fallback: { type: "durable-object", state: "transferred", transferred_to: server.name }, AppContainer: { type: "durable-object", state: "transferred", transferred_to: server.name } });
     await api.ask(`/accounts/${account}/workers/scripts/${OLD}/schedules`, { method: "PUT", body: "[]" });
   }
-  await classes(server.name, both(sqlite));
-  await classes(server.name, { ...MOVED, Server: sqlite, AppContainer: sqlite });
+  await classes(server.name, both({}));
+  await classes(server.name, { ...MOVED, Server: sqlite("Fallback"), AppContainer: sqlite("AppContainer") }, true);
+  // An application's name can't change, and the deploy makes `server`'s on the namespace once `fallback`'s is gone.
+  const applications = await api.ask<{ id: string; name: string }[]>(`/accounts/${account}/containers/applications`);
+  for (const { id } of applications.filter(({ name }) => name === "fallback")) await api.ask(`/accounts/${account}/containers/applications/${id}`, { method: "DELETE" });
   return true;
 }
 
