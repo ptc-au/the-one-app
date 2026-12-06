@@ -54,7 +54,7 @@ impl Network {
     pub(crate) async fn servers(&self, key: &SecretKey, of: &str) -> Result<Vec<EndpointAddr>> {
         let url = format!("{}/presigner/servers", self.address.trim_end_matches('/'));
         let (status, response) =
-            ask(self, key, "/presigner/servers", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("of", of)]))).await?;
+            ask(self, key, "/presigner/servers", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("of", of)])), &|_| {}).await?;
         if !status.is_success() {
             bail!("{}", response["detail"].as_str().unwrap_or("the presigner refused"))
         }
@@ -75,7 +75,7 @@ impl Network {
         let url = format!("{}/presence", self.address.trim_end_matches('/'));
         let keys = servers.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
         let (status, response) =
-            ask(self, key, "/presence", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("keys", keys.as_str())]))).await?;
+            ask(self, key, "/presence", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("keys", keys.as_str())])), &|_| {}).await?;
         if !status.is_success() {
             bail!("{}", response["detail"].as_str().unwrap_or("the relay refused"))
         }
@@ -86,7 +86,7 @@ impl Network {
     /// edge says (`/relay/update`).
     pub(crate) async fn latest(&self, key: &SecretKey) -> Result<serde_json::Map<String, Value>> {
         let url = format!("{}/relay/update", self.address.trim_end_matches('/'));
-        let (status, response) = ask(self, key, "/relay/update", "", || Ok(web()?.get(&url).timeout(CONNECT * 3))).await?;
+        let (status, response) = ask(self, key, "/relay/update", "", || Ok(web()?.get(&url).timeout(CONNECT * 3)), &|_| {}).await?;
         if !status.is_success() {
             bail!("{}", response["detail"].as_str().unwrap_or("the relay refused"))
         }
@@ -290,21 +290,22 @@ const FORM: &str = "application/x-www-form-urlencoded";
 
 /// Asks the network's edge at `url`, with `body` signed by `key`. Gives whether it agreed, and what it said.
 async fn ask_edge(url: &str, key: &SecretKey, content_type: &str, body: String) -> Result<(bool, Value)> {
-    ask_edge_within(url, key, content_type, body, Some(CONNECT * 3)).await
+    ask_edge_within(url, key, content_type, body, Some(CONNECT * 3), &|_| {}).await
 }
 
-/// Asks as `ask_edge` does, waiting up to `wait` for the answer, or for as long as it takes.
-async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: String, wait: Option<Duration>) -> Result<(bool, Value)> {
+/// Asks as `ask_edge` does, waiting up to `wait` for the answer, or for as long as it takes, and handing `progress` what
+/// the edge says meanwhile of what it's doing for it, as MCP's progress notifications say it (`message`).
+async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: String, wait: Option<Duration>, progress: &(dyn Fn(&str) + Sync)) -> Result<(bool, Value)> {
     let parsed: reqwest::Url = url.parse().with_context(|| format!("{url} isn't an address"))?;
     let network = Network { address: parsed.origin().ascii_serialization(), token: String::new() };
     let request = || {
-        let asked = web()?.post(url).header("content-type", content_type).body(body.clone());
+        let asked = web()?.post(url).header("content-type", content_type).header("accept", "application/json, text/event-stream").body(body.clone());
         Ok(match wait {
             Some(wait) => asked.timeout(wait),
             None => asked,
         })
     };
-    let (status, response) = ask(&network, key, parsed.path(), &body, request).await?;
+    let (status, response) = ask(&network, key, parsed.path(), &body, request, progress).await?;
     Ok((status.is_success(), response))
 }
 
@@ -319,7 +320,7 @@ impl Network {
     pub async fn admits(&self, key: &SecretKey, endpoint: &str, token: Option<&str>) -> Result<Option<String>> {
         let url = format!("{}/relay/admits", self.address.trim_end_matches('/'));
         let body = serde_json::json!({ "key": endpoint, "token": token }).to_string();
-        let (status, response) = ask(self, key, "/relay/admits", &body, || Ok(web()?.post(&url).timeout(CONNECT).body(body.clone()))).await?;
+        let (status, response) = ask(self, key, "/relay/admits", &body, || Ok(web()?.post(&url).timeout(CONNECT).body(body.clone())), &|_| {}).await?;
         if !status.is_success() {
             bail!("{}", response["detail"].as_str().unwrap_or("the edge refused"))
         }
@@ -333,7 +334,7 @@ impl Network {
     /// (`crate::signed`). `None` where it doesn't know this device, or has no sign-in to ask.
     pub(crate) async fn mine(&self, key: &SecretKey) -> Result<Option<crate::signed::Theirs>> {
         let url = format!("{}/sign-in/mine", self.address.trim_end_matches('/'));
-        let (status, response) = ask(self, key, "/sign-in/mine", "", || Ok(web()?.get(&url).timeout(CONNECT))).await?;
+        let (status, response) = ask(self, key, "/sign-in/mine", "", || Ok(web()?.get(&url).timeout(CONNECT)), &|_| {}).await?;
         if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
@@ -364,6 +365,7 @@ async fn ask(
     path: &str,
     body: &str,
     request: impl Fn() -> Result<reqwest::RequestBuilder>,
+    progress: &(dyn Fn(&str) + Sync),
 ) -> Result<(reqwest::StatusCode, Value)> {
     let mut again = true;
     loop {
@@ -374,7 +376,7 @@ async fn ask(
         let sent = ask.send().await?;
         let status = sent.status();
         let date = sent.headers().get(reqwest::header::DATE).and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
-        let response: Value = sent.json().await?;
+        let response = answer(sent, progress).await?;
         // The edge's `Date` is to the second, so its time is taken as the middle of that second.
         if let Some(edge) = date.filter(|_| again && response["code"] == "RequestTimeTooSkewed") {
             SKEW.store(millis(edge)? + 500 - millis(SystemTime::now())?, Ordering::Relaxed);
@@ -383,6 +385,33 @@ async fn ask(
         }
         return Ok((status, response));
     }
+}
+
+/// What the edge answered: its JSON, or where it answers as a stream of server-sent events, as MCP's streamable HTTP has
+/// it for a call that takes a while, its progress notifications, each with a `message` handed to `progress`, and then its
+/// answer.
+async fn answer(mut sent: reqwest::Response, progress: &(dyn Fn(&str) + Sync)) -> Result<Value> {
+    let streamed = sent.headers().get(reqwest::header::CONTENT_TYPE).is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
+    if !streamed {
+        return Ok(sent.json().await?);
+    }
+    let mut read = Vec::new();
+    while let Some(chunk) = sent.chunk().await? {
+        read.extend_from_slice(&chunk);
+        while let Some(end) = read.windows(2).position(|two| two == b"\n\n") {
+            let event: Vec<u8> = read.drain(..end + 2).collect();
+            let event = String::from_utf8_lossy(&event);
+            let Some(data) = event.lines().find_map(|line| line.strip_prefix("data: ")) else { continue };
+            let message: Value = serde_json::from_str(data)?;
+            if message["method"] != "notifications/progress" {
+                return Ok(message);
+            }
+            if let Some(said) = message["params"]["message"].as_str() {
+                progress(said);
+            }
+        }
+    }
+    bail!("The edge's answer ended before it was said")
 }
 
 /// The file a client's token is kept in, beside its `network`: it holds the token and nothing else, and only this
@@ -601,7 +630,9 @@ impl Client {
     pub(crate) async fn held(&self, message: &[u8]) -> Result<Vec<u8>> {
         let Some(address) = self.address.as_deref() else { return Err(crate::rpc::unanswered().into()) };
         let url = format!("{}/mcp", address.trim_end_matches('/'));
-        let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None)
+        let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None, &|_| {
+                self.connection_moved(Connection::Waking);
+            })
             .await
             .map_err(|_| crate::rpc::unanswered())?;
         let says = |reason: &str| response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == reason));

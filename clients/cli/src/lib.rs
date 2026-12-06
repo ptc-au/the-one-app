@@ -148,6 +148,20 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     servers.set(&client);
     remote_shell_client::set(&client);
+    // A command whose network's server is waking up says so once, as it waits for it.
+    if service == "cli" {
+        let mut state = client.state();
+        tokio::spawn(async move {
+            let mut waking = false;
+            while state.changed().await.is_ok() {
+                let now = state.borrow().connection() == Connection::Waking;
+                if now && !waking {
+                    eprintln!("{}", Connection::Waking);
+                }
+                waking = now;
+            }
+        });
+    }
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     if let Some(device) = &device {
         device.opened(client.clone());

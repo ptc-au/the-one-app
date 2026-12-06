@@ -222,11 +222,15 @@ pub(crate) async fn reconnecting(client: std::sync::Weak<Client>) {
             let now = client.state.borrow().clone();
             match now {
                 State::Opening { .. } => {
-                    client.connection_moved(Connection::Reconnecting);
+                    if now.connection() == Connection::Offline {
+                        client.connection_moved(Connection::Reconnecting);
+                    }
                     client.admit(&now, None, false).await;
                 }
                 State::SignedIn { .. } if client.watching.load(Ordering::Relaxed) => {
-                    client.connection_moved(Connection::Reconnecting);
+                    if now.connection() == Connection::Offline {
+                        client.connection_moved(Connection::Reconnecting);
+                    }
                     // In the background (`rpc::background`), so a sleeping Cloudflare server isn't woken for it: as the Cloudflare server
                     // stops, the network's relay goes with it, so every client watching took itself for offline and
                     // pinged it awake within seconds (PTC, 5 Dec: all day, every 6 minutes). A person trying again asks
@@ -286,7 +290,7 @@ impl Client {
     }
 
     /// Moves whether its network answers to `next`, where its state has that.
-    fn connection_moved(&self, next: Connection) -> bool {
+    pub(crate) fn connection_moved(&self, next: Connection) -> bool {
         self.moved(|now| now.with(next))
     }
 

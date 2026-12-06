@@ -161,12 +161,12 @@ async function mcp(method, params = {}) {
   }
   let response
   try {
-    const headers = { "content-type": "application/json", traceparent: `00-${span.traceId}-${span.spanId}-01` }
+    const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", traceparent: `00-${span.traceId}-${span.spanId}-01` }
     // It says which client it is, as MCP's 2026-07-28 has each request say, as the app's does (`say` in `core/client`).
     // And what this page has seen of each app's data, which a server answers no older than.
     // And how long it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that stops waits
     // for it for no longer than, and which it gives up after: a request that says no more is waited for `WAITS`.
-    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, session: seen, timeout: WAITS, ...params._meta } }
+    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, session: seen, timeout: WAITS, progressToken: ++tokens, ...params._meta } }
     response = await fetch("/mcp", { method: "POST", headers, signal: AbortSignal.timeout(said._meta.timeout), body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: said }) })
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
@@ -190,7 +190,7 @@ async function mcp(method, params = {}) {
     location.replace(to)
     throw new Error(why ?? "Sign in again.")
   }
-  const { result, error } = await response.json().catch(() => (response.ok ? Promise.reject(new Error("Not JSON")) : {}))
+  const { result, error } = await answer(response).catch(() => (response.ok ? Promise.reject(new Error("Not JSON")) : {}))
   // An answer that isn't a JSON-RPC one (the edge's own 502 or 504) says neither: it's an error, as a result is never undefined.
   if (result === undefined && !error) {
     ended(`The server answered ${response.status}`)
@@ -199,9 +199,10 @@ async function mcp(method, params = {}) {
   }
   // The edge answered that the network is asleep, as it does a request in the background that finds no server on (it
   // neither holds nor wakes one for it): this browser reached the edge, so it's online. The next thing its person does wakes it.
-  const says = (/** @type {string} */ reason) => response.status === 503 && error?.data?.details?.some((/** @type {{ reason?: string }} */ detail) => detail.reason === reason)
+  const says = (/** @type {string} */ reason) => !!error?.data?.details?.some((/** @type {{ reason?: string }} */ detail) => detail.reason === reason)
   // Or that a server is on its way (`NETWORK_WAKING`), as one restarting onto an update or starting from asleep is: it's online, and asks again.
-  answered(response.status !== 503 || !!says("NETWORK_ASLEEP"), !!says("NETWORK_WAKING"))
+  // None answering is said in the status of a plain answer, and in the answer of a stream, whose status was said before it was known.
+  answered(!(response.status === 503 || says("NO_SERVER_ANSWERED")) || says("NETWORK_ASLEEP"), says("NETWORK_WAKING"))
   for (const [key, number] of Object.entries(result?._meta?.session ?? {})) {
     if (typeof number === "number" && !(seen[key] >= number)) seen[key] = number
   }
@@ -286,6 +287,30 @@ async function send() {
   // A report that can't be told is kept for the next try below, as it can't be reported another way.
   const sent = await fetch("/mcp", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(notification) }).catch(() => undefined)
   if (!sent?.ok) localStorage.setItem(REPORTS, JSON.stringify([...stored, ...reports()].slice(0, 300)))
+}
+/// The `progressToken` of each request this page asks, with which MCP asks for progress notifications while it runs.
+let tokens = 0
+/// What the edge answered: its JSON, or, where it answers a call that takes a while as a stream of server-sent events (MCP's
+/// streamable HTTP), its progress notifications and then its answer. A progress notification with a `message` says the
+/// edge is waiting for a server to take the call, which is waking up: it's said over the page until it's answered.
+/** @param {Response} response */
+async function answer(response) {
+  if (!response.headers.get("content-type")?.startsWith("text/event-stream")) return response.json()
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let read = ""
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) throw new Error("The edge's answer ended before it was said")
+    read += value
+    for (let end; (end = read.indexOf("\n\n")) >= 0; ) {
+      const data = read.slice(0, end).split("\n").find((line) => line.startsWith("data: "))
+      read = read.slice(end + 2)
+      if (!data) continue
+      const message = JSON.parse(data.slice(6))
+      if (message.method !== "notifications/progress") return message
+      if (message.params.message) connected("waking")
+    }
+  }
 }
 /// Since when no server has answered, which once one does is reported, if it was long enough to show.
 let unanswered = 0
