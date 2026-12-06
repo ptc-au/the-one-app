@@ -180,7 +180,7 @@ publish() {
     for (const one of all) if (one.draft && one.tag_name.split("-v")[0] === tag.split("-v")[0] && count(one.tag_name) < count(BUILD)) api("-X", "DELETE", `repos/${REPO}/releases/${one.id}`);
     // The one draft of the tag, made by `tooling/signoff`, which every part signing off a build uses too.
     const made = Bun.spawnSync(["tooling/signoff", "draft", tag, COMMIT], { stderr: "inherit" });
-    if (made.exitCode !== 0) throw new Error("the release's draft wasn't made");
+    if (made.exitCode !== 0) throw new Error("no draft was made for the release");
     const draft = JSON.parse(api(`repos/${REPO}/releases/${made.stdout.toString().trim()}`));
     const there = new Map(draft.assets.map(({ name, digest }) => [name, digest]));
     // A file already there, as a machine that signed it off uploaded it, counts as uploaded if it is the same.
