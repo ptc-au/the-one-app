@@ -9,7 +9,8 @@
 //
 // The opponent is a hacked server, holding every token a server has, none of which can write the edge: it says
 // whatever it likes of itself at any time (any build, published or not, up to date or not), as a server's reports
-// reach the updater (`relay/relay.ts`). The environment also publishes newer builds as a deploy runs (PTC's every few
+// reach the updater (`relay/relay.ts`). The environment also lists a published build's release (the server runtime its image is of) a while after it's published (20 s, 6 Dec),
+// publishes newer builds as a deploy runs (PTC's every few
 // minutes, 3 Dec), fails a deploy's check, fails a step after the edge is live (the Cloudflare server, the Logpush job,
 // the deployer: 5 Dec), ends the deployer's Workflow in an error the deploy didn't say (a new version of
 // the deployer, which the deploy deploys last, or Cloudflare failing a step), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
@@ -17,6 +18,7 @@
 // - no two deploys run at once, nor does the next stop one under way, so none rolls back over another's (both
 //   networks, 3 Dec);
 // - the edge is only ever a build the core published, and never goes back to one older than it was;
+// - a deploy takes the Cloudflare server's image of its own build's runtime, and fails, to be tried again, while that's not listed yet;
 // - no time passes while the update waits on a deploy that has ended;
 // - a deploy that failed is started again when its time comes, though the edge is on its build already, and one whose
 //   step after the edge was live failed is said to have failed (5 Dec: it showed as success);
@@ -48,6 +50,10 @@ type World = {
   deploy: Deploy | null;
   /** A deploy the next stopped under way, which `always` refuses. */
   stopped?: string;
+  /** How many builds' releases are listed: the runtime a deploy copies is the listed release's of its own build. */
+  listed: number;
+  /** The build whose release the Cloudflare server's image was taken from, as the last deploy took it. */
+  image: string;
   /** The edge's build, as Cloudflare has it live. */
   live: string;
   now: number;
@@ -60,7 +66,7 @@ type World = {
   alarms: number;
 };
 
-type Setup = { name: string; builds: number; edgeOnly?: boolean; fails: number; late?: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean; clearsLate?: boolean };
+type Setup = { name: string; builds: number; edgeOnly?: boolean; fails: number; late?: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean; clearsLate?: boolean; takesLatest?: boolean };
 
 function machine(setup: Setup): Machine<World> {
   const presence = (world: World): Record<string, Presence> =>
@@ -93,6 +99,8 @@ function machine(setup: Setup): Machine<World> {
         ? { published: BUILDS[0], latest: { "server-code": BUILDS[0], edge: build }, serving: { "server-code": BUILDS[0] } }
         : { published: build, latest: { "server-code": build, edge: build }, serving: { "server-code": build } })]);
     }
+    // The release of a published build is listed, as the latest's list names its runtime.
+    if (world.listed < world.published) out.push([`the release of ${BUILDS[world.listed + 1]} is listed`, { ...world, listed: world.listed + 1 }]);
     // The servers take the network's build, as `update.ts` checks they do.
     const build = world.updater.build;
     if (build && KEYS.some((key) => world.builds[key] !== build)) {
@@ -115,7 +123,9 @@ function machine(setup: Setup): Machine<World> {
         // what's live (`deployer/deploy.ts`).
         if (deploy.build !== BUILDS[world.published]) out.push([`the deploy of ${deploy.build} refuses, as the release is ${BUILDS[world.published]}`, ended(world, "not the release")]);
         else if (count(deploy.build) < count(world.live)) out.push([`the deploy of ${deploy.build} refuses, ${world.live} is live`, ended(world, "newer is live")]);
-        else out.push([`the deployer deploys ${deploy.build}`, { ...world, live: deploy.build, deploy: { ...deploy, step: "deployed", before: world.live } }]);
+        else if (!setup.takesLatest && world.listed < BUILDS.indexOf(deploy.build)) out.push([`the deploy of ${deploy.build} fails, as its release isn't listed yet`, ended(world, "its release isn't listed")]);
+        // The rule before 6 Dec: the image of the latest list's runtime, which is the earlier build's until its release is listed.
+        else out.push([`the deployer deploys ${deploy.build}`, { ...world, live: deploy.build, image: setup.takesLatest ? BUILDS[world.listed] : deploy.build, deploy: { ...deploy, step: "deployed", before: world.live } }]);
       } else {
         out.push([`the deploy of ${deploy.build} is live`, ended(world, null)]);
         // The edge is live as the build, and a step after it fails: the deploy ends saying so, without rolling back.
@@ -150,7 +160,7 @@ function machine(setup: Setup): Machine<World> {
 
   return {
     name: setup.name,
-    breaks: setup.outlives || setup.clearsOnNewer || setup.clearsLate,
+    breaks: setup.outlives || setup.clearsOnNewer || setup.clearsLate || setup.takesLatest,
     init: [
       {
         updater: { ...initial(), build: BUILDS[0], serving: { "server-code": BUILDS[0] }, latest: { "server-code": BUILDS[0], edge: BUILDS[0] }, edge: BUILDS[0] },
@@ -158,6 +168,8 @@ function machine(setup: Setup): Machine<World> {
         builds: Object.fromEntries(KEYS.map((key) => [key, BUILDS[0]])),
         deploy: null,
         live: BUILDS[0],
+        listed: 0,
+        image: BUILDS[0],
         now: START,
         published: 0,
         fails: setup.fails,
@@ -175,6 +187,7 @@ function machine(setup: Setup): Machine<World> {
       deploy && { ...deploy, until: deploy.until - now },
     ],
     always: (before, label, after) => {
+      if (label.startsWith("the deployer deploys") && after.image !== after.live) return `${after.live} was deployed with the image of ${after.image}'s runtime`;
       if (after.stopped) return `the deploy of ${after.stopped} was stopped under way by the next`;
       if (!BUILDS.slice(0, after.published + 1).includes(after.live)) return `the edge is ${after.live}, which the core never published`;
       if (count(after.live) < count(before.live) && !label.includes("rolls back")) return `the edge went back from ${before.live} to ${after.live}`;
@@ -210,6 +223,8 @@ export const machines: Machine<World>[] = [
   machine({ name: "a failed step after it's live, a failed check and an erring Workflow", builds: 2, fails: 1, late: 1, crashes: 1, lies: 1, alarms: 6 }),
   // What it was before 5 Dec: the edge being on the build cleared a deploy that failed after it was live.
   machine({ name: "the rule before: the edge on the build clears a deploy that failed", builds: 2, fails: 0, late: 1, crashes: 0, lies: 0, alarms: 4, clearsLate: true }),
+  // What it was before 6 Dec: a deploy took the latest list's runtime, which is the earlier build's until its release is listed.
+  machine({ name: "the rule before: a deploy takes the latest's runtime", builds: 2, fails: 0, crashes: 0, lies: 0, alarms: 4, takesLatest: true }),
   // What it was before 4 Dec: a newer build dropped the deploy under way.
   machine({ name: "the rule before: a newer build drops the deploy under way", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 3, clearsOnNewer: true }),
   machine({ name: "a deploy that doesn't stop at its end of time", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4, outlives: true }),

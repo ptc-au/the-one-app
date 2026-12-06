@@ -238,8 +238,14 @@ async function planned(deploy: Deploy, api: Cloudflare, at: URL): Promise<Plan> 
   await Promise.all(["servers", "relay"].map((kind) => tunnel(api, { id: zone.id, name: zone.name, account }, at, kind))).catch((error: Error) => {
     throw new Error(`${error.message}. The network's Cloudflare token needs Account › Cloudflare Tunnel › Edit and Zone › DNS › Edit`);
   });
-  const listed = await fetch(`${built.releases}/linux-x86_64.json?${Date.now()}`);
-  if (!listed.ok) throw new Error(`The core's release didn't answer (${listed.status})`);
+  // The runtime of this build's own release, not the latest's: GitHub's latest is the one before until the release is
+  // published (an edge deployed 20 s early kept the earlier build's server image, 6 Dec), and a newer one's after.
+  // The deploy fails until it's listed, and the update tries it again.
+  const tags = [`server-v${built.version}`, `edge-v${built.version}`];
+  const own = (tag: string) => built.releases.replace("/latest/download", `/download/${encodeURIComponent(tag)}`);
+  let listed: Response | undefined;
+  for (const one of tags) if ((listed = await fetch(`${own(one)}/linux-x86_64.json?${Date.now()}`)).ok) break;
+  if (!listed?.ok) throw new Error(`The core's release of ${built.version} isn't listed yet (${listed?.status}), which has the server runtime its image is of`);
   const { sha256, build } = ((await listed.json()) as Record<string, { sha256: string; build: string }>)["server-runtime"];
   return { account: zone.account, zone: { id: zone.id, name: zone.name }, version: built.version, workers: built.workers, before, runtime: { sha256, build } };
 }
