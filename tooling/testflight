@@ -300,6 +300,16 @@ sign --entitlements-xml-file "$work/app.entitlements" --exclude 'PlugIns/**' "$b
 rm "$work/distribution.p12" "$work/distribution.password"
 (cd "$work" && python3 -I -m zipfile -c app.ipa Payload)
 
+# Apple takes a second upload of a number as it takes the first, and refuses it only once it's processed, by email
+# (ITMS-90189; 6 Dec: 8017 and 8065, two releases of one commit 0 to 22 s apart), and `/v1/builds` lists neither for
+# minutes. So the uploads Apple has of the number are asked, under a lock this machine's releases share, held until
+# this one's upload is made.
+mkdir -p "$(dirname "$record")"
+exec 8>"$record.lock"
+flock 8
+taken=$(asc "/v1/apps/$app/buildUploads?filter%5BcfBundleVersion%5D=$number&limit=50" |
+  jq '[.data[] | select(.attributes.state.state != "FAILED")] | length')
+((taken == 0)) || { echo "Apple has an upload of $number already, which has $build's changes" && exit 0; }
 echo "Uploading $number ($build) as $identifier"
 ipa=$work/app.ipa
 # Apple's 409 says a build of that number is there already, which another release's upload of it made as this one
@@ -322,6 +332,7 @@ upload=$(asc /v1/buildUploads POST "$(jq -nc --arg app "$app" --arg number "$num
   exit 1
 }
 upload=$(jq -r .data.id <<<"$upload")
+exec 8>&-
 file=$(asc /v1/buildUploadFiles POST "$(jq -nc --arg upload "$upload" --argjson size "$(stat -c %s "$ipa")" '{data: {type: "buildUploadFiles",
   attributes: {fileName: "app.ipa", fileSize: $size, uti: "com.apple.ipa", assetType: "ASSET"},
   relationships: {buildUpload: {data: {type: "buildUploads", id: $upload}}}}}')")
