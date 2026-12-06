@@ -212,6 +212,8 @@ candidates broadly and cheaply, and leave the judging to the judge: put what's n
     one events subscribe --device --name greptimedb.alert_firing --name greptimedb.alert_resolved \
       --url-from <file>                             wakes an agent on this computer instead (Agent Board's skill says how)
 
+Where no server answers, the edge answers a device's poll for these two events itself, with the alerts it raised (`network down`, `telemetry not arriving`): a device hears them while the network is down, and a webhook is sent them too.
+
 ## Sampling
 
 Everything is kept: every span, metric and log line a server or client gathers. A span, with its metrics and logs, costs
