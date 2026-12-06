@@ -187,6 +187,9 @@ impl Server {
             .filter_map(|k| k.strip_prefix("network/deployed/")?.rsplit_once('/'))
             .filter(|(_, other)| *other == name)
             .map(|(owner, _)| owner)
+            // A listing with no version (`Listing::read`) is no app here: where it's a person's own, it must not hide
+            // the network's of the name, whose update or deploy it would send down the path of an untrusted app.
+            .filter(|owner| self.listed_app(owner, name).ok().flatten().is_some_and(|(_, _, l)| l["generation"].is_u64()))
             .collect();
         if owners.contains(&subject) {
             return Ok(Some(subject.to_string()));
