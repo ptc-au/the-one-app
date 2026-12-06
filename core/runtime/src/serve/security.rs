@@ -58,11 +58,11 @@ impl Server {
                 self.rename(args["from"].as_str().unwrap_or_default(), args["to"].as_str().unwrap_or_default()).await?
             }
             "network.edge" => {
-                // The edge's key and the X-Wing key it published, signed by it (`apps/encryption/edge/worker.ts`).
-                let (status, edge) = self.ask_edge("/encryption/keys/edge", "{}".into()).await?;
-                match (status, edge["edge"].as_str(), edge["x_wing"].as_str()) {
-                    (200, Some(key), Some(x_wing)) => json!({ "key": key, "xWing": x_wing }),
-                    _ => Value::Null,
+                // The edge's key and the X-Wing key it published, signed by it (`apps/encryption/edge/worker.ts`),
+                // asked of it once per run (`edge_machine`), as an app asks at each call it takes.
+                match self.edge_machine().await? {
+                    Some((key, x_wing)) => json!({ "key": key, "xWing": x_wing }),
+                    None => Value::Null,
                 }
             }
             "edge.fetch" => {
