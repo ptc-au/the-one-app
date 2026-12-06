@@ -630,9 +630,11 @@ async function pipelineMeasured(
   if (!part || !params) return false;
   const service = env[part as keyof Env] as unknown as Fetcher | undefined;
   if (typeof service?.fetch !== "function") return false;
+  const rawOtlp = params.otlp;
+  const otlp = (Array.isArray(rawOtlp) ? rawOtlp : rawOtlp ? [rawOtlp] : []) as { signal: string; otlp: string }[];
   const rawRecords = params.records;
   const records = (Array.isArray(rawRecords) ? rawRecords : rawRecords ? [rawRecords] : []) as Record<string, unknown>[];
-  if (!records.length) return false;
+  if (!records.length && !otlp.length) return false;
   const who = typeof from.who === "string" ? from.who : "";
   const owner = /^(?:(?:users|groups)\/[^/]+|network)(?=\/|$)/.exec(who)?.[0] ?? "link";
   const device = typeof from.device === "string" ? from.device : null;
@@ -709,11 +711,11 @@ async function pipelineMeasured(
       });
     }
   }
-  if (!traces.length && !logs.length && !metrics.length) return false;
+  if (!traces.length && !logs.length && !metrics.length && !otlp.length) return false;
   const res = await service.fetch("https://internal/telemetry/client", {
     method: "POST",
     headers: { "content-type": "application/json", "one-internal-telemetry": "1" },
-    body: JSON.stringify({ traces, logs, metrics }),
+    body: JSON.stringify({ traces, logs, metrics, ...(otlp.length && { otlp, owner, device }) }),
   });
   return res.ok;
 }

@@ -910,8 +910,16 @@ impl Server {
                 )
             })
             .await?;
-        let Some(occurrence) = rows.first().and_then(|r| serde_json::from_str::<Value>(r["occurrence"].as_str()?).ok())
-        else {
+        let mut occurrence = rows.first().and_then(|r| serde_json::from_str::<Value>(r["occurrence"].as_str()?).ok());
+        // Edge-raised network alert events live in the edge's Presence DO rather than the server's events_log.
+        if occurrence.is_none()
+            && subject == "network"
+            && self.config.address.is_some()
+            && let Ok((200, _, body)) = self.edge_request("/relay/event", &[], Some(json!({ "id": id }).to_string())).await
+        {
+            occurrence = serde_json::from_slice::<Value>(&body).ok();
+        }
+        let Some(occurrence) = occurrence else {
             return Err(gone());
         };
         let name = occurrence["name"].as_str().unwrap_or_default();

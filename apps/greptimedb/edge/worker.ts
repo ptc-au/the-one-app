@@ -37,6 +37,7 @@ import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor, ty
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type IdGenerator, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { verifiedKey } from "../../../core/edge/ask.ts";
 import { minute, SIGNALS, type Minute, type Signal } from "./minute.ts";
+import { decodeOtlp } from "./otlp.ts";
 
 interface PipelineStream {
   send(records: Record<string, unknown>[]): Promise<void>;
@@ -376,12 +377,18 @@ export default {
       if (request.method !== "POST" || request.headers.get("one-internal-telemetry") !== "1") {
         return new Response("Forbidden", { status: 403 });
       }
-      let batch: PipelineBatch;
+      let payload: PipelineBatch & { otlp?: { signal: string; otlp: string }[]; owner?: string; device?: string | null };
       try {
-        batch = (await request.json()) as PipelineBatch;
+        payload = (await request.json()) as typeof payload;
       } catch {
         return new Response("What was sent isn't JSON", { status: 400 });
       }
+      const decoded = payload.otlp?.length ? decodeOtlp(payload.otlp, payload.owner ?? "link", payload.device ?? null) : null;
+      const batch: PipelineBatch = {
+        traces: [...(payload.traces ?? []), ...(decoded?.traces ?? [])],
+        logs: [...(payload.logs ?? []), ...(decoded?.logs ?? [])],
+        metrics: [...(payload.metrics ?? []), ...(decoded?.metrics ?? [])],
+      };
       const ok = await sendToPipelines(batch);
       return new Response(null, { status: ok ? 204 : 503 });
     }

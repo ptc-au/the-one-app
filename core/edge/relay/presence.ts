@@ -501,7 +501,7 @@ export class Presence extends DurableObject<Env> {
     }[cause];
     const data = { network: network ?? null, rule, labels: { cause }, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: cause ${cause} (${minutes}). ${description}` };
     const event = firing ? "greptimedb.alert_firing" : "greptimedb.alert_resolved";
-    const occurrence = { eventId: `evt_${random()}`, name: event, timestamp: new Date(now).toISOString(), data, _meta: { place: rule } };
+    const occurrence = { eventId: `evt_greptimedb_network_${random().slice(0, 16)}`, name: event, timestamp: new Date(now).toISOString(), data, _meta: { place: rule } };
     const body = JSON.stringify({ eventId: occurrence.eventId, name: event, timestamp: occurrence.timestamp, data });
     await this.raised(occurrence, now);
     told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule, "one.cause": cause });
@@ -515,6 +515,12 @@ export class Presence extends DurableObject<Env> {
     const was = (await storage.get<Raised[]>("raised")) ?? [];
     const seq = (was.at(-1)?.seq ?? 0) + 1;
     await storage.put("raised", [...was.filter((kept) => now - Date.parse(kept.occurrence.timestamp) < RAISED), { seq, occurrence }]);
+  }
+
+  /** Looks up an edge-raised alert occurrence by its `eventId`, for `events_read` on the server. */
+  async read(id: string) {
+    const kept = (await this.ctx.storage.get<Raised[]>("raised")) ?? [];
+    return kept.find((r) => r.occurrence.eventId === id)?.occurrence ?? null;
   }
 
   /**

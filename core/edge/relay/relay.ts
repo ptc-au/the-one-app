@@ -43,6 +43,7 @@ export default {
     if (url.pathname === "/relay/released") return handleReleased(env, request);
     if (url.pathname === "/relay/admits") return handleAdmits(env, request);
     if (url.pathname === "/relay/subscriptions") return handleSubscriptions(env, request);
+    if (url.pathname === "/relay/event") return handleEvent(env, request);
     if (url.pathname === "/relay/environment") return handleEnvironment(env, request);
     // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
     // tunnel (`core/runtime/src/serve/tunnel.rs`), or in the Cloudflare server's container where it runs it
@@ -166,6 +167,19 @@ async function handleUpdate(env: Env, request: Request) {
 async function handleReleased(env: Env, request: Request) {
   if (request.method !== "POST") return refuse(405, "A release says it has published with a POST");
   return Response.json({ published: (await followCore(env)) ?? null }, { headers: { "one-version": env.VERSION } });
+}
+
+/** Looks up an edge-raised alert event by id, for `events_read` on the server. */
+async function handleEvent(env: Env, request: Request) {
+  if (request.method !== "POST") return refuse(405, "An event is read with a POST");
+  const admitted = await admit(env, request, await request.text());
+  if (admitted instanceof Response) return admitted;
+  if (admitted.admitted.until !== undefined) return refuse(403, "Only a server reads edge events here");
+  const id = typeof admitted.said.id === "string" ? admitted.said.id : "";
+  if (!id) return refuse(400, 'A server asks {"id": "..."}');
+  const found = await relay(env, (presence) => presence.read(id));
+  if (!found) return refuse(404, "No such edge event");
+  return Response.json(found);
 }
 
 /** Gives what `call` gives of the network's one `Presence` (`presence.ts`). */
