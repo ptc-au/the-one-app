@@ -9,14 +9,14 @@
 // - each step that decided otherwise here: where `rules.ts` is the same at the build the edge ran as here, the code
 //   that ran isn't what the check runs;
 // - each step that violated what `update.ts` checks of every step: two servers restarting at once, one told to go while
-//   it was the last ready server for anyone it acts for (but by Update Now), an update that doesn't take the newest
+//   it was the last ready server (but by Update Now), an update that doesn't take the newest
 //   build published, and preparing or restarting with no end in time;
 // - each thing the environment did that an assumption rules out, or that `update.ts`'s servers never do, which makes the
 //   check's fake for them too narrow: the alarm going before it was due (`do-alarm`, which also says how late it went, as
 //   no doc bounds that), and a report no server of the check says (the build it's taking said while up to date, or not
 //   said once it has checked it).
 // A step that moved nothing and told nobody anything isn't said, so a day holds only steps that did.
-import { alarmAt, covered, digest, expire, instructions, newer, update, PREPARING, RESTARTING, type ActsFor, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
+import { alarmAt, covered, digest, expire, instructions, newer, update, PREPARING, RESTARTING, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
 import { assumptions } from "./assumptions.ts";
 
 type Step = {
@@ -27,7 +27,6 @@ type Step = {
   reported: Record<string, Reported>;
   input?: Input;
   presence?: Record<string, Presence | null>;
-  acts_for?: ActsFor | null;
   edge: string | null;
   decided: string;
   alarm?: number | null;
@@ -81,7 +80,7 @@ for (const step of steps) {
   let after: State;
   let reported: Record<string, Reported>;
   if (step.step === "update") {
-    const decided = update(step.was, step.reported, step.input!, step.presence!, step.acts_for ?? undefined, step.edge ?? undefined, step.now);
+    const decided = update(step.was, step.reported, step.input!, step.presence!, step.edge ?? undefined, step.now);
     [after, reported] = [decided.state, decided.reported];
     if (digest(after, reported) !== step.decided || decided.alarm !== step.alarm) (sameRules(step.edge) ? say("decided otherwise", step, `${"published" in step.input! ? "a build published" : Object.keys(step.input!)[0]}: it decided otherwise here, at ${step.edge}`) : older.push(step));
   } else {
@@ -99,7 +98,7 @@ for (const step of steps) {
     const before = instructions(step.was, step.reported);
     const told = instructions(after, reported);
     for (const key of Object.keys(told).filter((key) => told[key] === "go" && before[key] !== "go"))
-      if (!after.now && !covered(key, step.presence, step.acts_for ?? undefined)) say("invariant", step, `${key.slice(0, 8)} was told to go while it was the last ready server for someone it acts for`);
+      if (!after.now && !covered(key, step.presence)) say("invariant", step, `${key.slice(0, 8)} was told to go while it was the last ready server`);
     // A newer build of what a server runs (`serving`) is what the update then takes, or a newer one it took already.
     if ("published" in step.input!) {
       const { published, serving } = step.input;

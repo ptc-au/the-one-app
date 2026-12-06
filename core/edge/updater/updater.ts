@@ -10,9 +10,8 @@
 // hears nothing new from it has nothing to do.
 import { DurableObject } from "cloudflare:workers";
 import type { EdgeDeploy } from "../deployer/deployer.ts";
-import { changes } from "../presigner/presigner.ts";
 import { durable } from "../durable.ts";
-import { digest, expire, hidden, initial, pseudonymous, said, statusOf, update, type ActsFor, type Input, type Presence, type Reported, type Said, type State } from "./rules.ts";
+import { digest, expire, hidden, initial, said, statusOf, update, type Input, type Presence, type Reported, type Said, type State } from "./rules.ts";
 
 declare global {
   interface Env {
@@ -23,8 +22,8 @@ declare global {
 
 export class NetworkUpdater extends DurableObject<Env> {
   async update(input: Input, presence: Record<string, Presence | null>): Promise<{ status: object; broadcast?: string }> {
-    const [state, reported, actsFor, now] = [(await this.ctx.storage.get<State>("state")) ?? initial(), await this.reported(), await this.actsFor(presence), Date.now()];
-    const decided = update(state, reported, input, presence, actsFor, this.env.VERSION, now);
+    const [state, reported, now] = [(await this.ctx.storage.get<State>("state")) ?? initial(), await this.reported(), Date.now()];
+    const decided = update(state, reported, input, presence, this.env.VERSION, now);
     if (decided.forget.length) await this.ctx.storage.delete(decided.forget.map((key) => `reported ${key}`));
     for (const key of decided.keep) await this.ctx.storage.put(`reported ${key}`, decided.reported[key]);
     await this.ctx.storage.put("state", decided.state);
@@ -39,7 +38,6 @@ export class NetworkUpdater extends DurableObject<Env> {
         reported: hidden(reported),
         input: hidden(input),
         presence,
-        acts_for: actsFor && pseudonymous(actsFor),
         edge: this.env.VERSION ?? null,
         decided: digest(decided.state, decided.reported),
         alarm: decided.alarm,
@@ -79,25 +77,13 @@ export class NetworkUpdater extends DurableObject<Env> {
     return Object.fromEntries([...kept].map(([at, said]) => [at.slice("reported ".length), said]));
   }
 
-  /**
-   * Whom each server acts for, as the edge sends calls by, which restarts only a server whose people have another
-   * (`covered` in `rules.ts`). Where the bucket doesn't answer, none is known, and none restarts while another is still preparing.
-   */
-  async actsFor(presence: Record<string, Presence | null>): Promise<ActsFor> {
-    try {
-      return await changes(this.env, (lists) => lists.actsFor(Object.keys(presence)));
-    } catch (error) {
-      console.log(JSON.stringify({ telemetry: { name: "network update", start: Date.now(), end: Date.now(), attributes: {}, error: `Whom each server acts for wasn't read: ${error}` } }));
-      return undefined;
-    }
-  }
 }
 
 /**
  * Says what a step of `rules.ts` (`update` or `expire`) was given and decided, as an event of its `network update` span
  * (the first line it says, or one saying the status where it says none), so `checks/trace-validation.ts` runs it again through
  * the same functions and the check's invariants. It holds nobody's data: a machine's name is left out (`hidden`), as nothing
- * decides by it, and whom a server acts for is a pseudonym, the same for the same (`pseudonymous`).
+ * decides by it.
  */
 function step(lines: Said[], state: State, reported: Record<string, Reported>, now: number, name: "update" | "expire", given: Record<string, unknown>) {
   if (!lines.length) lines.push(said(state, statusOf(state, reported), now));

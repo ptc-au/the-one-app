@@ -1,16 +1,15 @@
 // @pure
 // The network update's decisions (`updater.ts` keeps them and does what they say): each is handed what happened, the
-// time, who's here and who each server acts for, and gives the update as it is then, what every server is to do,
+// time and who's here, and gives the update as it is then, what every server is to do,
 // and what to say. So `checks/update.ts` runs these, unchanged, through every interleaving of what servers and the environment do.
 //
 //     up to date ──a newer build published: the server's, or a `one` that runs servers──► preparing
 //       every awake server not on its latest pair (the server build, and the `one` that runs it) downloads it and
 //       checks it starts
 //     preparing ──one checked──► restarting
-//       one server at a time restarts on it as each has checked it, and only where everyone it acts for has another
-//       server acting for them, or for the network, that's ready meanwhile (`covered`), as the edge sends their calls
-//       only to those (`mcp/mcp.ts`): a server that's the last for anyone goes once none is still preparing, or with
-//       Update Now, so those with cover go first, and the edge holds calls while it restarts (`origin.ts`).
+//       one server at a time restarts on it as each has checked it, and only where another is ready meanwhile
+//       (`covered`), as the edge sends calls only to those (`mcp/mcp.ts`): the last ready server goes once none is
+//       still preparing, or with Update Now, so those with cover go first, and the edge holds calls while it restarts (`origin.ts`).
 //       It never waits for a quiet moment, which a busy network never has (PTC, 2 Dec: its one server waited 1.5 h).
 //       One still preparing, slow or never finishing (PTC's systems server, 30 Nov), holds none that has checked it
 //     restarting ──► up to date
@@ -104,12 +103,6 @@ export type Input =
   /** How the deployer's deploy of the edge of `build` ended (`deployer/deployer.ts`): live, or why not, and whether as it isn't set up to (`setup`). */
   | { edge_deploy: { build: string; why?: string; setup?: boolean } };
 
-/**
- * Whom each server acts for, by its key, as the edge sends calls by (`Changes.actsFor` in the presigner): a user's or
- * group's prefix without its slash, or `network`. Not known, as where the bucket didn't answer, no server is covered.
- */
-export type ActsFor = Record<string, string[]> | undefined;
-
 /** A server taking part in an update, and when each step of it was reached, in ms after the build was published. */
 interface Taking {
   key: string;
@@ -147,7 +140,7 @@ export interface State {
    * then caught up.
    */
   skipped: string[];
-  /** Update Now was asked, so a server that's the last for someone restarts without waiting for others to prepare. */
+  /** Update Now was asked, so the last ready server restarts without waiting for others to prepare. */
   now?: boolean;
   /**
    * The one server that may restart: told to go, by when it's to be back, and whether it was seen to go, saying it's verifying or leaving. No other is told to go, whatever build each takes,
@@ -197,9 +190,6 @@ export const ANSWER = 60_000;
 export const DEPLOYING_EDGE = 10 * 60_000;
 /** How long a server that went back, or an edge deploy that failed, waits before it tries again, after its first time, its second, and every time after. */
 const RETRIES = [1, 5, 15].map((minutes) => minutes * 60_000);
-/** Who a server of the network acts for: everyone. */
-const NETWORK = "network";
-
 const MESSAGE = "notifications/one/update";
 
 /** A line GreptimeDB's Tail Worker keeps as a span (`apps/greptimedb/edge/worker.ts`). */
@@ -214,11 +204,10 @@ export type Said = {
   };
 };
 
-/** Everything a decision is handed besides the state: who's here, what each said, whom each acts for, the time. */
+/** Everything a decision is handed besides the state: who's here, what each said, the time. */
 interface Heard {
   presence: Record<string, Presence | null>;
   reported: Record<string, Reported>;
-  actsFor: ActsFor;
   now: number;
   said: Said[];
 }
@@ -229,7 +218,7 @@ export function initial(): State {
 
 /**
  * What the update is once it's told `input`, with who's here (`presence`), what each server said before
- * (`reported`), whom each acts for, the edge's build and the time: the new state and reports, which reports to keep and
+ * (`reported`), the edge's build and the time: the new state and reports, which reports to keep and
  * forget, what to say to Telemetry, its status, and what to broadcast to every server.
  */
 export function update(
@@ -237,13 +226,12 @@ export function update(
   wasReported: Record<string, Reported>,
   input: Input,
   presence: Record<string, Presence | null>,
-  actsFor: ActsFor,
   edgeVersion: string | undefined,
   now: number,
 ) {
   const state: State = copy(was);
   const reported: Record<string, Reported> = copy(wasReported);
-  const heard: Heard = { presence, reported, actsFor, now, said: [] };
+  const heard: Heard = { presence, reported, now, said: [] };
   const keep = new Set<string>();
   // A server the relay no longer knows, which it forgot as it was gone too long, is forgotten here too.
   const forget = Object.keys(reported).filter((key) => !(key in presence));
@@ -376,7 +364,7 @@ function begin(state: State, build: string, { presence, reported, now, said }: H
     tries,
     timings: {},
   } satisfies State);
-  if (!state.servers.length) finish(state, { presence, reported, actsFor: undefined, now, said });
+  if (!state.servers.length) finish(state, { presence, reported, now, said });
 }
 
 /** Whether a server that said `said` is already preparing the update's pair: one that has, begun. */
@@ -405,22 +393,16 @@ function takes(key: string, presence: Record<string, Presence | null>, reported:
 }
 
 /**
- * Whether everyone the server whose key is `key` acts for has another server that's ready and acts for them, or for
- * the network, as the edge sends their calls only to those (`mcp/mcp.ts`'s `forward`): so it may restart without
- * leaving anyone with none. A server of the network acts for everyone, so its cover is another of the network's.
+ * Whether another server is ready, as the edge sends calls only to those (`mcp/mcp.ts`'s `forward`): so the server whose
+ * key is `key` may restart without leaving the network with none.
  */
-export function covered(key: string, presence: Record<string, Presence | null>, actsFor: ActsFor) {
-  if (!actsFor) return false;
-  return (actsFor[key] ?? []).every((whom) =>
-    Object.keys(presence).some(
-      (other) => other !== key && presence[other]?.server_ready && (actsFor[other] ?? []).some((theirs) => theirs === whom || theirs === NETWORK),
-    ),
-  );
+export function covered(key: string, presence: Record<string, Presence | null>) {
+  return Object.keys(presence).some((other) => other !== key && presence[other]?.server_ready);
 }
 
 /** Moves the update on as far as what's known of every server lets it. */
 function step(state: State, heard: Heard) {
-  const { presence, reported, actsFor, now } = heard;
+  const { presence, reported, now } = heard;
   // The server that may restart was seen to go, as it says it's verifying, or leaves: its time to be back runs. Once
   // it's back, on any build, another may go.
   let slot = state.restarting;
@@ -490,10 +472,10 @@ function step(state: State, heard: Heard) {
     };
     // One at a time: the one that may restart is waited for.
     if (state.restarting || restarting.some((server) => server.went !== undefined)) return;
-    // The first that checked it and has cover goes; the last for anyone only once none is still preparing, so that one
+    // The first that checked it and has cover goes; the last ready one only once none is still preparing, so that one
     // with cover goes first, or when it's asked to now.
     const checked = restarting.filter((server) => server.prepared !== undefined);
-    const next = checked.find((server) => covered(server.key, presence, actsFor)) ?? (state.now || !state.servers.some(preparing) ? checked[0] : undefined);
+    const next = checked.find((server) => covered(server.key, presence)) ?? (state.now || !state.servers.some(preparing) ? checked[0] : undefined);
     if (next) go(next);
   }
 }
@@ -677,11 +659,6 @@ export function said(state: State, status: ReturnType<typeof statusOf>, now: num
  */
 export function hidden<T>(value: T): T {
   return JSON.parse(JSON.stringify(value), (key, inner) => (key === "name" ? undefined : inner));
-}
-
-/** Whom each server acts for, each but the network as its kind and a hash of it (`groups/1f2e3d4c`), as a step's event says it. */
-export function pseudonymous(actsFor: Record<string, string[]>): Record<string, string[]> {
-  return Object.fromEntries(Object.entries(actsFor).map(([key, whom]) => [key, whom.map((one) => (one === NETWORK ? one : `${one.split("/")[0]}/${fnv(one)}`))]));
 }
 
 /**

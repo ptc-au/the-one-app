@@ -6,7 +6,7 @@ import { problem } from "./status.ts";
 
 export const hex = { encode: bytesToHex, decode: hexToBytes };
 
-/** The network's own prefix. A server on its list acts for the network, and reaches every user's and group's blobs. */
+/** The network's own prefix. A server on its list reaches every user's and group's blobs. */
 export const NETWORK = "network/";
 
 export const isKey = (key: unknown): key is string => typeof key === "string" && /^[0-9a-f]{64}$/.test(key);

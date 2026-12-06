@@ -13,9 +13,9 @@
 // says it's verifying, then running, before its connection opens (on 30 Nov, at each restart).
 // After each step:
 // - one server restarts at a time;
-// - none is told to go while it's the last server answering for anyone it acts for, as the edge sends calls only to
-//   those, while another is still preparing and it isn't asked to now (Update Now), where one that hung counts until the
-//   relay could tell; the edge holds calls while the last restarts;
+// - none is told to go while it's the last server answering, as the edge sends calls only to those, while another is
+//   still preparing and it isn't asked to now (Update Now), where one that hung counts until the relay could tell; the
+//   edge holds calls while the last restarts;
 // - the update takes the newest build published;
 // - preparing ends within 10 minutes and restarting within 5, the last server's too, as it never waits for a quiet
 //   moment, which a busy network never has (PTC, 2 Dec);
@@ -35,7 +35,6 @@ import {
   ANSWER,
   PREPARING,
   RESTARTING,
-  type ActsFor,
   type Input,
   type Instruction,
   type Presence,
@@ -47,7 +46,7 @@ import {
 const SINCE = new Set(["published", "told", "until", "retry_at", "since", "hung"]);
 
 /** What a record keeps only to report (why a run ended, when, and the pair before), which decides nothing that follows. */
-const REPORTED = new Set(["ended", "unasked", "update_began", "previous", "subject"]);
+const REPORTED = new Set(["ended", "unasked", "update_began", "previous"]);
 
 /** When a server reached each step of an update, which decides nothing that follows. */
 const REACHED = new Set(["prepared", "went", "started", "ready"]);
@@ -134,7 +133,7 @@ function serve(record: Record, now: number, step: { step: string; [arg: string]:
 
 /** A start of `one serve run`, which starts the pair its record says, and that start saying it's running (`daemon.rs`). */
 function start(record: Record, now: number): Answer {
-  const begun = serve(record, now, { step: "begun", subject: "network" }).record;
+  const begun = serve(record, now, { step: "begun" }).record;
   return serve(begun, now, { step: "started", verifying: begun.server_update_status === "verifying" });
 }
 
@@ -188,7 +187,8 @@ type World = {
 
 type Setup = {
   name: string;
-  actsFor: Record<string, string[]>;
+  /** The keys of the network's servers. */
+  servers: string[];
   builds: number;
   crashes: number;
   /** Whether a server may hang, once. */
@@ -215,8 +215,7 @@ type Setup = {
 
 /** A network as `setup` has it, every server on the first build and the update up to date. */
 function machine(setup: Setup): Machine<World> {
-  const keys = Object.keys(setup.actsFor);
-  const actsFor: ActsFor = setup.actsFor;
+  const keys = setup.servers;
 
   /** Whether the build it runs said it's running at the network's edge: one being verified hasn't yet. */
   const running = (server: Server) => server.record.server_update_status !== "verifying";
@@ -238,7 +237,7 @@ function machine(setup: Setup): Machine<World> {
 
   /** Tells the updater `input`, and every server that's connected hears what it then says, if it says anything. */
   const tell = (world: World, input: Input): World => {
-    const decided = update(world.updater, world.reported, input, presence(world), world.updater.network_update_status === "up_to_date" ? undefined : actsFor, undefined, world.now);
+    const decided = update(world.updater, world.reported, input, presence(world), undefined, world.now);
     const servers = { ...world.servers };
     if (decided.broadcast)
       for (const key of keys)
@@ -368,7 +367,7 @@ function machine(setup: Setup): Machine<World> {
       const started = (record: Record): Server => ({ ...server, record, build: (record.server_update_status === "verifying" ? record.next : record.current)!.build, up: "connecting", answering: false, asked: undefined, doing: undefined, inPlace: undefined });
       if (server.up === "restarting") {
         // On the pair it's verifying.
-        const { record, status } = serve(server.record, world.now, { step: "begun", subject: "network" });
+        const { record, status } = serve(server.record, world.now, { step: "begun" });
         add(`${key} starts ${record.next!.build}`, (lost) => says(world, key, started(record), status, lost));
         if (world.fails > 0)
           add(`${key}'s ${server.record.next!.build} didn't start, so it went back to ${server.record.current!.build}`, (lost) => {
@@ -393,7 +392,7 @@ function machine(setup: Setup): Machine<World> {
       }
       if (server.up === "stopped") {
         const kept: Record = setup.image ? { ...server.record, server_update_status: "up_to_date", current: { build: BUILDS[0], program: PROGRAM }, next: null, went_back: null } : server.record;
-        const { record, status } = kept.server_update_status === "verifying" ? serve(kept, world.now, { step: "begun", subject: "network" }) : start(kept, world.now);
+        const { record, status } = kept.server_update_status === "verifying" ? serve(kept, world.now, { step: "begun" }) : start(kept, world.now);
         out.push([`${key} starts again`, says(world, key, started(record), status, false)]);
       }
     }
@@ -418,7 +417,6 @@ function machine(setup: Setup): Machine<World> {
   };
 
   const ready = (world: World, key: string) => world.servers[key].up === "running" && world.servers[key].answering && running(world.servers[key]);
-  const covers = (key: string, whom: string) => setup.actsFor[key].some((theirs) => theirs === whom || theirs === "network");
 
   return {
     name: setup.name,
@@ -457,18 +455,15 @@ function machine(setup: Setup): Machine<World> {
       const went = keys.find((key) => !told(before, key) && told(after, key));
       // One that hung is cover only until the relay could tell, as one that stopped just after is.
       const telling = (key: string) => after.servers[key].hung !== undefined && after.servers[key].up === "running" && after.now < after.servers[key].hung! + DROPPED;
-      // The last for someone goes once none is still preparing, or as it's asked to now.
+      // The last ready one goes once none is still preparing, or as it's asked to now.
       const waits = after.updater.servers.some((server) => server.prepared === undefined && server.ready === undefined) && !after.updater.now;
-      if (went && waits)
-        for (const whom of setup.actsFor[went])
-          if (!keys.some((other) => other !== went && covers(other, whom) && (ready(after, other) || telling(other))))
-            return `${went} was told to go while it was the last server answering for ${whom}`;
+      if (went && waits && !keys.some((other) => other !== went && (ready(after, other) || telling(other)))) return `${went} was told to go while it was the last server answering`;
       if (after.published && after.updater.build !== BUILDS[after.published]) return `the update takes ${after.updater.build}, not the newest, ${BUILDS[after.published]}`;
       const state = after.updater;
       // With no restart under way, one that's behind and could take the build waits on one that hung only for as long
       // as one that's here has to say it began: one that hasn't joined the update, or has checked it and has cover. One
-      // that went back waits for its own time to try again, one preparing for itself, and one that's the last for
-      // someone until none is preparing, as one with cover goes first. What ends
+      // that went back waits for its own time to try again, one preparing for itself, and one that's the last ready
+      // until none is preparing, as one with cover goes first. What ends
       // the wait is the updater's alarm, or the relay dropping the one that hung, which the updater hears (`seen`).
       const taking = (key: string) => state.servers.find((server) => server.key === key);
       const behind = keys.filter(
@@ -478,7 +473,7 @@ function machine(setup: Setup): Machine<World> {
           after.servers[key].up === "running" &&
           after.servers[key].build !== state.serving?.["server-code"] &&
           !state.went_back?.some(({ server }) => server === key) &&
-          (!taking(key) || (taking(key)!.prepared !== undefined && covered(key, presence(after), actsFor))),
+          (!taking(key) || (taking(key)!.prepared !== undefined && covered(key, presence(after)))),
       );
       const waited = state.servers.filter((server) => server.prepared === undefined && server.ready === undefined).map((server) => server.key);
       const alarm = alarmAt(state);
@@ -502,31 +497,30 @@ function machine(setup: Setup): Machine<World> {
   };
 }
 
-// Andre's own server, the network's, and a group's that doesn't take Andre's calls (PTC's systems server).
-const PTC = { a: ["users/andre"], n: ["network"], y: ["groups/systems"] };
+// Three servers of the network, as PTC's was while it had them.
+const THREE = ["a", "n", "y"];
 
 export const machines: Machine<World>[] = [
-  // The network's one server, as PTC's is while its Cloudflare server is stopped: it's the last for everyone.
-  machine({ name: "the network's one server", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 1, fails: 1, alarms: 3 }),
+  // The network's one server, as PTC's is while its Cloudflare server is stopped: it's the last ready one.
+  machine({ name: "the network's one server", servers: ["n"], builds: 2, crashes: 1, loses: 1, fails: 1, alarms: 3 }),
   // PTC's one server, its Cloudflare server, which starts again on its image's build each time it wakes.
-  machine({ name: "a server that starts again on its image's build", actsFor: { n: ["network"] }, builds: 2, crashes: 2, loses: 0, fails: 0, alarms: 3, image: true }),
-  machine({ name: "two newer builds before an update ends", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
-  machine({ name: "a newer build, and a server stopping at any step", actsFor: PTC, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
-  machine({ name: "a newer build, and a report lost", actsFor: PTC, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),
-  machine({ name: "a newer build, and an update failing", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3 }),
-  machine({ name: "a newer build, and a server hanging at any step", actsFor: PTC, builds: 2, crashes: 0, hangs: true, loses: 0, fails: 0, alarms: 3, most: 50_000_000 }),
+  machine({ name: "a server that starts again on its image's build", servers: ["n"], builds: 2, crashes: 2, loses: 0, fails: 0, alarms: 3, image: true }),
+  machine({ name: "two newer builds before an update ends", servers: THREE, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
+  machine({ name: "a newer build, and a server stopping at any step", servers: THREE, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
+  machine({ name: "a newer build, and a report lost", servers: THREE, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),
+  machine({ name: "a newer build, and an update failing", servers: THREE, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3 }),
+  machine({ name: "a newer build, and a server hanging at any step", servers: THREE, builds: 2, crashes: 0, hangs: true, loses: 0, fails: 0, alarms: 3, most: 50_000_000 }),
   // Releases of the UI library, the edge or the core's apps alone, which a server may take in place or start on.
-  machine({ name: "a server taking builds in place, stopping", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, inPlace: true }),
-  machine({ name: "servers taking builds in place, one failing to", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3, inPlace: true }),
-  machine({ name: "a server taking builds in place, a report lost", actsFor: { n: ["network"] }, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3, inPlace: true }),
-  machine({ name: "a server hanging, which the relay keeps as ready", actsFor: PTC, builds: 1, crashes: 0, hangs: true, keepsHung: true, loses: 0, fails: 0, alarms: 4 }),
-  machine({ name: "Andre's two servers and a group's, one stopping", actsFor: { a: ["users/andre"], b: ["users/andre"], y: ["groups/systems"] }, builds: 1, crashes: 1, loses: 0, fails: 0, alarms: 4 }),
+  machine({ name: "a server taking builds in place, stopping", servers: ["n"], builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, inPlace: true }),
+  machine({ name: "servers taking builds in place, one failing to", servers: THREE, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3, inPlace: true }),
+  machine({ name: "a server taking builds in place, a report lost", servers: ["n"], builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3, inPlace: true }),
+  machine({ name: "a server hanging, which the relay keeps as ready", servers: THREE, builds: 1, crashes: 0, hangs: true, keepsHung: true, loses: 0, fails: 0, alarms: 4 }),
+  machine({ name: "three servers, one stopping", servers: THREE, builds: 1, crashes: 1, loses: 0, fails: 0, alarms: 4 }),
   machine({
     name: "servers that say they're running before their apps have started",
-    // A group's server too, which may still be preparing: only then is a server that's the last for someone held back.
-    actsFor: { a: ["users/andre"], b: ["users/andre"], y: ["groups/systems"] },
+    servers: THREE,
     builds: 1,
-    crashes: 0,
+    crashes: 1,
     loses: 0,
     fails: 0,
     alarms: 2,

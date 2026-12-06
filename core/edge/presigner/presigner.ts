@@ -48,13 +48,8 @@ const LIST = /^network\/servers$/;
  */
 const SERVER = /^servers\/([0-9a-f]{64})\//;
 /**
- * Whom a server chose to act for, which its owner adds to: as much a change to who acts
- * for whom as a list's, so a write of it is held back from belief as one of a list is (`Changes`).
- */
-const MEMBERS = /^servers\/[0-9a-f]{64}\/members$/;
-/**
  * What every server of the network reads, whoever's it is: an app's code, which is open to everyone in the
- * network, which servers act for whom, who the network's first owner is, and what each owner has deployed. That's how a server runs an app someone else deployed, finds the server to pass a call on to,
+ * network, who the network's first owner is, and what each owner has deployed. That's how a server runs an app someone else deployed, finds the server to pass a call on to,
  * knows who may do anything where no app decides who may, updates, lists every app there is, lists every server,
  * `servers/`.
  */
@@ -326,7 +321,6 @@ async function sign(env: Env, by: string, token: string | null, body: string) {
   if (refused) return problem(403, refused);
   // Said before it's signed, so no list read from now on is believed until what's signed has had its time to land.
   if (LIST.test(ask.key)) await changes(env, (lists) => lists.hold(ask.operation === "write" ? "absent" : "any"));
-  if (MEMBERS.test(ask.key)) await changes(env, (lists) => lists.hold("any"));
   if (LOG.test(ask.key)) await changes(env, (lists) => lists.writing(ask.key));
   const { method, url, headers } = request(env, ask);
   url.searchParams.set("X-Amz-Expires", String(SIGNED_FOR));
@@ -356,7 +350,6 @@ async function write(env: Env, by: string, token: string | null, ask: string, se
   if (LIST.test(asked.key)) return listed(env, by, asked, await sent.text());
   // Said before it's sent, so no list read from now on is believed until what's sent has had its time to land.
   if (LIST.test(asked.key)) await changes(env, (lists) => lists.hold(asked.operation === "write" ? "absent" : "any"));
-  if (MEMBERS.test(asked.key)) await changes(env, (lists) => lists.hold("any"));
   if (LOG.test(asked.key)) await changes(env, (lists) => lists.writing(asked.key));
   const { method, url, headers } = request(env, asked);
   headers["content-length"] = length;
@@ -453,13 +446,12 @@ async function allowed(env: Env, by: string, token: string | null, { operation, 
   return `You aren't on its list of servers: to ${operation} ${key}, ${await notActing(lists, by)}`;
 }
 
-/** Why the server `by` doesn't act by the network's list of servers: it isn't on it, or it's on it but didn't choose the network (`servers/2`). */
+/** Why the server `by` isn't on the network's list of servers. */
 async function notActing(lists: Lists, by: string) {
   const { list } = await lists(NETWORK);
   const name = `${by.slice(0, 8)}…`;
   if (list === null) return `${NETWORK}servers doesn't exist yet`;
-  if (!list.includes(by)) return `${name} isn't on ${NETWORK}servers`;
-  return `${name} is on ${NETWORK}servers, but its servers/${name}/members doesn't name the network`;
+  return `${name} isn't on ${NETWORK}servers`;
 }
 
 /** The request to the bucket that `ask` is, unsigned: its method, URL and headers. */
@@ -495,7 +487,6 @@ export async function admits(lists: Lists, key: string, shown: string | null): P
   const [token, device = key, attestation] = (shown ?? "").split(".");
   const { list, by, until, signature } = claims(token);
   if (!isKey(key)) return null;
-  // A new server is on the list before it says whom it chose, the other side of acting for them (`servers/2`).
   if (by === undefined) return (await lists(NETWORK)).list?.includes(key) ? {} : null;
   if (!(until !== undefined && until > Date.now())) return null;
   if (device !== key && !(await signedBy(device, attestation, `one/run/1\n${key}`))) return null;
@@ -503,12 +494,9 @@ export async function admits(lists: Lists, key: string, shown: string | null): P
   return (await servers(lists)).includes(by) ? { until } : null;
 }
 
-/**
- * The keys of the servers that act for the network: each on its
- * list that chose the network, as its `servers/<key>/members` says.
- */
+/** The keys of the network's servers: the ones on its list. */
 export async function servers(lists: Lists): Promise<string[]> {
-  return (await lists(NETWORK)).acting;
+  return (await lists(NETWORK)).list ?? [];
 }
 
 /**
@@ -523,10 +511,9 @@ interface Asked {
   absent: boolean;
 }
 
-/** A list of servers as the bucket gave it, `null` where there's none yet, and those on it that chose whoever it's of. */
+/** A list of servers as the bucket gave it, `null` where there's none yet. */
 interface Listed {
   list: string[] | null;
-  acting: string[];
 }
 
 /**
@@ -542,8 +529,6 @@ interface Listed {
 export class Changes extends DurableObject<Env> {
   /** The lists of servers read lately, by their prefixes, as being read, and when each was asked for. */
   #lists = new Map<string, { at: number; list: Promise<string[] | null>; found?: string[] | null }>();
-  /** Whom each server chose, by its key, as being read, and when it was asked for. */
-  #members = new Map<string, { at: number; members: Promise<string[]> }>();
   /** Log entries the bucket said weren't there, by key, with when each was last asked about. */
   #absent = new Map<string, number>();
 
@@ -584,22 +569,14 @@ export class Changes extends DurableObject<Env> {
   }
 
   /**
-   * The lists of servers `prefixes` names, each with the servers on it that chose whoever it's of. Every copy of the
-   * presigner asks here, so each list and each server's choice is read from the bucket once every `KEPT` for the
-   * whole network, rather than once in each copy, of which Cloudflare runs dozens. What's being read is shared by
-   * whoever asks meanwhile.
+   * The lists of servers `prefixes` names. Every copy of the presigner asks here, so each list is read from the bucket
+   * once every `KEPT` for the whole network, rather than once in each copy, of which Cloudflare runs dozens. What's
+   * being read is shared by whoever asks meanwhile.
    */
   async lists(prefixes: string[]): Promise<Listed[]> {
     const [at, held] = [Date.now(), await this.until()];
     for (const [prefix, had] of this.#lists) if (at - had.at >= KEPT) this.#lists.delete(prefix);
-    for (const [key, had] of this.#members) if (at - had.at >= KEPT) this.#members.delete(key);
-    return Promise.all(
-      prefixes.map(async (prefix) => {
-        const list = await this.#list(prefix, at, held);
-        const chose = await Promise.all((list ?? []).map((key) => this.#chose(key, held)));
-        return { list, acting: (list ?? []).filter((_key, at) => chose[at].includes(prefix.slice(0, -1))) };
-      }),
-    );
+    return Promise.all(prefixes.map(async (prefix) => ({ list: await this.#list(prefix, at, held) })));
   }
 
   /** The list `prefix`, as read since any change to it and less than `KEPT` ago, or as the bucket has it now. */
@@ -610,34 +587,6 @@ export class Changes extends DurableObject<Env> {
     kept.list.then((found) => (kept.found = found), () => this.#lists.get(prefix) === kept && this.#lists.delete(prefix));
     this.#lists.set(prefix, kept);
     return kept.list;
-  }
-
-  /**
-   * Whom the server `key` chose (`chosen`), read again once it's been `KEPT`, or once a write of it or of a list was
-   * signed since (`held`): its owner choosing the network and the network adding it at once (PTC, 2 Dec, 2 s apart)
-   * otherwise had it on the list, sent calls, yet refused what it read for up to `KEPT`. One not there yet is read
-   * again next time, as a new server writes it as it starts.
-   */
-  #chose(key: string, held: { any: number }): Promise<string[]> {
-    const had = this.#members.get(key);
-    if (had && had.at > held.any) return had.members;
-    const kept = { at: Date.now(), members: chosen(this.env, key) };
-    const forget = () => this.#members.get(key) === kept && this.#members.delete(key);
-    kept.members.then((members) => members.length || forget(), forget);
-    this.#members.set(key, kept);
-    return kept.members;
-  }
-
-  /**
-   * Whom each of the servers `keys` acts for, both ways, and which calls are sent by (`servers`): each it chose whose
-   * list has it, without the list's slash, as `network`.
-   */
-  async actsFor(keys: string[]): Promise<Record<string, string[]>> {
-    const held = await this.until();
-    const chose = await Promise.all(keys.map((key) => this.#chose(key, held)));
-    const whom = [...new Set(chose.flat())];
-    const listed = await this.lists(whom.map((who) => `${who}/`));
-    return Object.fromEntries(keys.map((key, at) => [key, chose[at].filter((who) => listed[whom.indexOf(who)].acting.includes(key))]));
   }
 
   /** When lists read at or before it aren't believed, in milliseconds: any, and the ones that weren't there. */
@@ -665,7 +614,7 @@ export function reader(env: Env, key?: string): Lists {
   const read = new Map<string, Promise<Listed>>();
   let asking: { prefixes: string[]; asked: Promise<Asked> } | undefined;
   const lists: Lists = (prefix) => {
-    if (!prefix) return Promise.resolve({ list: null, acting: [] });
+    if (!prefix) return Promise.resolve({ list: null });
     if (read.has(prefix)) return read.get(prefix)!;
     // What's asked for before this request next waits is asked for at once: `allowed` asks for every list it needs so.
     if (!asking) {
@@ -679,13 +628,6 @@ export function reader(env: Env, key?: string): Lists {
     return listed;
   };
   return lists;
-}
-
-/** Whom the server `key` chose to act for, as its own `members` blob says, none where it has none yet. */
-async function chosen(env: Env, key: string): Promise<string[]> {
-  const got = await bucket(env).fetch(blob(env, `servers/${key}/members`));
-  if (!got.ok && got.status !== 404) throw new Error(`The bucket answered ${got.status} for servers/${key}/members`);
-  return got.ok ? got.json() : [];
 }
 
 /**
