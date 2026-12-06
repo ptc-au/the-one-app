@@ -608,15 +608,17 @@ export class Presence extends DurableObject<Env> {
     const now = Date.now();
     const answer = await fetch(this.env.ORIGIN, { signal: AbortSignal.timeout(PROBE), redirect: "manual" }).catch(() => null);
     await answer?.body?.cancel();
-    if (answer !== null && answer.status !== 530 && answer.status !== 502) {
+    // One that closed has no replica at once (530).
+    if (answer?.status === 530) return "empty";
+    if (answer !== null && answer.status !== 502) {
       await this.ctx.storage.delete("tunnel unanswered");
       return "answered";
     }
     // A replica whose server froze or lost its network is still Cloudflare's for a minute or more, and answers 502 or
-    // nothing (4 Dec: a frozen server's, for over 77 s), where one that closed has none at once (530). So 502 or no
-    // answer, for `DEAD` from the first, is none too, as of when it began.
-    const since = answer?.status === 530 ? now : ((await this.ctx.storage.get<number>("tunnel unanswered")) ?? now);
-    if (answer?.status !== 530) await this.ctx.storage.put("tunnel unanswered", since);
+    // nothing (4 Dec: a frozen server's, for over 77 s). So 502 or no answer, for `DEAD` from the first, is none too,
+    // as of when it began.
+    const since = (await this.ctx.storage.get<number>("tunnel unanswered")) ?? now;
+    await this.ctx.storage.put("tunnel unanswered", since);
     if (now - since < DEAD) return null;
     return "empty";
   }
