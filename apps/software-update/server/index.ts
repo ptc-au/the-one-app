@@ -191,7 +191,11 @@ export const publish_installer = mutation({
       args.platform, args.name, args.build, args.file, meta.size, args.sha256 ?? null,
     );
     if (before && before !== args.file) await env.BLOBS.delete(before);
-    return { installers: readInstallers(env) };
+    // The edge reads this blob where it is (`networkApp(env, "software-update", "installers")`): each installer's build, by
+    // platform, which its network's `latest` for a kind of machine follows (`core/edge/updater/core.ts`).
+    const kept = readInstallers(env);
+    await env.BLOBS.put("installers", JSON.stringify(Object.fromEntries(kept.map(({ platform, build }) => [platform, { build }]))));
+    return { installers: kept };
   },
 });
 
