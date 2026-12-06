@@ -52,6 +52,7 @@ const networkSchema = {
     },
     android_package: { type: ["string", "null"] },
     apple_app: { type: ["string", "null"] },
+    sleep_after: { type: ["integer", "null"], description: "How many minutes its Cloudflare server stays on once nobody uses it, if its owner chose" },
   },
   required: ["name", "icon"],
 } as const;
@@ -412,14 +413,14 @@ export const set_domains = mutation({
 
 /** The network's name, icon and logo, and its own apps, as the edge keeps them, with `given` set first. */
 async function networkSays(env: Env<"EDGE">, given: JsonObject) {
-  const { name, icon, logo, mark, android_package, apple_app } = await ask<Record<string, JsonValue>>(env, { ...given, ask: "network" });
-  return { name: name ?? null, icon: icon ?? null, logo, mark, android_package, apple_app };
+  const { name, icon, logo, mark, android_package, apple_app, sleep_after } = await ask<Record<string, JsonValue>>(env, { ...given, ask: "network" });
+  return { name: name ?? null, icon: icon ?? null, logo, mark, android_package, apple_app, sleep_after: sleep_after ?? null };
 }
 
 // Whoever invites names the network, and any member sees what it's called.
 export const network = query({
   description:
-    "Says the network's name, icon and logo, as its sign-in page and its web app show them and as its own apps are finished with, and its own iPhone app's ID and Android app's package name, which its passkeys and links are trusted to (`set_network`). Without them, it's the One App's",
+    "Says the network's name, icon and logo, as its sign-in page and its web app show them and as its own apps are finished with, its own iPhone app's ID and Android app's package name, which its passkeys and links are trusted to, and how long its Cloudflare server stays on once nobody uses it (`set_network`). Without them, it's the One App's",
   args: none,
   returns: networkSchema,
   handler: async (_args, env: Env<"EDGE">, ctx) => {
@@ -430,7 +431,7 @@ export const network = query({
 
 export const set_network = mutation({
   description:
-    "Sets the network's name, icon and logo, its own iPhone app's ID or its Android app's package name, each that's given, as `network` says them. Its icon is on a tile of its own, as a Home Screen, a tab and its apps show it; its logo is its mark alone, as its sign-in page draws it, one for a light page and one for a dark (either alone shows on both)",
+    "Sets the network's name, icon and logo, its own iPhone app's ID or its Android app's package name, or how long its Cloudflare server stays on once nobody uses it, each that's given, as `network` says them. Its icon is on a tile of its own, as a Home Screen, a tab and its apps show it; its logo is its mark alone, as its sign-in page draws it, one for a light page and one for a dark (either alone shows on both)",
   args: {
     type: "object",
     properties: {
@@ -448,6 +449,11 @@ export const set_network = mutation({
       apple_app: {
         type: ["string", "null"],
         description: "Its own iPhone app's ID, its team and bundle identifier, like X96JC3HCV7.au.org.powertochange.ptc.pilot (`tooling/testflight`): null for none",
+      },
+      sleep_after: {
+        type: ["integer", "null"],
+        minimum: 1,
+        description: "How many minutes its Cloudflare server, which runs while none of its other servers is on, stays on once nobody uses it: longer and a person coming back finds it on, shorter and it costs less. Null for 5",
       },
     },
   },

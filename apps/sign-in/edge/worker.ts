@@ -238,6 +238,11 @@ export class Who extends WorkerEntrypoint {
     return said(() => environmentOpened(name, sealed), "Who/environmentOpened");
   }
 
+  /** How long the network's Cloudflare server stays on with no call, in minutes, as its owner chose (`network`). */
+  sleepAfter() {
+    return said(async () => (await network()).sleep_after, "Who/sleepAfter");
+  }
+
   typedOpened(sealed: string, signed: unknown, owner: string) {
     return said(() => typedOpened(sealed, signed, owner), "Who/typedOpened");
   }

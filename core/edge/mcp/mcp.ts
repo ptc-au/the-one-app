@@ -43,6 +43,8 @@ declare global {
       /** A value of the servers' environment sealed to the edge's key, and opened, for its name (`relay/presence.ts`). */
       environmentSealed?(name: string, value: string): Promise<string>;
       environmentOpened?(name: string, sealed: string): Promise<string | null>;
+      /** How long the network's Cloudflare server stays on with no call, in minutes, as its owner chose, or `null` (`server/decide.ts`). */
+      sleepAfter?(): Promise<number | null>;
     };
     /** What each assistant let in over HTTP has seen of each app's data (`mcp/seen.ts`). */
     SEEN: DurableObjectNamespace<import("./seen.ts").Seen>;

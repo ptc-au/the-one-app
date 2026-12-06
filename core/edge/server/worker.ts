@@ -27,7 +27,7 @@ import { durable } from "../durable.ts";
 import type { Presence } from "../relay/common.ts";
 import type { Presence as Here } from "../relay/presence.ts";
 import { APPS } from "./apps.ts";
-import { decide, type Kept } from "./decide.ts";
+import { decide, IDLE, type Kept } from "./decide.ts";
 
 export { AppContainer, Apps } from "./apps.ts";
 
@@ -139,7 +139,7 @@ export class Fallback extends DurableObject<ServerEnv> {
     // Asked while it runs too: aside, it's no replica (`core/runtime/src/serve/tunnel.rs`), so the tunnel losing
     // the server it stepped aside for is seen. Disposed of once it's copied, so the call ends as it answers.
     using looked = await durable(this.env.PRESENCE, "network", (presence) => presence.looked());
-    const { tunnel, unserved, servers: listed } = looked;
+    const { tunnel, unserved, servers: listed, sleepAfter } = looked;
     const servers = listed.filter((key) => key !== mine);
     const here: Record<string, Presence | null> = Object.fromEntries(Object.entries(looked.presence));
     // One that stopped to take an update, and isn't back yet, is back within seconds.
@@ -157,6 +157,7 @@ export class Fallback extends DurableObject<ServerEnv> {
         tunnel,
         called: (mine && here[mine]?.last_call) || null,
         alarms: listed.flatMap((key) => (here[key]?.alarm ? [here[key].alarm] : [])),
+        idle: sleepAfter ?? IDLE,
       },
       kept,
     );

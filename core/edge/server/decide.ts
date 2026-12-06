@@ -12,7 +12,7 @@
 // every server still off; and for the network's timed jobs, as nothing else runs them while every server is off: at
 // the next alarm one of them saw (a person's timer, `core/runtime/src/serve/timer.rs`), and every `WAKE` for the
 // jobs that are due every
-// so often, which run late meanwhile. It stops once it has taken no call for `IDLE`, unless an alarm is due within it
+// so often, which run late meanwhile. It stops once it has taken no call for `Seen.idle`, unless an alarm is due within it
 // while no other server is ready to run it. Once another server is ready, the Cloudflare server steps aside
 // (`core/runtime/src/serve/presence.rs`): calls and leases go to that one, so it takes none, and the same rule
 // stops it.
@@ -31,7 +31,10 @@ export const RUN = 15_000;
 export const SAFETY = 60_000;
 /** How long a call is held at the edge for a server, as `origin.ts` has it: a call that found none longer ago has gone. */
 export const HOLD = 28_000;
-/** How long it runs with no call before it stops. */
+/**
+ * How long it runs with no call before it stops, unless the network's owner says otherwise (`Seen.idle`): long enough
+ * that a person going from one thing to the next doesn't wait for it to start again, as one start takes about a minute.
+ */
 export const IDLE = 5 * 60_000;
 /**
  * How long its own server may take to start, as it joins or moves the network's data to the runtime, which takes no
@@ -61,6 +64,11 @@ export type Seen = {
   called: number | null;
   /** When the next alarm each of the network's servers last saw is due, which for one gone may have passed. */
   alarms: number[];
+  /**
+   * How long it runs with no call before it stops: what the network's owner chose (`sign-in set_network`'s
+   * `sleep_after`), as a Cloudflare Container's `sleepAfter` is its owner's, or `IDLE`.
+   */
+  idle: number;
 };
 
 /**
@@ -130,8 +138,8 @@ function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
     const starting = !seen.up && !ready && now - started < START ? now : kept.starting;
     const active = Math.max(seen.called ?? 0, started, starting ?? 0);
     // An alarm another server that's ready runs isn't the Cloudflare server's to wait for.
-    const soon = !ready && seen.alarms.some((alarm) => alarm > now && alarm - now < IDLE);
-    if (now - active >= IDLE && !soon) return { act: "stop", kept: { started: null, slept: now, served, starting: null }, why: `it has taken no call for ${IDLE / 60_000} min` };
+    const soon = !ready && seen.alarms.some((alarm) => alarm > now && alarm - now < seen.idle);
+    if (now - active >= seen.idle && !soon) return { act: "stop", kept: { started: null, slept: now, served, starting: null }, why: `it has taken no call for ${seen.idle / 60_000} min` };
     return { act: "nothing", kept: { ...kept, started, served, starting }, why: "" };
   }
   const nothing = { act: "nothing" as const, kept: { ...kept, started: null, served, starting: null }, why: "" };

@@ -527,14 +527,16 @@ export class Presence extends DurableObject<Env> {
    * call last found no server. Each look was four calls to the edge, which Cloudflare bills each. The first look tells
    * it the Cloudflare server's Durable Object is there to be told (`tell`).
    */
-  async looked(): Promise<{ tunnel: Tunnel | null; servers: string[]; presence: Record<string, Here | null>; unserved: number | null }> {
+  async looked(): Promise<{ tunnel: Tunnel | null; servers: string[]; presence: Record<string, Here | null>; unserved: number | null; sleepAfter: number | null }> {
     if (!this.cloudflare) {
       this.cloudflare = true;
       await this.ctx.storage.put("cloudflare", true);
     }
     const tunnel = await this.probe();
     const servers = await listed(reader(this.env));
-    return { tunnel, servers, presence: await this.presence(servers), unserved: await this.lastUnserved() };
+    // How long it stays on with no call, in ms, as the network's owner chose (`sign-in set_network`'s `sleep_after`).
+    const minutes = (await this.env.WHO?.sleepAfter?.()) ?? null;
+    return { tunnel, servers, presence: await this.presence(servers), unserved: await this.lastUnserved(), sleepAfter: minutes && minutes * 60_000 };
   }
 
   /**

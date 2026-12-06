@@ -146,6 +146,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
         tunnel,
         called: forgets && state.forgot ? null : state.called,
         alarms: state.alarm === null ? [] : [state.alarm],
+        idle: IDLE,
       },
       state.kept,
     );
