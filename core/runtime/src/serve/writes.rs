@@ -9,11 +9,12 @@
 //! it runs, `ABORTED` (`WRITE_NOT_RUN`), which a page asks again after. A server that crashed as it ran one holds its
 //! claim as it starts again: the write may have been done, so it isn't done again, as Stripe's isn't.
 //!
-//! A server runs a write only while the edge said it's the active one, within `LEASE` of sending the report it said
-//! so in answer to (`presence.rs`). The edge moves the active server only once that one said it isn't ready, or said
-//! nothing for `SILENT` (45 s, `core/edge/relay/presence.ts`), so a server that's cut off from the edge stops writing
-//! before its replacement can start. A write it began meanwhile, and asked again of the replacement, is the one gap:
-//! the replacement has no record of it, so a failover in the middle of a write may do it twice.
+//! A server runs a write only while the edge last told it it's the active one, within `KEEPALIVE` of sending the last
+//! ping the edge answered over its WebSocket there (`presence.rs`). The edge moves the active server only once that
+//! one said it isn't ready, or its WebSocket ended `KEEPALIVE` before (`core/edge/relay/holder.ts`), so a server that's
+//! cut off from the edge stops writing before its replacement can start (`core/edge/checks/keepalive.ts`). A write it
+//! began meanwhile, and asked again of the replacement, is the one gap: the replacement has no record of it, so a
+//! failover in the middle of a write may do it twice.
 //!
 //! What a tool that says `noStore` answers (an encrypted item) is kept only encrypted to the device that asked
 //! (`client::sealed`), which its client opens (`opened` in `core/client/src/rpc.rs`); one from a browser keeps only
@@ -23,14 +24,10 @@
 use super::{Principal, Server};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// How long what a write answered is kept, in milliseconds.
 pub const KEPT: u64 = 24 * 60 * 60 * 1000;
-
-/// How long after sending the report the edge answered it's active in a server still runs writes: well within the
-/// `SILENT` (45 s) after which the edge takes a server that said nothing as gone, and two reports' time (every 15 s).
-pub const LEASE: Duration = Duration::from_secs(30);
 
 /// Whether this server may run writes now.
 #[derive(Debug)]
@@ -69,10 +66,10 @@ impl Store {
         }
     }
 
-    /// The edge said this server is active (`Some`, in answer to a report sent then) or isn't (`None`).
+    /// The edge said this server is active, and answered what it sent then (`Some`), or it isn't (`None`).
     pub fn active(&self, sent: Option<Instant>) {
         if let Lease::Until(until) = &mut *self.lease.lock().unwrap() {
-            *until = sent.map(|sent| sent + LEASE);
+            *until = sent.map(|sent| sent + super::presence::KEEPALIVE);
         }
     }
 

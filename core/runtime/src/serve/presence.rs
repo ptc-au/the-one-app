@@ -1,26 +1,50 @@
-//! What this server says it is at its network's edge, and what the edge answers: said as
-//! it starts, each time what it is changes, and every 15 s, which is how the edge knows it's here (`SILENT` in
-//! `core/edge/relay/presence.ts`). The edge answers which server is the network's active one, which runs the
-//! network's relay, and where the network's update is, which says what this server is to do of it (`decide`), as the
-//! network's updater (`core/edge/updater`) relies on. A server takes calls through the network's tunnel only while
-//! it's ready, and leaves it first as it stops.
+//! What this server says it is at its network's edge, and what the edge answers, over one WebSocket to the edge's
+//! `/presence` (`core/edge/relay/presence.ts`), which is how the edge knows it's here: said as it opens and each time
+//! what it is changes. The edge answers which server is the network's active one, which runs the network's relay, and
+//! where the network's update is, which says what this server is to do of it (`decide`), as the network's updater
+//! (`core/edge/updater`) relies on; and tells it again whenever any of that changes. A server takes calls through the
+//! network's tunnel only while it's ready, and leaves it first as it stops.
 use super::Server;
 use super::daemon::{self, Daemon};
 use super::liveness::Liveness;
 use super::tunnel::Tunnel;
 use crate::database::bucket::BucketStore;
 use client::serve::{Said, ServerUpdateStatus, Status};
+use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::CloseFrame;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
-/// How often it says what it is when nothing changes: a third of how long the edge waits on one that says nothing.
-const EVERY: Duration = Duration::from_secs(15);
+/// How long the edge takes a server whose WebSocket ended without its saying it's stopping as here still: the edge's
+/// `KEEPALIVE` (`core/edge/relay/holder.ts`). It sends `ping` every third of it, which the edge answers `pong`, and
+/// runs writes only while a ping it sent within it was answered (`writes.rs`), so it stops before the edge can make
+/// another server active (`core/edge/checks/keepalive.ts`).
+pub const KEEPALIVE: Duration = Duration::from_secs(30);
 
 /// How long it waits to look at the network's update again where the core's list hasn't the pair it's told to
 /// prepare yet: each kind's list is published apart.
 const LOOK_AGAIN: Duration = Duration::from_secs(60);
+
+type Socket = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// Its WebSocket at the edge while it's open.
+struct Session {
+    socket: Socket,
+    /// When it sent each ping the edge hasn't answered yet, which it answers in turn.
+    pings: std::collections::VecDeque<Instant>,
+    /// When it sent the last of what the edge answered: the ask to open it, or a ping.
+    answered: Instant,
+    /// Whether the edge last told it it's the network's active server, and it's ready.
+    active: bool,
+    /// How many times the edge last told it a server came or went.
+    moved: Option<i64>,
+    /// The devices it last said were connected.
+    devices: Value,
+}
 
 /// A server build and the `one` that runs it, as a server says it's on, checked, or taken to: either may be unsaid.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,38 +106,64 @@ impl Lifecycle {
         }))
     }
 
-    /// Says what it is at the edge, as it changes and every `EVERY`, until it stops: then it leaves the network's
-    /// tunnel, and says it's stopping.
+    /// Keeps its WebSocket at the edge open while it passes its liveness check, saying what it is as that changes,
+    /// until it stops: then it leaves the network's tunnel, stops writing, says it's stopping and closes it so.
     pub async fn run(self: Arc<Self>) {
         let mut stopping = self.daemon.stopping.subscribe();
         let mut updates = self.server.network_update.subscribe();
-        // Said again as it changes, and every `EVERY`; not for the network's update alone, which tells what this
-        // server last said, so saying it again each time made a new one each time, a few a second while it rolled out.
-        // What the update has it do changes what it is, which `changed` says.
+        let mut session: Option<Session> = None;
+        let mut ping = tokio::time::interval(KEEPALIVE / 3);
+        ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        // Said again as it changes; not for the network's update alone, which tells what this server last said, so
+        // saying it again each time made a new one each time, a few a second while it rolled out. What the update has
+        // it do changes what it is, which `changed` says.
         let mut say = true;
         loop {
             let stopped = *stopping.borrow();
-            if say || stopped {
-                self.look_others().await;
-                let live = self.liveness.passes();
-                self.tunnel.takes(live && self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
-                // One that fails its liveness check says nothing, so the edge takes it as gone (`liveness`).
-                if (live || stopped) && let Err(why) = self.report().await {
-                    eprintln!("Couldn't say this server's status at the edge, so it's said again: {why:#}");
+            let live = self.liveness.passes();
+            self.tunnel.takes(live && self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
+            if stopped {
+                return self.stop(session).await;
+            }
+            // One that fails its liveness check closes it, so the edge takes it as gone (`liveness`).
+            if !live {
+                session = None;
+            } else if session.is_none() && !self.network.address.is_empty() {
+                tokio::select! {
+                    opened = self.open() => match opened {
+                        Ok(opened) => {
+                            // A Cloudflare server knows whether it steps aside before it says what it is.
+                            self.look_others().await;
+                            (session, say) = (Some(opened), true);
+                        }
+                        Err(why) => eprintln!("Couldn't open this server's WebSocket at the edge, so it's opened again: {why:#}"),
+                    },
+                    _ = stopping.changed() => continue,
                 }
             }
-            if stopped {
-                self.server.writes.active(None);
-                return;
+            if say && let Some(open) = &mut session {
+                let said = self.said().await;
+                open.devices = said["devices"].clone();
+                if let Err(why) = open.socket.send(Message::text(said.to_string())).await {
+                    eprintln!("Couldn't say this server's status at the edge, so it opens its WebSocket again: {why:#}");
+                    session = None;
+                }
             }
-            say = true;
+            say = false;
             tokio::select! {
-                () = self.daemon.changed.notified() => {}
-                () = tokio::time::sleep(EVERY) => {}
+                () = self.daemon.changed.notified() => say = true,
+                _ = ping.tick() => say = self.pinged(&mut session).await,
+                heard = next(&mut session) => match heard {
+                    Some(Ok(message)) => say = self.heard(session.as_mut().expect("it's open"), message).await,
+                    Some(Err(why)) => {
+                        eprintln!("This server's WebSocket at the edge failed, so it's opened again: {why:#}");
+                        session = None;
+                    }
+                    None => session = None,
+                },
                 _ = updates.changed() => {
                     let update = updates.borrow_and_update().clone();
                     self.clone().instructed(update).await;
-                    say = false;
                 }
                 () = self.daemon.relay_registered.notified() => {
                     if let Some(endpoint) = self.server.endpoint.get() {
@@ -122,6 +172,101 @@ impl Lifecycle {
                 }
                 _ = stopping.changed() => {}
             }
+        }
+    }
+
+    /// Opens its WebSocket at the edge, signed as a GET is, with the TLS iroh reaches the relay with.
+    async fn open(&self) -> anyhow::Result<Session> {
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let path = "/presence";
+        let url = format!("{}{path}", self.network.address.trim_end_matches('/')).replacen("http", "ws", 1);
+        let mut request = url.into_client_request()?;
+        for (name, value) in self.network.signed(&self.key, path, "")? {
+            request.headers_mut().insert(name, value.parse()?);
+        }
+        let tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
+        let began = Instant::now();
+        let connector = tokio_tungstenite::Connector::Rustls(Arc::new(tls));
+        let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, true, Some(connector)).await.map_err(|error| match error {
+            tokio_tungstenite::tungstenite::Error::Http(refused) => {
+                anyhow::anyhow!("the edge answered {}: {}", refused.status(), String::from_utf8_lossy(refused.body().as_deref().unwrap_or_default()))
+            }
+            error => error.into(),
+        })?;
+        Ok(Session { socket, pings: Default::default(), answered: began, active: false, moved: None, devices: Value::Null })
+    }
+
+    /// Every third of `KEEPALIVE`: closes its WebSocket where no ping it sent within `KEEPALIVE` was answered, so it's
+    /// opened again, or pings. Gives whether the devices connected changed, which it says then: a run connects to the
+    /// relay and leaves for each terminal `one`, a few times a second at times (5 Dec).
+    async fn pinged(&self, session: &mut Option<Session>) -> bool {
+        let Some(open) = session else { return false };
+        if open.answered.elapsed() >= KEEPALIVE {
+            eprintln!("The edge answered none of this server's pings for {} s, so it opens its WebSocket again", KEEPALIVE.as_secs());
+            *session = None;
+            return false;
+        }
+        open.pings.push_back(Instant::now());
+        if let Err(why) = open.socket.send(Message::text("ping")).await {
+            eprintln!("Couldn't ping the edge, so this server opens its WebSocket again: {why:#}");
+            *session = None;
+            return false;
+        }
+        self.devices().await != open.devices
+    }
+
+    /// What it heard over its WebSocket: `pong`, by which its word that it's active lasts from the ping's sending, or
+    /// what the edge tells it. Gives whether it says what it is again: where the Cloudflare server steps aside or back.
+    async fn heard(self: &Arc<Self>, open: &mut Session, message: Message) -> bool {
+        let told: Value = match message {
+            Message::Text(text) if text.as_str() == "pong" => {
+                if let Some(sent) = open.pings.pop_front() {
+                    open.answered = sent;
+                    self.server.writes.active(open.active.then_some(sent));
+                }
+                return false;
+            }
+            Message::Text(text) => match serde_json::from_str(&text) {
+                Ok(told) => told,
+                Err(why) => {
+                    eprintln!("The edge said what isn't JSON: {why}");
+                    return false;
+                }
+            },
+            _ => return false,
+        };
+        if let Some(error) = told["error"].as_str() {
+            eprintln!("The edge didn't take this server's status: {error}");
+            return false;
+        }
+        if let Err(why) = self.write_build().await {
+            eprintln!("Couldn't write this server's build in the bucket: {why:#}");
+        }
+        open.active = self.told(&told).await;
+        self.server.writes.active(open.active.then_some(open.answered));
+        self.daemon.say(&Said::Reported { build: self.server.build_name() });
+        // Only one that came or went may have lost what it ran.
+        let moved = told["moved"].as_i64();
+        if moved == open.moved {
+            return false;
+        }
+        open.moved = moved;
+        let aside = self.aside.load(Ordering::SeqCst);
+        self.look_others().await;
+        aside != self.aside.load(Ordering::SeqCst)
+    }
+
+    /// Stops writing, then says it's stopping and closes its WebSocket so, which the edge takes as gone at once.
+    async fn stop(&self, session: Option<Session>) {
+        self.server.writes.active(None);
+        if let Err(why) = self.write_build().await {
+            eprintln!("Couldn't write this server's build in the bucket: {why:#}");
+        }
+        let Some(mut open) = session else { return };
+        let said = self.said().await.to_string();
+        let close = CloseFrame { code: CloseCode::Normal, reason: "stopping".into() };
+        if let Err(why) = async { open.socket.send(Message::text(said)).await?; open.socket.close(Some(close)).await }.await {
+            eprintln!("Couldn't say at the edge this server is stopping: {why:#}");
         }
     }
 
@@ -141,12 +286,8 @@ impl Lifecycle {
         }
     }
 
-    /// Says what it is at the edge, writes it in `servers/<key>/build` where it changed, and acts on what the edge
-    /// answers; then tells the program the edge took it as this build.
-    async fn report(self: &Arc<Self>) -> anyhow::Result<()> {
-        if self.network.address.is_empty() {
-            return Ok(());
-        }
+    /// The runs of clients connected to the relay, by the device each is for, as a server says them.
+    async fn devices(&self) -> Value {
         let mut devices: std::collections::BTreeMap<String, Vec<String>> = Default::default();
         let told = self.daemon.relay_devices.lock().unwrap().clone();
         let runs = [told, self.tunnel.devices().await].concat();
@@ -158,22 +299,14 @@ impl Lifecycle {
                 asked.push(run);
             }
         }
-        let mut said = daemon::presence(&self.daemon, &self.server.build_name(), &self.server.config.name, self.installed, json!(devices), None);
+        json!(devices)
+    }
+
+    /// What it says it is at the edge.
+    async fn said(&self) -> Value {
+        let mut said = daemon::presence(&self.daemon, &self.server.build_name(), &self.server.config.name, self.installed, self.devices().await, None);
         said["aside"] = json!(self.aside.load(Ordering::SeqCst));
-        let said = said.to_string();
-        let path = "/presence";
-        let mut request = client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/'))).body(said.clone());
-        for (name, value) in self.network.signed(&self.key, path, &said)? {
-            request = request.header(name, value);
-        }
-        let sent = std::time::Instant::now();
-        let response = request.timeout(Duration::from_secs(10)).send().await?;
-        anyhow::ensure!(response.status().is_success(), "the edge didn't take it: {}", response.status());
-        let heard: Value = response.json().await?;
-        self.write_build().await?;
-        self.heard(heard, sent).await;
-        self.daemon.say(&Said::Reported { build: self.server.build_name() });
-        Ok(())
+        said
     }
 
     /// Writes what this server says of itself in `servers/<key>/build`, where it changed:
@@ -200,13 +333,11 @@ impl Lifecycle {
         Ok(())
     }
 
-    /// What the edge answered a report `sent` then: which server runs the network's relay, which is active, and the
-    /// network's update.
-    async fn heard(self: &Arc<Self>, heard: Value, sent: std::time::Instant) {
+    /// What the edge told: which server runs the network's relay, which is active, and the network's update. Gives
+    /// whether this server runs writes: it's the active one and it's ready (`writes`).
+    async fn told(self: &Arc<Self>, heard: &Value) -> bool {
         let me = &self.server.config.key;
-        // It runs writes while the edge says it's the active one and it's ready (`writes`).
         let active = heard["active"]["key"].as_str() == Some(me.as_str()) && self.daemon.ready();
-        self.server.writes.active(active.then_some(sent));
         self.tunnel.relay(heard["relay"].as_str() == Some(me), Some(&self.daemon), &self.network, &self.key).await;
         if let (Some(epoch), key) = (heard["active"]["epoch"].as_i64(), heard["active"]["key"].as_str()) {
             let mut active = self.server.active.lock().unwrap();
@@ -230,11 +361,12 @@ impl Lifecycle {
             self.server.relay_runs(devices);
         }
         // Acted on as the run loop hears it, as what the edge tells through the tunnel is (`Server::network_update`).
-        // Only where it changed: the edge answers it with every report, and the run loop reports again as it changes.
+        // Only where it changed: the edge tells it with all else, and this server says what it is again as it changes.
         if let Some(update) = heard["update"].as_str().and_then(|u| serde_json::from_str::<Value>(u).ok()) {
             let update = update["params"].clone();
             self.server.network_update.send_if_modified(|was| *was != update && { *was = update; true });
         }
+        active
     }
 
     /// What the network's updater says, `update`: kept, and what this server is to do of it said to the program.
@@ -311,6 +443,14 @@ impl Lifecycle {
                 self.daemon.say(&Said::Prepare);
             }
         }
+    }
+}
+
+/// What its WebSocket at the edge says next, where it's open; nothing ever where it isn't.
+async fn next(session: &mut Option<Session>) -> Option<Result<Message, tokio_tungstenite::tungstenite::Error>> {
+    match session {
+        Some(open) => open.socket.next().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -393,11 +533,8 @@ pub fn on_cloudflare() -> bool {
     std::env::var("ONE_FALLBACK").is_ok_and(|value| value == "1")
 }
 
-/// How recently a server that isn't connected was seen, in milliseconds, for it to be coming back (`OneCore.Servers`'s `@left`).
-const LEFT: i64 = 60_000;
-
 /// What the edge says of the network's servers other than this one: whether one is ready, and which are gone: not here
-/// as ready, starting or stopping, connected, or seen within `LEFT`, which one restarting onto an update is.
+/// as ready, starting or stopping (which the edge tells every server again as it ends), or connected.
 pub struct Others {
     pub ready: bool,
     /// The servers that aren't here, or are aside (a Cloudflare server takes no calls): a database whose lease one holds is taken over.
@@ -416,13 +553,11 @@ pub async fn others(network: &client::Network, key: &::iroh::SecretKey, listed: 
         request = request.header(name, value);
     }
     let presence: Value = request.timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await?;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
     let at = |key: &&str| presence["presence"][*key].clone();
     let here = |at: &Value| {
         at["server_ready"] == true
             || matches!(at["server_daemon_status"].as_str(), Some("starting" | "stopping"))
             || at["connected"] == true
-            || at["last_seen"].as_i64().is_some_and(|seen| now - seen < LEFT)
     };
     Ok(Others {
         ready: keys.iter().any(|key| at(key)["server_ready"] == true),

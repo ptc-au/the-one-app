@@ -6,7 +6,7 @@
 //! that's up, as a device still reaching one the edge has cut off does. A server runs a write only while it holds the
 //! lease, which the edge gives the active one; it may lapse at any time. The outside world is the opponent: a server
 //! crashes and starts again (its store kept, its lease gone), and the edge moves the active server to the other, a new
-//! epoch, only once the active one's lease has lapsed (`LEASE` under the edge's `SILENT`). In every run:
+//! epoch, only once the active one's lease has lapsed (`core/edge/checks/keepalive.ts` checks the edge does). In every run:
 //! - no two servers hold the lease at once, and a write starts only on one that holds it;
 //! - on each server, a key runs one call, once, however often it restarts;
 //! - an ask answered from what was kept gets what that run answered, and only for that call;

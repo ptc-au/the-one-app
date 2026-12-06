@@ -48,7 +48,8 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 client = { path = "../client", features = ["relay"] }
 iroh.workspace = true
 # `env.CHROME` talks to Chrome over its DevTools Protocol, on a WebSocket.
-tokio-tungstenite = "0.30"
+# Its own TLS is never used: the server gives it the one iroh reaches the relay with (`presence.rs`).
+tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 dirs = "7"
 regex = "1"
 croner = "5"

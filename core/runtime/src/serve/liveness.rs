@@ -2,7 +2,7 @@
 //! runtime to ask each of its isolates' threads, which every call goes through, and each must answer within
 //! `DEADLINE`. It asks from a thread of its own, so a runtime that's stuck is found too. The server says what it is at
 //! the edge (`presence`) and takes calls through the tunnel only while that passes, so one that's stuck is gone at the
-//! edge within a minute (`SILENT` in `core/edge/relay/presence.ts`), and isn't ready or anyone's cover in the network's
+//! edge `KEEPALIVE` after it closes its WebSocket there (`presence.rs`), and isn't ready or anyone's cover in the network's
 //! update until it passes again. One that fails it for `RESTART` exits, and the system starts it again: `one serve run`
 //! ends as its server does, and systemd restarts its unit (`clients/cli/src/serving.rs`).
 //!
