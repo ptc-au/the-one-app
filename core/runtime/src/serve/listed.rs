@@ -8,6 +8,7 @@
 //! server only loads it. An app deployed before builds were kept is built by the first server that loads it, which keeps it.
 use super::Server;
 use crate::database::bucket::{BucketStore, List};
+use futures::{stream, StreamExt};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -15,6 +16,9 @@ use std::sync::Arc;
 /// How often the listings are looked at, in seconds, as well as when a server that deployed or renamed says so
 /// (`one/deployed`, `one/renamed`). Each look is one listing of the bucket, and a read of each blob whose etag changed.
 pub const EVERY: u64 = 600;
+
+/// How many apps are read from the bucket at once.
+const TOGETHER: usize = 16;
 
 const PREFIX: &str = "network/deployed/";
 
@@ -92,9 +96,18 @@ impl Server {
             .into_values()
             .filter(|l| !seen.get(&l.name).is_some_and(|had| had.key == l.key && had.code == l.code))
             .collect();
+        // Each app's reads from the bucket wait on its latency, so they're made together.
         let mut unpacked = vec![];
-        for listing in changed {
-            match self.unpack_listed(&listing).await {
+        let results: Vec<_> = stream::iter(changed)
+            .map(|listing| async move {
+                let root = self.unpack_listed(&listing).await;
+                (listing, root)
+            })
+            .buffer_unordered(TOGETHER)
+            .collect()
+            .await;
+        for (listing, root) in results {
+            match root {
                 Ok(root) => unpacked.push((listing, root)),
                 Err(e) => {
                     eprintln!("{} deployed as {} wasn't loaded: {e:#}", listing.name, listing.code);
@@ -102,14 +115,23 @@ impl Server {
                 }
             }
         }
-        for (listing, root) in unpacked {
-            let why = match self.load_listed(&listing, root).await {
-                Ok(()) => None,
-                Err(e) => {
-                    eprintln!("{} deployed as {} wasn't loaded: {e:#}", listing.name, listing.code);
-                    Some(format!("{e:#}"))
-                }
-            };
+        let results: Vec<_> = stream::iter(unpacked)
+            .map(|(listing, root)| async move {
+                let built = self.built_listed(&listing, root).await;
+                (listing, built)
+            })
+            .buffer_unordered(TOGETHER)
+            .collect()
+            .await;
+        for (listing, built) in results {
+            let why = match built {
+                Ok(built) => self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await.err(),
+                Err(e) => Some(e),
+            }
+            .map(|e| {
+                eprintln!("{} deployed as {} wasn't loaded: {e:#}", listing.name, listing.code);
+                format!("{e:#}")
+            });
             seen.insert(listing.name.clone(), listing.seen(why));
         }
         self.told_apps();
@@ -138,17 +160,14 @@ impl Server {
         }
     }
 
-    /// Loads the app `listing` names from its kept build. Fails where it has no code (`code`).
-    async fn load_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<()> {
+    /// The app `listing` names, from its kept build. Fails where it has no code (`code`).
+    async fn built_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<crate::apps::Built> {
         let (tools, images, builds) = (self.code().tools.clone(), self.images(), self.config.work.join("builds"));
-        let built = {
-            let (listing, bucket) = (listing.clone(), self.config.bucket.clone());
+        let (listing, bucket) = (listing.clone(), self.config.bucket.clone());
+        let built =
             tokio::task::spawn_blocking(move || listing.built(&*bucket, &tools, &root, images.as_deref(), &builds))
-                .await??
-        };
-        let built = built.ok_or_else(|| anyhow::anyhow!("it has no server/index.ts, which is what this server runs"))?;
-        self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await?;
-        Ok(())
+                .await??;
+        built.ok_or_else(|| anyhow::anyhow!("it has no server/index.ts, which is what this server runs"))
     }
 }
 
@@ -230,8 +249,9 @@ impl Listing {
     /// Unpacks the source the bucket keeps of the app this names, under `work`.
     pub fn unpack(&self, bucket: &(impl BucketStore + ?Sized), work: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
         let key = format!("{}source.zip", kept(&self.owner, &self.name, &self.code)?);
-        let source =
-            || bucket.read(&key)?.map(|(zip, _)| zip).ok_or_else(|| anyhow::anyhow!("{key} isn't in the bucket"));
+        let source = || {
+                    bucket.read(&key)?.map(|(zip, _)| zip).ok_or_else(|| anyhow::anyhow!("{key} isn't in the bucket"))
+        };
         crate::apps::unpack(work, &self.name, &self.code, source)
     }
 
