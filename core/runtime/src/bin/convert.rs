@@ -12,6 +12,7 @@
 //!
 //! Usage (the bucket from `BUCKET`, `ACCESS_KEY_ID` and `SECRET_ACCESS_KEY`, as `serve`'s):
 //!   convert network --work <folder> [--apps a,b] [--runtime <folder> --ui <folder>] [--address <edge>] [--key <server-key>]
+//!     [--databases <owner>/own/<app>/,…]: only those, on a network switched already, each to a place still empty
 //!   convert token <base64-erlang-token>
 //!   convert hash <version|asked|etag|skills> [json-file]
 use anyhow::{Context, Result, anyhow, bail};
@@ -91,7 +92,9 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let work = PathBuf::from(flags.get("work").context("--work is needed")?);
     let env = |name: &str| std::env::var(name).with_context(|| format!("{name} is needed in the environment"));
     let s3 = Arc::new(S3Bucket::new(&env("BUCKET")?, &env("ACCESS_KEY_ID")?, &env("SECRET_ACCESS_KEY")?)?);
-    if s3.read(&format!("{RUNTIME}switched"))?.is_some() {
+    // Given `--databases`, only those (`<owner>/own/<app>/`) move, each to a place the runtime has nothing in yet.
+    let only: Option<BTreeSet<String>> = flags.get("databases").map(|list| list.split(',').map(String::from).collect());
+    if only.is_none() && s3.read(&format!("{RUNTIME}switched"))?.is_some() {
         bail!(
             "This network runs on the runtime already ({RUNTIME}switched): converting again would lose what was written since"
         );
@@ -138,6 +141,15 @@ fn cmd_network(args: &[String]) -> Result<()> {
         let map = MAPS.iter().find(|(name, _)| *name == app.app).map(|(_, sql)| sql.to_string());
         for owner in owners.get(&app.app).into_iter().flatten() {
             let prefix = format!("{owner}/own/{}/", app.app);
+            if only.as_ref().is_some_and(|only| !only.contains(&prefix)) {
+                continue;
+            }
+            if only.is_some() {
+                let place = app.encrypted.as_ref().map_or(prefix.clone(), |rel| format!("{owner}/{rel}/"));
+                if !runtime.list(&place)?.is_empty() {
+                    bail!("{place} has the runtime's data already, which converting would replace");
+                }
+            }
             let file = |folder: &str| work.join(folder).join(format!("{}_{}.sqlite", owner.replace('/', "_"), app.app));
             handled.insert(prefix.clone());
             let (old, codec) = if let Some(ref rel) = app.encrypted {
@@ -199,8 +211,9 @@ fn cmd_network(args: &[String]) -> Result<()> {
                 };
                 (old, Codec::Plain)
             };
-            // Of an app that keeps the network's data alone, a person's or group's database has nowhere to go.
-            if app.network && owner != "network" {
+            // Of an app that keeps the network's data alone, a person's or group's database is theirs alone, as an
+            // Actor of the app run for them reads it, and is moved only when named.
+            if app.network && owner != "network" && only.is_none() {
                 let held = old.as_deref().map(rows_held).transpose()?.unwrap_or_default();
                 if held > 0 {
                     println!("{prefix}: left as it is, as the app keeps only the network's data now, and it holds {held} rows");
@@ -315,7 +328,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
     let elsewhere: BTreeSet<&str> = keys
         .iter()
         .filter_map(|k| k.find("/log/").or_else(|| k.find("/snapshot/")).map(|at| &k[..=at]))
-        .filter(|prefix| !handled.contains(*prefix))
+        .filter(|prefix| only.is_none() && !handled.contains(*prefix))
         .collect();
     let mut others = BTreeSet::new();
     let mut archived = 0;
@@ -359,7 +372,7 @@ fn cmd_network(args: &[String]) -> Result<()> {
     }
 
     // Git Repos' list of repos, which One Core kept in an artifact of the app's old name, `repos`, and the runtime keeps in its own.
-    for key in keys.iter().filter(|k| k.starts_with("network/own/repos/index/")) {
+    for key in keys.iter().filter(|k| only.is_none() && k.starts_with("network/own/repos/index/")) {
         let to = key.replacen("network/own/repos/", "network/own/git-repos/", 1);
         let (body, _) = s3.read(key)?.context("a repo's entry was removed as it was read")?;
         s3.write(&to, &body)?;
@@ -410,13 +423,14 @@ impl Drop for Scratch {
 const RUNTIME: &str = "runtime/";
 
 /// What moved between One Core's version of an app and the runtime's, by app (`tooling/cutover/<app>.sql`).
-const MAPS: [(&str, &str); 7] = [
+const MAPS: [(&str, &str); 8] = [
     ("backups", include_str!("../../../../tooling/cutover/backups.sql")),
     ("containers", include_str!("../../../../tooling/cutover/containers.sql")),
     ("encryption", include_str!("../../../../tooling/cutover/encryption.sql")),
     ("home-screen", include_str!("../../../../tooling/cutover/home-screen.sql")),
     ("soft-delete", include_str!("../../../../tooling/cutover/soft-delete.sql")),
     ("software-update", include_str!("../../../../tooling/cutover/software-update.sql")),
+    ("stats", include_str!("../../../../tooling/cutover/stats.sql")),
     ("vault", include_str!("../../../../tooling/cutover/vault.sql")),
 ];
 
