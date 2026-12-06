@@ -49,7 +49,6 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 client = { path = "../client", features = ["relay"] }
 iroh.workspace = true
 # `env.CHROME` talks to Chrome over its DevTools Protocol, on a WebSocket.
-sd-notify = "0.5"
 # Its own TLS is never used: the server gives it the one iroh reaches the relay with (`presence.rs`).
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 dirs = "7"
@@ -71,6 +70,10 @@ mime_guess = "2"
 # Stopping a command's whole process group once it runs out of time (`env.SHELL`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# systemd, which restarts a server that's stuck (`src/serve/watchdog.rs`), runs only on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+sd-notify = "0.5"
 
 # An Android phone's screen is its accessibility service, which `env.ACCESSIBILITY` calls over JNI (`src/native/accessibility.rs`).
 [target.'cfg(target_os = "android")'.dependencies]

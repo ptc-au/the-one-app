@@ -16,6 +16,7 @@ pub mod images;
 pub mod iroh;
 pub mod listen;
 pub mod listed;
+#[cfg(target_os = "linux")]
 pub mod watchdog;
 pub mod visible;
 pub mod network;

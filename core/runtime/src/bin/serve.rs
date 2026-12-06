@@ -129,6 +129,7 @@ fn main() -> Result<()> {
     let origin = http.local_addr()?.port();
     let tunnel = Tunnel::new(server.config.address.as_deref().unwrap_or_default(), origin, &work);
     let lifecycle = Lifecycle::new(server.clone(), daemon.clone(), tunnel)?;
+    #[cfg(target_os = "linux")]
     runtime::serve::watchdog::start(server.clone());
     daemon.say(&Said::Running { key: server.config.key.clone() });
     let reporting = rt.spawn(lifecycle.run());
