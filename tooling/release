@@ -32,7 +32,8 @@
 #
 # The network's edge (`core/edge`, the web client, the apps' edge functions) is a part of its own, `edge`, which a
 # release builds only when what it's made of changed (`edge_inputs`), and the network's deployer deploys by itself, in
-# about 20 s, with no server built or restarted. A server's code is the rest.
+# about 20 s, with no server built or restarted. A server's code is the rest, and a release
+# of servers has the edge at its build too (`edge_with_server`), as the edge's deploy puts the build's server image in the Cloudflare server.
 #
 # A server is the runtime (`core/runtime`), which needs nothing else on its machine: its binaries `serve` and `isolate`
 # in `v8/`, built for glibc 2.35 (Ubuntu 22.04) or newer, with the Bun it builds apps with (`v8/bun`),
