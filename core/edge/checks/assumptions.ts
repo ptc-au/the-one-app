@@ -81,6 +81,12 @@ export const assumptions = [
     rulesOut: "a Cloudflare server that was started never answering (`checks/server.ts`: a container that's started answers by its next look)",
   },
   {
+    id: "container-keys",
+    says: "The Cloudflare server's Container is given only its Worker's secrets and what the network's servers last said of their env file (`/relay/environment`, `relay/presence.ts`'s `hold`), and `one serve run` serves only on a machine given the bucket's keys (`keyed` in `clients/cli/src/serving/membership.rs`): elsewhere it answers as a device. So a network whose secrets manager doesn't put the bucket's keys in the Worker's secrets (PTC's Infisical does) has them from its servers, which say their env file as each connects (`say_environment` in `core/runtime/src/serve/presence.rs`). Missing on 6 Dec: personal's Worker had only the tunnels' tokens, so its Cloudflare server answered as a device for hours while no server was on.",
+    doc: "https://developers.cloudflare.com/durable-objects/api/container/",
+    rulesOut: "a Cloudflare server that was started never answering (`checks/server.ts`: a container that's started answers by its next look)",
+  },
+  {
     id: "container-images",
     says: "A Cloudflare Container started by a Durable Object (`durable_object` scheduling policy) runs only an image in the account's own registry (`registry.cloudflare.com`) named by its digest in the Worker's configuration, and a new image reaches a running Worker only as a deploy of it: no registry of another (GitHub's, Docker Hub's) is pulled from at start. So an app's image kept in the bucket (`core/runtime/src/serve/images.rs`) is copied into the registry by a deploy of the edge, which the network's update asks for (`images`).",
     doc: "https://developers.cloudflare.com/containers/guides/image-management/",
