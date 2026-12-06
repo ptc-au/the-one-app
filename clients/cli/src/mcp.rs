@@ -22,6 +22,18 @@ use crate::serving;
 /// (`serve`), which isn't there for it.
 const SAID: &str = "ONE_MCP_CLIENT";
 
+/// What an agent's MCP client asks as it starts, and whenever it likes, to know what's here. Each is asked in the
+/// background (`_meta.background`), which doesn't wake the network's sleeping Cloudflare server, and is answered with
+/// what was kept of its last answer where it isn't answered. Every agent session that started with this program as one
+/// of its MCP servers asked them all, whether or not it used a tool, and woke PTC's for 5 min each time (6 Dec).
+const DISCOVERY: [&str; 5] = ["initialize", "tools/list", "resources/list", "resources/templates/list", "prompts/list"];
+
+/// What a discovery ask (`DISCOVERY`) is kept by: what changes its answer, not who asked or how it's traced.
+fn kept_by(request: &Value) -> Value {
+    let params = &request["params"];
+    json!({"mode": params["_meta"]["mode"], "protocolVersion": params["protocolVersion"], "cursor": params["cursor"]})
+}
+
 /// Serves MCP until stdin closes, in code mode with `code`. Closing it is how a client goes, as MCP's stdio has it,
 /// so what it asked that's still running is dropped then, which tells the server its caller is gone and stops a
 /// script that isn't a task. What the server notifies
@@ -90,15 +102,30 @@ pub async fn serve(client: Arc<Client>, code: bool, newer: impl Future<Output = 
             if code && request["method"].is_string() {
                 request["params"]["_meta"]["mode"] = json!("code");
             }
+            let method = request["method"].as_str().unwrap_or_default().to_owned();
+            let discovery = DISCOVERY.contains(&method.as_str()) && request.get("id").is_some();
+            // With nothing kept yet, as on a device's first start, it's asked as anything else is.
+            let kept = discovery.then(|| client.cached(&method, &kept_by(&request))).flatten();
+            if kept.is_some() {
+                request["params"]["_meta"]["background"] = json!(true);
+            }
             let message = if request.is_object() { request.to_string() } else { message };
             let progress = !request["params"]["_meta"]["progressToken"].is_null();
             let notified = |line: &[u8]| drop(progress.then(|| lines.send(line.to_vec())));
             // The page an assistant shows an app's tool in is the edge's, as no server has it (`core/edge/mcp/mcp.ts`).
             let page = request["method"] == "resources/read" && request["params"]["uri"].as_str().is_some_and(|uri| uri.starts_with("ui://one/"));
             let asked = if page { client.ask_edge(message.as_bytes()).await } else { client.ask_notified(message.as_bytes(), notified).await };
-            let response = match asked {
-                Ok(response) => response,
-                Err(error) => refusal(&message, &error),
+            let answered = asked.as_deref().ok().and_then(|response| serde_json::from_slice::<Value>(response).ok()).filter(|response| response.get("result").is_some());
+            let response = match (asked, discovery) {
+                (Ok(response), true) if answered.is_some() => {
+                    let _ = client.keep(&method, &kept_by(&request), &answered.expect("it's answered")["result"]);
+                    response
+                }
+                (_, true) if let Some(kept) = kept => {
+                    json!({"jsonrpc": "2.0", "id": request["id"], "result": kept}).to_string().into_bytes()
+                }
+                (Ok(response), _) => response,
+                (Err(error), _) => refusal(&message, &error),
             };
             if !response.is_empty() {
                 let _ = lines.send(response);

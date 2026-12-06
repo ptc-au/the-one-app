@@ -126,7 +126,7 @@ impl Client {
     /// has it: it says why it failed then, so a view opened later shows what was answered before it, and asks again,
     /// where it showed a day-old "couldn't be reached" as if it were now.
     /// An answer that says no device may keep it (`unkept`) isn't, and what was kept of it before goes.
-    pub(crate) fn keep(&self, method: &str, params: &Value, response: &Value) -> Result<()> {
+    pub fn keep(&self, method: &str, params: &Value, response: &Value) -> Result<()> {
         if response["isError"] == true {
             return Ok(());
         }
