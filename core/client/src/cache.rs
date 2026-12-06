@@ -222,13 +222,18 @@ impl Client {
 
 /// What a file of the cache holds, and it's used now: its modified time says so, which is what `evict` goes by, as a
 /// disk cache that evicts the least recently used goes by when each entry was last used (a file's access time isn't
-/// kept by every system, or is only kept once a day).
+/// kept by every system, or is only kept once a day). It's marked once an `EVICTS`, all `evict` tells apart, not at
+/// each read: Windows' antivirus scans a file again at its next open once it's been opened to write, which each read
+/// did, and an app's files opening after a start took 300-400 ms each.
 fn used(file: &Path) -> Option<Vec<u8>> {
-    let mut kept = fs::File::options().read(true).write(true).open(file).ok()?;
+    let mut kept = fs::File::open(file).ok()?;
     let mut bytes = Vec::new();
     kept.read_to_end(&mut bytes).ok()?;
-    // Whether it's marked used doesn't change what it holds: another process may have it open, or have replaced it.
-    drop(kept.set_modified(SystemTime::now()));
+    let marked = kept.metadata().and_then(|m| m.modified()).ok().and_then(|at| at.elapsed().ok());
+    if marked.is_none_or(|since| since > EVICTS) {
+        // Whether it's marked used doesn't change what it holds: another process may have it open, or have replaced it.
+        drop(fs::File::options().write(true).open(file).and_then(|kept| kept.set_modified(SystemTime::now())));
+    }
     Some(bytes)
 }
 
