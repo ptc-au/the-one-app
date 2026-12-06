@@ -8,8 +8,9 @@
 //! --device`): nobody else, its network's owners included, adds or changes one. Its network may only switch them all
 //! off and on (the device's tool `events_switch`, which Settings shows), and list them, without their addresses.
 //!
-//! Every `EVERY` it asks for each event what happened since where it was (`events/poll`), as whoever the subscription
-//! is for, and has what arrived said as `wakes` decides, which it keeps in `events-state.json`, so what it hadn't sent
+//! It asks for each event what happened since where it was (`events/poll`), as whoever the subscription is for, again
+//! as soon as the network says it may (`nextPollMs`), as `events.json` changes, or after an error as its connection
+//! changes, and has what arrived said as `wakes` decides, which it keeps in `events-state.json`, so what it hadn't sent
 //! as it stopped, and what happened while it was off, is sent as it's back, for the seven days a network keeps events.
 
 use std::collections::BTreeMap;
@@ -30,8 +31,6 @@ use tokio::io::AsyncWriteExt;
 use crate::Client;
 use crate::wakes::{Wake, Wakes, arrived, sentence};
 
-/// How often it asks what happened.
-const EVERY: Duration = Duration::from_secs(5);
 /// How long a destination has to take a wake-up.
 const TAKES: Duration = Duration::from_secs(10);
 
@@ -136,21 +135,51 @@ pub fn send(client: Arc<Client>) {
         let state = client.home.join("events-state.json");
         let mut wakes: Wakes = fs::read(&state).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default();
         let mut said = std::collections::HashSet::new();
+        let (changes, mut changed) = tokio::sync::watch::channel(());
+        let watched = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            if event.is_ok_and(|event| event.paths.iter().any(|path| path.ends_with("events.json"))) {
+                changes.send_replace(());
+            }
+        })
+        .and_then(|mut watcher| notify::Watcher::watch(&mut watcher, &client.home, notify::RecursiveMode::NonRecursive).map(|()| watcher));
+        if let Err(why) = &watched {
+            client.report(json!({"name": "one.events.watching", "error": format!("couldn't watch events.json, so a change to it is read only with a poll or as this app starts again: {why}")}));
+        }
+        let mut connection = client.state();
         loop {
-            if let Err(why) = round(&client, &mut wakes, &state).await {
-                let why = format!("{why:#}");
-                if said.insert(why.clone()) {
-                    client.report(json!({"name": "one.events.polling", "error": why, "attributes": {"why": why}}));
+            match round(&client, &mut wakes, &state).await {
+                Ok(Some(wait)) => tokio::select! {
+                    () = tokio::time::sleep(wait) => {}
+                    () = told(&mut changed) => {}
+                },
+                Ok(None) => told(&mut changed).await,
+                Err(why) => {
+                    let why = format!("{why:#}");
+                    if said.insert(why.clone()) {
+                        client.report(json!({"name": "one.events.polling", "error": why, "attributes": {"why": why}}));
+                    }
+                    tokio::select! {
+                        _ = connection.changed() => {}
+                        () = told(&mut changed) => {}
+                    }
                 }
             }
-            tokio::time::sleep(EVERY).await;
         }
     });
 }
 
+/// Waits for `events.json` to change: for ever, where it isn't watched.
+async fn told(changed: &mut tokio::sync::watch::Receiver<()>) {
+    if changed.changed().await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}
+
 /// One round: what happened is asked for, what's due is kept in `state` and then sent, and what was taken kept. So a
-/// wake-up is kept before it's sent, and a device that stops as it sends one sends the same again as it's back.
-async fn round(client: &Client, wakes: &mut Wakes, state: &Path) -> Result<()> {
+/// wake-up is kept before it's sent, and a device that stops as it sends one sends the same again as it's back. Gives
+/// how long until it may ask again, as the network says, where it asked anything.
+async fn round(client: &Client, wakes: &mut Wakes, state: &Path) -> Result<Option<Duration>> {
+    let mut wait: Option<Duration> = None;
     let subscribed = subscriptions(&client.home)?;
     let live: Vec<&Subscription> = if subscribed.off { Vec::new() } else { subscribed.subscriptions.iter().collect() };
     let destinations: BTreeMap<String, &Destination> = live.iter().map(|s| (s.destination.key(), &s.destination)).collect();
@@ -167,7 +196,7 @@ async fn round(client: &Client, wakes: &mut Wakes, state: &Path) -> Result<()> {
                 params["cursor"] = json!(cursor);
             }
             // Asked in the background (`rpc::background`): an event happens only on a server that's awake for a call
-            // or a timer of its own, and a poll asks again every `EVERY`.
+            // or a timer of its own, and a poll asks again as the network says.
             params["_meta"] = json!({"background": true});
             if let Some(subject) = subject {
                 params["_meta"]["subject"] = json!(subject);
@@ -186,6 +215,9 @@ async fn round(client: &Client, wakes: &mut Wakes, state: &Path) -> Result<()> {
                 wakes.cursors.insert(key.clone(), cursor.to_owned());
             }
             if polled["hasMore"] != true {
+                if let Some(next) = polled["nextPollMs"].as_u64().map(Duration::from_millis) {
+                    wait = Some(wait.map_or(next, |was| was.min(next)));
+                }
                 break;
             }
         }
@@ -206,7 +238,7 @@ async fn round(client: &Client, wakes: &mut Wakes, state: &Path) -> Result<()> {
         }
         keep(wakes)?;
     }
-    Ok(())
+    Ok(wait)
 }
 
 fn cursor_key(subscription: &Subscription) -> String {

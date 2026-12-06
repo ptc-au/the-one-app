@@ -1599,6 +1599,7 @@ dependencies = [
  "jni 0.21.1",
  "libc",
  "ndk-context",
+ "notify",
  "objc2-ui-kit 0.3.2",
  "opentelemetry",
  "opentelemetry-http",

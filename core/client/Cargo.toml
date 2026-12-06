@@ -49,6 +49,7 @@ opentelemetry_sdk = { version = "0.33", default-features = false, features = ["t
 # A random part of each wait before it asks its network again, so devices that lost it together don't all ask at once.
 fastrand = "2"
 tokio.workspace = true
+notify = "8"
 
 [features]
 relay = ["dep:iroh-relay"]
