@@ -409,7 +409,6 @@ export interface Props {
 /** What a `video` connects with, as WebRTC's `RTCConfiguration` has it. */
 export interface Ice {
   iceServers: { urls: string | string[]; username?: string; credential?: string }[]
-  iceTransportPolicy?: "all" | "relay"
 }
 
 /** A state that's so or not, as ARIA writes it. */

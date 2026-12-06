@@ -62,7 +62,7 @@ await page.evaluate(() => {
       oscillator.connect(silence)
       oscillator.start()
     }
-    const pc = new RTCPeerConnection({ iceServers: iceServers as RTCIceServer[], iceTransportPolicy: "relay" })
+    const pc = new RTCPeerConnection({ iceServers: iceServers as RTCIceServer[] })
     pc.addTrack(silence.stream.getAudioTracks()[0], silence.stream)
     pc.ontrack = (event) => {
       w.log.push(`track ${event.transceiver.mid}`)

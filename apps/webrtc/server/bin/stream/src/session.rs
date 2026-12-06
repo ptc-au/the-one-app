@@ -1,4 +1,5 @@
-//! One viewer's connection: str0m's WebRTC, reaching the viewer only through a TURN server's relay, over TCP.
+//! One viewer's connection: str0m's WebRTC, connecting directly over UDP when it can (host and STUN server-reflexive
+//! candidates), with a TURN server's relay over TCP as fallback.
 //!
 //! TURN over TCP, by its IPv4 address: allocations over UDP to Cloudflare's get no answer from some machines, by
 //! the port they're from, and one over IPv6 can go nowhere, where TCP over IPv4 always answers.
@@ -6,7 +7,7 @@ use crate::{Config, Event, Source, input::Input};
 use anyhow::{Context, anyhow, bail};
 use std::collections::HashSet;
 use std::io::{Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 use str0m::change::SdpOffer;
@@ -18,11 +19,14 @@ use str0m::{Candidate, Event as RtcEvent, IceConnectionState, Input as RtcInput,
 use turn_client_proto::api::{TurnClientApi, TurnConfig, TurnEvent, TurnPollRet, TurnRecvRet};
 use turn_client_proto::prelude::DelayedTransmitBuild;
 use turn_client_proto::stun::agent::Transmit;
+use turn_client_proto::stun::types::attribute::XorMappedAddress;
+use turn_client_proto::stun::types::message::{BINDING, Message, MessageWrite, MessageWriteExt, MessageWriteVec};
 use turn_client_proto::tcp::TurnClientTcp;
 use turn_client_proto::types::{TransportType, TurnCredentials};
 
-/// How long the TURN server has to give an allocation, and the viewer to connect once answered.
+/// How long the TURN server has to give an allocation, a STUN binding has to answer, and the viewer to connect once answered.
 const ALLOCATING: Duration = Duration::from_secs(4);
+const STUN_TIMEOUT: Duration = Duration::from_millis(500);
 const CONNECTING: Duration = Duration::from_secs(30);
 
 /// Runs the stream until the viewer goes, `answer`ing the offer once it can: gives why it ended.
@@ -31,8 +35,34 @@ pub fn run(config: Config, answer: &mut dyn FnMut(Result<String, String>)) -> an
     let mut turn = Turn::connect(&config, events.clone())?;
     let relay = turn.allocate(&received)?;
 
+    let udp = UdpSocket::bind("0.0.0.0:0").context("binding direct UDP socket")?;
+    let direct_local = SocketAddr::new(turn.local.ip(), udp.local_addr()?.port());
+    let srflx = stun_srflx(&udp, &config);
+
     let mut rtc = Rtc::builder().clear_codecs().enable_h264(true).build(Instant::now());
+    rtc.add_local_candidate(Candidate::host(direct_local, "udp")?);
+    if let Some(mapped) = srflx.filter(|&addr| addr != direct_local) {
+        let _ = Candidate::server_reflexive(mapped, direct_local, "udp").map(|c| rtc.add_local_candidate(c));
+    }
     rtc.add_local_candidate(Candidate::relayed(relay, turn.local, "udp")?);
+
+    let reading = udp.try_clone()?;
+    let direct_events = events.clone();
+    std::thread::spawn(move || {
+        let mut buffer = vec![0; 65536];
+        loop {
+            match reading.recv_from(&mut buffer) {
+                Ok((n, peer)) => {
+                    if direct_events.send(Event::Direct(peer, buffer[..n].to_vec())).is_err() {
+                        break;
+                    }
+                }
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::Interrupted | std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => continue,
+                Err(_) => break,
+            }
+        }
+    });
+
     let offer = SdpOffer::from_sdp_string(&config.offer).context("the viewer's offer")?;
     let sdp = rtc.sdp_api().accept_offer(offer)?.to_sdp_string();
     // Its data channel, which both ends make, so it opens with the connection.
@@ -43,15 +73,50 @@ pub fn run(config: Config, answer: &mut dyn FnMut(Result<String, String>)) -> an
     });
     // What the viewer reaches the relay from, which the relay takes from only once permitted.
     for ip in candidates(&config.offer) {
-        turn.permit(ip);
+        if ip.is_ipv4() {
+            turn.permit(ip);
+        }
     }
     turn.flush()?;
 
     let source = crate::start(config.source, events)?;
     answer(Ok(sdp));
-    let mut session = Session { rtc, turn, relay, source, channel, mid: None, connected: false, started: Instant::now(), ended: None };
+    let mut session = Session { rtc, turn, relay, udp, direct_local, source, channel, mid: None, connected: false, started: Instant::now(), ended: None };
     session.drain()?;
     session.run(&received)
+}
+
+/// Discovers this socket's public IPv4 address via the first STUN server in `config`, if it answers quickly.
+fn stun_srflx(udp: &UdpSocket, config: &Config) -> Option<SocketAddr> {
+    let url = config
+        .ice_servers
+        .iter()
+        .flat_map(|server| server.urls.iter())
+        .find(|url| url.starts_with("stun:"))?;
+    let host = url["stun:".len()..].split('?').next()?;
+    let address = host.to_socket_addrs().ok()?.find(SocketAddr::is_ipv4)?;
+    let request = Message::builder_request(BINDING, MessageWriteVec::new());
+    let tx = request.transaction_id();
+    let bytes = request.finish();
+    udp.set_read_timeout(Some(STUN_TIMEOUT)).ok()?;
+    let result = (|| {
+        udp.send_to(&bytes, address).ok()?;
+        let deadline = Instant::now() + STUN_TIMEOUT;
+        let mut buf = [0u8; 1024];
+        while Instant::now() < deadline {
+            let Ok((n, _)) = udp.recv_from(&mut buf) else { break };
+            let Ok(msg) = Message::from_bytes(&buf[..n]) else { continue };
+            if msg.transaction_id() != tx {
+                continue;
+            }
+            if let Ok(mapped) = msg.attribute::<XorMappedAddress>() {
+                return Some(mapped.addr(tx));
+            }
+        }
+        None
+    })();
+    let _ = udp.set_read_timeout(None);
+    result
 }
 
 /// The IP addresses of the candidates in an SDP.
@@ -130,8 +195,8 @@ impl Turn {
                 Ok(Event::Turn(bytes)) => {
                     let _ = self.receive(&bytes);
                 }
+                Ok(Event::Direct(..)) | Ok(Event::Frame(_)) => {}
                 Ok(Event::Ended(why)) => bail!(why),
-                Ok(Event::Frame(_)) => {}
                 Err(RecvTimeoutError::Timeout) if Instant::now() >= until => bail!("it couldn't reach TURN within {} seconds", ALLOCATING.as_secs()),
                 Err(_) => {}
             }
@@ -197,6 +262,8 @@ struct Session {
     rtc: Rtc,
     turn: Turn,
     relay: SocketAddr,
+    udp: UdpSocket,
+    direct_local: SocketAddr,
     source: Box<dyn Source>,
     channel: ChannelId,
     mid: Option<Mid>,
@@ -230,6 +297,13 @@ impl Session {
                     }
                     self.turn.flush()?;
                 }
+                Ok(Event::Direct(peer, data)) => {
+                    if let Ok(contents) = data.as_slice().try_into() {
+                        let receive = Receive { proto: Protocol::Udp, source: peer, destination: self.direct_local, contents };
+                        self.rtc.handle_input(RtcInput::Receive(Instant::now(), receive))?;
+                        self.drain()?;
+                    }
+                }
                 Ok(Event::Frame(frame)) => self.write(frame)?,
                 Ok(Event::Ended(why)) => return Ok(why),
                 Err(RecvTimeoutError::Timeout) => {
@@ -246,7 +320,13 @@ impl Session {
         loop {
             match self.rtc.poll_output()? {
                 Output::Timeout(at) => return Ok(at),
-                Output::Transmit(transmit) => self.turn.send(transmit.destination, &transmit.contents)?,
+                Output::Transmit(transmit) => {
+                    if transmit.source == self.relay {
+                        self.turn.send(transmit.destination, &transmit.contents)?;
+                    } else {
+                        let _ = self.udp.send_to(&transmit.contents, transmit.destination);
+                    }
+                }
                 Output::Event(event) => match event {
                     RtcEvent::Connected => {
                         eprintln!("the viewer connected");

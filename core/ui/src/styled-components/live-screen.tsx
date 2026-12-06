@@ -131,12 +131,12 @@ function Connected(props: { label: string; screen: (inputs: ScreenInputs) => Pro
           offer: (sdp) =>
             void screen({ action: "stream", offer: sdp }).then((answered) => {
               setAnswer(json(answered).answer)
-              timer = setTimeout(() => failed(new Error("It didn't connect through Cloudflare's relay within 10 seconds")), 10_000)
+              timer = setTimeout(() => failed(new Error("It didn't connect within 10 seconds")), 10_000)
             }, failed),
-          state: (state) => (state === "connected" ? connected() : failed(new Error("Its video was lost as it connected, so the relay didn't carry it"))),
+          state: (state) => (state === "connected" ? connected() : failed(new Error("Its video was lost as it connected"))),
         }
         setAnswer(undefined)
-        setIce({ ...servers, iceTransportPolicy: "relay" })
+        setIce(servers)
       })
     } catch (error) {
       // What didn't connect is closed.

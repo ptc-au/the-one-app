@@ -4,12 +4,12 @@ description: Read before making an app stream a screen or other live video to a 
 metadata:
   title: "WebRTC"
   subtitle: "Live video of your screens"
-  about: "Shows the screens your apps open, like a browser you sign in on or your AI's desktop, as smooth live video you can click and type on, through Cloudflare's relays."
+  about: "Shows the screens your apps open, like a browser you sign in on or your AI's desktop, as smooth live video you can click and type on, directly when they can and through Cloudflare's relays when they must."
   category: Admin
 ---
 
-WebRTC gives an app's code `ice_servers` for one stream: TURN credentials from Cloudflare Realtime, short-lived,
-which both ends use with `iceTransportPolicy: "relay"`. A person or an agent can't call any of its tools: the app
+WebRTC gives an app's code `ice_servers` for one stream: STUN and short-lived TURN credentials from Cloudflare Realtime,
+so both ends connect directly when they can (LAN or through NAT) and fall back to TURN when they must. A person or an agent can't call any of its tools: the app
 streaming is what decides who may watch. A screen's tool takes the action `stream`: with no `offer` it answers these
 ICE servers, and with the app's whole SDP `offer` its own `{"answer": <sdp>}`. The UI library's `LiveScreen` does the
 app's end. The screen's end is WebRTC's sender, one program for every kind of screen: `sender` gives its build for

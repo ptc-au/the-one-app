@@ -1,7 +1,7 @@
 // WebRTC: what an app needs to stream something to a person's app as live video, a screen most of all. It hands out
-// ICE servers for one stream, TURN credentials of Cloudflare Realtime's made with the network's TURN key, and drives
-// Cloudflare Realtime's SFU for a stream it carries. A stream's two ends reach each other only through TURN
-// (`iceTransportPolicy: "relay"`), so neither learns the other's addresses. Signalling is the streaming app's own.
+// ICE servers for one stream, STUN and TURN credentials of Cloudflare Realtime's made with the network's TURN key, and
+// drives Cloudflare Realtime's SFU for a stream it carries. A stream's two ends connect directly when they can (LAN or
+// through NAT), falling back to TURN when they must. Signalling is the streaming app's own.
 //
 // The keys are Vault items, `cloudflare-turn` (`key_id`, `api_token`) and `cloudflare-sfu` (`app_id`, `app_token`),
 // which the edge fills into `{{field}}`s of a request, so this code never sees them.
@@ -12,7 +12,7 @@ export const app = defineApp({
   title: "WebRTC",
   subtitle: "Live video of your screens",
   about:
-    "Shows the screens your apps open, like a browser you sign in on or your AI's desktop, as smooth live video you can click and type on, through Cloudflare's relays.",
+    "Shows the screens your apps open, like a browser you sign in on or your AI's desktop, as smooth live video you can click and type on, directly when they can and through Cloudflare's relays when they must.",
   category: "Admin",
   icon: "icon.svg",
   // It keeps nothing of anyone's and uses the network's keys: it runs for the network, whoever asks.
@@ -31,13 +31,13 @@ interface TurnServer {
   readonly [key: string]: unknown;
 }
 
-// TURN over UDP, over TCP, and over TLS on 443 where only that gets out: each a way to the same relay, which an end
-// gathers through before it answers. The others' ports, and STUN, which is no use to a relay, are left out.
-const RELAY = /^turn:.*:3478\?transport=(udp|tcp)$|^turns:.*:443\?transport=tcp$/;
+// STUN for direct connections through NAT, plus TURN over UDP, over TCP, and over TLS on 443 where only that gets out,
+// as relay fallback. Other ports are left out.
+const ICE = /^stun:|^turn:.*:3478\?transport=(udp|tcp)$|^turns:.*:443\?transport=tcp$/;
 
 export const ice_servers = query({
   internal: true,
-  description: `For an app's code that streams to a person's app over WebRTC: ICE servers for one stream, TURN only, as RTCPeerConnection takes them (\`iceServers\`), good for ${TTL / 3600} hours. Both ends take them, with iceTransportPolicy relay. ${forApps}`,
+  description: `For an app's code that streams to a person's app over WebRTC: ICE servers for one stream (STUN and TURN fallback), as RTCPeerConnection takes them (\`iceServers\`), good for ${TTL / 3600} hours. ${forApps}`,
   args: { type: "object", properties: {} },
   returns: {
     type: "object",
@@ -70,7 +70,7 @@ export const ice_servers = query({
     const { iceServers } = (await response.json()) as { iceServers: TurnServer[] };
     return {
       iceServers: iceServers.flatMap((server) => {
-        const urls = [server.urls].flat().filter((url) => RELAY.test(url));
+        const urls = [server.urls].flat().filter((url) => ICE.test(url));
         return urls.length > 0 ? [{ ...server, urls }] : [];
       }),
     };

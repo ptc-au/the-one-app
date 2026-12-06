@@ -3,8 +3,8 @@
 //!
 //! The file is JSON, `{"offer": <the viewer's SDP offer>, "iceServers": [<as RTCPeerConnection takes them>], "log":
 //! <a file>, "source": {"kind": ..., ...}}`, and is removed once read. It prints the SDP answer and carries on in a
-//! process of its own (`stream --serve`) until the viewer goes, saying what happened in the log. Both ends reach each other only
-//! through TURN (`relay`), here over TCP, so neither learns the other's addresses.
+//! process of its own (`stream --serve`) until the viewer goes, saying what happened in the log. Both ends connect
+//! directly over UDP when they can (LAN or through NAT), falling back to TURN over TCP when they must.
 //!
 //! The source is where the frames come from and where what the viewer does goes (`source`): `scrcpy`, an Android
 //! phone's own H.264 from scrcpy's server; `idb`, an iOS Simulator's own, from idb's companion; `x11`, a Linux
@@ -66,6 +66,8 @@ pub enum SourceConfig {
 pub enum Event {
     /// Bytes from the TURN server.
     Turn(Vec<u8>),
+    /// Bytes from a peer directly over UDP.
+    Direct(std::net::SocketAddr, Vec<u8>),
     /// An access unit of H.264, Annex B.
     Frame(Vec<u8>),
     Ended(String),
