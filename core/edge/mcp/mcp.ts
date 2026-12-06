@@ -145,11 +145,11 @@ async function skill(request: Request, env: Env, url: URL) {
   if (request.headers.has("one-key")) {
     const device = await verifiedKey(request, "");
     if (!device) return problem(401, "Sign what you ask with your key");
-    answer = await forward(env, read, { device });
+    answer = await forward(env, read, { device }, undefined, undefined, { signal: request.signal });
   } else {
     const who = await signedIn(request, env);
     if ("refused" in who) return problem(401, "Sign in to read a skill");
-    answer = await forward(env, read, { device: who.device });
+    answer = await forward(env, read, { device: who.device }, undefined, undefined, { signal: request.signal });
   }
   if (answer.status !== 200) return answer;
   const response = await answer.json<{ result?: { contents: { text: string }[] }; error?: RpcError & { message: string } }>();
@@ -352,14 +352,6 @@ const TOKEN = /^[A-Za-z0-9_-]{32,128}$/;
 /** How big a webhook's body may be, in bytes: a service may send more than an app can take, and is told so. */
 const LIMIT = 1_048_576;
 /**
- * How long a webhook waits for a server's answer, in milliseconds: the longest a service waits for one, GitHub's 10
- * seconds, so a server that's restarting is answered with a try again, which a service does, rather than the service
- * waiting past its own limit for one.
- */
-const WEBHOOK_WAIT = 10_000;
-/** How long a webhook is held for a server to take it, in milliseconds, where none is on: within `WEBHOOK_WAIT`. */
-const WEBHOOK_HOLD = 7_000;
-/**
  * What an address that says `?background` is for: a service whose delivery may wait for the next time the network's
  * server is on, as GitHub's push for a mirror that syncs hourly anyway. It is passed to a server that's on, and wakes
  * none that sleeps (`server/decide.ts`). The app doesn't see it in its request's query.
@@ -401,8 +393,6 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
     id: 1,
     method: "webhooks/http",
     params: {
-      // The edge gives up on it then (`WEBHOOK_WAIT`), so a server that stops waits for it no longer.
-      _meta: { timeout: WEBHOOK_WAIT },
       app,
       webhook: at,
       request: {
@@ -415,11 +405,12 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
       },
     },
   });
-  // A webhook not answered in time is given up on as a client that went is: the server running it is told, and stops.
-  // One no server took is answered 503, which a service sends again later, as Google's Pub/Sub does for 7 days.
-  const signal = AbortSignal.timeout(WEBHOOK_WAIT);
+  // A webhook is waited for as long as its service waits, as each has its own limit (GitHub's 10 s, Slack's 3 s): one it
+  // gave up on is given up on here too, and the server running it is told, and stops. One that found no server is
+  // answered 503, which a service sends again later, as Google's Pub/Sub does for 7 days.
+  const { signal } = request;
   const gaveUp = new Promise<null>((done) => signal.addEventListener("abort", () => done(null), { once: true }));
-  const answering = forward(env, message, { webhook: at }, undefined, undefined, background ? { signal, hold: 0, request: "background" } : { signal, hold: WEBHOOK_HOLD }).catch((error) => {
+  const answering = forward(env, message, { webhook: at }, undefined, undefined, background ? { signal, hold: 0, request: "background" } : { signal }).catch((error) => {
     // Never log the token: it's the secret in the webhook's address.
     console.log(JSON.stringify({ telemetry: { attributes: { "one.webhook": `${of}${app}` }, error: String(error) } }));
     return null;
@@ -669,7 +660,7 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
   // Its servers' answer, or what they said instead, as the page is answered: none answering is a 503 that says so,
   // not a page that isn't there.
   const ask = async <Result,>(method: string, params: object): Promise<Result | Response> => {
-    const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device });
+    const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device }, undefined, undefined, { signal: request.signal });
     const { result, error } = await answer.json<{ result?: Result; error?: { message?: string } }>().catch(() => ({}) as { result?: Result; error?: { message?: string } });
     if (answer.ok && result) return result;
     return failed(answer.ok ? 404 : answer.status, error?.message ?? `There's nothing at ${where}`);

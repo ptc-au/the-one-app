@@ -7,7 +7,7 @@
 // the tunnel's hostname is on the internet like any other.
 //
 // Where no replica is connected, Cloudflare answers 530 (its error 1033): the network's Cloudflare server is starting,
-// or none is on, and a call is held for one, tried again every `AGAIN`, until its time is up. Each time any request
+// or none is on, and a call is held for one, tried again every `AGAIN`, for as long as whoever asked waits for it. Each time any request
 // finds none (530, 502, 503 or 504, `reached`), `Presence` is told (`unserved`), which is what wakes the Cloudflare server (`server/decide.ts`), and how
 // long held calls have found none is how a server that went without a word is taken as gone.
 import { hex } from "./ask.ts";
@@ -19,12 +19,12 @@ import { SPEAKS } from "./relay/common.ts";
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
 
 /**
- * How long a call is held for a server to take it, in milliseconds, where none is connected: a server restarting onto a
- * build is back in 7 to 24 s (PTC, 23 Nov), the network's Cloudflare server is ready about 11 s after it starts, which it
- * does within 5 s of the last server stopping for good (`server/worker.ts`), and an MCP client waits 30 s for an
- * answer (Claude's): it's told the network is starting just within that, rather than seeing its own timeout.
+ * How long a call is held for a server to take it, in milliseconds, where none is connected and nothing says when its
+ * caller goes: an app's edge function asks over a Service binding (`env.NETWORK.forward`), whose RPC carries no
+ * `AbortSignal` (https://developers.cloudflare.com/workers/runtime-apis/rpc/#supported-types), so it isn't held past
+ * what a browser waits for a page before most people give up. A call that says when its caller goes is held till then.
  */
-export const HOLD = 28_000;
+const HOLD = 28_000;
 /**
  * How often a held call is tried again, in milliseconds: a server taking over from the build before it joins the
  * tunnel within a second of the last one leaving it (2 Dec), and a call tried a second apart waited up to a second more.
@@ -85,13 +85,15 @@ function stamped(env: Env, message: string) {
 }
 
 /**
- * Passes an outsider's `message` to one of the network's servers and gives its answer, holding it for up to `hold`
- * milliseconds where none is connected, or the one it reached was stopping or gone. `signal` is its caller's, whose going
- * the server hears as the request's (`origin.rs`), and stops it waiting.
+ * Passes an outsider's `message` to one of the network's servers and gives its answer, holding it where none is
+ * connected, or the one it reached was stopping or gone: for `hold` milliseconds where it's given, or else until
+ * `signal`, its caller's, says they went, as an MCP client's own timeout or a person closing the page does, and the edge
+ * tells them it's still at it meanwhile (`mcp/mcp.ts`'s `streamed`). Where neither is given, for `HOLD`. The server
+ * hears the caller's going as the request's (`origin.rs`).
  */
-export async function forward(env: Env, message: string, hold = HOLD, signal?: AbortSignal, request: Request = "call"): Promise<Forwarded> {
+export async function forward(env: Env, message: string, hold?: number, signal?: AbortSignal, request: Request = "call"): Promise<Forwarded> {
   const start = Date.now();
-  const until = start + hold;
+  const until = start + (hold ?? (signal ? Infinity : HOLD));
   const body = stamped(env, message);
   const parent: string | undefined = JSON.parse(body).params?._meta?.traceparent;
   for (let tries = 1; ; tries++) {

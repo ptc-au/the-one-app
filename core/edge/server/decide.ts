@@ -29,8 +29,6 @@ export const LOOK = 2_000;
 export const RUN = 15_000;
 /** The longest it goes between looks, which its Worker's cron makes (`server/wrangler.jsonc`), whatever it was told. */
 export const SAFETY = 60_000;
-/** How long a call is held at the edge for a server, as `origin.ts` has it: a call that found none longer ago has gone. */
-export const HOLD = 28_000;
 /**
  * How long it runs with no call before it stops, unless the network's owner says otherwise (`Seen.idle`): long enough
  * that a person going from one thing to the next doesn't wait for it to start again, as one start takes about a minute.
@@ -146,7 +144,9 @@ function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
   if (ready || seen.restarting) return nothing;
   // The tunnel had a server since it last stopped, and has none now.
   const lost = seen.tunnel === "empty" && kept.served !== null && kept.served > slept;
-  const wanted = unserved !== null && unserved > slept && now - unserved < HOLD;
+  // A call the edge still holds tells `Presence` at each try (`origin.ts`), so one told within the longest gap between
+  // looks may still be waiting.
+  const wanted = unserved !== null && unserved > slept && now - unserved < SAFETY;
   const alarmed = seen.alarms.some((alarm) => alarm > slept && alarm <= now);
   const why = lost
     ? "the network's tunnel lost its last server"

@@ -11,13 +11,15 @@
 // `NO_SERVER`, each within `ASK` of the one before, whatever a server's ready flag says: a server can say it's ready
 // and answer nobody. A network whose server sleeps and wakes for a call is not down, as the first call is answered in
 // seconds; it resolves once `ASK` passes with no call finding none, once, and only if it fired.
-import { HOLD } from "../server/decide.ts";
 
 /** How long calls find no server before it's an alert, in milliseconds. */
 export const NO_SERVER = 10 * 60_000;
 
-/** How long after a call found no server another still counts as the same outage: a person's app calls again once the edge stops holding the last, every `HOLD`. */
-export const ASK = 2 * HOLD;
+/**
+ * How long after a call found no server another still counts as the same outage: the edge tells `Presence` of a call it
+ * holds at each try (`origin.ts`), and a person's app calls again soon after its own timeout ends one.
+ */
+export const ASK = 60_000;
 
 /** Since when calls have found no server, and whether it fired. */
 export type Outage = { since: number; fired: boolean };

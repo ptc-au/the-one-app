@@ -69,8 +69,14 @@ export const assumptions = [
     rulesOut: "a call reaching a stopping server's replica after its origin closed being lost: the edge holds and tries it again as it does one finding none (`forward` in `origin.ts`), since a server's origin never answers 502 itself, so nothing ran",
   },
   {
+    id: "request-signal",
+    says: "With `enable_request_signal`, a Worker's `request.signal` aborts once its client disconnects, as an MCP client whose own timeout ended or a service done waiting for a webhook does; a Service binding's RPC carries no `AbortSignal`.",
+    doc: "https://developers.cloudflare.com/workers/configuration/compatibility-flags/, https://developers.cloudflare.com/workers/runtime-apis/rpc/#supported-types",
+    rulesOut: "a held call outliving its caller, or being cut off before its caller gives up: the edge holds one until its caller goes (`forward` in `origin.ts`), and one over RPC, which can't say, for `HOLD`",
+  },
+  {
     id: "server-says-last-call",
-    says: "A server says when it last took a call each time it says what it is, as its program stops too, as that changes its status (`core/runtime/src/serve/daemon.rs`'s `presence`, which `core/runtime/src/serve/presence.rs`'s `report` sends on each change); a program that restarted says none until it takes one, as it's kept in the program's memory.",
+    says: "A server says when a person last asked it something each time it says what it is, and at its next ping once one did (`core/runtime/src/serve/daemon.rs`'s `presence`, which `core/runtime/src/serve/presence.rs` sends); a program that restarted says none until it takes one, as it's kept in the program's memory.",
     doc: "core/runtime/src/serve/daemon.rs",
     rulesOut: "the Cloudflare server taken as idle and stopped right after its program restarted onto an update: `Presence.report` keeps the last call it was told (`checks/server.ts`, mutant: Presence forgets the calls a server's program took before it restarted)",
   },

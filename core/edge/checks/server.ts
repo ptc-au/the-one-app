@@ -30,12 +30,12 @@
 //
 // And, with the same Cloudflare server, the alert the edge raises where calls find no server (`relay/outage.ts`), as `Presence`
 // looks each time a call finds none, and every so often (here, as time passes), with a person's app that reconnects
-// to the relay every 250 ms until the person closes it, and calls again every `HOLD` until a server answers or they
+// to the relay every 250 ms until the person closes it, and calls again every `RETRY` until a server answers or they
 // stop trying, and a Cloudflare server that may be unable to start (a network with none, or one that fails): it fires once calls
 // have found no server, each within `ASK` of the last, for `NO_SERVER`, whatever a server's ready flag says, once, and
 // resolves once after it fired, when no call has found none for `ASK`.
 import type { Machine } from "../../../tooling/explore/states.ts";
-import { decide, HOLD, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../server/decide.ts";
+import { decide, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../server/decide.ts";
 import { ASK, NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
 
 /** `gone`: it went without a word, so it takes no call, but `Presence` has it as ready still. */
@@ -75,7 +75,7 @@ type State = {
   reconnecting: boolean;
   /** Whether a person's app calls again every `RETRY` while its call finds no server, as one does who keeps trying. */
   calling: boolean;
-  /** Since which look requests have found no server, each within `HOLD` of the last, with none ready: the invariants' own count. */
+  /** Since which look requests have found no server, each within `SAFETY` of the last, with none ready: the invariants' own count. */
   spell: number | null;
   /** When its alarm is, from what its last look said (`next`), and when it last looked; and whether it looked in this step. */
   wake: number | null;
@@ -116,8 +116,12 @@ const none = (state: State, request: (typeof REQUESTS)[number]) => !serving(stat
 const ready = (state: State) => said(state) || state.running;
 /** How often the app reconnects to the relay. */
 const AGAIN = 250;
-/** How often a person's app calls again while its call finds no server: once the edge stops holding the last. */
-const RETRY = HOLD;
+/**
+ * How often `Presence` hears of a person's call while it finds no server: the edge tells it at each try of a call it
+ * holds (`origin.ts`), every 250 ms, and an app calls again once its own timeout ends one, an MCP client's 30 s (Claude's).
+ * The model takes the rarer.
+ */
+const RETRY = 30_000;
 
 function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, learns = true, outage: typeof alerted = alerted, forgets = false): Machine<State> {
   /** `Presence` looks whether there's a server, and sends what that says. */
@@ -261,7 +265,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
         // As its look saw the server, once it had asked the tunnel.
         if (said(after) || after.server === "restarting") return `${label}: it started while the other server was ${after.server}, as Presence had it`;
         const lost = after.lost !== null && after.answered !== null && after.answered > slept && unserving(after);
-        const asked = after.asked !== null && after.asked > slept && after.now - after.asked < HOLD;
+        const asked = after.asked !== null && after.asked > slept && after.now - after.asked < SAFETY;
         const alarmed = after.alarm !== null && after.alarm > slept && after.alarm <= after.now;
         if (!lost && !asked && !alarmed && after.now - slept < WAKE) return `${label}: it started with no lost server, request, alarm or timed jobs to start for`;
       }
@@ -269,7 +273,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       const lost = after.lost !== null && after.answered !== null && after.answered > slept && after.lost >= after.answered && unserving(after);
       if (after.did && !after.broken && !before.running && !after.running && lost) return `${label}: the tunnel lost the server at ${after.lost}, and it isn't running at ${after.now}`;
       if (after.did && !after.broken && !before.running && !after.running && !said(after) && after.server !== "restarting") {
-        if (after.asked !== null && after.now - after.asked < HOLD && after.asked > slept) return `${label}: a request at ${after.asked} found no server, and it isn't running at ${after.now}`;
+        if (after.asked !== null && after.now - after.asked < SAFETY && after.asked > slept) return `${label}: a request at ${after.asked} found no server, and it isn't running at ${after.now}`;
         if (after.alarm !== null && after.alarm <= after.now && after.alarm > slept) return `${label}: an alarm due at ${after.alarm} has no server to run it at ${after.now}`;
       }
       if (before.running && !after.running) {

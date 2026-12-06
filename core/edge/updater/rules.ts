@@ -10,7 +10,7 @@
 //       one server at a time restarts on it as each has checked it, and only where everyone it acts for has another
 //       server acting for them, or for the network, that's ready meanwhile (`covered`), as the edge sends their calls
 //       only to those (`mcp/mcp.ts`): a server that's the last for anyone goes once none is still preparing, or with
-//       Update Now, so those with cover go first, and the edge holds calls while it restarts (`HOLD` in `origin.ts`).
+//       Update Now, so those with cover go first, and the edge holds calls while it restarts (`origin.ts`).
 //       It never waits for a quiet moment, which a busy network never has (PTC, 2 Dec: its one server waited 1.5 h).
 //       One still preparing, slow or never finishing (PTC's systems server, 30 Nov), holds none that has checked it
 //     restarting ──► up to date
