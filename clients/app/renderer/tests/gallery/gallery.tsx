@@ -21,6 +21,7 @@ import over from "./over.scenes.tsx"
 import screens from "./screens.scenes.tsx"
 import states from "./states.scenes.tsx"
 import styling from "./styling.scenes.tsx"
+import taps from "./taps.scenes.tsx"
 import tabs from "./tabs.scenes.tsx"
 import text from "./text.scenes.tsx"
 import widgets from "./widgets.scenes.tsx"
@@ -35,7 +36,7 @@ const look = styles({
   safe: { paddingTop: tokens.length.safeTop, paddingBottom: tokens.length.safeBottom, paddingStart: tokens.length.safeLeft, paddingEnd: tokens.length.safeRight },
 })
 
-const scenes: Scenes = { ...text, ...images, ...buttons, ...lists, ...calendar, ...charts, ...fields, ...states, ...tabs, ...widgets, ...over, ...live, ...motion, ...effects, ...careless, ...styling, ...screens, ...routes, ...generated }
+const scenes: Scenes = { ...text, ...images, ...buttons, ...lists, ...calendar, ...charts, ...fields, ...states, ...tabs, ...taps, ...widgets, ...over, ...live, ...motion, ...effects, ...careless, ...styling, ...screens, ...routes, ...generated }
 const draw = (scene: Scene) => (typeof scene === "function" ? scene() : scene.render())
 const named = () => {
   const to = link()

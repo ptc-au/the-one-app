@@ -132,9 +132,13 @@ export function previewsOf(target) {
 export async function build(whole, built) {
   const scenes = previewsOf(whole)
   // What the runtime builds of the app's screens (`page()`): their page and server, made by check/page.ts.
-  const target = join(dirname(built), "made-page")
-  const made = Bun.spawnSync(["bun", join(root, "core/runtime/check/page.ts"), whole, target, basename(whole)], { stdout: "ignore", stderr: "pipe" })
-  if (made.exitCode !== 0) return `its page didn't make\n${made.stderr.toString().trim()}`
+  // The gallery isn't an app: its scenes and page are its folder's own, built as they are.
+  const gallery = !existsSync(join(whole, "client"))
+  const target = gallery ? whole : join(dirname(built), "made-page")
+  if (!gallery) {
+    const made = Bun.spawnSync(["bun", join(root, "core/runtime/check/page.ts"), whole, target, basename(whole)], { stdout: "ignore", stderr: "pipe" })
+    if (made.exitCode !== 0) return `its page didn't make\n${made.stderr.toString().trim()}`
+  }
   const ofComponent = (scene) => !!scene && (scene.component || ofComponent(scenes[scene.like]))
   if (!Object.keys(scenes).length || Object.values(scenes).some((scene) => !ofComponent(scene))) {
     const unbuilt = await bundle(target, built, join(target, "client"))

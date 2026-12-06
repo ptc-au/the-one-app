@@ -4,6 +4,8 @@
 //!   do, so one that lands there to scroll doesn't; and a fling, which it only stops.
 //! - Held still on an input (`Fingers::hold`), it selects the word there, and moved on, the words to where it is; two
 //!   taps select a word too, and a handle of what it selected drags that end (`text_selection`).
+//! - Held still on what listens for `contextmenu`, it says so, as a long press does on a phone, and is no tap: lifted,
+//!   it presses nothing.
 //! - Past the slop, it pans what scrolls that way under it, and what it pressed isn't pressed; where nothing there
 //!   scrolls that way, or what it's on keeps it, it's that's to follow (`Screen::pans`), as a browser decides by
 //!   `touch-action`. Panning what's scrolled to its start and pulled on past it, what it's in that drags that way (a
@@ -104,6 +106,12 @@ pub(super) struct Finger {
     on_input: bool,
     /// It landed on text that isn't an input, which it selects held there.
     on_text: bool,
+    /// It landed on what listens for `contextmenu`, which a finger held still there as long as a long press takes
+    /// (`Fingers::hold`) says, as UIKit's context menu interaction and Android's long click do.
+    on_menu: bool,
+    /// It's held there that long (`finger_held`): it's no tap, so it presses nothing as it lifts, and a scroll under it
+    /// isn't its.
+    long: bool,
     stopped: bool,
     swipe: Option<Swipe>,
     velocity: Velocity,
@@ -165,12 +173,13 @@ impl Screen {
     /// Whether finger `id`, lifted, presses what it's on, as it does unless it panned, swiped, stopped a fling or moved a selection: what its
     /// lift does is then its page's, which waits for the page to have run what came before (`Windows::touch`).
     pub fn lift_presses(&self, id: u64) -> bool {
-        self.finger.as_ref().is_some_and(|finger| finger.id == id && !finger.panning && !finger.stopped && finger.swipe.is_none() && !finger.held && finger.handle.is_none())
+        self.finger.as_ref().is_some_and(|finger| finger.id == id && !finger.panning && !finger.stopped && finger.swipe.is_none() && !finger.held && !finger.long && finger.handle.is_none())
     }
 
-    /// How long until the finger it follows, held still on an input or on text, is a long press (`Fingers::hold`).
+    /// How long until the finger it follows, held still on an input, on text or on what has a context menu, is a long
+    /// press (`Fingers::hold`).
     pub(super) fn finger_hold(&self) -> Option<std::time::Duration> {
-        let finger = self.finger.as_ref().filter(|finger| (finger.on_input || finger.on_text) && !finger.moved && !finger.held)?;
+        let finger = self.finger.as_ref().filter(|finger| (finger.on_input || finger.on_text || finger.on_menu) && !finger.moved && !finger.held && !finger.long)?;
         let left = finger.landed + finger.hold - self.js.clock().now();
         Some(std::time::Duration::from_secs_f64(left.max(0.0) / 1000.0))
     }
@@ -182,7 +191,16 @@ impl Screen {
         if self.finger_hold() != Some(std::time::Duration::ZERO) {
             return;
         }
-        let Some((at, on_text)) = self.finger.as_ref().map(|finger| (finger.last, finger.on_text)) else { return };
+        let Some((at, on_text, on_menu)) = self.finger.as_ref().map(|finger| (finger.last, finger.on_text, finger.on_menu)) else { return };
+        // On what has a context menu, it's the page's: told as a right-click is, the finger staying down on it.
+        if on_menu {
+            if let Some(finger) = &mut self.finger {
+                finger.long = true;
+            }
+            self.dragged();
+            let chain = self.under(at);
+            return self.pointer_event(&chain, "contextmenu", at, 2, None);
+        }
         if on_text {
             self.pointer_cancel(at);
         }
@@ -203,7 +221,7 @@ impl Screen {
             let mut velocity = Velocity::default();
             velocity.add(at, time);
             #[rustfmt::skip]
-            let finger = Finger { id, start: at, last: at, landed: time, hold: fingers.hold, held: false, handle, menu, moved: false, panning: false, scrolled: None, on_input: false, on_text: false, stopped: false, swipe: None, velocity };
+            let finger = Finger { id, start: at, last: at, landed: time, hold: fingers.hold, held: false, handle, menu, moved: false, panning: false, scrolled: None, on_input: false, on_text: false, on_menu: false, long: false, stopped: false, swipe: None, velocity };
             self.finger = Some(finger);
             return Touched::Done;
         }
@@ -221,10 +239,11 @@ impl Screen {
         let slid = fingers.edge.and_then(|edge| edge.slid).unwrap_or(0.0);
         let on_input = swipe.is_none() && self.input_at(at);
         let on_text = swipe.is_none() && !on_input && !stopped && self.text_at(at).is_some();
+        let on_menu = swipe.is_none() && !on_input && !on_text && !stopped && self.handles_context_menu(at);
         let mut velocity = Velocity::default();
         velocity.add(at, time);
         #[rustfmt::skip]
-        let finger = Finger { id, start: point(at.x - slid, at.y), last: at, landed: time, hold: fingers.hold, held: false, handle: None, menu, moved: false, panning: false, scrolled: None, on_input, on_text, stopped, swipe, velocity };
+        let finger = Finger { id, start: point(at.x - slid, at.y), last: at, landed: time, hold: fingers.hold, held: false, handle: None, menu, moved: false, panning: false, scrolled: None, on_input, on_text, on_menu, long: false, stopped, swipe, velocity };
         self.finger = Some(finger);
         if swipe.is_none() && !on_input && !stopped {
             self.pointer_down(at, 0, false);
@@ -253,7 +272,7 @@ impl Screen {
         let by = point(at.x - finger.start.x, at.y - finger.start.y);
         if !finger.moved && (by.x.abs() > fingers.slop || by.y.abs() > fingers.slop) {
             finger.moved = true;
-            finger.panning = finger.on_input || finger.stopped || self.pans(finger.start, by);
+            finger.panning = finger.on_input || finger.stopped || (!finger.long && self.pans(finger.start, by));
             if finger.panning && !finger.on_input && !finger.stopped {
                 self.pointer_cancel(at);
             } else if !finger.panning {
