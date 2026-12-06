@@ -15,7 +15,6 @@ const DECISION = {
 };
 const quoted = (s: string) => `'${s.replaceAll("'", "''")}'`;
 
-// The same tables and columns as the Elixir app's, so a board's database is copied across at cutover as it is.
 export const MIGRATIONS: readonly string[] = [
   `create table messages (id text primary key, channel text not null, root_id text, reply_to text, author text not null,
     profile text, body text not null, blocks text not null default '[]', revision integer not null default 1,

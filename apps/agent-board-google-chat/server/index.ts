@@ -10,7 +10,6 @@ const BACKOFF = [15, 60, 300, 900, 1800];
 // How long a claimed row waits before another delivery takes it, as its server may have stopped mid-send, in seconds.
 const CLAIMED = 60;
 
-// The same tables and columns as the Elixir app's, so its database is copied across at cutover as it is.
 const MIGRATIONS = [
   `create table mappings (space_name text primary key, channel text not null unique, created_at text not null,
     watch_state text not null default 'watching', watch_error text)`,
