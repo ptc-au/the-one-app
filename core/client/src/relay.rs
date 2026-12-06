@@ -14,7 +14,7 @@
 //! answers the device's own tools (`Network::shown`): the app does, and a `one` command run from a terminal doesn't.
 //!
 //! iroh-relay asks who someone is only as they connect, so a run's connection is closed as the token it showed ends:
-//! a client makes a new run with each token it renews, and closes the one before by then (`relink` in `auth.rs`), and
+//! a client renews its token as it ends and makes a new run with it (`relink` in `auth.rs`), and
 //! a device removed from its network is given no new token, so it's here for an hour at most after that, where it
 //! stayed connected for as long as its connection lasted.
 

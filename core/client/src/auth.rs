@@ -444,9 +444,10 @@ impl NetworkConfig {
         write(&home.join("network"), &serde_json::to_vec(self)?)
     }
 
-    /// How long the token this client has lasts before it's renewed, by when it says it ends: nothing if it has none.
+    /// How long the token this client has lasts, by when it says it ends: nothing if it has none. It's renewed as it
+    /// ends, when the network's relay closes the run that showed it (`relay.rs`) and no server takes it.
     fn left(&self) -> Duration {
-        self.ends().duration_since(SystemTime::now() + RENEW).unwrap_or_default()
+        self.ends().duration_since(SystemTime::now()).unwrap_or_default()
     }
 
     /// When the token this client has ends, as it says: at once if it has none.
@@ -515,11 +516,6 @@ impl NetworkConfig {
     }
 }
 
-/// How long before a device's token ends it asks for the next one: half of what a server gives one
-/// (`core/runtime/src/bindings/edge.rs`), so a device that's taken out of its network uses its relay for an hour at
-/// most.
-const RENEW: Duration = Duration::from_secs(30 * 60);
-
 /// How soon a token that couldn't be asked for is asked for again: the device may be offline.
 const AGAIN: Duration = Duration::from_secs(60);
 
@@ -549,8 +545,8 @@ pub(crate) async fn sessions(client: std::sync::Weak<Client>) {
             State::SignedIn { .. } => {
                 // A network on one machine has no token to renew. Renewing says which build this is and its command (`device_info`),
                 // which its network keeps as the device's one record of it: so it's renewed as it starts and each
-                // time it's back online, as well as before it ends, and the device's record is the program that last
-                // started or came back, not one that last renewed up to half an hour before.
+                // time it's back online, as well as as it ends, and the device's record is the program that last
+                // started or came back, not one that last renewed up to an hour before.
                 if open.config().is_none() {
                     drop(open);
                     if state.wait_for(moved).await.is_err() {
@@ -728,8 +724,8 @@ impl Client {
 
     /// Makes the run's endpoint again to show the token `config` now has, since iroh shows a relay the token an
     /// endpoint was made with. The new one has a key of its own too, as the old one is still there. The old endpoint
-    /// goes once its token ends, so what was asked over it finishes, and what's asked from now on is asked from the
-    /// new one, whose run the device now attests to. The one it replaced goes now: a device renews each time it's
+    /// stays until the next renewal, so what was asked over it finishes, and what's asked from now on is asked from
+    /// the new one, whose run the device now attests to. The one it replaced goes now: a device renews each time it's
     /// back online, and one going offline and back every few seconds (Andre's Mac, 2 Dec) kept every endpoint it
     /// made, with their sockets, until it could open no more files.
     async fn relink(&self, config: &NetworkConfig) -> Result<()> {
@@ -742,13 +738,9 @@ impl Client {
         }
         let old = std::mem::replace(&mut *self.link.write().expect("no renewal panics"), new).endpoint;
         self.reach.lock().await.open = None;
-        if let Some(before) = self.retired.lock().expect("no renewal panics").replace(old.clone()) {
+        if let Some(before) = self.retired.lock().expect("no renewal panics").replace(old) {
             tokio::spawn(async move { before.close().await });
         }
-        tokio::spawn(async move {
-            sleep(RENEW).await;
-            old.close().await
-        });
         Ok(())
     }
 
