@@ -134,8 +134,8 @@ cpSync(here("src/types"), here("dist/build/src/types"), { recursive: true })
 cpSync(here("node_modules/solid-js/skills"), here("dist/skills"), { recursive: true })
 cpSync(here("node_modules/solid-js/CHEATSHEET.md"), here("dist/skills/solid-2.0/CHEATSHEET.md"))
 
-// Our design rules, from DESIGN.md as it is: its Everywhere, which every app follows.
-const everywhere = text("../../DESIGN.md").match(/^## Everywhere\n([\s\S]*?)(?=^## )/m)[1]
+// Our design rules, from DESIGN.md as it is.
+const design = text("../../DESIGN.md").split(/^# Design\n/m)[1]
 mkdirSync(here("dist/skills/design"), { recursive: true })
 writeFileSync(here("dist/skills/design/SKILL.md"), `---
 name: design
@@ -143,5 +143,5 @@ description: Read before designing an app's screens or deciding how one looks, r
 ---
 
 # Design
-${everywhere}`)
+${design}`)
 writeFileSync(here("dist/.inputs"), built)
