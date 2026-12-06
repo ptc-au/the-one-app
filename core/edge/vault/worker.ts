@@ -1,7 +1,7 @@
 // The Vault's edge piece: where an outside service sends whoever signed in to it back (`/vault/callback`), where a
 // sign-in link starts (`/vault/start`), where a server asks for secret operations (`/vault/secrets/*`), and where
 // `env.FETCH(url, { vault })` sends requests (`/vault/fetch`).
-import { networkOf } from "../presigner/presigner.ts";
+import { networkOf } from "../network.ts";
 import { vaultFetch, type VaultFetchDeps } from "./fetch.ts";
 import { secrets } from "./secrets.ts";
 import callbackPage from "./page/index.html";

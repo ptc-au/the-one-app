@@ -23,8 +23,6 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Client**: what a user or their agent uses, on a phone, a computer or in a browser, or as the CLI or MCP. It bundles
   V8 to run device-placed functions locally, asks a server for the rest, caches answers, and keeps secrets safe on its
   device.
-- **Presigner**: the edge's part that says who a network's servers are and whether a key is one of the network's own.
-  Servers hold their network's bucket credentials themselves and send the bucket conditional requests directly.
 - **Artifact**: a set of blobs together in the bucket, with who may do what to them. Everything a network keeps is
   built on top of one: files, a database, a git repo. Avoid: space.
 - **Actor**: a single-threaded SQLite database and alarm holder (`core/runtime`) owned by one subject (a user, a group
@@ -74,7 +72,7 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Grant**: a signed permission (such as `vault_use`) authorizing a specific call or background job to use a protected
   capability without a live tap on the user's device.
 - **Edge**: what of a network is always on and faces the internet, at the network's address: a Cloudflare Worker with
-  the presigner, server presence/holding, the updater, the web client's files, the network's front door (its MCP
+  network membership and active-server lookup (`Network`, `Own`), server presence/holding, the updater, the web client's files, the network's front door (its MCP
   endpoint, for its own devices, whoever signed in and a sharing link's holder, and `/llms.txt`), and each app's edge
   function.
 - **Edge function**: a part of an app that runs at the network's address, for what comes in over the web: a page people

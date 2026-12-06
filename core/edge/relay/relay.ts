@@ -10,7 +10,7 @@
 import { verifiedKey } from "../ask.ts";
 import type { Subscription } from "./presence.ts";
 import { inside, reached } from "../origin.ts";
-import { admits, servers } from "../presigner/presigner.ts";
+import { admits, servers } from "../network.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { durable } from "../durable.ts";
@@ -96,7 +96,7 @@ async function handleAdmits(env: Env, request: Request) {
   if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) return refuse(400, `It asks of a key, {"key": <it>, "token": <the token it showed>}`);
   const shown = typeof token === "string" ? token : null;
   const its = await admits(env, key, shown);
-  // A run of a client is on for the device it runs for, which its token names (the presigner checked it), and a server
+  // A run of a client is on for the device it runs for, which its token names (`admits` checked it), and a server
   // for itself.
   const device = !its ? null : its.until === undefined ? key : (shown!.split(".")[1] ?? key);
   return Response.json({ device });

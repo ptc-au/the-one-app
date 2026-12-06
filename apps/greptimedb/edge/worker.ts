@@ -99,8 +99,8 @@ interface Pushed {
 
 /**
  * What's noise on its own, and kept only when it fails: iroh's relay and its pings, who's on, a file such as a page's
- * script, what a Durable Object does, and any call between Workers but the relay's `forward`. What servers ask the
- * presigner is kept, as a server's storage reads wait on it.
+ * script, what a Durable Object does, and any call between Workers but the relay's `forward`. What clients ask of
+ * `/network/server` is kept, as a client's connect waits on it.
  */
 const ROUTINE = /^\/(ping|relay|telemetry)$|\.[a-z0-9]+$/;
 /** How long a minute's spans wait to be kept, in milliseconds. */

@@ -12,7 +12,7 @@ import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import type { Request as Asked } from "../server/decide.ts";
 import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
-import { networkApp } from "../presigner/presigner.ts";
+import { networkApp } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";

@@ -42,7 +42,7 @@ type Phone = { key: string; sign: (call: string, args: Record<string, unknown>) 
 export type World = { auth: any; db: ReturnType<typeof d1>; own: Map<string, { data: string }>; phones?: Record<string, Phone>; token?: string; link?: string; cookie?: string };
 
 /**
- * The app's own blobs, as the edge's `Own` keeps them (`core/edge/presigner/presigner.ts`): `update` reads one, has
+ * The app's own blobs, as the edge's `Own` keeps them (`core/edge/network.ts`): `update` reads one, has
  * `change` say what's to be there, and writes it only over what it read, asking `change` again where another wrote
  * meanwhile, as R2 writes on a condition. Reading and writing a blob in `contended` is a step, as a table's statement is.
  */

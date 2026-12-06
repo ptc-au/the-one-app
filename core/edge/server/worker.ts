@@ -23,7 +23,7 @@
 // lost on the way is late and not lost.
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
-import type { Network } from "../presigner/presigner.ts";
+import type { Network } from "../network.ts";
 import { durable } from "../durable.ts";
 import type { Presence } from "../relay/common.ts";
 import type { Presence as Here } from "../relay/presence.ts";

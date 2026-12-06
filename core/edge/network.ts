@@ -1,15 +1,16 @@
 // The network's servers and clients, as the rest of the edge needs them: who the network's servers are (`servers`),
 // whether a key is one of the network's own (`admits`), what an app's part is given of them (`Network`) and the blobs
-// an app's part writes for its app's servers (`Own`), and the few blobs the edge itself reads (`networkApp`,
-// `firstOwn`, `latestTelemetry`). The edge holds the network's bucket credentials for those. A server doesn't ask it for
-// the bucket: each holds credentials for its network's bucket itself and sends S3's conditional requests (`If-Match`,
-// `If-None-Match`) to it directly, as `core/runtime/src/database/bucket.rs` does.
+// an app's part writes for its app's servers (`Own`), the active-server lookup (`/network/server`), and the few blobs
+// the edge itself reads (`networkApp`, `firstOwn`, `latestTelemetry`). The edge holds the network's bucket credentials
+// for those. A server doesn't ask it for the bucket: each holds credentials for its network's bucket itself and sends
+// S3's conditional requests (`If-Match`, `If-None-Match`) to it directly, as `core/runtime/src/database/bucket.rs` does.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { forward, notify } from "../origin.ts";
-import { presence } from "../relay/common.ts";
+import { forward, notify } from "./origin.ts";
+import { presence } from "./relay/common.ts";
+import { durable } from "./durable.ts";
 import { AwsClient } from "aws4fetch";
-import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "../ask.ts";
-import { problem } from "../status.ts";
+import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
+import { problem } from "./status.ts";
 
 /** A W3C `traceparent`: its trace and span. */
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
@@ -52,12 +53,22 @@ export default {
     const body = await request.text();
     const by = await verifiedKey(request, body);
     if (!by) return unsigned(request);
+    if (pathname === "/network/server" && request.method === "GET") {
+      if (!(await admits(env, by, request.headers.get("one-token")))) return problem(403, "This network doesn't know you");
+      using active = await durable(env.PRESENCE, "network", (presence) => presence.activeServer());
+      return Response.json({
+        server: active.key,
+        ready: active.ready,
+        epoch: active.epoch,
+        servers: await servers(env),
+      });
+    }
+    // Clients on protocol <= 11 ask here; remove once core/protocol.json's oldest is past 11.
     if (pathname === "/presigner/servers" && request.method === "GET") {
       if (!(await admits(env, by, request.headers.get("one-token")))) return problem(403, "This network doesn't know you");
-      // Only the network's own servers run apps, so a client reaches those, in one hop.
       return Response.json({ servers: await servers(env) });
     }
-    return problem(404, "The presigner lists servers at /presigner/servers");
+    return problem(404, "The network's active server is at /network/server");
   },
 } satisfies ExportedHandler<Env>;
 
@@ -238,8 +249,8 @@ export async function servers(env: Env, expected?: string): Promise<string[]> {
 /**
  * What the network's own app `app` keeps as the blob `name`, or null where it keeps none: the
  * network's installers, as its Software Update publishes them, which the network's update reads to know which build its
- * own app is (`updater/core.ts`). The presigner is the edge's holder of the bucket's credentials, so the rest of the
- * edge asks it, as it asks for the network's owner.
+ * own app is (`updater/core.ts`). This module holds the edge's bucket credentials, so the rest of the
+ * edge asks it.
  */
 export async function networkApp(env: Env, app: string, name: string): Promise<string | null> {
   const key = `${NETWORK}own/${app}/${name}`;

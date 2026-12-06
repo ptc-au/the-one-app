@@ -6,7 +6,7 @@
 // an app's data encrypted or opened with it as a key (`encrypt`, `decrypt`), or a value sealed (`seal`, `typed`, or a
 // key made here). What it's given back has no secret in it but where a trusted app's code asks for the value itself
 // (`open`), which is said in the network's telemetry.
-import { networkOf } from "../presigner/presigner.ts";
+import { networkOf } from "../network.ts";
 import { member, said, type OpenedResult } from "./fetch.ts";
 
 interface SecretsEnv {

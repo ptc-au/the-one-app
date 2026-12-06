@@ -10,7 +10,7 @@ __pycache__/
 /apps/*/server/bin/*/windows-*
 # What Tauri writes as it builds
 /clients/app/gen/schemas/
-# What `wrangler dev` keeps, the secrets of the presigner and of an app's edge function as whoever deploys an
+# What `wrangler dev` keeps, the secrets of the edge and of an app's edge function as whoever deploys an
 # edge writes them (the web client and each app's edge function are built in target/)
 .wrangler/
 /core/edge/secrets

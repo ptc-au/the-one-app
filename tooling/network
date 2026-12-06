@@ -55,7 +55,7 @@
 #
 # Its edge runs here too (`core/edge/`), as every network has one: its Workers in `wrangler dev`, bundled as they're
 # deployed (`bun edge.js dev`), with a bucket in
-# the machine's S3 store, which every network here shares, in `~/.local/state/one-networks`. Servers keep their blobs through the presigner there, people sign in at its address, and
+# the machine's S3 store, which every network here shares, in `~/.local/state/one-networks`. Servers keep their blobs in that bucket directly, people sign in at its address, and
 # whoever holds a sharing link has a way in.
 #
 # --standby starts a second server, which takes over when the first stops. Each server is called after its folder,
@@ -375,7 +375,7 @@ container_host=$(hostname -I | cut -d' ' -f1)
     if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);
   }') &
 making_bucket=$!
-# `wrangler dev` gives the presigner its secrets from the environment.
+# `wrangler dev` gives the edge its secrets from the environment.
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret \
   TUNNEL_TOKEN=$tunnel RELAY_TOKEN=$relay_tunnel WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
   --var "ORIGIN:http://127.0.0.1:$origin_port" --var "RELAY_ORIGIN:http://127.0.0.1:$relay_port" \

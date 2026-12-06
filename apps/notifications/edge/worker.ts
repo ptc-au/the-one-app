@@ -4,7 +4,7 @@
 import { problem } from "../../../core/edge/status.ts";
 import { send, type Device, type Keys } from "./senders.ts";
 
-/** Its bindings: who the network's own are (the presigner's `Network`, which the edge gives every app's part), and its keys. */
+/** Its bindings: who the network's own are (the edge's `Network` entrypoint, given to every app's part), and its keys. */
 interface NotificationsEnv extends Keys {
   NETWORK: {
     verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;

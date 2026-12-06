@@ -20,7 +20,7 @@ import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { notify } from "../origin.ts";
-import { firstOwn, latestTelemetry, servers as listed } from "../presigner/presigner.ts";
+import { firstOwn, latestTelemetry, servers as listed } from "../network.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
@@ -168,6 +168,7 @@ export class Presence extends DurableObject<Env> {
     if (code === STOPPING_CLOSE.code && reason === STOPPING_CLOSE.reason) {
       await this.ctx.storage.delete(`socket ${key}`);
       await this.moved(key, true);
+      await this.active();
     } else await this.ended(key, this.last(socket));
   }
 
@@ -250,6 +251,13 @@ export class Presence extends DurableObject<Env> {
   /** The network's active server, as last looked at (`active`). */
   async current(): Promise<Active> {
     return (await this.ctx.storage.get<Active>("active")) ?? { key: null, epoch: 0 };
+  }
+
+  /** The network's active server and whether it's ready right now (`/network/server`). */
+  async activeServer(): Promise<Active & { ready: boolean }> {
+    const { key, epoch } = await this.current();
+    const ready = key !== null && !!(await this.presence([key]))[key]?.server_ready;
+    return { key, epoch, ready };
   }
 
   async active(key?: string): Promise<Active> {

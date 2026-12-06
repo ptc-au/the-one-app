@@ -7,7 +7,7 @@
 // network's own app is the build its own installer is, which `tooling/installers` makes from the platform's
 // after it publishes that, so a network's `latest` for a kind of machine moves once its installer is published, and a
 // client is never told of a build its network has no app of.
-import { networkApp } from "../presigner/presigner.ts";
+import { networkApp } from "../network.ts";
 import { durable } from "../durable.ts";
 
 import { RELEASES } from "./releases.ts";

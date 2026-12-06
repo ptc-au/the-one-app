@@ -6,7 +6,7 @@
 // through its tunnel (`origin.ts`), and its relay is run by one of them (`relay/relay.ts`).
 import PATHS from "./paths.json";
 import mcp from "./mcp/mcp.ts";
-import presigner from "./presigner/presigner.ts";
+import network from "./network.ts";
 import relay from "./relay/relay.ts";
 import vault from "./vault/worker.ts";
 import encryption from "./encryption/worker.ts";
@@ -15,7 +15,7 @@ import { followCore } from "./updater/core.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
 import { durable } from "./durable.ts";
 
-export { Network, Own } from "./presigner/presigner.ts";
+export { Network, Own } from "./network.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
 export { Seen } from "./mcp/seen.ts";
@@ -46,7 +46,7 @@ declare global {
   }
 }
 
-const PIECES = { mcp, presigner, relay, vault, encryption };
+const PIECES = { mcp, network, relay, vault, encryption };
 
 /** A page a browser goes to that the piece or part its path names doesn't answer is the web client's, as an app's
  * place is there (`/notifications` is Notifications', whose part answers `/notifications/send`). */

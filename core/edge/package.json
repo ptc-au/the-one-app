@@ -1,6 +1,6 @@
 {
   "name": "edge",
-  "description": "A network's edge, one Worker: the relay, the presigner, the network's update, the web client's files, the network's MCP endpoint and front door; and each app's part there.",
+  "description": "A network's edge, one Worker: the relay, network membership and active-server lookup, the network's update, the web client's files, the network's MCP endpoint and front door; and each app's part there.",
   "private": true,
   "type": "module",
   "dependencies": {

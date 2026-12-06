@@ -2,7 +2,7 @@
 // server for one call of the artifact's owner's (`open`), and re-encrypts a secret a person typed to the server that
 // keeps it (`secret`). Each ask is signed with the server's key (`core/runtime/src/bindings/edge.rs`).
 // A group's are handed for a call signed by someone in the group now (`member`), whatever they kept of it once they left.
-import { networkOf } from "../presigner/presigner.ts";
+import { networkOf } from "../network.ts";
 import { member, Refused, type Signer } from "../vault/fetch.ts";
 
 /** Says in the network's telemetry what keys were handed, to which server, and why it was asked for nobody's call. */
