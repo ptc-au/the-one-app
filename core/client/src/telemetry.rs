@@ -87,7 +87,7 @@ impl Telemetry {
             .with_resource(resource.clone())
             .with_span_processor(Noteworthy(SimpleSpanProcessor::new(spans)))
             .build();
-        let reader = PeriodicReader::builder(numbers).with_interval(Duration::from_secs(60)).build();
+        let reader = PeriodicReader::builder(numbers).build();
         let metrics = SdkMeterProvider::builder().with_resource(resource.clone()).with_reader(reader).build();
         let logs = SdkLoggerProvider::builder().with_resource(resource).with_simple_exporter(lines).build();
         let (tracer, meter, logger) = (traces.tracer("one"), metrics.meter("one"), logs.logger("one"));
