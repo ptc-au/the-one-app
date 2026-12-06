@@ -290,9 +290,12 @@ export class Presence extends DurableObject<Env> {
   async unserved(request: Request) {
     const was = (await this.ctx.storage.get<number>("unserved at")) ?? null;
     const now = unserved(was, Date.now(), request);
-    if (now !== was) await this.ctx.storage.put("unserved at", now);
-    // Only a call wakes the Cloudflare server (`unserved`), and one looking for a server again every 250 ms tells it once per `TELL`.
-    if (now !== was && (was === null || now! - was >= TELL)) this.tell();
+    // A call looking for a server again every 250 ms is kept, and told to the Cloudflare server, once per `TELL`: what reads it (`outage`, `decide`) counts in minutes, and each write is a billed row.
+    const fresh = now !== was && (was === null || now! - was >= TELL);
+    if (fresh) {
+      await this.ctx.storage.put("unserved at", now);
+      this.tell();
+    }
     if (request !== "notification") await this.look();
   }
 
@@ -341,13 +344,15 @@ export class Presence extends DurableObject<Env> {
     const now = Date.now();
     const was = (await storage.get<Outage>("outage")) ?? null;
     const { kept, send } = outage(was, { now, unserved: await this.lastUnserved() });
-    if (kept) await storage.put("outage", kept);
-    else if (was) await storage.delete("outage");
+    if (kept) {
+      if (kept.since !== was?.since || kept.fired !== was.fired) await storage.put("outage", kept);
+    } else if (was) await storage.delete("outage");
     if (send) await this.alerted(send, (kept ?? was)!.since, now);
     const failed = (await storage.get<Outage>("failing")) ?? null;
     const next = failing(failed, { now, failed: (await storage.get<number>("failed at")) ?? null });
-    if (next.kept) await storage.put("failing", next.kept);
-    else if (failed) await storage.delete("failing");
+    if (next.kept) {
+      if (next.kept.since !== failed?.since || next.kept.fired !== failed.fired) await storage.put("failing", next.kept);
+    } else if (failed) await storage.delete("failing");
     if (next.send) await this.alerted(next.send, (next.kept ?? failed)!.since, now);
     await this.deliver();
     if (kept || next.kept || ((await storage.get<Delivery[]>("outbox")) ?? []).length) await this.wake(now + SILENT / 3);
