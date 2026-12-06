@@ -6,7 +6,7 @@
 //!
 //! On the network's Cloudflare server, which has no Podman, it's a Cloudflare Container of its own instead, asked of
 //! `http://10.0.0.9` (`core/edge/server/apps.ts`), from the image the folder's `published.json` names, as the
-//! network's bucket keeps it (`containers/built/<its hash>`, `{"id", "port"}`) and the edge's deploy adds it
+//! network's bucket keeps it (`containers/built/<its hash>`, `{"id", "port"}`, written as the app is deployed: `serve/images.rs`) and the edge's deploy adds it
 //! (`app-<id>`). Cloudflare stops it once it's idle.
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap};

@@ -268,6 +268,7 @@ impl Server {
                 "{name} wasn't deployed: it has no server/index.ts, which is what this server runs."
             )));
         };
+        self.keep_images(&built.folder).await.map_err(|e| refused(format!("{name} wasn't deployed: {e}")))?;
         let archive = built.archive().map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
         self.load(built, source.from.clone(), trusted, subject)
             .await

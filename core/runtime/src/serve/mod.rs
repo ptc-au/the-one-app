@@ -12,6 +12,7 @@ pub mod device;
 pub mod encryption;
 pub mod events;
 pub mod execute;
+pub mod images;
 pub mod iroh;
 pub mod listen;
 pub mod listed;
