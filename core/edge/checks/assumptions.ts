@@ -106,7 +106,7 @@ export const assumptions = [
   },
   {
     id: "registry-size",
-    says: "An account's registry at Cloudflare (`registry.cloudflare.com`) holds at most 50 GB of images, and a release's server runtime is about 160 MB of it.",
+    says: "An account's registry at Cloudflare (`registry.cloudflare.com`) holds at most 50 GB of images, and a release's server runtime is about 160 MB of it. Whether the `sha256:` artifacts Cloudflare makes for each image (`application/vnd.cloudchamber.btrfs-chain.v1`, 180 to 540 MB of layers each, which a delete refuses) count toward it is not said: the limits and image-management pages (6 Dec) and the Containers API (`/containers/me`, `/containers/usage`: no registry size) don't say, so the code is right either way. To know, ask Cloudflare: do the btrfs-chain artifacts of the registry count toward the 50 GB image storage limit, and how are they deleted once their image is?",
     doc: "https://developers.cloudflare.com/containers/platform-details/limits/",
     rulesOut: "an account whose deploys fail for a full registry as releases add images nothing removes (`checks/registry.ts`: after each deploy only the live deployment's images, and those of the one before it that a rollback goes to, stay)",
   },
