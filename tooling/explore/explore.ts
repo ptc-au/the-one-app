@@ -11,7 +11,7 @@
 // (`late`), each heard by the caller as an error; or it's done twice, the copy at any later step (`twice`). An answer
 // that's merely slow is any interleaving in which other steps go first, which every run tries.
 //
-//   bun tooling/explore/explore.ts apps/sign-in/edge/checks/qr.ts [more checks…]
+//   bun tooling/explore/explore.ts apps/sign-in/edge/checks [more folders or checks…]
 //
 // It shares each scenario's interleavings among as many worker threads as the machine has cores, or `EXPLORE_THREADS`.
 // `EXPLORE_SIMULATE=<runs>` runs a quick pass instead, as TLC's `-simulate num=<runs>` does: that many interleavings of
@@ -22,7 +22,7 @@
 // Each checks file exports `scenarios`. It exits 1 if any invariant was violated, printing its counterexample, or if
 // a pure module of the area the checks are in (`impure`) does I/O.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { Worker, isMainThread, parentPort, workerData } from "node:worker_threads";
@@ -494,8 +494,22 @@ if (!isMainThread) {
   parentPort!.postMessage({ ready: true });
 } else if (import.meta.main) {
   let failed = false;
+  // An argument is a checks file or a folder of them (`apps/vault/checks`). A file exports `scenarios`, or `machines`
+  // (`states.ts` runs those); one that exports neither is a helper. `trace-validation.ts` reads the live network, so it's run by name only.
+  const given = process.argv.slice(2).flatMap((arg) =>
+    statSync(arg).isDirectory()
+      ? [...new Bun.Glob("*.ts").scanSync(arg)].sort().filter((name) => !name.startsWith("assumptions") && !name.startsWith("trace-validation")).map((name) => join(arg, name))
+      : [arg],
+  );
+  const files: string[] = [];
+  const machines: string[] = [];
+  for (const file of given) {
+    const exported = (await import(Bun.pathToFileURL(resolve(file)).href)) as { scenarios?: unknown; machines?: unknown };
+    if (exported.scenarios) files.push(file);
+    else if (exported.machines) machines.push(file);
+  }
   // The area of each checks file is the folder its `checks/` is in.
-  for (const area of new Set(process.argv.slice(2).map((file) => dirname(dirname(resolve(file)))))) {
+  for (const area of new Set(files.map((file) => dirname(dirname(resolve(file)))))) {
     for (const path of new Bun.Glob("**/*.{ts,tsx}").scanSync(area)) {
       if (path.includes("node_modules") || !pure(join(area, path))) continue;
       const found = impure(join(area, path));
@@ -508,7 +522,7 @@ if (!isMainThread) {
   const runs = Number(process.env.EXPLORE_SIMULATE);
   const seed = Number(process.env.EXPLORE_SEED ?? Math.floor(Math.random() * 2 ** 32));
   if (runs) console.log(`simulating ${runs} runs of each, seed ${seed} (EXPLORE_SEED=${seed} runs them again)`);
-  for (const file of process.argv.slice(2).map((file) => resolve(file))) {
+  for (const file of files.map((file) => resolve(file))) {
     const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
     // The workers of a file's scenarios live as long as they do, each importing the checks file, and starting what it runs, once.
     const workers = threads > 1 && !runs ? await pool(file, threads) : [];
@@ -537,5 +551,6 @@ if (!isMainThread) {
     }
     await Promise.all(workers.map((worker) => worker.terminate()));
   }
+  if (machines.length) failed ||= Bun.spawnSync([process.execPath, join(import.meta.dir, "states.ts"), ...machines], { stdio: ["ignore", "inherit", "inherit"] }).exitCode !== 0;
   process.exit(failed ? 1 : 0);
 }
