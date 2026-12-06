@@ -119,6 +119,15 @@ export class Telemetry extends Actor<Bindings> {
     if (this.#container) await this.#written(held);
     else await this.#keep(held);
     if (this.#container) await this.#ingest();
+    else if (active?.key === this.env.NETWORK.self) await this.#waiting();
+  }
+
+  // Where this server is the active one and GreptimeDB isn't up, `telemetry not arriving` is still decided, by how long
+  // the oldest export kept for it has waited, as `#ingest` does where it's up: a GreptimeDB that can't start is that too,
+  // and an alert said here reaches the devices that ask this server for them.
+  async #waiting() {
+    const [oldest] = (await this.env.BLOBS.list({ prefix: "otlp/", limit: 1 })).objects;
+    await evaluate(this.ctx.storage, this.env, null, oldest ? [waited(oldest.key), this.#failed ?? "GreptimeDB isn't up"] : [0, ""]);
   }
 
   // Its hold taken or renewed, and GreptimeDB started or kept up, where the hold is this server's. One that can't renew it
