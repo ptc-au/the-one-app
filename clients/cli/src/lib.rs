@@ -123,17 +123,15 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
     // and its meter.
     let servers = Arc::new(encryption::Servers::default());
-    // And the apps' functions that run on a device, where its server runs them (`runtime::serve::device`).
+    // And the apps' functions that run on this device: where its server asks them, and the ones its own calls run (`runtime::serve::device`).
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let device = (service == "server").then(|| runtime::serve::device::OnDevice::new(&client::home()?, 2, None)).transpose()?;
+    let device = runtime::serve::device::OnDevice::new(&client::home()?, 2, None)?;
     let tools = if service == "server" {
         #[allow(unused_mut)]
         let mut tools = remote_shell_client::tools();
         // First, as it's asked only what One Core never asks, and Remote Shell's runner would take its names.
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if let Some(device) = &device {
-            tools.insert(0, device.tools());
-        }
+        tools.insert(0, device.tools());
         // Handing its person's keys to the servers waiting for them, as a computer's app does.
         tools.push(servers.clone());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -149,9 +147,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     servers.set(&client);
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if let Some(device) = &device {
-        device.opened(client.clone());
-    }
+    device.opened(client.clone());
     remote_shell_client::set(&client);
     // A command whose network's server is waking up says so once, as it waits for it: the state may move out of it and
     // into it again meanwhile, as one call is answered and another is still held.
