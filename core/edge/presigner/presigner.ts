@@ -54,11 +54,11 @@ const SERVER = /^servers\/([0-9a-f]{64})\//;
 const MEMBERS = /^servers\/[0-9a-f]{64}\/members$/;
 /**
  * What every server of the network reads, whoever's it is: an app's code, which is open to everyone in the
- * network, which servers act for whom, who the network's first owner is, which server it runs (`network/server`, which a server on no list yet reads to start the right one), and what each owner has deployed. That's how a server runs an app someone else deployed, finds the server to pass a call on to,
+ * network, which servers act for whom, who the network's first owner is, and what each owner has deployed. That's how a server runs an app someone else deployed, finds the server to pass a call on to,
  * knows who may do anything where no app decides who may, updates, lists every app there is, lists every server,
  * `servers/`.
  */
-const OPEN = /^(?:(?:(?:users|groups)\/[^/]+\/|network\/)apps\/.*|network\/(?:servers|owner|server)|network\/deployed\/.*|servers\/)$/;
+const OPEN = /^(?:(?:(?:users|groups)\/[^/]+\/|network\/)apps\/.*|network\/(?:servers|owner)|network\/deployed\/.*|servers\/)$/;
 /**
  * An app's icon, kept by its SHA-256 the first time a server gives its address: what an app's
  * code says, which every server reads already. Any of the network's servers writes one, which lands only once, and
