@@ -57,11 +57,10 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Rail**: on a phone or a tablet, what's above every app, its way back to the Home Screen: a home line on the right
   edge over an app, iOS's home indicator on its side, which a finger pulls in to go home. A computer has none: its Home
   Screen comes up by its global shortcut instead.
-- **App window**: on a computer (Mac, Windows, Linux), an app open in a window of its own, which the One App's one
-  process draws natively, the app in a sandbox of its own: while one is open, the One App has one icon in the Dock
-  or taskbar and one entry in Cmd-Tab or Alt-Tab, with every app's window under it, and on a Mac the menu bar is the
-  front window's app's. It asks the network through the One App, which keeps the Home Screen, and each app's shortcut
-  (`shortcuts`) opens it. Its title bar names its app, by its icon and name. In code, a native window.
+- **App window**: on a computer (Mac, Windows, Linux), an app open in a window of its own, drawn natively by our
+  renderer in its own sandbox. On a Mac, each app runs as a thin `.app` shim (`~/Applications/`) so it has its own Dock
+  icon, Cmd-Tab entry and menu bar while sharing the One App's single network client over IPC. Its title bar names its
+  app, by its icon and name. In code, a native window.
 - **Trusted**, **Untrusted**: where an app comes from says which. One from a repo in the network, or that an owner
   added from outside it, is trusted; any other is untrusted. A trusted app runs in a V8 isolate inside the server's
   runtime. An untrusted app runs in its own V8 isolate in a separate OS process under bubblewrap, with no network, no
