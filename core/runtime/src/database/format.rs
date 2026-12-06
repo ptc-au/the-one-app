@@ -1,8 +1,7 @@
 //! Runtime-neutral bucket formats and hashes:
 //! - Database log entries: CBOR (RFC 8949) + zstd (level 3). Native binary byte strings for 4 KB SQLite pages
 //!   avoid JSON base64 bloat (+33%) and keep page bytes intact for zstd compression.
-//! - Database snapshots: streaming zstd-compressed SQLite file (self-identifying via zstd magic `0xFD2FB528`,
-//!   with transparent fallback for raw `"SQLite format 3\0"` during migration).
+//! - Database snapshots: streaming zstd-compressed SQLite file.
 //! - Folder link tokens: URL-safe base64 JSON (`{ folder, key, mode, until }`).
 //! - Runtime-neutral hashes (survey row 3): RFC 8785 Canonical JSON (JCS) + SHA-256.
 use crate::database::lease::Entry;
@@ -13,8 +12,6 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 pub const LOG_FORMAT_VERSION: u8 = 1;
-pub const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
-pub const SQLITE_MAGIC: &[u8] = b"SQLite format 3\0";
 pub const ZSTD_LEVEL: i32 = 3;
 
 /// One entry in a database's bucket log (`log/<16-digit>`).
@@ -99,31 +96,10 @@ pub fn encode_snapshot<R: Read, W: Write>(mut reader: R, writer: W) -> Result<u6
     Ok(n)
 }
 
-/// Streams a snapshot (zstd-compressed, or raw SQLite during migration) out to `writer`.
-pub fn decode_snapshot<R: Read, W: Write>(mut reader: R, mut writer: W) -> Result<u64> {
-    let mut header = [0u8; 4];
-    let n = read_up_to(&mut reader, &mut header)?;
-    if n == 0 {
-        return Ok(0);
-    }
-    let chained = std::io::Cursor::new(header[..n].to_vec()).chain(reader);
-    if n >= 4 && header == ZSTD_MAGIC {
-        let mut decoder = zstd::stream::Decoder::new(chained).context("init zstd decoder")?;
-        std::io::copy(&mut decoder, &mut writer).context("decompress snapshot")
-    } else {
-        std::io::copy(&mut { chained }, &mut writer).context("copy raw snapshot")
-    }
-}
-
-fn read_up_to<R: Read>(reader: &mut R, buf: &mut [u8]) -> Result<usize> {
-    let mut total = 0;
-    while total < buf.len() {
-        match reader.read(&mut buf[total..])? {
-            0 => break,
-            n => total += n,
-        }
-    }
-    Ok(total)
+/// Streams a zstd-compressed snapshot out to `writer`.
+pub fn decode_snapshot<R: Read, W: Write>(reader: R, mut writer: W) -> Result<u64> {
+    let mut decoder = zstd::stream::Decoder::new(reader).context("init zstd decoder")?;
+    std::io::copy(&mut decoder, &mut writer).context("decompress snapshot")
 }
 
 /// Bucket key helpers, matching `Database.Log`'s 16-digit zero-padded numbering.
