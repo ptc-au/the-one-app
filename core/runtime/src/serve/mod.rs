@@ -236,8 +236,6 @@ pub struct Server {
     pub told: tokio::sync::broadcast::Sender<String>,
     /// Held while the core's apps are taken to this build, so a second run decides on what the first listed.
     pub updating: tokio::sync::Mutex<()>,
-    /// The write keys it holds (`writes`).
-    pub writes: writes::Store,
 }
 
 impl Server {
@@ -258,7 +256,6 @@ impl Server {
             ..Default::default()
         };
         let node = Node::start(config.threads, 2, options);
-        let writes = writes::Store::open(&config.work.join("writes.sqlite"))?;
         let server = Arc::new(Server {
             node,
             apps: RwLock::default(),
@@ -276,7 +273,6 @@ impl Server {
             held,
             listed: Default::default(),
             etags: Default::default(),
-            writes,
             known: Default::default(),
             owners: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,

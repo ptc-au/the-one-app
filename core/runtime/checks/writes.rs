@@ -1,16 +1,16 @@
 //! Writes kept by their idempotency keys, checked in every interleaving: `cargo test -p runtime --test writes`.
 //!
-//! A network has one server at a time: the main one, and the Cloudflare server that replaces it once it's gone, each
-//! with its own store of keys, as `writes.rs`' `Store` keeps them, decided by `claimed`. A key's call is asked several
+//! A network has one server at a time: the main one, and the Cloudflare server that replaces it once it's gone, both
+//! reading and writing one `writes` database in the bucket, as `writes.rs` keeps keys, decided by `claimed`. A key's call is asked several
 //! times (a page asking again), and a fourth ask says the same key for another call. Each ask may reach either server
 //! that's up, as a device still reaching one the edge has cut off does. A server runs a write only while it holds the
 //! lease, which the edge gives the active one; it may lapse at any time. The outside world is the opponent: a server
-//! crashes and starts again (its store kept, its lease gone), and the edge moves the active server to the other, a new
+//! crashes and starts again (its lease gone), and the edge moves the active server to the other, a new
 //! epoch, only once the active one's lease has lapsed (`core/edge/checks/keepalive.ts` checks the edge does). In every run:
 //! - no two servers hold the lease at once, and a write starts only on one that holds it;
-//! - on each server, a key runs one call, once, however often it restarts;
+//! - a key runs one call, once, on whichever server, however often either restarts or the lease moves;
 //! - an ask answered from what was kept gets what that run answered, and only for that call;
-//! and the one gap is reachable: a failover in the middle of a write runs it again on the replacement.
+//! and the old gap is gone: a failover in the middle of a write finds the claim, so the replacement doesn't run it.
 use runtime::serve::writes::{Claim, claimed, done, running};
 use serde_json::{Value, json};
 use stateright::{Checker, Model, Property};
@@ -33,15 +33,14 @@ enum Ask {
 struct Server {
     up: bool,
     leased: bool,
-    /// Its store's record of the key, as JSON.
-    kept: Option<String>,
-    /// How many times each call ran here.
-    runs: [u8; 2],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct State {
     servers: Vec<Server>,
+    /// The database's record of the key, as JSON, and how many times each call ran, on any server.
+    kept: Option<String>,
+    runs: [u8; 2],
     active: usize,
     asks: Vec<Ask>,
     crashes: u8,
@@ -73,9 +72,11 @@ impl Model for Writes {
     type Action = Action;
 
     fn init_states(&self) -> Vec<State> {
-        let server = |up| Server { up, leased: false, kept: None, runs: [0, 0] };
+        let server = |up| Server { up, leased: false };
         vec![State {
             servers: vec![server(true), server(false)],
+            kept: None,
+            runs: [0, 0],
             active: 0,
             asks: vec![Ask::Waiting; self.calls.len()],
             crashes: 1,
@@ -123,13 +124,12 @@ impl Model for Writes {
         match action {
             Action::Claim(i, s) => {
                 let call = asked(self.calls[i]);
-                let server = &mut next.servers[s];
-                next.asks[i] = if !server.leased {
+                next.asks[i] = if !state.servers[s].leased {
                     Ask::Claimed(Claim::NotRun(14, "WRITE_NOT_RUN", String::new()))
                 } else {
-                    match &server.kept {
+                    match &state.kept {
                         None => {
-                            server.kept = Some(running(ACTOR, call).to_string());
+                            next.kept = Some(running(ACTOR, call).to_string());
                             Ask::Running(s)
                         }
                         Some(record) => match claimed(Some(&serde_json::from_str::<Value>(record).unwrap()), ACTOR, call) {
@@ -142,10 +142,12 @@ impl Model for Writes {
             Action::Finish(i) => {
                 let Ask::Running(s) = state.asks[i] else { unreachable!() };
                 let call = self.calls[i];
-                let server = &mut next.servers[s];
-                server.runs[call] += 1;
-                let ran = server.runs[call];
-                server.kept = Some(done(ACTOR, asked(call), Some(json!({ "result": { "ran": ran } })), None).to_string());
+                next.runs[call] += 1;
+                let ran = next.runs[call];
+                // It keeps the answer only where it still holds the lease: otherwise the log refuses it.
+                if state.servers[s].leased {
+                    next.kept = Some(done(ACTOR, asked(call), Some(json!({ "result": { "ran": ran } })), None).to_string());
+                }
                 next.asks[i] = Ask::Ran(s, ran);
             }
             Action::Crash(s) => {
@@ -178,13 +180,11 @@ impl Model for Writes {
             Property::always("no two servers hold the lease at once", |_, s: &State| {
                 s.servers.iter().filter(|server| server.leased).count() <= 1
             }),
-            Property::always("on each server, a key runs one call, once", |_, s: &State| {
-                s.servers.iter().all(|server| server.runs[0] + server.runs[1] <= 1)
-            }),
+            Property::always("a key runs one call, once", |_, s: &State| s.runs[0] + s.runs[1] <= 1),
             Property::always("what's answered from what's kept is what that run answered, to that call", |m, s: &State| {
                 s.asks.iter().enumerate().all(|(i, ask)| match ask {
                     Ask::Claimed(Claim::Answer(kept)) => {
-                        kept["result"]["ran"] == 1 && s.servers.iter().any(|server| server.runs[m.calls[i]] == 1)
+                        kept["result"]["ran"] == 1 && s.runs[m.calls[i]] == 1
                     }
                     Ask::Claimed(Claim::Sealed(_)) => false,
                     _ => true,
@@ -196,15 +196,16 @@ impl Model for Writes {
             Property::sometimes("an ask while it runs is told it's still being done", |_, s: &State| {
                 s.asks.iter().any(|ask| matches!(ask, Ask::Claimed(Claim::NotRun(10, "WRITE_NOT_RUN", _))))
             }),
-            Property::sometimes("the gap: a failover in the middle of a write runs it again", |_, s: &State| {
-                s.servers.iter().filter(|server| server.runs[0] == 1).count() == 2
+            Property::sometimes("a failover in the middle of a write leaves it claimed, not run again", |_, s: &State| {
+                s.runs[0] == 1 && s.asks.iter().any(|ask| matches!(ask, Ask::Claimed(Claim::NotRun(10, ..))))
+                    && s.failovers == 0
             }),
         ]
     }
 }
 
 #[test]
-fn writes_run_once_per_key_on_the_one_server() {
+fn writes_run_once_per_key() {
     let checker = Writes { calls: vec![0, 0, 0, 1] }.checker().spawn_bfs().join();
     checker.assert_properties();
     eprintln!("{} states", checker.unique_state_count());

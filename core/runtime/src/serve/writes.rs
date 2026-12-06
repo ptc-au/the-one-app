@@ -3,18 +3,19 @@
 //! same key each time it asks that call again: a page asks again after an error.
 //!
 //! A network has one server at a time, the active one, which the edge names in each epoch (`core/edge/relay/holder.ts`):
-//! the Cloudflare server takes over only once the main one is gone. So the key lives on that server, with the write: in
-//! its own SQLite file (`Store`), claimed just before the write runs, so a call that never began holds nothing, and
-//! what it answered kept there before the answer goes out, for a day. Asked again, it answers what was kept, or, while
-//! it runs, `ABORTED` (`WRITE_NOT_RUN`), which a page asks again after. A server that crashed as it ran one holds its
-//! claim as it starts again: the write may have been done, so it isn't done again, as Stripe's isn't.
+//! the Cloudflare server takes over only once the main one is gone. A key is kept with the write, in the actor's
+//! `writes` Actor database (`SCHEMA`), which lives in the bucket like any other (`database::lease`), so the next active
+//! server finds it, and the server's own disk being wiped loses nothing. It's claimed just before the write runs, so a
+//! call that never began holds nothing, and what it answered is kept there before the answer goes out, for a day. Asked
+//! again, it answers what was kept, or, while it runs, `ABORTED` (`WRITE_NOT_RUN`), which a page asks again after. A
+//! server that crashed as it ran one holds its claim as another starts: the write may have been done, so it isn't done
+//! again, as Stripe's isn't.
 //!
-//! A server runs a write only while the edge last told it it's the active one, within `KEEPALIVE` of sending the last
-//! ping the edge answered over its WebSocket there (`presence.rs`). The edge moves the active server only once that
-//! one said it isn't ready, or its WebSocket ended `KEEPALIVE` before (`core/edge/relay/holder.ts`), so a server that's
-//! cut off from the edge stops writing before its replacement can start (`core/edge/checks/keepalive.ts`). A write it
-//! began meanwhile, and asked again of the replacement, is the one gap: the replacement has no record of it, so a
-//! failover in the middle of a write may do it twice.
+//! A server runs a write only while it's the active one (`ActorHost::active`), and a claim is a commit to that database,
+//! which the log's entry number fences: a server that lost the database's lease can't claim or keep, so it runs
+//! nothing and answers an error rather than waiting for a lease it can't have. A write that began on a server
+//! before it lost the lease can't keep its answer, so asked again of the replacement it says it's still running, and
+//! isn't done twice.
 //!
 //! What a tool that says `noStore` answers (an encrypted item) is kept only encrypted to the device that asked
 //! (`client::sealed`), which its client opens (`opened` in `core/client/src/rpc.rs`); one from a browser keeps only
@@ -23,51 +24,52 @@
 //! A key is `<milliseconds since 1970 when it was made>-<random>`, so what's past its day goes by its name alone.
 use super::{Principal, Server};
 use serde_json::{Value, json};
-use std::sync::{Arc, Mutex};
+use crate::actor::{ActorHost, ActorId};
+use crate::database::bucket::Codec;
+use crate::database::lease::Seen;
+use crate::database::storage::SqlTx;
+use std::sync::Arc;
 
 /// How long what a write answered is kept, in milliseconds.
 pub const KEPT: u64 = 24 * 60 * 60 * 1000;
 
-/// The write keys this server holds, in its own SQLite file.
-pub struct Store {
-    db: Mutex<rusqlite::Connection>,
+/// The migrations of a `writes` database, one per actor (`ActorId`: app `writes`, key the actor).
+const SCHEMA: [&str; 1] = ["create table writes (key text primary key, record text not null)"];
+
+/// Runs `work` on `actor`'s `writes` database in one transaction, in the bucket as the Actor databases are, so what it
+/// keeps is there for whichever server is active next.
+fn in_db<T>(
+    actors: &ActorHost,
+    actor: &str,
+    mut work: impl FnMut(&mut SqlTx<'_>) -> anyhow::Result<T>,
+) -> Result<T, String> {
+    let id = ActorId::new("writes", if actor.is_empty() { "network" } else { actor });
+    actors.call(&id, &Codec::Plain, &SCHEMA, Seen::Any, &mut work).map(|(value, _)| value).map_err(|e| e.to_string())
 }
 
-impl Store {
-    /// The keys kept at `path`.
-    pub fn open(path: &std::path::Path) -> anyhow::Result<Store> {
-        let db = rusqlite::Connection::open(path)?;
-        // What's committed survives the process stopping however it does, as the server's restart onto each build does.
-        db.execute_batch(
-            "pragma journal_mode = wal; pragma synchronous = normal;
-             create table if not exists writes (key text primary key, record text not null);",
-        )?;
-        Ok(Store { db: Mutex::new(db) })
-    }
-
-    /// Claims `key` for `actor`'s call `asked`, made `now` (in milliseconds since 1970): what the server does with it.
-    fn claim(&self, key: &str, actor: &str, asked: &str, now: u64) -> rusqlite::Result<Claim> {
-        let mut db = self.db.lock().unwrap();
-        let tx = db.transaction()?;
-        tx.execute("delete from writes where key < ?1", [format!("{:013}", now.saturating_sub(KEPT))])?;
-        let found: Option<String> =
-            tx.query_row("select record from writes where key = ?1", [key], |row| row.get(0)).ok();
-        let claim = match found.and_then(|record| serde_json::from_str::<Value>(&record).ok()) {
+/// Claims `key` for `actor`'s call `asked`, made `now` (in milliseconds since 1970): what the server does with it.
+pub fn claim(actors: &ActorHost, key: &str, actor: &str, asked: &str, now: u64) -> Result<Claim, String> {
+    in_db(actors, actor, |tx| {
+        tx.exec("delete from writes where key < ?", &[json!(format!("{:013}", now.saturating_sub(KEPT)))], false)?;
+        let rows = tx.exec("select record from writes where key = ?", &[json!(key)], true)?;
+        let found = rows.first().and_then(|r| r["record"].as_str()).and_then(|r| serde_json::from_str::<Value>(r).ok());
+        Ok(match found {
             Some(record) => claimed(Some(&record), actor, asked),
             None => {
-                tx.execute("insert or replace into writes (key, record) values (?1, ?2)", [key, &running(actor, asked).to_string()])?;
+                let record = running(actor, asked).to_string();
+                tx.exec("insert or replace into writes (key, record) values (?, ?)", &[json!(key), json!(record)], false)?;
                 Claim::Run
             }
-        };
-        tx.commit()?;
-        Ok(claim)
-    }
+        })
+    })
+}
 
-    /// Keeps `record`, what a write answered, by its key.
-    fn keep(&self, key: &str, record: &Value) -> rusqlite::Result<()> {
-        self.db.lock().unwrap().execute("update writes set record = ?2 where key = ?1", [key, &record.to_string()])?;
+/// Keeps `record`, what a write answered, by its key.
+pub fn keep(actors: &ActorHost, key: &str, actor: &str, record: &Value) -> Result<(), String> {
+    in_db(actors, actor, |tx| {
+        tx.exec("update writes set record = ? where key = ?", &[json!(record.to_string()), json!(key)], false)?;
         Ok(())
-    }
+    })
 }
 
 /// What a server does with a write whose key it tried to claim.
@@ -192,7 +194,10 @@ impl Server {
             return not_run(14, "WRITE_NOT_RUN", why);
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        let claim = match self.writes.claim(&write.key, &write.actor, &write.asked, now) {
+        let claim = match {
+            let (actors, key, actor, asked) = (self.actors.clone(), write.key.clone(), write.actor.clone(), write.asked.clone());
+            tokio::task::spawn_blocking(move || claim(&actors, &key, &actor, &asked, now)).await.map_err(|e| e.to_string()).and_then(|c| c)
+        } {
             Ok(claim) => claim,
             Err(why) => return not_run(14, "WRITE_NOT_RUN", &format!("This wasn't done, as its idempotency key couldn't be kept: {why}")),
         };
@@ -227,7 +232,10 @@ impl Server {
         });
         let record = done(&write.actor, &write.asked, (!write.secret).then_some(answered), sealed);
         // Kept before it's answered, so asked again it's answered this.
-        if let Err(why) = self.writes.keep(&write.key, &record) {
+        if let Err(why) = {
+            let (actors, key, actor, record) = (self.actors.clone(), write.key.clone(), write.actor.clone(), record.clone());
+            tokio::task::spawn_blocking(move || keep(&actors, &key, &actor, &record)).await.map_err(|e| e.to_string()).and_then(|c| c)
+        } {
             eprintln!("runtime: what a write answered wasn't kept, so asked again it says it's still running: {why}");
         }
         response
