@@ -126,7 +126,7 @@ export const apps = query({
   },
 });
 
-export const accounts = mutation({
+export const accounts = query({
   description:
     "The Google accounts signed in, which every Google app you have uses, the default first: each with ok, and why when it's false (google-account_sign_in with that account fixes it). Every Google app's account input takes one of these.",
   args: { type: "object", properties: {} },
@@ -153,12 +153,10 @@ export const accounts = mutation({
     for (const email of await emails(env)) {
       const response = await env.FETCH(USERINFO, { vault: "google-account", account: email, headers: BEARER });
       if (response.status === 200) {
-        await state(env, email, "ready");
         listed.push({ account: email, ok: true as const });
       } else {
         const failed = await failure(response);
         const why = await trouble(env, ctx, email, failed);
-        await again(env, email, failed);
         listed.push({ account: email, ok: false as const, why });
       }
     }
