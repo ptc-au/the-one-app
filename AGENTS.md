@@ -33,6 +33,8 @@ saying why. This is what they can't.
   ours) is an environment assumption: a line in that area's `checks/assumptions`, with the link to the doc that makes
   it. With no doc, it's the environment's nondeterministic choice, and the code must be right without it. A retry or a
   sleep that hides one is a special case (above).
+- A number (a timeout, an interval, a retry, a cap) lives in our code only when we own that decision. Where the
+  platform, the protocol, the OS or a library decides it, use theirs and handle its error when it's hit.
 - People use apps. The CLI and MCP are for their agents, even for the most technical person on a network, so never
   shape a person's flow around a terminal.
 - An app, and anything it provides, isn't forced to behave a certain way. The platform gives it the freedom to do
