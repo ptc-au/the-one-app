@@ -16,6 +16,7 @@
 import { blake3 } from "@noble/hashes/blake3.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import mime from "mime";
+import { digestOf, unused } from "./registry.ts";
 
 /** What a deploy is given. */
 export interface Deploy {
@@ -134,6 +135,10 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   // to its path at the network's address (`apps/greptimedb/edge/worker.ts`): one job for the account.
   if (workers.some(({ kind }) => kind === "logpush"))
     await timed("logpush", () => logpushed(api, plan, at)).catch(unfinishedBy(unfinished, "The Logpush job isn't made (the network's Cloudflare token needs Account › Logs › Edit)"));
+  // The registry keeps only the images the Cloudflare server's live Worker and the version before it name: those it
+  // pushed for this deploy are named now, and no other deploy runs at once.
+  const fallback = workers.find(({ kind }) => kind === "fallback");
+  if (fallback) await timed("prune registry", () => pruned(api, plan.account.id, fallback.name)).catch(unfinishedBy(unfinished, "The account's image registry isn't pruned"));
   // The network's deployer once the edge is live, as this deploy may be running in it.
   const deployer = workers.find(({ kind }) => kind === "deployer");
   if (deployer) await upload(deployer).catch(unfinishedBy(unfinished, "The network's deployer isn't deployed"));
@@ -557,6 +562,18 @@ class Registry {
     return answer;
   }
 
+  /** Every tag of the repository, its pages followed. */
+  async tags() {
+    const tags: string[] = [];
+    let next: string | null = "tags/list?n=1000";
+    while (next) {
+      const answer = await this.ask(next);
+      tags.push(...(((await answer.json().catch(() => ({}))) as { tags?: string[] }).tags ?? []));
+      next = /<([^>]+)>;\s*rel="?next"?/.exec(answer.headers.get("link") ?? "")?.[1] ?? null;
+    }
+    return tags;
+  }
+
   /** The digest of the image tagged `tag`, or `null`. */
   async has(tag: string) {
     const answer = await this.ask(`manifests/${tag}`, { method: "HEAD", headers: { accept: Registry.MANIFESTS } });
@@ -652,8 +669,8 @@ async function serverImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: s
 /**
  * The apps' container images, each by its name in the Cloudflare server's Worker (`app-<id>`) and its reference in `registry`,
  * where it's copied the first time from the network's bucket, which keeps
- * each as an OCI archive, `containers/<id>.tar`. An image no app uses any more goes from
- * the registry.
+ * each as an OCI archive, `containers/<id>.tar`. An image no live Worker names any more goes from the registry
+ * after a deploy (`pruned`).
  */
 async function appImages(deploy: Deploy, api: Cloudflare, account: string, registry: Registry) {
   const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
@@ -665,7 +682,6 @@ async function appImages(deploy: Deploy, api: Cloudflare, account: string, regis
     return answer;
   };
   const images: Record<string, string> = {};
-  const kept = new Set<string>();
   let cursor = "";
   do {
     const listed = (await (await asked(`/objects?prefix=containers/&per_page=1000${cursor && `&cursor=${cursor}`}`)).json()) as { result: { key: string }[]; result_info?: { cursor?: string } };
@@ -673,18 +689,11 @@ async function appImages(deploy: Deploy, api: Cloudflare, account: string, regis
       const id = /^containers\/([0-9a-f]{64})\.tar$/.exec(key)?.[1];
       if (!id) continue;
       const tag = id.slice(0, 16);
-      kept.add(tag);
       const digest = (await registry.has(tag)) ?? (await archived(registry, tag, () => asked(`/objects/${key}`).then((answer) => answer.body!)));
       images[`app-${tag}`] = `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}`;
     }
     cursor = listed.result_info?.cursor ?? "";
   } while (cursor);
-  const tags = ((await (await registry.ask("tags/list")).json().catch(() => ({}))) as { tags?: string[] }).tags ?? [];
-  for (const tag of tags) {
-    if (kept.has(tag) || tag.startsWith("sha256:")) continue;
-    const digest = await registry.has(tag);
-    if (digest) await registry.ask(`manifests/${digest}`, { method: "DELETE" });
-  }
   return images;
 }
 
@@ -790,6 +799,38 @@ export async function untar(stream: ReadableStream<Uint8Array>, each: (path: str
     path = "";
   }
   await reader.cancel().catch(() => {});
+}
+
+/**
+ * Deletes from the account's registry the images of the Worker `name`'s repositories (its own and its apps') that neither
+ * its live deployment nor the one before names (`unused`), as `wrangler containers images delete` does: each by its
+ * digest, then Cloudflare's garbage collection of the layers no image has any more, which is what frees the account's
+ * space (its limit is in `checks/assumptions.ts`, `registry-size`).
+ */
+async function pruned(api: Cloudflare, account: string, name: string) {
+  const deployments = (await api.ask(`/accounts/${account}/workers/scripts/${name}/deployments`)).deployments as { versions: { version_id: string }[] }[];
+  const named = new Map<string, string[]>();
+  const images = async (version: string) => {
+    if (!named.has(version)) {
+      const viewed = await api.ask(`/accounts/${account}/workers/scripts/${name}/versions/${version}`);
+      const containers: { images: Record<string, string> }[] = viewed.resources?.script_runtime?.containers ?? [];
+      named.set(version, containers.flatMap((container) => Object.values(container.images).map(digestOf)));
+    }
+    return named.get(version)!;
+  };
+  const seen = await Promise.all(deployments.map(async ({ versions }) => (await Promise.all(versions.map(({ version_id }) => images(version_id)))).flat()));
+  const { username, password } = await api.ask(`/accounts/${account}/containers/registries/registry.cloudflare.com/credentials`, { method: "POST", body: JSON.stringify({ expiration_minutes: 30, permissions: ["push", "pull"] }) });
+  const authorization = `Basic ${btoa(`${username}:${password}`)}`;
+  let deleted = 0;
+  for (const repository of [name, `${name}-apps`]) {
+    const registry = new Registry(`https://registry.cloudflare.com/v2/${account}/${repository}`, authorization);
+    const present = (await Promise.all((await registry.tags()).map((tag) => registry.has(tag)))).filter((digest) => digest !== null);
+    for (const digest of unused([...new Set(present)], seen)) {
+      await registry.ask(`manifests/${digest}`, { method: "DELETE" });
+      deleted++;
+    }
+  }
+  if (deleted) await new Registry(`https://registry.cloudflare.com/v2`, authorization).ask("gc/layers", { method: "PUT" });
 }
 
 /** Has Cloudflare make each image ready to run (`image-preparations`), as Wrangler does before it deploys a version that names it. */

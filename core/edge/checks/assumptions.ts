@@ -99,6 +99,18 @@ export const assumptions = [
     rulesOut: "a network whose deploys fail for having more images than a Worker takes, as apps are deployed again and again (`core/runtime/checks/image_sweep.rs`: every image no app uses goes)",
   },
   {
+    id: "registry-size",
+    says: "An account's registry at Cloudflare (`registry.cloudflare.com`) holds at most 50 GB of images, and a release's server runtime is about 160 MB of it.",
+    doc: "https://developers.cloudflare.com/containers/platform-details/limits/",
+    rulesOut: "an account whose deploys fail for a full registry as releases add images nothing removes (`checks/registry.ts`: after each deploy only the live deployment's images, and those of the one before it that a rollback goes to, stay)",
+  },
+  {
+    id: "registry-delete",
+    says: "Deleting an image's manifest by its digest (`DELETE /v2/<account>/<repository>/manifests/<digest>`) removes every tag of it, and a `PUT /v2/gc/layers` after frees the layers no image has any more, as `wrangler containers images delete` does it.",
+    doc: "https://developers.cloudflare.com/containers/platform-details/limits/",
+    rulesOut: "a registry whose size stays as images are deleted (Wrangler's own source, `deleteContainerImage`, makes the same two requests; no doc of the request itself)",
+  },
+  {
     id: "presence-notices",
     says: "A server that says nothing for 45 s is gone at `Presence`, which looks every 15 s (`relay/presence.ts`, `SILENT`), so one that went without a word is ready there for 60 s at most.",
     doc: "core/edge/relay/presence.ts",
