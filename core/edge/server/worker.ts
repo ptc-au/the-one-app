@@ -165,7 +165,12 @@ export class Server extends DurableObject<ServerEnv> {
     if (act === "start") await this.start(why);
     if (act === "stop") await this.stop(why);
     if (container.running && act !== "stop") {
+      // Each look, not only as it starts the container: one it finds running may have none (6 Dec, PTC: for 3.5 h
+      // around deploys, GreptimeDB's "error sending request for url (http://10.0.0.9/start)"). The intercept is where
+      // its server reaches the apps' containers (`apps.ts`), by this Worker's own entrypoint, which the edge's shared
+      // type of `ctx.exports` doesn't know of.
       await container.setInactivityTimeout(INACTIVE);
+      await container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
       await this.keep();
       // What its start said, while its server isn't ready: a container's own output reaches no Logpush, so a start
       // that fails before the server is up is read here (`image/entrypoint.sh`).
@@ -219,10 +224,6 @@ export class Server extends DurableObject<ServerEnv> {
         ...(identity && { ONE_IDENTITY: identity }),
       },
     });
-    await this.container.setInactivityTimeout(INACTIVE);
-    // Where its server reaches the apps' containers (`apps.ts`), by this Worker's own entrypoint, which the edge's
-    // shared type of `ctx.exports` doesn't know of.
-    await this.container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
     console.log(JSON.stringify({ server: "started", why, joined: !!identity, environment: Object.keys(environment).length }));
   }
 
