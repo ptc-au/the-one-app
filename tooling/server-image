@@ -21,6 +21,9 @@ part() { jq -er "$1" <<<"$list" || { echo "The core's release names no $1" >&2; 
 runtime=$(part '."server-runtime".sha256')
 runtime_build=$(part '."server-runtime".build')
 runtime_url=$(part '."server-runtime".link.url')
+code=$(part '."server-code".sha256')
+code_build=$(part '."server-code".build')
+code_url=$(part '."server-code".link.url')
 one_url=$(part '."one-cli".link.url')
 one_sha256=$(part '."one-cli".sha256')
 
@@ -39,6 +42,9 @@ podman build --platform linux/amd64 --pull=newer \
   --build-arg RUNTIME_BUILD="$runtime_build" \
   --build-arg RUNTIME_URL="$runtime_url" \
   --build-arg RUNTIME_SHA256="$runtime" \
+  --build-arg CODE_BUILD="$code_build" \
+  --build-arg CODE_URL="$code_url" \
+  --build-arg CODE_SHA256="$code" \
   --build-arg ONE_URL="$one_url" \
   --build-arg ONE_SHA256="$one_sha256" \
   --build-arg CLOUDFLARED_VERSION="$(jq -r .version "$pin")" \

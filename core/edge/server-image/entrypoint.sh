@@ -2,10 +2,10 @@
 # The network server's one process, in a Container the Cloudflare server starts (`../server/worker.ts`): the network's
 # server, as `one serve run` runs it, kept running as a server machine's systemd unit keeps it (`Restart=always`),
 # until its Durable Object stops it. Its disk is the image's again at each start, and the image holds the core's server
-# runtime, its `one` and cloudflared (`Dockerfile`), so `serve run` downloads only the build's code. It's handed what
+# runtime, a build of it, its `one` and cloudflared (`Dockerfile`), so `serve run` downloads nothing. It's handed what
 # makes it the same server as before, once it has joined (`ONE_IDENTITY`, its keys and record, a gzipped tar in
-# base64), which nothing it runs is given; `serve run` then takes the network's build, and the network's update takes
-# it on from there. The first time, with none, it joins the network as any server whose
+# base64), which nothing it runs is given; `serve run` then starts the image's build, and the network's update takes it
+# on from there. The first time, with none, it joins the network as any server whose
 # owner adds it does (`one serve on`): it says the link and code to approve it at, in its log and in `/data/joining`,
 # which its Durable Object reads. All it and the server say is in `/data/start.log` too, which its Durable Object logs
 # while the server isn't ready, as nothing else reads a container's own output.
