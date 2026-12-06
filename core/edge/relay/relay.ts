@@ -14,25 +14,7 @@ import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { durable } from "../durable.ts";
-import { presence, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
-
-/** What a range is, said: `1`, `1 to 2`, or `none`. */
-const named = (protocol: Protocol | undefined) => (!protocol ? "none" : protocol.oldest === protocol.newest ? `${protocol.oldest}` : `${protocol.oldest} to ${protocol.newest}`);
-
-const MEMBERSHIPS: ServerMembership[] = ["joining", "active", "leaving"];
-const SAID: ServerDaemonStatus[] = ["starting", "running", "stopping"];
-
-/** What a server says of its update, which the relay passes to the network's updater. */
-const UPDATE: (keyof Reported)[] = [
-  "name",
-  "installed",
-  "server_update_status",
-  "next_build",
-  "program_name",
-  "program",
-  "next_program",
-  "went_back",
-];
+import { presence, reportOf, SPEAKS, STATUS, type Presence } from "./common.ts";
 
 const refuse = (status: number, why: string) => new Response(why, { status });
 
@@ -77,43 +59,30 @@ export default {
  * what it is with a POST of `{"server_membership": <it>, "server_daemon_status": <it>, "version": <its build>,
  * "protocol": <its>}`, every 15 s while it does real work and as that changes, and is told where the network's update
  * is (`update`, a JSON-RPC notification, or `null`) and how many times a server has come or gone (`moved`).
+ *
+ * A server may instead open a WebSocket here, signed as a GET is: it says what it is over it as that changes, is told
+ * the same as each answer and whenever any of it changes, and is here while it's open (`Presence.fetch`).
  */
 async function handleSeen(env: Env, request: Request, url: URL) {
   const admitted = await admit(env, request, request.method === "POST" ? await request.text() : "");
   if (admitted instanceof Response) return admitted;
   const { key } = admitted;
+  if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
+    if (admitted.admitted.until !== undefined) return refuse(403, "Only a server says what it is");
+    const passed = new Request(request);
+    passed.headers.set("one-server", key);
+    // A WebSocket is opened once, so it isn't asked again.
+    return durable(env.PRESENCE, "network", (presence) => presence.fetch(passed), { repeat: false });
+  }
   if (request.method === "POST") {
     if (admitted.admitted.until !== undefined) return refuse(403, "Only a server says what it is");
-    const said = admitted.said as { server_membership?: ServerMembership; server_daemon_status?: ServerDaemonStatus; version?: unknown; protocol?: unknown; devices?: unknown; last_call?: unknown; alarm?: unknown; aside?: unknown } & Reported;
-    const version = typeof said.version === "string" ? said.version : undefined;
-    const protocol = spoken(said.protocol);
-    const status = MEMBERSHIPS.includes(said.server_membership!) && SAID.includes(said.server_daemon_status!)
-      ? {
-          server_membership: said.server_membership!,
-          server_daemon_status: said.server_daemon_status!,
-          ...(typeof said.server_update_status === "string" && { server_update_status: said.server_update_status }),
-          ...(Number.isSafeInteger(said.last_call) && { last_call: said.last_call as number }),
-          ...(Number.isSafeInteger(said.alarm) && { alarm: said.alarm as number }),
-          ...(said.aside === true && { aside: true }),
-          at: Date.now(),
-        }
-      : undefined;
-    const update: Reported = {
-      version,
-      ...Object.fromEntries(Object.entries(said).filter(([name]) => UPDATE.includes(name as keyof Reported))),
-    };
-    const error = !talk(protocol) ? `${key.slice(0, 8)} speaks protocol ${named(protocol)} and the edge ${named(SPEAKS)}, so the edge sends it nothing until one is updated` : undefined;
-    if (!version) return refuse(400, `A server says its build, {"version": <it>}`);
-    // The runs of clients connected to the relay, by the device each is for, where it runs on this server.
-    const key64 = (key: unknown): key is string => typeof key === "string" && /^[0-9a-f]{64}$/.test(key);
-    const devices =
-      said.devices && typeof said.devices === "object" && !Array.isArray(said.devices)
-        ? Object.fromEntries(Object.entries(said.devices).filter(([device, runs]) => key64(device) && Array.isArray(runs) && runs.every(key64)) as [string, string[]][])
-        : undefined;
+    const report = reportOf(key, admitted.said);
+    if (typeof report === "string") return refuse(400, report);
+    const { version, protocol, status, update, devices, error } = report;
     const now = await relay(env, (relay) => relay.report(key, version, protocol, status, update, devices));
     const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...now.presence }).map(([name, value]) => [`one.${name}`, value]));
     console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes, error } }));
-    if (!status) return refuse(400, `A server says what it is with {"server_membership": ${MEMBERSHIPS.join("|")}, "server_daemon_status": ${SAID.join("|")}}`);
+    if (!status) return refuse(400, STATUS);
     return Response.json({ update: now.update, moved: now.moved, relay: now.relay, active: now.active, devices: now.devices }, { headers: { "one-version": env.VERSION } });
   }
   const keys = (url.searchParams.get("keys") ?? "").split(",").filter((key) => /^[0-9a-f]{64}$/.test(key));

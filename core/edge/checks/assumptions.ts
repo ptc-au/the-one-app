@@ -3,6 +3,18 @@
 
 export const assumptions = [
   {
+    id: "do-websocket-pong",
+    says: "A Durable Object's runtime answers each WebSocket protocol ping on a WebSocket it accepted with a pong, without waking the object, and only while that WebSocket is attached to it: a forced code update or reset ends the WebSockets of the running instance, which answer nothing after.",
+    doc: "https://developers.cloudflare.com/durable-objects/best-practices/websockets/",
+    rulesOut: "a server having a pong after the edge knew its WebSocket ended (`checks/keepalive.ts`), so it stops writing within `KEEPALIVE` of then",
+  },
+  {
+    id: "websocket-idle-close",
+    says: "Cloudflare closes a WebSocket that carries no data in either direction for some time it doesn't state, and a client's heartbeat keeps it open; how long is the environment's choice.",
+    doc: "https://developers.cloudflare.com/network/websockets/",
+    rulesOut: "nothing about safety: a server that vanished without a word is gone once Cloudflare ends its WebSocket, whenever that is",
+  },
+  {
     id: "r2-cors",
     says: "A bucket's CORS rules decide which origins may fetch and send its objects from a browser: a response to a request from an origin a rule allows carries Access-Control-Allow-Origin, and one from any other doesn't.",
     doc: "https://developers.cloudflare.com/r2/buckets/cors/",

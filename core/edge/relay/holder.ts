@@ -31,3 +31,20 @@ export function active(was: Active, stays: boolean, ready: string[]): Active {
   const next = ready[0] ?? null;
   return next === was.key ? was : { key: next, epoch: was.epoch + 1 };
 }
+
+/**
+ * Whether a server is here at `now` (`Presence.on`): its WebSocket is `open`, or it ended without the server saying it's
+ * stopping, known at `closed`, less than `keepalive` before; or it posted what it is at `heard`, less than `silent` before.
+ */
+export function here(open: boolean, closed: number | undefined, heard: number | undefined, now: number, keepalive: number, silent: number): boolean {
+  return open || (closed !== undefined && now - closed < keepalive) || (heard !== undefined && now - heard < silent);
+}
+
+/**
+ * A server's WebSocket here (`Presence.fetch` in `presence.ts`) is its one signal of being here: it pings at the protocol level every third of
+ * `KEEPALIVE`, which Cloudflare's runtime answers without waking this object, and runs writes only while a pong came
+ * within it (`core/runtime/src/serve/writes.rs`). One whose WebSocket ended without saying it's stopping (its network
+ * dropped, or Cloudflare ended it) is taken as gone `KEEPALIVE` after this object knew, by when it can have had no pong
+ * for that long, so no two servers run writes at once (`checks/keepalive.ts`).
+ */
+export const KEEPALIVE = 30_000;

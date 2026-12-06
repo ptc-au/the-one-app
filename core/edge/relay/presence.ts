@@ -22,8 +22,8 @@ import { durable } from "../durable.ts";
 import { notify } from "../origin.ts";
 import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
-import { active, holder, type Active } from "./holder.ts";
-import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
+import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
+import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
 import { unserved, type Request, type Tunnel } from "../server/decide.ts";
 import { failing, outage, type Outage } from "./outage.ts";
 
@@ -60,6 +60,9 @@ const TELL = 2_000;
  * (`core/runtime/src/serve/presence.rs`).
  */
 const SILENT = 45_000;
+/** How a server's WebSocket ends as it stops on purpose, having stopped writing: it's gone at once. */
+export const STOPPING_CLOSE = { code: 1000, reason: "stopping" };
+
 /**
  * What a server is told when one of the network's servers comes or goes (`moved`), or says what it is: to ask who's on
  * again. Only one that came or went may have lost what it ran.
@@ -102,6 +105,8 @@ export class Presence extends DurableObject<Env> {
   devices = new Map<string, string[]>();
   /** Whether the Cloudflare server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
   cloudflare = false;
+  /** When each server's WebSocket was known to have ended without its saying it's stopping (`KEEPALIVE`). */
+  closed = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -110,7 +115,84 @@ export class Presence extends DurableObject<Env> {
       for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
       this.cloudflare = (await ctx.storage.get<boolean>("cloudflare")) ?? false;
+      for (const [at, when] of await ctx.storage.list<number>({ prefix: "closed " })) this.closed.set(at.slice("closed ".length), when);
+      // A WebSocket this object accepted and no longer has, as where Cloudflare reset it and ended them, ended by now.
+      for (const at of (await ctx.storage.list({ prefix: "socket " })).keys()) {
+        const key = at.slice("socket ".length);
+        if (!this.open(key) && !this.closed.has(key)) await this.ended(key);
+      }
     });
+  }
+
+  /** Whether the server `key` has a WebSocket open here, but `except`. */
+  open(key: string, except?: WebSocket) {
+    return this.ctx.getWebSockets(key).some((socket) => socket !== except && socket.readyState === WebSocket.OPEN);
+  }
+
+  /** The server `key` opens its WebSocket here (`relay.ts`'s `/presence`): it's here while it's open. */
+  async fetch(request: globalThis.Request) {
+    const key = request.headers.get("one-server")!;
+    const [client, server] = Object.values(new WebSocketPair());
+    this.ctx.acceptWebSocket(server, [key]);
+    this.closed.delete(key);
+    await this.ctx.storage.delete(`closed ${key}`);
+    await this.ctx.storage.put(`socket ${key}`, true);
+    await this.moved(key, true);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  /** A server says what it is over its WebSocket, as a report (`reportOf`), and is answered as `/presence` answers one. */
+  async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
+    const [key] = this.ctx.getTags(socket);
+    let said: Record<string, unknown>;
+    try {
+      said = JSON.parse(typeof message === "string" ? message : new TextDecoder().decode(message));
+    } catch {
+      return socket.send(JSON.stringify({ error: "What was sent isn't JSON" }));
+    }
+    const report = reportOf(key, said);
+    if (typeof report === "string") return socket.send(JSON.stringify({ error: report }));
+    const { version, protocol, status, update, devices, error } = report;
+    const now = await this.report(key, version, protocol, status, update, devices, true);
+    const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...now.presence }).map(([name, value]) => [`one.${name}`, value]));
+    console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes, error } }));
+    socket.send(JSON.stringify(await this.told()));
+  }
+
+  async webSocketClose(socket: WebSocket, code: number, reason: string) {
+    const [key] = this.ctx.getTags(socket);
+    if (this.open(key, socket)) return;
+    if (code === STOPPING_CLOSE.code && reason === STOPPING_CLOSE.reason) {
+      await this.ctx.storage.delete(`socket ${key}`);
+      await this.moved(key, true);
+    } else await this.ended(key);
+  }
+
+  async webSocketError(socket: WebSocket) {
+    const [key] = this.ctx.getTags(socket);
+    if (!this.open(key, socket)) await this.ended(key);
+  }
+
+  /** The server `key`'s WebSocket ended without its saying it's stopping, known now: it's gone `KEEPALIVE` after. */
+  async ended(key: string) {
+    const now = Date.now();
+    this.closed.set(key, now);
+    await this.ctx.storage.put(`closed ${key}`, now);
+    await this.wake(now + KEEPALIVE);
+  }
+
+  /** What every server is told, as each answer to what it says and whenever any of it changes (`push`). */
+  async told() {
+    const [said, moved, relay, active] = await Promise.all([this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved"), this.ctx.storage.get<string>("relay"), this.current()]);
+    return { update: said ?? null, moved: moved ?? 0, relay: relay ?? null, active, devices: Object.fromEntries(this.devices) };
+  }
+
+  /** Tells every server with a WebSocket here what's changed (`told`). */
+  async push() {
+    const sockets = this.ctx.getWebSockets().filter((socket) => socket.readyState === WebSocket.OPEN);
+    if (!sockets.length) return;
+    const told = JSON.stringify(await this.told());
+    for (const socket of sockets) socket.send(told);
   }
 
   /**
@@ -119,16 +201,17 @@ export class Presence extends DurableObject<Env> {
    * where the network's update is (`update`, the updater's last word to every server), and how many times a server has
    * come or gone (`moved`), by which a server that missed being told looks again.
    */
-  async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: Record<string, string[]>) {
+  async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: Record<string, string[]>, socket = false) {
     const was = status && (await this.ctx.storage.get<ServerStatus>(`presence ${key}`));
     // The last call it took is kept, as one whose program restarted onto an update says it has taken none: those it
     // took are in the program that ended, whose last word said when. The network's Cloudflare server, told so, stopped
     // at once as idle while calls came every few seconds (PTC, 4 Dec).
     const last_call = Math.max(status?.last_call ?? 0, was?.last_call ?? 0) || undefined;
     const now = Date.now();
-    this.heard.set(key, now);
-    await this.ctx.storage.put({ [`heard ${key}`]: now, [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: { ...status, ...(last_call && { last_call }) } }) });
-    if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(now + SILENT / 3);
+    // One that says it over its WebSocket is here while that's open; one that posts it, while it says it every `SILENT / 3`.
+    if (!socket) this.heard.set(key, now);
+    await this.ctx.storage.put({ ...(!socket && { [`heard ${key}`]: now }), [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: { ...status, ...(last_call && { last_call }) } }) });
+    if (!socket) await this.wake(now + SILENT / 3);
     // Starting, stopping, joining or leaving moves it, as coming or going does; saying the same again doesn't.
     if (status && (was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status)) await this.seen(true);
     await this.moved(key, true);
@@ -161,6 +244,7 @@ export class Presence extends DurableObject<Env> {
     await this.ctx.storage.put("relay", now);
     told("relay moved", { "one.server": now, ...(was && { "one.was": was }) });
     if (was) await this.connected({});
+    await this.push();
     return now;
   }
 
@@ -201,6 +285,7 @@ export class Presence extends DurableObject<Env> {
     this.devices = now;
     await this.ctx.storage.put("devices", devices);
     for (const device of moved) await this.moved(device, false);
+    await this.push();
   }
 
   /**
@@ -225,6 +310,7 @@ export class Presence extends DurableObject<Env> {
       if (answered.broadcast) {
         await this.ctx.storage.put("update", answered.broadcast);
         this.ctx.waitUntil(notify(this.env, answered.broadcast));
+        await this.push();
       }
       return answered.status;
     } catch (error) {
@@ -261,6 +347,7 @@ export class Presence extends DurableObject<Env> {
     if (moved) await this.ctx.storage.put("moved", ((await this.ctx.storage.get<number>("moved")) ?? 0) + 1);
     this.ctx.waitUntil(notify(this.env, moved ? SEEN : SAID));
     if (moved) this.tell();
+    if (moved) await this.push();
   }
 
   /**
@@ -505,10 +592,13 @@ export class Presence extends DurableObject<Env> {
     return Object.fromEntries(keys.map((key) => [key, presence(key)]));
   }
 
-  /** Whether `device` is here: a server said what it is within `SILENT`, and a device is connected to the relay. */
+  /**
+   * Whether `device` is here: a server has its WebSocket open, or it ended without saying it's stopping within
+   * `KEEPALIVE`, or it said what it is within `SILENT`; and a device is connected to the relay.
+   */
   on(device: string) {
-    const heard = this.heard.get(device);
-    if (heard !== undefined) return Date.now() - heard < SILENT;
+    const [open, closed, heard] = [this.open(device), this.closed.get(device), this.heard.get(device)];
+    if (open || closed !== undefined || heard !== undefined) return here(open, closed, heard, Date.now(), KEEPALIVE, SILENT);
     return this.devices.has(device);
   }
 
@@ -531,12 +621,19 @@ export class Presence extends DurableObject<Env> {
   /** Every `SILENT / 3` while a server is here: one that hasn't said what it is within `SILENT` has gone since it last did. */
   async alarm() {
     for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
+    for (const [key, closed] of this.closed) {
+      if (Date.now() - closed < KEEPALIVE) continue;
+      this.closed.delete(key);
+      await this.ctx.storage.delete([`closed ${key}`, `socket ${key}`]);
+      await this.moved(key, true, closed);
+    }
     await this.look();
     await this.active();
     // With the server running the relay gone, nobody is connected to it.
     const relay = await this.ctx.storage.get<string>("relay");
     if (relay && !this.on(relay)) await this.connected({});
-    if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.ctx.storage.setAlarm(Date.now() + SILENT / 3);
+    if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.wake(Date.now() + SILENT / 3);
+    for (const closed of this.closed.values()) await this.wake(closed + KEEPALIVE);
   }
 }
 
