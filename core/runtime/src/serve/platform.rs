@@ -449,6 +449,7 @@ impl Server {
         }
         let mut on_behalf = who.clone();
         on_behalf.caller["app"] = json!(call.app);
+        on_behalf.subject = Some(self.owner_of(&call.app, who.subject.as_deref()));
         let answer = self.apps_call("vault", "fetch", request, &on_behalf).await?;
         let bytes = match (answer["body_base64"].as_str(), answer["body"].as_str()) {
             (Some(b64), _) => {
