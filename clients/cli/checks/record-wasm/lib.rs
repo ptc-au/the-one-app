@@ -29,7 +29,7 @@ struct Request {
 #[derive(Deserialize)]
 #[serde(tag = "step", rename_all = "snake_case")]
 enum Step {
-    Begun { subject: String },
+    Begun,
     Started { verifying: bool },
     DidntStart { why: String, verifying: bool },
     EndedUnasked { why: String },
@@ -61,7 +61,7 @@ pub unsafe extern "C" fn step(at: *mut u8, len: usize) -> u64 {
     let Request { mut record, now, step } = serde_json::from_slice(&request).expect("a step's request");
     let pair = |pair: Option<Pair>| pair.map(|Pair { build, program }| json!({"build": build, "program": program}));
     let gave = match step {
-        Step::Begun { subject } => json!(record.begun(subject)),
+        Step::Begun => json!(record.begun()),
         Step::Started { verifying } => {
             let started = record.pair().expect("a pair to start");
             let started = record.started(&started, verifying);

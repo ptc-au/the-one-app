@@ -403,11 +403,7 @@ async function theirs(request: Request) {
 const signerKey = (request: Request, body: string) => env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
 
 /**
- * What a server asks for a person in the app: one acting for them, their own, or for the network, which acts for
- * everyone, as servers have it themselves. Nothing else is
- * believed about who that is. An invitation, the first owner's included, is only the network's to make, since it can
- * make someone nobody acts for yet, and so is taking someone out and listing everyone, which a person's own server
- * isn't told.
+ * What a server of the network asks for a person in the app. Nothing else is believed about who that is.
  */
 async function ask(request: Request, auth: Auth, url: URL) {
   const body = await request.text();
@@ -420,7 +416,7 @@ async function ask(request: Request, auth: Auth, url: URL) {
   } catch {
     return problem(400, "An ask is JSON");
   }
-  // Whose a device is, any of the network's servers is told, as each answers whoever calls it, whichever it acts for.
+  // Whose a device is, any of the network's servers is told, as each answers whoever calls it.
   if (what.ask === "whose") {
     if (!(await env.NETWORK.admits(server, request.headers.get("one-token")))) return problem(403, "Only a server of the network asks this");
     return Response.json(await asked(auth, url.origin, what));

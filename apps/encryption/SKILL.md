@@ -23,7 +23,7 @@ Its words:
   offers to make one that has it. Another passkey of theirs unlocks it once a device that holds the key encrypts it
   to that passkey, when its person allows it there (`sign-in`'s `encrypt_for_passkeys`).
 - An artifact's keys are made from its owner's key, so they first reach servers from something that holds that key:
-  a device of the person's whose app is open or that runs `one serve run`, by itself, when a server that acts for them is waiting for the keys
+  a device of the person's whose app is open or that runs `one serve run`, by itself, when one of the network's servers is waiting for the keys
   (`check`, every 10 minutes, and as a call finds no server that opens them), as a password manager shares a new vault
   to your other devices; or their passkey, on the sign-in page: Unlock with Passkey (`sign-in`'s
   `unlock_with_passkey`). A group's or the network's keys come only from an owner's passkey. After that, a server that holds them hands them to
@@ -34,12 +34,11 @@ Its words:
   Signal's and 1Password's device linking have it. Where the phone's own scanner read the code (or the system opened its link in the app), the key it
   carried is the only one the key is encrypted to, whatever the page, which the network serves, says (`client::scanned`). There the passkey opens its person's key, and with it a group's or the
   network's key that's encrypted to theirs (`wrapped`, one for each of its owners); lets in the device that asked
-  (`ask`); and hands the keys of what's encrypted for them to every server that acts for them and is waiting, and
-  takes them from one that no longer does, as a new epoch, signed by its owner. The page keeps what it encrypted with
-  `store`, which nothing but a holder of the key can fill in. No agent hands a key over, a server only to another of the network's, and a device only to one its person named by scanning its code, or an artifact's keys to the network's servers that act for its person, as their passkey does.
-- Every server that acts for whose it is should hold their key for it, since any of them may run its calls, and no
-  other should. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
-  which are waiting for it (`missing`) and which hold it and no longer act for them (`extra`), and it keeps a
+  (`ask`); and hands the keys of what's encrypted for them to every one of the network's servers that is waiting, and
+  takes them from one taken off its list, as a new epoch, signed by its owner. The page keeps what it encrypted with
+  `store`, which nothing but a holder of the key can fill in. No agent hands a key over, a server only to another of the network's, and a device only to one its person named by scanning its code, or an artifact's keys to the network's servers, as their passkey does.
+- Every server of the network should hold an artifact's key, since any of them may run its calls. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
+  which are waiting for it (`missing`) and which hold it and are no longer on the network's list (`extra`), and it keeps a
   `one.encryption.access` record in the network's telemetry, `incomplete` while that's so (`check`, every 10 minutes). Sign In & Security shows a row for each key servers are
   waiting for, with Use Passkey, and the network's owners are notified once when a server starts waiting (`check`),
   by a notification that opens it. A job of someone's own that no server can open the key for is refused, not
@@ -64,7 +63,7 @@ Its words:
   the edge's code could take what a passkey opens there, as they could change the page you sign in on. And a device
   that holds a key unencrypted, as `one` on a computer does, can always hand it on, whatever servers check: making
   servers verify a passkey's assertion before they take a key wouldn't stop that, so they don't. A device of yours hands
-  what's waiting to the servers the network lists as acting for you without asking you, as a server hands keys to one
+  what's waiting to the servers the network lists without asking you, as a server hands keys to one
   newly listed and as your passkey would: that list is what all three trust. Trust the devices
   you let hold your key as you trust yourself; `tooling/keys.ts` does from one what a passkey does, for a network
   being built.

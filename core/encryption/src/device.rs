@@ -180,8 +180,8 @@ impl DeviceTools for Servers {
     }
 }
 
-/// Hands the keys of what's encrypted for this device's person to the servers that act for them and are waiting for
-/// them, and takes them from any that hold them and no longer do, in one `encryption_store`, as the sign-in page's
+/// Hands the keys of what's encrypted for this device's person to the network's servers that are waiting for
+/// them, and takes them from any that hold them and are off its list, in one `encryption_store`, as the sign-in page's
 /// `handOver` does with a passkey (`apps/sign-in/edge/page/page.tsx`). Only servers the network's edge lists as its own
 /// (`network`), whatever a server says, and that published an X-Wing key, are handed any. Gives the artifacts it handed over. A device that doesn't hold its person's key hands nothing.
 /// It asks in the background: as its app starts, and a server asks it only during a call of its person's, which kept the

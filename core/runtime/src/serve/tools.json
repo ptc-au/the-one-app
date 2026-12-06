@@ -830,24 +830,19 @@
   "outputSchema": {
    "type": "object",
    "required": [
-    "server",
-    "for"
+    "server"
    ],
    "properties": {
     "server": {
      "type": "string",
      "description": "The server's key"
-    },
-    "for": {
-     "type": "string",
-     "description": "Who it acts for, or no longer does"
     }
    }
   }
  },
  {
   "name": "remove_server",
-  "description": "Takes a server off the network's list, for an owner of the network.\nIt no longer acts for the network, and is handed nothing of its.\n",
+  "description": "Takes a server off the network's list, for an owner of the network.\nIt is handed nothing of the network's.\n",
   "inputSchema": {
    "type": "object",
    "required": [
@@ -867,17 +862,12 @@
   "outputSchema": {
    "type": "object",
    "required": [
-    "server",
-    "for"
+    "server"
    ],
    "properties": {
     "server": {
      "type": "string",
      "description": "The server's key"
-    },
-    "for": {
-     "type": "string",
-     "description": "Who it acts for, or no longer does"
     }
    }
   }

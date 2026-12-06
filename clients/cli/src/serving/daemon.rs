@@ -51,7 +51,6 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         }
     }
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
-    let who = env::var("ONE_SUBJECT").context("ONE_SUBJECT says who the server is for")?;
     if settled(client, here, false).await?.server_membership == ServerMembership::Inactive {
         println!("This device isn't a server: `{} serve on` makes it one.", client::command());
         return Ok(());
@@ -62,12 +61,12 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     // developer's machine, isn't the system's to run, and a unit written for it would be left there.
     if started_by_system()
         && let Err(error) =
-            client::system::install(&kept(here, &key, &program, unit_env(who.clone(), env::var("PATH").ok()).await?))
+            client::system::install(&kept(here, &key, &program, unit_env(env::var("PATH").ok()).await?))
     {
         eprintln!("Couldn't rewrite how the system runs it, so it runs as it was set up: {error:#}");
     }
 
-    let mut record = here.change(|record| record.begun(who.clone()))?;
+    let mut record = here.change(Record::begun)?;
     // A machine whose disk is its image's again at each start, as the network's Cloudflare server's container
     // (`core/edge/server`), keeps only its record and keys, so the build the record names may not be here: it runs
     // the newest that is (the network server's image holds a build: `core/edge/server-image/`), or takes the core's
@@ -84,7 +83,6 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         record = here.change(|record| {
             *record = Record {
                 server_membership: record.server_membership,
-                subject: record.subject.clone(),
                 current: Some(Pair { build, program: client::build().to_owned() }),
                 ..Record::default()
             }
@@ -114,7 +112,6 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     let (_relays, mut relay_told) = tokio::sync::mpsc::unbounded_channel::<Told>();
     let launch = Launch {
         address,
-        who,
         program: program.clone(),
         device: client.key().to_owned(),
         #[cfg(target_os = "linux")]
@@ -197,11 +194,10 @@ fn started_by_system() -> bool {
     false
 }
 
-/// What every start of a build of this server is started with: the network's address, who it's for, the `one` running
+/// What every start of a build of this server is started with: the network's address, the `one` running
 /// it, and this device's key.
 pub(super) struct Launch {
     address: String,
-    who: String,
     pub program: PathBuf,
     device: String,
     #[cfg(target_os = "linux")]
@@ -233,7 +229,6 @@ impl Launch {
             .env("ONE_BUILD", &pair.build)
             .env("ONE_SERVER_HOME", here.folder.join("home"))
             .env("ONE_ADDRESS", &self.address)
-            .env("ONE_SUBJECT", &self.who)
             // The `one` that runs it, which an update replaces (`program`).
             .env("ONE_PROGRAM", &self.program)
             .env("ONE_DEVICE", &self.device)

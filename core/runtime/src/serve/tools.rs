@@ -394,10 +394,10 @@ impl Server {
             None if status == 200 => {}
             None => return Err(format!("The network's edge answered {status}")),
         }
-        let joined = json!({ "server": key, "for": "network", "by": self.config.key });
+        let joined = json!({ "server": key, "by": self.config.key });
         // Told to the apps that observe it: Sign-In puts the server's owner on it. Nothing it does fails the call.
         let _ = self.heard("collect", "joined", joined, who).await;
-        Ok(json!({ "server": key, "for": "network" }))
+        Ok(json!({ "server": key }))
     }
 
     /// `remove_server`: an owner of the network takes a server off its list, which keeps its last.
@@ -426,7 +426,7 @@ impl Server {
         .map_err(|e| e.to_string())??;
         match failed {
             Some(why) => Err(why),
-            None => Ok(json!({ "server": kept, "for": "network" })),
+            None => Ok(json!({ "server": kept, "server": kept })),
         }
     }
 }

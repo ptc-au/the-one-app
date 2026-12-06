@@ -2,8 +2,8 @@
 // (`vault_security`): Set Up Your Passkey where its person has no key yet, which says outright that Google was for
 // joining and the passkey is how they get in from now on, and the only thing that opens their Vault (a passkey made on
 // the sign-in page with Add Passkey's link, which goes on to make their key there, for one who joined with Google); Unlock where this device doesn't hold it, no server opens
-// the Vault, or a server of theirs is waiting for its key (`encryption_key`'s `access`), as a computer that's just
-// become their server is; neither once it's ready and nothing waits. Its button is Vault's own (accounts.tsx): this
+// the Vault, or a server is waiting for its key (`encryption_key`'s `access`), as a computer that's just
+// become a server is; neither once it's ready and nothing waits. Its button is Vault's own (accounts.tsx): this
 // device asks for the key, then the network's sign-in page, in the device's browser, makes it, lets this device hold
 // it and hands it to every server waiting for it, with one passkey. Coming back, the picture shows it done, the lock
 // shut on the Vault or opened off it, and the button goes on. Later goes on without it: Vault in Settings still asks.

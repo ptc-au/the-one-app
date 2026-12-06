@@ -2,8 +2,7 @@
 
 use super::*;
 
-/// Makes this device a server of whoever it's for: its person, or the group or network `ONE_SUBJECT` names. It's put
-/// on their list, its build downloaded and checked, the system set to run it, and it's started: active once it
+/// Makes this device a server of the network. It's put on its list, its build downloaded and checked, the system set to run it, and it's started: active once it
 /// answers by its key. One that fails is taken back off, and nothing of it is left. One given the network's keys puts
 /// itself on the network's list (`keyed`).
 pub async fn on(client: &Client) -> Result<String> {
@@ -14,7 +13,7 @@ pub async fn on(client: &Client) -> Result<String> {
     // `serve run` does that, kept running by the system.
     if !keyed(&here) {
         let key = here.key()?;
-        let device = kept(&here, &key, &program()?, unit_env(who(client)?, None).await?);
+        let device = kept(&here, &key, &program()?, unit_env(None).await?);
         client::system::install(&device)?;
         system::start(&device).await?;
         return Ok(format!(
@@ -24,37 +23,31 @@ pub async fn on(client: &Client) -> Result<String> {
     }
     let lock = here.lock()?.context("This device is already becoming a server, or stopping being one.")?;
     let key = here.key()?;
-    let who = who(client)?;
     let record = here.read()?;
     match record.server_membership {
         ServerMembership::Active => {
-            let who = record.subject.with_context(|| format!(
-                "This device's server hasn't said whom it's for yet, which it does as it starts on this build: \
-                 `{} serve on` registers it again once it has.", client::command()
-            ))?;
-            let registered = registered(&here, &key, &who).await?;
-            return Ok(format!("This device is a server for {who} already, and {registered}. Its key: {key}"));
+            let registered = registered(&here, &key).await?;
+            return Ok(format!("This device is a server already, and {registered}. Its key: {key}"));
         }
         ServerMembership::Leaving => {
             undo_leaving(client, &here, &key, true).await?;
-            return Ok(format!("This device is a server for {who} again. Its key: {key}"));
+            return Ok(format!("This device is a server again. Its key: {key}"));
         }
         ServerMembership::Inactive | ServerMembership::Joining => {}
     }
-    if let Err(error) = join(client, &here, &key, &who).await {
+    if let Err(error) = join(&here, &key).await {
         drop(lock);
         let left = undo_joining(client, &here, &key).await;
         return Err(error.context(format!("This device isn't a server{left}")));
     }
-    let who = whose(client, &here)?;
-    Ok(format!("This device is a server for {who} now, and starts whenever it does. Its key: {key}\n{address}"))
+    Ok(format!("This device is a server now, and starts whenever it does. Its key: {key}\n{address}"))
 }
 
-/// Writes again how the system runs this device's server, which is one already, for `who`, as this build says to: what
+/// Writes again how the system runs this device's server, which is one already, as this build says to: what
 /// `one serve run` does as it starts, for a server whose registration it couldn't rewrite itself, as one an
 /// administrator made. It isn't started. Says whether it changed.
-pub(super) async fn registered(here: &Here, key: &str, who: &str) -> Result<&'static str> {
-    let server = kept(here, key, &program()?, unit_env(who.to_owned(), None).await?);
+pub(super) async fn registered(here: &Here, key: &str) -> Result<&'static str> {
+    let server = kept(here, key, &program()?, unit_env(None).await?);
     let changed = client::system::install(&server)
         .map_err(|error| anyhow::anyhow!("{error:#}\nThen `{} serve on` again, as yourself, registers it as yours.", client::command()))?;
     Ok(if changed {
@@ -64,17 +57,14 @@ pub(super) async fn registered(here: &Here, key: &str, who: &str) -> Result<&'st
     })
 }
 
-pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> Result<()> {
+pub(super) async fn join(here: &Here, key: &str) -> Result<()> {
     let joining = |stage| {
         move |record: &mut Record| {
             record.server_membership = ServerMembership::Joining;
             record.server_membership_stage = Some(stage);
         }
     };
-    let record = here.change(|record| {
-        joining(ServerMembershipStage::Registering)(record);
-        record.subject = Some(who.to_owned());
-    })?;
+    let record = here.change(joining(ServerMembershipStage::Registering))?;
     // A machine given the network's keys is let in by them: its server puts itself on the network's list as it first
     // starts, on the core's latest release, which needs no server on.
     here.change(joining(ServerMembershipStage::Downloading))?;
@@ -84,7 +74,7 @@ pub(super) async fn join(client: &Client, here: &Here, key: &str, who: &str) -> 
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
     }
     here.change(joining(ServerMembershipStage::Installing))?;
-    let server = kept(here, key, &program()?, unit_env(whose(client, here)?, None).await?);
+    let server = kept(here, key, &program()?, unit_env(None).await?);
     client::system::install(&server)?;
     here.change(joining(ServerMembershipStage::Starting))?;
     // The system starts `one serve run`, which makes it active once it answers by its key. Where it didn't, its log's
@@ -123,7 +113,7 @@ pub(super) async fn released() -> Result<Map<String, Value>> {
 /// and its folder goes. Gives all of that couldn't be done, to say with why joining failed.
 pub(super) async fn undo_joining(client: &Client, here: &Here, key: &str) -> String {
     let mut left = Vec::new();
-    if let Err(why) = listed(client, here, "remove_server", key).await {
+    if let Err(why) = listed(client, "remove_server", key).await {
         left.push(format!("it's still on the list of servers: {why:#}"));
     }
     said_left(left.into_iter().chain(removed(here, key)).collect())
@@ -176,16 +166,13 @@ pub async fn first(address: &str, owner: &str) -> Result<String> {
         }
     };
     let joined = async {
-        let record = here.change(|record| {
-            joining(ServerMembershipStage::Downloading)(record);
-            record.subject = Some("network".to_owned());
-        })?;
+        let record = here.change(joining(ServerMembershipStage::Downloading))?;
         let builds = released().await?;
         let build = here.take(&builds, &record.told(ServerDaemonStatus::Starting), None).await?;
         here.change(|record| record.current = Some(Pair { build, program: client::build().to_owned() }))?;
         here.change(joining(ServerMembershipStage::Installing))?;
         // Said only to the first start: `serve run` writes the system's registration again without it.
-        let mut env = unit_env("network".to_owned(), None).await?;
+        let mut env = unit_env(None).await?;
         env.push(("ONE_FIRST_OWNER", owner.to_owned()));
         let server = kept(&here, &key, &program()?, env);
         client::system::install(&server)?;
@@ -227,7 +214,7 @@ pub(super) async fn settled(client: &Client, here: &Here, start: bool) -> Result
     // take each build of its `one`, which it never did, as its server failed to start every minute (4 Dec).
     if !cfg!(target_os = "linux") && here.folder.exists() {
         if here.read()?.server_membership != ServerMembership::Inactive {
-            listed(client, here, "remove_server", &here.key()?).await?;
+            listed(client, "remove_server", &here.key()?).await?;
         }
         fs::remove_dir_all(&here.folder)?;
         return Ok(Record::default());
@@ -248,29 +235,17 @@ pub(super) async fn settled(client: &Client, here: &Here, start: bool) -> Result
     }
     here.read()
 }
-/// Who the server is for: whoever `ONE_SUBJECT` names, or this device's person.
-pub(super) fn who(client: &Client) -> Result<String> {
-    env::var("ONE_SUBJECT").or_else(|_| client.who().context("This device isn't signed in yet. Sign in on it first."))
-}
-
-/// Who this device's server is for once it has begun joining: whom it joined for, as its record says, whoever runs
-/// this program now, as its person's own `one serve off` of the network's server.
-pub(super) fn whose(client: &Client, here: &Here) -> Result<String> {
-    here.read()?.subject.map_or_else(|| who(client), Ok)
-}
-
-/// Puts this device's server on the list of whoever it's for (`add_server`), or takes it off (`remove_server`), asked
-/// for them (`whose`), not for whoever runs this.
-pub(super) async fn listed(client: &Client, here: &Here, name: &str, key: &str) -> Result<String> {
-    let request = json!({"name": name, "arguments": {"key": key}, "_meta": {"subject": whose(client, here)?}});
+/// Puts this device's server on the network's list (`add_server`), or takes it off (`remove_server`).
+pub(super) async fn listed(client: &Client, name: &str, key: &str) -> Result<String> {
+    let request = json!({"name": name, "arguments": {"key": key}, "_meta": {"subject": "network"}});
     crate::said(client.request("tools/call", request).await?)
 }
 
-/// The environment the system runs the server with: the client it updates by, who it's for, and where programs
+/// The environment the system runs the server with: the client it updates by, and where programs
 /// are found, `path` where it's known, as the system gave it to a server that's running, and otherwise its person's
 /// login PATH.
-pub(super) async fn unit_env(who: String, #[cfg_attr(not(unix), expect(unused_variables))] path: Option<String>) -> Result<Vec<(&'static str, String)>> {
-    let mut env = vec![("ONE_HOME", client::home()?.display().to_string()), ("ONE_SUBJECT", who)];
+pub(super) async fn unit_env(#[cfg_attr(not(unix), expect(unused_variables))] path: Option<String>) -> Result<Vec<(&'static str, String)>> {
+    let mut env = vec![("ONE_HOME", client::home()?.display().to_string())];
     #[cfg(unix)]
     env.push((
         "PATH",
@@ -381,7 +356,7 @@ pub(super) async fn leave(client: &Client, here: &Here, key: &str, lock: fs::Fil
     here.change(leaving(ServerMembershipStage::Draining))?;
     client::system::stop(SERVER, key)?;
     here.change(leaving(ServerMembershipStage::Deregistering))?;
-    listed(client, here, "remove_server", key).await?;
+    listed(client, "remove_server", key).await?;
     here.change(leaving(ServerMembershipStage::Uninstalling))?;
     client::system::remove(SERVER, key)?;
     drop(lock);
@@ -391,15 +366,20 @@ pub(super) async fn leave(client: &Client, here: &Here, key: &str, lock: fs::Fil
 /// Takes back what leaving did, from wherever it got to: it's back on its owner's list, as taking it off may have
 /// happened whatever the record says, and active, and the system runs it again unless it's what's running this.
 pub(super) async fn undo_leaving(client: &Client, here: &Here, key: &str, start: bool) -> Result<()> {
-    listed(client, here, "add_server", key).await.context("It couldn't be put back on the list of servers")?;
+    listed(client, "add_server", key).await.context("It couldn't be put back on the list of servers")?;
     here.change(|record| {
         record.server_membership = ServerMembership::Active;
         record.server_membership_stage = None;
     })?;
     if start {
-        let server = kept(here, key, &program()?, unit_env(whose(client, here)?, None).await?);
+        let server = kept(here, key, &program()?, unit_env(None).await?);
         client::system::install(&server)?;
         system::start(&server).await?;
     }
     Ok(())
+}
+
+/// Whether this machine was given the network's keys, so `one serve on` makes it a server, which needs no one signed in.
+pub fn keyed_here() -> Result<bool> {
+    Ok(keyed(&Here::of(&client::home()?)))
 }

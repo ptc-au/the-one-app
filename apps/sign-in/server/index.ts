@@ -1120,8 +1120,8 @@ export const renamed = onHook({
 // the network's owners, who take it off in Devices where it isn't theirs.
 export const joined = onHook({
   hook: "joined",
-  handler: async (about: { server?: string; for?: string; by?: string }, env: Env<"APPS" | "NETWORK">) => {
-    if (about.for !== "network" || !about.server || about.server !== about.by) return null;
+  handler: async (about: { server?: string; by?: string }, env: Env<"APPS" | "NETWORK">) => {
+    if (!about.server || about.server !== about.by) return null;
     const server = (await env.NETWORK.servers()).find(({ key }) => key === about.server);
     const called = server?.name ?? "A new server";
     for (const to of await owners(env))

@@ -1,5 +1,5 @@
 //! Renaming a user, `users/<old>` to `users/<new>`: everything that's theirs in the bucket goes to
-//! their new prefix, what the network keeps that names them says their new name (its first owner, its servers' members,
+//! their new prefix, what the network keeps that names them says their new name (its first owner,
 //! who installed what, what's deployed for them), and the apps that hook `renamed` rename them in what they keep.
 use super::{Principal, Server};
 use crate::database::bucket::BucketStore;
@@ -92,14 +92,8 @@ impl Server {
             let mut owners = vec!["network/".to_string()];
             owners.extend(folders(&*bucket, "users/")?);
             owners.extend(folders(&*bucket, "groups/")?);
-            // The blobs that say who: its servers' members, each owner's installs, and each of their apps' latest.
-            let servers: Vec<String> = bucket
-                .read("network/servers")
-                .map_err(|e| e.to_string())?
-                .and_then(|(b, _)| serde_json::from_slice(&b).ok())
-                .unwrap_or_default();
-            let mut blobs: Vec<String> = servers.iter().map(|k| format!("servers/{k}/members")).collect();
-            blobs.extend(owners.iter().map(|o| format!("{o}installs")));
+            // The blobs that say who: each owner's installs, and each of their apps' latest.
+            let mut blobs: Vec<String> = owners.iter().map(|o| format!("{o}installs")).collect();
             blobs.extend(folders(&*bucket, &format!("{to}/apps/"))?.iter().map(|a| format!("{a}latest")));
             // Each is updated as it is when it's written, as another server may be writing it at once.
             for blob in blobs {

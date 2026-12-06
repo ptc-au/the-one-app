@@ -55,10 +55,6 @@ pub struct Record {
     pub unasked: Vec<u64>,
     /// When the update being taken by restarting was told to go, in milliseconds since 1970.
     pub update_began: Option<u64>,
-    /// Whom the server is for (`ONE_SUBJECT`), as it was joined and says as it starts, so `one serve on` registers it
-    /// for them again whoever runs it.
-    #[serde(default)]
-    pub subject: Option<String>,
 }
 
 /// What a start that said it's running ends: why the run before ended, as this program saw it, when the update it
@@ -92,11 +88,10 @@ impl Record {
         if self.server_update_status == ServerUpdateStatus::Verifying { self.next.clone() } else { self.current.clone() }
     }
 
-    /// `one serve run` begins, for `subject`, before it starts the server. A download cut short, as this program or
+    /// `one serve run` begins, before it starts the server. A download cut short, as this program or
     /// the server stopped, is one that failed: it's up to date again on what it was on. A pair checked stays checked,
     /// and one being verified is started again.
-    pub fn begun(&mut self, subject: String) {
-        self.subject = Some(subject);
+    pub fn begun(&mut self) {
         if self.server_update_status == ServerUpdateStatus::Downloading {
             self.server_update_status = ServerUpdateStatus::UpToDate;
             self.server_update_stage = None;

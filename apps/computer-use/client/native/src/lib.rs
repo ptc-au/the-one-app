@@ -1,4 +1,4 @@
-//! Computer Use's native code in the app: the screen of the device it runs on, which a server acting for its person
+//! Computer Use's native code in the app: the screen of the device it runs on, which a server
 //! uses through the app while it runs, as `computer-use_<tool>` asked of the device (`client::DeviceTools`). On a
 //! computer it's Cua Driver, which the app runs (`desktop`). On Android it's the app's accessibility service
 //! (`clients/app/gen/android/.../ComputerUse.kt`), which its person turns on in Settings → Accessibility. An iPhone

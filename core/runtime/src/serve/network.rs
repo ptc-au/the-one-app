@@ -1,11 +1,10 @@
 //! The runtime as one of the network's servers: it joins the network as a server given the network's keys does as it
-//! first starts, so its key is on the network's list and acts for the
-//! network. One Core's servers then believe who it says a call is by and for and which app makes it (`_meta.actor`,
+//! first starts, so its key is on the network's list. One Core's servers then believe who it says a call is by and for and which app makes it (`_meta.actor`,
 //! `subject` and `caller`), and the edge takes what it signs as a server's (`/vault/fetch`,
 //! `/sign-in/ask`). Another app's call it doesn't run goes to one of One Core's servers over iroh, as theirs go to
 //! each other.
 use super::{Principal, Server};
-use crate::database::bucket::{BucketStore, WriteStatus};
+use crate::database::bucket::BucketStore;
 use iroh::EndpointAddr;
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -13,7 +12,7 @@ use std::sync::Arc;
 const NETWORK: &str = "network";
 
 impl Server {
-    /// Puts this server, whose key is `key`, on the network's list, acting for the network, and says how to reach it
+    /// Puts this server, whose key is `key`, on the network's list, and says how to reach it
     /// and what it's called. One that joined before is on it already, and writes only where it's reached now.
     pub(super) async fn join(&self, key: &str, address: &EndpointAddr) -> anyhow::Result<()> {
         let bucket = self.config.bucket.clone();
@@ -22,16 +21,6 @@ impl Server {
         tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
             bucket.write(&format!("servers/{key}/address"), &address)?;
             bucket.write(&format!("servers/{key}/name"), json!(name).to_string().as_bytes())?;
-            if bucket.write_if_absent(&format!("servers/{key}/members"), json!([NETWORK]).to_string().as_bytes())?
-                == WriteStatus::Exists
-            {
-                let (members, _) = bucket.read(&format!("servers/{key}/members"))?.unwrap_or_default();
-                let members: Vec<String> = serde_json::from_slice(&members).unwrap_or_default();
-                anyhow::ensure!(
-                    members.iter().any(|m| m == NETWORK),
-                    "this server's key chose {members:?} before, not the network"
-                );
-            }
             bucket.update(&format!("{NETWORK}/servers"), &|was| {
                 let mut listed: Vec<String> = was.and_then(|w| serde_json::from_slice(w).ok()).unwrap_or_default();
                 if !listed.contains(&key) {
@@ -45,7 +34,7 @@ impl Server {
         Ok(())
     }
 
-    /// One of One Core's servers on the network's list that acts for it and says where it's reached: the first that
+    /// One of One Core's servers on the network's list that says where it's reached: the first that
     /// isn't this one.
     async fn one_core(&self) -> Result<(String, EndpointAddr), String> {
         let me = self.endpoint.get().map(|e| e.id().to_string()).ok_or("this server isn't on the network yet")?;
@@ -57,12 +46,6 @@ impl Server {
             listed
                 .into_iter()
                 .filter(|k| *k != me)
-                .filter(|k| {
-                    let members: Vec<String> = read(&format!("servers/{k}/members"))
-                        .and_then(|b| serde_json::from_slice(&b).ok())
-                        .unwrap_or_default();
-                    members.iter().any(|m| m == NETWORK)
-                })
                 .find_map(|k| Some((k.clone(), serde_json::from_slice(&read(&format!("servers/{k}/address"))?).ok()?)))
                 .ok_or_else(|| "None of One Core's servers is on the network's list".to_string())
         })

@@ -129,8 +129,8 @@ const access = {
     properties: {
       artifact: { type: "string" },
       servers: { type: "array", items: server, description: "The servers that hold it" },
-      missing: { type: "array", items: server, description: "Servers that act for you and are waiting for it, which published an X-Wing key to be handed it by" },
-      extra: { type: "array", items: server, description: "Servers that hold it and don't act for you" },
+      missing: { type: "array", items: server, description: "The network's servers that are waiting for it, which published an X-Wing key to be handed it by" },
+      extra: { type: "array", items: server, description: "Servers that hold it and are no longer on the network's list" },
       problems: { type: "array", items: { type: "string" }, description: "Each of those, as a person reads it" },
     },
     required: ["artifact", "servers", "missing", "extra", "problems"],

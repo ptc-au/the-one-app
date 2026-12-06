@@ -170,9 +170,9 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         client::events::send(client.clone());
     }
     // A server runs whether or not its device is signed in, as a new network's first server's isn't until its owner
-    // has joined: the network knows a server by its own key. So is one made for whoever `ONE_SUBJECT` names, as one
-    // given the network's keys, which lists itself (`serving::on`).
-    let server = matches!(words.as_slice(), ["serve", "run", ..]) || (words == ["serve", "on"] && env::var_os("ONE_SUBJECT").is_some());
+    // has joined: the network knows a server by its own key. So is one given the network's keys, which lists itself
+    // (`serving::on`).
+    let server = matches!(words.as_slice(), ["serve", "run", ..]) || (words == ["serve", "on"] && serving::keyed_here()?);
     if !server {
         signed_in(&client).await?;
     }
