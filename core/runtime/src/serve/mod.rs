@@ -276,6 +276,24 @@ impl Server {
         Ok(server)
     }
 
+    /// Opens again, beside the first calls, each database this server held as its last build stopped, so a person's
+    /// first call after a release finds it open, where each waited on reading its log from the bucket. It's once the
+    /// last build has stopped and kept them (`ActorHost::stop`), as the two share their copies' folder.
+    pub fn reopen(self: &Arc<Self>) {
+        for id in self.actors.held_before() {
+            let me = self.clone();
+            self.rt.spawn_blocking(move || {
+                let events = id.key.strip_prefix("events/");
+                let opened = me
+                    .codec_for_db(&id.app, events.unwrap_or(&id.key), None)
+                    .and_then(|codec| me.actors.open(&id, &codec).map_err(|e| e.to_string()));
+                if let Err(why) = opened {
+                    eprintln!("{}'s database for {} didn't open again: {why}", id.app, id.key);
+                }
+            });
+        }
+    }
+
     /// Loads a build of an app: calls from now on run its code. An app that isn't `trusted` runs in a process of its
     /// own behind the wall, which may use only what its functions' `permissions` name, and only where this machine
     /// can make the wall (`env.RUNTIME.wall`).

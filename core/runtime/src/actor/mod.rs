@@ -26,6 +26,9 @@ impl ActorId {
 /// Where every database's alarm markers are, `alarms/<app>/<key>/<due>-<id>`, so one listing finds every one due.
 const ALARMS: &str = "alarms/";
 
+/// The databases this server held as it stopped for its next build, in its folder of databases (`stop`).
+const HELD: &str = "held.json";
+
 /// The Actors on this server: for each, who holds it as this server last read its log (`None`: not read yet).
 pub struct ActorHost {
     pub server: String,
@@ -289,12 +292,31 @@ impl ActorHost {
     }
 
     /// Stops holding every database, keeping each copy: handing each lease on, unless this server's next build
-    /// takes over by the same key (`returning`).
+    /// takes over by the same key (`returning`), which then opens each again as it starts (`held_before`).
     pub fn stop(&self, returning: bool) {
-        for (_, slot) in self.slots.lock().unwrap().drain() {
+        let mut held = Vec::new();
+        for (id, slot) in self.slots.lock().unwrap().drain() {
             if let Some(Held::Here(storage)) = slot.lock().unwrap().take() {
                 storage.stop(returning);
+                held.push((id.app, id.key));
             }
         }
+        if returning {
+            let _ = std::fs::write(self.data_dir.join(HELD), serde_json::to_vec(&held).unwrap_or_default());
+        }
+    }
+
+    /// The databases this server held as its last build stopped (`stop`), said once.
+    pub fn held_before(&self) -> Vec<ActorId> {
+        let path = self.data_dir.join(HELD);
+        let held: Vec<(String, String)> =
+            std::fs::read(&path).ok().and_then(|held| serde_json::from_slice(&held).ok()).unwrap_or_default();
+        let _ = std::fs::remove_file(&path);
+        held.into_iter().map(|(app, key)| ActorId::new(app, key)).collect()
+    }
+
+    /// Opens `id`'s database where this server holds it, or may take it, before a call needs it.
+    pub fn open(&self, id: &ActorId, codec: &Codec) -> std::result::Result<(), StorageError> {
+        self.holding(id, codec, |_| Ok(()))
     }
 }

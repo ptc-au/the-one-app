@@ -135,6 +135,7 @@ fn main() -> Result<()> {
     if let Some(daemon) = &daemon {
         rt.block_on(daemon.take_over());
     }
+    server.reopen();
     let http = rt.block_on(tokio::net::TcpListener::bind(&listen)).with_context(|| format!("listening at {listen}"))?;
     let address = rt.block_on(server.listen(flag("iroh").map(|p| p.parse()).transpose()?.unwrap_or(0)))?;
     if let Some(servers) = flag("servers") {
@@ -149,8 +150,13 @@ fn main() -> Result<()> {
     // Its input closed, it stops: it leaves the network's tunnel and says so (`Lifecycle::run`), then takes nothing
     // new and finishes what it took.
     let mut stopping = daemon.stopping.subscribe();
-    rt.block_on(server.serve(http, async move {
+    let actors = server.actors.clone();
+    let served = rt.block_on(server.serve(http, async move {
         let _ = stopping.wait_for(|stopping| *stopping).await;
         let _ = reporting.await;
-    }))
+    }));
+    // Its next build takes its databases from the copies kept here, reading only what's newer in their logs, where
+    // one killed left none and it restored each from its snapshot and every write since.
+    actors.stop(true);
+    served
 }
