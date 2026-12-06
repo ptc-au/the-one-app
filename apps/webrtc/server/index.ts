@@ -3,7 +3,7 @@
 // drives Cloudflare Realtime's SFU for a stream it carries. A stream's two ends connect directly when they can (LAN or
 // through NAT), falling back to TURN when they must. Signalling is the streaming app's own.
 //
-// The keys are Vault items, `cloudflare-turn` (`key_id`, `api_token`) and `cloudflare-sfu` (`app_id`, `app_token`),
+// The keys are Vault items, `Cloudflare TURN` (`key_id`, `api_token`) and `Cloudflare SFU` (`app_id`, `app_token`),
 // which the edge fills into `{{field}}`s of a request, so this code never sees them.
 import { defineApp, query, mutation, RefusedError, type Env, type JsonObject } from "one";
 
@@ -63,7 +63,7 @@ export const ice_servers = query({
       method: "POST",
       headers: { authorization: "Bearer {{api_token}}", "content-type": "application/json" },
       body: JSON.stringify({ ttl: TTL }),
-      vault: "cloudflare-turn",
+      vault: "Cloudflare TURN",
     });
     if (response.status !== 201)
       throw new Error(`Cloudflare refused the network's TURN key (${response.status}), so live video can't connect.\n\n${await response.text()}`);
@@ -130,7 +130,7 @@ async function sfu(env: Env<"FETCH">, method: string, path: string, body: JsonOb
     method,
     headers: { authorization: "Bearer {{app_token}}", "content-type": "application/json" },
     ...(Object.keys(body).length > 0 ? { body: JSON.stringify(body) } : {}),
-    vault: "cloudflare-sfu",
+    vault: "Cloudflare SFU",
   });
   const text = await response.text();
   if (!response.ok) throw new Error(`Cloudflare refused the SFU's ${what} (${response.status}), so live voice can't connect.\n\n${text}`);
