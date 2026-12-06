@@ -278,6 +278,14 @@ impl Server {
         let name = self.read_json(&format!("servers/{key}/name"));
         let name = name.as_str().map_or_else(|| key.chars().take(8).collect(), String::from);
         let server = telemetry::Server { key, name: &name, build: &self.build_name() };
+        if let (Some(address), Ok(secret), Some(batch)) =
+            (self.config.address.clone(), self.secret(), telemetry::json_batch(records, over, &server, now, random))
+        {
+            let owner = self.first_owner().to_string();
+            tokio::spawn(async move {
+                let _ = edge::ask(&address, "/telemetry/ingest", batch.to_string(), &secret, &owner).await;
+            });
+        }
         for exported in telemetry::exported(records, over, &server, now, random) {
             self.hook("observe", "exported", exported, &housekeeping).await?;
         }

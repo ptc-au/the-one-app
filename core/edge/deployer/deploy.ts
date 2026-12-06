@@ -332,7 +332,15 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     // It deploys with this deploy's token, which it's given each time it's deployed.
     secrets.CLOUDFLARE_API_TOKEN = deploy.token;
   }
-  if (kind === "logpush") secrets.LOGPUSH_SECRET = await logpushSecret(api, plan, at);
+  const pipelineBindings: { name: string; type: "pipelines"; stream: string }[] = [];
+  if (kind === "logpush") {
+    secrets.LOGPUSH_SECRET = await logpushSecret(api, plan, at);
+    const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
+    if (bucket) {
+      const bound = await telemetryPipelines(api, account, bucket, deploy.token).catch(() => []);
+      pipelineBindings.push(...bound);
+    }
+  }
   const durable = [...(config.durable_objects?.bindings ?? []), ...(bindings.durable_objects ?? [])];
   const missing = (script?: string) => script !== undefined && script !== name && !there.includes(script);
   const without = durable.some(({ script_name }) => missing(script_name)) || (config.services ?? []).some(({ service }: { service: string }) => missing(service));
@@ -352,6 +360,8 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
       ...(config.workflows ?? []).map(({ binding, name, class_name, script_name }: Record<string, string>) => ({ type: "workflow", name: binding, workflow_name: name, class_name, ...(script_name && { script_name }) })),
       ...(config.services ?? []).filter(({ service }: { service: string }) => !missing(service)).map(({ binding, service, entrypoint, props }: Record<string, unknown>) => ({ name: binding, type: "service", service, ...(entrypoint ? { entrypoint } : {}), ...(props ? { props } : {}) })),
       ...d1.map(({ binding, id }) => ({ name: binding, type: "d1", id })),
+      ...(config.pipelines ?? []).map(({ binding, stream, pipeline }: Record<string, string>) => ({ name: binding, type: "pipelines", ...(stream ? { stream } : { pipeline }) })),
+      ...pipelineBindings,
       ...(config.images ? [{ name: config.images.binding, type: "images" }] : []),
       ...(config.version_metadata ? [{ name: config.version_metadata.binding, type: "version_metadata" }] : []),
       ...(config.assets?.binding ? [{ name: config.assets.binding, type: "assets" }] : []),
@@ -393,7 +403,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
 }
 
 /** The config keys this deploys, which are all a Worker of the edge has: one with more is refused rather than deployed without it. */
-const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "d1_databases", "images", "version_metadata", "assets", "containers", "exports"]);
+const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "d1_databases", "pipelines", "images", "version_metadata", "assets", "containers", "exports"]);
 function checkConfig(name: string, config: Record<string, unknown>) {
   const unknown = Object.keys(config).filter((key) => !KNOWN.has(key));
   if (unknown.length) throw new Error(`${name}'s config has ${unknown.join(", ")}, which the deploy doesn't upload: add it to \`deployer/deploy.ts\``);
@@ -525,6 +535,146 @@ async function logpushed(api: Cloudflare, plan: Plan, at: URL) {
   const made = (await api.ask(jobs)).find((one: { name: string }) => one.name === name);
   await (made ? api.ask(`${jobs}/${made.id}`, { method: "PUT", body: JSON.stringify(job) }) : api.ask(jobs, { method: "POST", body: JSON.stringify({ ...job, name, dataset: "workers_trace_events" }) }));
   return true;
+}
+
+const TELEMETRY_SCHEMAS: Record<"traces" | "logs" | "metrics", { binding: string; table: string; fields: Record<string, unknown>[] }> = {
+  traces: {
+    binding: "ONE_TRACES",
+    table: "opentelemetry_traces",
+    fields: [
+      { name: "timestamp", type: "timestamp", unit: "microsecond", required: true },
+      { name: "timestamp_end", type: "timestamp", unit: "microsecond", required: false },
+      { name: "duration_nano", type: "int64", required: false },
+      { name: "trace_id", type: "string", required: false },
+      { name: "span_id", type: "string", required: false },
+      { name: "parent_span_id", type: "string", required: false },
+      { name: "span_kind", type: "string", required: false },
+      { name: "span_name", type: "string", required: true },
+      { name: "span_status_code", type: "string", required: false },
+      { name: "span_status_message", type: "string", required: false },
+      { name: "service_name", type: "string", required: true },
+      { name: "host_name", type: "string", required: false },
+      { name: "service_version", type: "string", required: false },
+      { name: "os_type", type: "string", required: false },
+      { name: "one_app", type: "string", required: false },
+      { name: "one_tool", type: "string", required: false },
+      { name: "one_outcome", type: "string", required: false },
+      { name: "one_for", type: "string", required: false },
+      { name: "one_device", type: "string", required: false },
+      { name: "one_server", type: "string", required: false },
+      { name: "http_status_code", type: "int64", required: false },
+      { name: "span_attributes", type: "json", required: false },
+      { name: "resource_attributes", type: "json", required: false },
+      { name: "span_events", type: "json", required: false },
+    ],
+  },
+  logs: {
+    binding: "ONE_LOGS",
+    table: "opentelemetry_logs",
+    fields: [
+      { name: "timestamp", type: "timestamp", unit: "microsecond", required: true },
+      { name: "observed_timestamp", type: "timestamp", unit: "microsecond", required: false },
+      { name: "trace_id", type: "string", required: false },
+      { name: "span_id", type: "string", required: false },
+      { name: "severity_number", type: "int64", required: false },
+      { name: "severity_text", type: "string", required: false },
+      { name: "body", type: "string", required: false },
+      { name: "event_name", type: "string", required: false },
+      { name: "service_name", type: "string", required: true },
+      { name: "host_name", type: "string", required: false },
+      { name: "one_app", type: "string", required: false },
+      { name: "one_for", type: "string", required: false },
+      { name: "one_device", type: "string", required: false },
+      { name: "log_attributes", type: "json", required: false },
+      { name: "resource_attributes", type: "json", required: false },
+    ],
+  },
+  metrics: {
+    binding: "ONE_METRICS",
+    table: "opentelemetry_metrics",
+    fields: [
+      { name: "timestamp", type: "timestamp", unit: "microsecond", required: true },
+      { name: "metric_name", type: "string", required: true },
+      { name: "value", type: "float64", required: true },
+      { name: "le", type: "float64", required: false },
+      { name: "service_name", type: "string", required: false },
+      { name: "host_name", type: "string", required: false },
+      { name: "one_app", type: "string", required: false },
+      { name: "one_tool", type: "string", required: false },
+      { name: "one_outcome", type: "string", required: false },
+      { name: "one_for", type: "string", required: false },
+      { name: "one_device", type: "string", required: false },
+      { name: "attributes", type: "json", required: false },
+    ],
+  },
+};
+
+/**
+ * Ensures Basin Catalog and the three telemetry pipelines (`one_traces`, `one_logs`, `one_metrics`) exist on `bucket`,
+ * writes `telemetry/tables.json` into `bucket` so servers can locate each Iceberg table with S3 credentials alone, and
+ * returns the Worker pipeline bindings for `network-greptimedb`.
+ */
+async function telemetryPipelines(api: Cloudflare, account: string, bucket: string, token: string): Promise<{ name: string; type: "pipelines"; stream: string }[]> {
+  await api.ask(`/accounts/${account}/r2-catalog/${bucket}/enable`, { method: "POST" }).catch(() => {});
+  const [streams, sinks, pipelines] = await Promise.all([
+    api.ask<{ id: string; name: string }[]>(`/accounts/${account}/pipelines/v1/streams`),
+    api.ask<{ id: string; name: string }[]>(`/accounts/${account}/pipelines/v1/sinks`),
+    api.ask<{ id: string; name: string }[]>(`/accounts/${account}/pipelines/v1/pipelines`),
+  ]);
+  const bindings: { name: string; type: "pipelines"; stream: string }[] = [];
+  for (const [signal, spec] of Object.entries(TELEMETRY_SCHEMAS) as [("traces" | "logs" | "metrics"), (typeof TELEMETRY_SCHEMAS)["traces"]][]) {
+    const streamName = `one_${signal}`;
+    const sinkName = `one_${signal}_sink`;
+    const pipelineName = `one_${signal}_pipeline`;
+    let stream = streams.find((s) => s.name === streamName);
+    if (!stream) {
+      stream = await api.ask<{ id: string; name: string }>(`/accounts/${account}/pipelines/v1/streams`, {
+        method: "POST",
+        body: JSON.stringify({ name: streamName, format: { type: "json" }, http: { enabled: true, authentication: true }, schema: { fields: spec.fields } }),
+      });
+    }
+    if (!sinks.some((s) => s.name === sinkName)) {
+      await api.ask(`/accounts/${account}/pipelines/v1/sinks`, {
+        method: "POST",
+        body: JSON.stringify({
+          name: sinkName,
+          type: "r2_data_catalog",
+          format: { type: "parquet", compression: "zstd" },
+          config: { bucket, namespace: "telemetry", table_name: spec.table, token, rolling_policy: { interval_seconds: 60 } },
+        }),
+      });
+    }
+    if (!pipelines.some((p) => p.name === pipelineName)) {
+      await api.ask(`/accounts/${account}/pipelines/v1/pipelines`, {
+        method: "POST",
+        body: JSON.stringify({ name: pipelineName, sql: `INSERT INTO ${sinkName} SELECT * FROM ${streamName};` }),
+      });
+    }
+    bindings.push({ name: spec.binding, type: "pipelines", stream: stream.id });
+  }
+  // Record each Iceberg table's `__r2_data_catalog/<ns>/<tbl>` prefix in `telemetry/tables.json` so servers read them via S3.
+  const cfg = await fetch(`https://catalog.cloudflarestorage.com/${account}/${bucket}/v1/config?warehouse=${account}_${bucket}`, {
+    headers: { authorization: `Bearer ${token}` },
+  }).then((r) => (r.ok ? (r.json() as Promise<{ overrides?: { prefix?: string } }>) : null)).catch(() => null);
+  const prefix = cfg?.overrides?.prefix;
+  if (prefix) {
+    const tables: Record<string, string> = {};
+    for (const spec of Object.values(TELEMETRY_SCHEMAS)) {
+      const info = await fetch(`https://catalog.cloudflarestorage.com/${account}/${bucket}/v1/${prefix}/namespaces/telemetry/tables/${spec.table}`, {
+        headers: { authorization: `Bearer ${token}` },
+      }).then((r) => (r.ok ? (r.json() as Promise<{ metadata?: { location?: string } }>) : null)).catch(() => null);
+      const loc = info?.metadata?.location;
+      if (loc) tables[spec.table] = loc.replace(new RegExp(`^s3://${bucket}/`), "");
+    }
+    if (Object.keys(tables).length) {
+      await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/${bucket}/objects/telemetry/tables.json`, {
+        method: "PUT",
+        headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+        body: JSON.stringify(tables),
+      }).catch(() => {});
+    }
+  }
+  return bindings;
 }
 
 /**

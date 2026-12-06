@@ -575,6 +575,12 @@ async function forward(
   // wakes no sleeping server (`server/decide.ts`), and a device keeps what it couldn't tell for next time
   // (`core/client/src/telemetry.rs`).
   const notification = !("id" in call);
+  // Client telemetry batches (`notifications/one/measured`) are stamped with the verified user and device and forwarded
+  // straight to the telemetry pipeline at the edge, so they land even while the server sleeps.
+  let pipelined = false;
+  if (call.method === "notifications/one/measured") {
+    pipelined = await pipelineMeasured(env, call.params as Record<string, unknown> | undefined, from).catch(() => false);
+  }
   // A device's request in the background (`rpc::background` in `core/client`), as its token's renewal, is tried once
   // and not held either: it wakes no sleeping server, and is asked again later (PTC, 5 Dec: each device's renewal
   // every half an hour woke it within a minute of each sleep).
@@ -596,7 +602,10 @@ async function forward(
   // None answering is the network asleep, for a request nobody waits on, which the next thing a person does wakes: not an
   // outage, as a device the edge answered isn't offline (`Client::request` in core/client). Or a server on its way, for any
   // request, while one restarts or the Cloudflare server starts, which the device says is waking up and asks again.
-  if (!("answer" in reached)) return refuse(503, reached.why, Code.UNAVAILABLE, await unanswered(env, background));
+  if (!("answer" in reached)) {
+    if (pipelined) return new Response(null, { status: 202 });
+    return refuse(503, reached.why, Code.UNAVAILABLE, await unanswered(env, background));
+  }
   // A notification has no answer.
   if (reached.answer === "") return new Response(null, { status: 202 });
   // From MCP's 2026-07-28, a version or method a server doesn't have is said in the status too.
@@ -609,6 +618,99 @@ async function forward(
 async function unanswered(env: Env, background: boolean) {
   const seen = await durable(env.PRESENCE, "network", (presence) => presence.sleeping()).catch(() => null);
   return seen === "waking" ? "NETWORK_WAKING" : seen === "asleep" && background ? "NETWORK_ASLEEP" : "NO_SERVER_ANSWERED";
+}
+
+/** Stamps a client's `notifications/one/measured` records with the verified owner and device and sends them to the telemetry pipeline. */
+async function pipelineMeasured(
+  env: Env,
+  params: Record<string, unknown> | undefined,
+  from: Record<string, unknown>,
+): Promise<boolean> {
+  const part = env.PARTS?.["telemetry"];
+  if (!part || !params) return false;
+  const service = env[part as keyof Env] as unknown as { ingest?: (batch: Record<string, unknown>) => Promise<boolean> } | undefined;
+  if (typeof service?.ingest !== "function") return false;
+  const rawRecords = params.records;
+  const records = (Array.isArray(rawRecords) ? rawRecords : rawRecords ? [rawRecords] : []) as Record<string, unknown>[];
+  if (!records.length) return false;
+  const who = typeof from.who === "string" ? from.who : "";
+  const owner = /^(?:(?:users|groups)\/[^/]+|network)(?=\/|$)/.exec(who)?.[0] ?? "link";
+  const device = typeof from.device === "string" ? from.device : null;
+  const nowUs = Date.now() * 1000;
+  const traces: Record<string, unknown>[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const metrics: Record<string, unknown>[] = [];
+  for (const r of records) {
+    if (typeof r?.name !== "string") continue;
+    const attrs: Record<string, unknown> = { ...(typeof r.attributes === "object" && r.attributes !== null ? (r.attributes as Record<string, unknown>) : {}), "one.for": owner, ...(device && { "one.device": device }) };
+    const timeUs = typeof r.time === "number" ? Math.round(r.time * 1000) : nowUs;
+    const error = typeof r.error === "string" ? r.error.slice(0, 1000) : null;
+    const serviceName = typeof attrs["service.name"] === "string" ? (attrs["service.name"] as string) : "one-client";
+    if (typeof r.value === "number") {
+      metrics.push({
+        timestamp: timeUs,
+        metric_name: r.name.slice(0, 1000),
+        value: r.value,
+        le: null,
+        service_name: serviceName,
+        host_name: null,
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_tool: typeof attrs["one.tool"] === "string" ? attrs["one.tool"] : null,
+        one_outcome: typeof attrs["one.outcome"] === "string" ? attrs["one.outcome"] : null,
+        one_for: owner,
+        one_device: device,
+        attributes: attrs,
+      });
+    } else if (typeof r.took === "number") {
+      const durationNano = Math.round(r.took * 1e6);
+      traces.push({
+        timestamp: Math.max(0, timeUs - Math.round(r.took * 1000)),
+        timestamp_end: timeUs,
+        duration_nano: durationNano,
+        trace_id: typeof r.traceId === "string" ? r.traceId : "",
+        span_id: "",
+        parent_span_id: typeof r.spanId === "string" ? r.spanId : "",
+        span_kind: r.kind === "client" ? "SPAN_KIND_CLIENT" : r.kind === "server" ? "SPAN_KIND_SERVER" : "SPAN_KIND_INTERNAL",
+        span_name: r.name.slice(0, 1000),
+        span_status_code: error ? "STATUS_CODE_ERROR" : "STATUS_CODE_UNSET",
+        span_status_message: error ?? "",
+        service_name: serviceName,
+        host_name: null,
+        service_version: null,
+        os_type: null,
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_tool: typeof attrs["one.tool"] === "string" ? attrs["one.tool"] : null,
+        one_outcome: typeof attrs["one.outcome"] === "string" ? attrs["one.outcome"] : null,
+        one_for: owner,
+        one_device: device,
+        one_server: null,
+        http_status_code: typeof attrs["http.response.status_code"] === "number" ? Math.trunc(attrs["http.response.status_code"] as number) : null,
+        span_attributes: attrs,
+        resource_attributes: { "service.name": serviceName, "one.for": owner, ...(device && { "one.device": device }) },
+        span_events: [],
+      });
+    } else {
+      logs.push({
+        timestamp: timeUs,
+        observed_timestamp: nowUs,
+        trace_id: typeof r.traceId === "string" ? r.traceId : "",
+        span_id: typeof r.spanId === "string" ? r.spanId : "",
+        severity_number: error ? 17 : 9,
+        severity_text: error ? "ERROR" : "INFO",
+        body: error ?? r.name.slice(0, 1000),
+        event_name: r.name.slice(0, 1000),
+        service_name: serviceName,
+        host_name: null,
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_for: owner,
+        one_device: device,
+        log_attributes: { ...attrs, "event.name": r.name.slice(0, 1000) },
+        resource_attributes: { "service.name": serviceName, "one.for": owner, ...(device && { "one.device": device }) },
+      });
+    }
+  }
+  if (!traces.length && !logs.length && !metrics.length) return false;
+  return service.ingest({ traces, logs, metrics });
 }
 
 /**

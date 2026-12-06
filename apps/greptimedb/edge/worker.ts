@@ -27,21 +27,36 @@
 // so the Durable Object holds the outage, from the first request no server answered to the first a server answered or
 // a ready server said it's here, and keeps it then as a span of its own, `network unreachable`, that the first server
 // back sends on.
-import { DurableObject, env } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint, env } from "cloudflare:workers";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import { ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace, type Context } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
 import { ProtobufLogsSerializer, ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
-import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from "@opentelemetry/sdk-logs";
-import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type IdGenerator } from "@opentelemetry/sdk-trace";
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor, type ReadableLogRecord } from "@opentelemetry/sdk-logs";
+import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type IdGenerator, type ReadableSpan } from "@opentelemetry/sdk-trace";
+import { verifiedKey } from "../../../core/edge/ask.ts";
 import { minute, SIGNALS, type Minute, type Signal } from "./minute.ts";
+
+interface PipelineStream {
+  send(records: Record<string, unknown>[]): Promise<void>;
+}
+
+export interface PipelineBatch {
+  traces?: Record<string, unknown>[];
+  logs?: Record<string, unknown>[];
+  metrics?: Record<string, unknown>[];
+}
 
 declare global {
   namespace Cloudflare {
     interface Env {
       BATCH: DurableObjectNamespace<Batch>;
       OWN: { write(name: string, data: Uint8Array): Promise<boolean> };
+      NETWORK?: { servers(): Promise<string[]> };
+      ONE_TRACES?: PipelineStream;
+      ONE_LOGS?: PipelineStream;
+      ONE_METRICS?: PipelineStream;
       /** What Logpush shows to say a request is its own, which `core/edge/deployer/deploy.ts` gives it and its job (`Authorization: Bearer <it>`). */
       LOGPUSH_SECRET: string;
     }
@@ -248,16 +263,96 @@ function span(item: Pushed): Reach | undefined {
   return reach;
 }
 
-/** The spans and logs made since the last were taken, each as an OTLP export request, if any. */
-function taken(): Exports {
+const SPAN_KINDS = ["SPAN_KIND_INTERNAL", "SPAN_KIND_SERVER", "SPAN_KIND_CLIENT", "SPAN_KIND_PRODUCER", "SPAN_KIND_CONSUMER"] as const;
+const STATUS_CODES = ["STATUS_CODE_UNSET", "STATUS_CODE_OK", "STATUS_CODE_ERROR"] as const;
+const hrUs = ([s, ns]: [number, number]) => Math.round(s * 1_000_000 + ns / 1_000);
+const hrNs = ([s, ns]: [number, number]) => Math.round(s * 1_000_000_000 + ns);
+const str = (v: unknown) => (typeof v === "string" ? v : undefined);
+const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+
+function spanRow(s: ReadableSpan): Record<string, unknown> {
+  const ctx = s.spanContext();
+  const a = s.attributes as Record<string, unknown>;
+  const r = s.resource.attributes as Record<string, unknown>;
+  const startUs = hrUs(s.startTime);
+  const endUs = hrUs(s.endTime);
+  const status = num(a["http.response.status_code"]);
+  return {
+    timestamp: startUs,
+    timestamp_end: endUs,
+    duration_nano: hrNs(s.duration),
+    trace_id: ctx.traceId,
+    span_id: ctx.spanId,
+    parent_span_id: s.parentSpanContext?.spanId ?? "",
+    span_kind: SPAN_KINDS[s.kind] ?? "SPAN_KIND_INTERNAL",
+    span_name: s.name,
+    span_status_code: STATUS_CODES[s.status.code] ?? "STATUS_CODE_UNSET",
+    span_status_message: s.status.message ?? "",
+    service_name: str(r["service.name"]) ?? "one-edge",
+    host_name: str(r["host.name"]) ?? "edge",
+    service_version: str(r["service.version"]) ?? null,
+    os_type: str(r["os.type"]) ?? null,
+    one_app: str(a["one.app"]) ?? null,
+    one_tool: str(a["one.tool"]) ?? null,
+    one_outcome: str(a["one.outcome"]) ?? null,
+    one_for: str(a["one.for"]) ?? str(r["one.for"]) ?? null,
+    one_device: str(a["one.device"]) ?? str(r["one.device"]) ?? null,
+    one_server: str(a["one.server"]) ?? str(r["one.server"]) ?? null,
+    http_status_code: status !== undefined ? Math.trunc(status) : null,
+    span_attributes: a,
+    resource_attributes: r,
+    span_events: s.events.map((e) => ({ name: e.name, time: hrUs(e.time), attributes: e.attributes })),
+  };
+}
+
+function logRow(l: ReadableLogRecord): Record<string, unknown> {
+  const a = l.attributes as Record<string, unknown>;
+  const r = l.resource.attributes as Record<string, unknown>;
+  return {
+    timestamp: hrUs(l.hrTime),
+    observed_timestamp: hrUs(l.hrTimeObserved),
+    trace_id: l.spanContext?.traceId ?? "",
+    span_id: l.spanContext?.spanId ?? "",
+    severity_number: l.severityNumber ?? 9,
+    severity_text: l.severityText ?? "INFO",
+    body: typeof l.body === "string" ? l.body : l.body != null ? JSON.stringify(l.body) : "",
+    event_name: str(a["event.name"]) ?? null,
+    service_name: str(r["service.name"]) ?? "one-edge",
+    host_name: str(r["host.name"]) ?? "edge",
+    one_app: str(a["one.app"]) ?? null,
+    one_for: str(a["one.for"]) ?? str(r["one.for"]) ?? null,
+    one_device: str(a["one.device"]) ?? str(r["one.device"]) ?? null,
+    log_attributes: a,
+    resource_attributes: r,
+  };
+}
+
+async function sendToPipelines(batch: PipelineBatch): Promise<boolean> {
+  const tasks: Promise<void>[] = [];
+  if (batch.traces?.length && env.ONE_TRACES) tasks.push(env.ONE_TRACES.send(batch.traces));
+  if (batch.logs?.length && env.ONE_LOGS) tasks.push(env.ONE_LOGS.send(batch.logs));
+  if (batch.metrics?.length && env.ONE_METRICS) tasks.push(env.ONE_METRICS.send(batch.metrics));
+  if (!tasks.length) return false;
+  await Promise.all(tasks);
+  return true;
+}
+
+/** The spans and logs made since the last were taken, each as an OTLP export request and pipeline rows, if any. */
+function taken(): { otlp: Exports; batch: PipelineBatch } {
   const spans = exported.getFinishedSpans();
   const records = logged.getFinishedLogRecords();
   exported.reset();
   logged.reset();
   // The serializer's bytes are a view of a buffer it uses again, so what's sent on is a copy of them.
   return {
-    traces: spans.length ? ProtobufTraceSerializer.serializeRequest(spans)?.slice() : undefined,
-    logs: records.length ? ProtobufLogsSerializer.serializeRequest(records)?.slice() : undefined,
+    otlp: {
+      traces: spans.length ? ProtobufTraceSerializer.serializeRequest(spans)?.slice() : undefined,
+      logs: records.length ? ProtobufLogsSerializer.serializeRequest(records)?.slice() : undefined,
+    },
+    batch: {
+      traces: spans.length ? spans.map(spanRow) : undefined,
+      logs: records.length ? records.map(logRow) : undefined,
+    },
   };
 }
 
@@ -270,12 +365,32 @@ async function pushed(request: Request): Promise<boolean> {
   return shown.length === expected.length && crypto.subtle.timingSafeEqual(shown, expected);
 }
 
-export default {
+export default class extends WorkerEntrypoint {
+  /** Called over the edge's service binding by `core/edge/mcp/mcp.ts` for client telemetry batches. */
+  async ingest(batch: PipelineBatch): Promise<boolean> {
+    return sendToPipelines(batch);
+  }
+
   /**
-   * Logpush's request, a POST of what the network's Workers did since its last, one JSON object a line, gzipped. Cloudflare
-   * asks one of `{"content":"test"}` as the job is made, which has no event in it.
+   * Logpush's request (`POST /telemetry`), or a network server's telemetry batch (`POST /telemetry/ingest`, signed by its key).
    */
-  async fetch(request: Request) {
+  override async fetch(request: Request) {
+    const pathname = new URL(request.url).pathname;
+    if (pathname === "/telemetry/ingest") {
+      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
+      const body = await request.text();
+      const key = await verifiedKey(request, body);
+      const servers = key && env.NETWORK ? await env.NETWORK.servers().catch(() => []) : [];
+      if (!key || !servers.includes(key)) return new Response("Only a server of this network may ingest telemetry", { status: 403 });
+      let batch: PipelineBatch;
+      try {
+        batch = JSON.parse(body) as PipelineBatch;
+      } catch {
+        return new Response("What was sent isn't JSON", { status: 400 });
+      }
+      await sendToPipelines(batch);
+      return new Response(null, { status: 204 });
+    }
     if (request.method !== "POST" || !(await pushed(request))) return new Response("Only Cloudflare's Logpush says what the Workers did", { status: 403 });
     const body = request.headers.get("content-encoding") === "gzip" ? request.body!.pipeThrough(new DecompressionStream("gzip")) : request.body!;
     const items = (await new Response(body).text())
@@ -284,11 +399,12 @@ export default {
       .map((line): Pushed => JSON.parse(line))
       .filter((item) => item.EventType);
     const reached = items.map(span).filter((reach) => reach !== undefined);
-    const made = taken();
+    const { otlp: made, batch } = taken();
+    await sendToPipelines(batch).catch(() => {});
     if (Object.values(made).some(Boolean) || reached.length) await env.BATCH.get(env.BATCH.idFromName("edge")).add(made, reached);
     return new Response(null, { status: 204 });
-  },
-} satisfies ExportedHandler;
+  }
+}
 
 /** An outage: since when no server answered, until the last request none answered, how many and what the last said. */
 interface Outage {
@@ -318,7 +434,8 @@ export class Batch extends DurableObject {
         outage = undefined;
       }
     }
-    const ended = taken();
+    const { otlp: ended, batch: endedBatch } = taken();
+    await sendToPipelines(endedBatch).catch(() => {});
     if (outage !== was) await (outage ? this.ctx.storage.put("outage", outage) : this.ctx.storage.delete("outage"));
     // One write, so what one Tail Worker event made is kept whole or not at all.
     const kept = Object.fromEntries(

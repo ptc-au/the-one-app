@@ -307,8 +307,8 @@ function artifacts() {
     list: async (options) =>
       typeof options === "string" ? (await list({ prefix: options })).objects.map((o) => o.key) : list(options),
     move: (from, to) => platform("artifacts.move", { from, to }),
-    // What One Core's `Bucket.remade/0` is: the compile cache and the apps' container images, which the servers make again.
-    remade: Object.freeze(["cache/", "containers/"]),
+    // What One Core's `Bucket.remade/0` is: the compile cache, the apps' container images, and Basin Catalog's Iceberg telemetry tables, which aren't backed up.
+    remade: Object.freeze(["cache/", "containers/", "__r2_data_catalog/"]),
   });
 }
 
