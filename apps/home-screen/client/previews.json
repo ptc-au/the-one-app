@@ -4936,12 +4936,6 @@
             "size": 96000000
           },
           {
-            "platform": "mac-intel",
-            "name": "the PTC App Intel.dmg",
-            "build": "0.26.0",
-            "size": 96000000
-          },
-          {
             "platform": "windows",
             "name": "the PTC App Setup.exe",
             "build": "0.26.0",

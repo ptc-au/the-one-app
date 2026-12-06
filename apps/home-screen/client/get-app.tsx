@@ -68,7 +68,6 @@ export const offered = createProjection(() =>
 /** The computers there are an installer for, and what each is called; a browser's own system is its first. */
 const COMPUTERS = [
   ["mac", "Mac"],
-  ["mac-intel", "Mac (Intel)"],
   ["windows", "Windows"],
   ["linux", "Linux"],
 ] as const

@@ -2,7 +2,7 @@
 // in `env.BLOBS`), its public TestFlight link, and the Dev Builds Home Screen widget.
 import { defineApp, mutation, query, RefusedError, type Env } from "one";
 
-const PLATFORMS = ["mac", "mac-intel", "windows", "windows-program", "linux", "android"] as const;
+const PLATFORMS = ["mac", "windows", "windows-program", "linux", "android"] as const;
 const devicesSchema = {
   type: "object",
   required: ["devices"],
