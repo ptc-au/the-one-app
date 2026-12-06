@@ -7,9 +7,8 @@
 // nothing again, as PTC's systems server did for hours on 30 Nov), loses a server's report, which it says again as it
 // passes its liveness check every 15 s, fails a server's update, and
 // lets time pass to whenever the updater's alarm is due, each bound by its assumptions (`assumptions.ts`,
-// `clients/cli/checks/assumptions.rs`). A server that hung stays connected and ready at the relay until it hasn't answered
-// the relay's heartbeat for `SILENT`, which it answers only while its liveness check passes (`core/runtime/src/serve/liveness.rs`), and
-// then restarts itself. What a server says of itself is a request of its own (`/presence`), apart from its connection
+// `clients/cli/checks/assumptions.rs`). A server that hung stays connected and ready at the edge until systemd restarts
+// it (`core/runtime/src/serve/watchdog.rs`), which ends its WebSocket there. What a server says of itself is a request of its own (`/presence`), apart from its connection
 // to the relay, so it may arrive while the relay has it as gone: as its connection closes, and as a build it started
 // says it's verifying, then running, before its connection opens (on 30 Nov, at each restart).
 // After each step:

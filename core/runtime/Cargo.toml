@@ -48,6 +48,7 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 client = { path = "../client", features = ["relay"] }
 iroh.workspace = true
 # `env.CHROME` talks to Chrome over its DevTools Protocol, on a WebSocket.
+sd-notify = "0.5"
 # Its own TLS is never used: the server gives it the one iroh reaches the relay with (`presence.rs`).
 tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 dirs = "7"
@@ -93,11 +94,6 @@ path = "checks/scheduler.rs"
 [[test]]
 name = "writes"
 path = "checks/writes.rs"
-
-# A server's liveness check (`checks/liveness.rs`): `cargo test -p runtime --test liveness`.
-[[test]]
-name = "liveness"
-path = "checks/liveness.rs"
 
 [[test]]
 name = "database_lease"

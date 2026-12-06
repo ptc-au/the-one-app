@@ -9425,6 +9425,7 @@ dependencies = [
  "reqwest",
  "rusqlite",
  "rusty-s3",
+ "sd-notify",
  "serde",
  "serde_bytes",
  "serde_json",
@@ -9825,6 +9826,15 @@ dependencies = [
  "rustc-hash 2.1.3",
  "slab",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "sd-notify"
+version = "0.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3e4ef7359e694bfaf1dd27a30f9d760b54c00dfae9f19bd0c05a39bc9128fe76"
+dependencies = [
+ "libc",
 ]
 
 [[package]]

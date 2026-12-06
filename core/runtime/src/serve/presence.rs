@@ -6,7 +6,6 @@
 //! network's tunnel only while it's ready, and leaves it first as it stops.
 use super::Server;
 use super::daemon::{self, Daemon};
-use super::liveness::Liveness;
 use super::tunnel::Tunnel;
 use crate::database::bucket::BucketStore;
 use client::serve::{Said, ServerUpdateStatus, Status};
@@ -80,8 +79,6 @@ pub struct Lifecycle {
     aside: AtomicBool,
     /// The status and build it last wrote in `servers/<key>/build`.
     written: Mutex<Option<(Status, String)>>,
-    /// Whether it does real work, which it says it's here only while.
-    liveness: Arc<Liveness>,
 }
 
 impl Lifecycle {
@@ -101,13 +98,11 @@ impl Lifecycle {
             update: Mutex::default(),
             aside: AtomicBool::new(false),
             written: Mutex::default(),
-            liveness: Liveness::start(server.clone()),
             server,
         }))
     }
 
-    /// Keeps its WebSocket at the edge open while it passes its liveness check, saying what it is as that changes,
-    /// until it stops: then it leaves the network's tunnel, stops writing, says it's stopping and closes it so.
+    /// Keeps its WebSocket at the edge open, saying what it is as that changes, until it stops: then it leaves the network's tunnel, stops writing, says it's stopping and closes it so.
     pub async fn run(self: Arc<Self>) {
         let mut stopping = self.daemon.stopping.subscribe();
         let mut updates = self.server.network_update.subscribe();
@@ -120,15 +115,11 @@ impl Lifecycle {
         let mut say = true;
         loop {
             let stopped = *stopping.borrow();
-            let live = self.liveness.passes();
-            self.tunnel.takes(live && self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
+            self.tunnel.takes(self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
             if stopped {
                 return self.stop(session).await;
             }
-            // One that fails its liveness check closes it, so the edge takes it as gone (`liveness`).
-            if !live {
-                session = None;
-            } else if session.is_none() && !self.network.address.is_empty() {
+            if session.is_none() && !self.network.address.is_empty() {
                 tokio::select! {
                     opened = self.open() => match opened {
                         Ok(opened) => {
