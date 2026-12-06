@@ -87,6 +87,12 @@ export const assumptions = [
     rulesOut: "a kept image the Cloudflare server never has, because no deploy followed it (`checks/edge-deploys.ts`: it ends with every kept image in the live Worker)",
   },
   {
+    id: "container-image-count",
+    says: "A Worker's configuration takes at most 100 named images for its containers, and the edge's deploy names one for each `containers/<id>.tar` of the network's bucket, so an image no app uses any more has to leave the bucket (`core/runtime/src/serve/images.rs`, `sweep_images`, as an app is deployed over its earlier code).",
+    doc: "https://developers.cloudflare.com/containers/guides/image-management/",
+    rulesOut: "a network whose deploys fail for having more images than a Worker takes, as apps are deployed again and again (`core/runtime/checks/image_sweep.rs`: every image no app uses goes)",
+  },
+  {
     id: "presence-notices",
     says: "A server that says nothing for 45 s is gone at `Presence`, which looks every 15 s (`relay/presence.ts`, `SILENT`), so one that went without a word is ready there for 60 s at most.",
     doc: "core/edge/relay/presence.ts",

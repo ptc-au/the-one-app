@@ -273,6 +273,7 @@ impl Server {
         self.load(built, source.from.clone(), trusted, subject)
             .await
             .map_err(|e| refused(format!("{name} wasn't deployed: {e:#}")))?;
+        let earlier = was.as_ref().and_then(|(_, _, l)| l["code"].as_str()).map(String::from);
         let listing = json!({
             "generation": generation, "code": code, "trusted": trusted, "from": source.from,
             "before": was.as_ref().and_then(|(_, _, l)| l["code"].as_str()),
@@ -299,6 +300,12 @@ impl Server {
                     Seen { key: format!("network/deployed/{subject}/{name}"), code, from: source.from.clone(), why: None },
                 );
                 self.told_apps();
+                // Its earlier code's images are no one's now. A sweep that fails leaves them in the bucket.
+                if let Some(earlier) = earlier {
+                    if let Err(e) = self.sweep_images(subject, name, &earlier).await {
+                        eprintln!("{name}'s earlier container images weren't removed from the bucket: {e}");
+                    }
+                }
                 // The network's other servers look at the listings now, where they look only every `listed::EVERY`.
                 let me = self.clone();
                 tokio::spawn(async move { me.tell_servers("one/deployed", json!({})).await });

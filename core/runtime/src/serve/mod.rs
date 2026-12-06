@@ -28,6 +28,7 @@ pub mod search;
 pub mod security;
 pub mod servers;
 pub mod skills;
+pub mod sweep;
 pub mod tasks;
 pub mod timer;
 pub mod tools;

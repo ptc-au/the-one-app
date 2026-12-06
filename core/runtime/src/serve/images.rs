@@ -10,7 +10,7 @@ use super::Server;
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -95,8 +95,13 @@ impl Server {
         let kept = tokio::task::spawn_blocking(move || -> Result<Vec<Kept>, String> {
             let mut kept = vec![];
             for Published { hash, url, sha256 } in published(&code)? {
-                if bucket.read(&format!("containers/built/{hash}")).map_err(|e| e.to_string())?.is_some() {
-                    continue;
+                // Kept once its record and its archive are both there: a sweep that ran as another server kept it can
+                // have removed the archive the record names.
+                if let Some((record, _)) = bucket.read(&format!("containers/built/{hash}")).map_err(|e| e.to_string())? {
+                    let id = serde_json::from_slice::<Value>(&record).ok().and_then(|r| r["id"].as_str().map(String::from));
+                    if id.is_some_and(|id| bucket.list(&format!("containers/{id}.tar")).is_ok_and(|keys| !keys.is_empty())) {
+                        continue;
+                    }
                 }
                 // A deadline of our own: a stalled download would hold every deploy.
                 let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(900))).build().into();
@@ -133,6 +138,69 @@ impl Server {
                 bucket
                     .write(&format!("containers/built/{hash}"), json!({ "id": id, "port": port }).to_string().as_bytes())
                     .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+}
+
+/// The hashes `published.json` files name in an app's `source.zip`.
+fn published_in(source: &[u8]) -> Result<BTreeSet<String>, String> {
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(source)).map_err(|e| e.to_string())?;
+    let mut hashes = BTreeSet::new();
+    for i in 0..zip.len() {
+        let mut file = zip.by_index(i).map_err(|e| e.to_string())?;
+        let name = file.name().map_err(|e| e.to_string())?.into_owned();
+        if name.rsplit('/').next() == Some("published.json") {
+            let mut json = vec![];
+            file.read_to_end(&mut json).map_err(|e| e.to_string())?;
+            let said: Value = serde_json::from_slice(&json).map_err(|e| format!("{name}: {e}"))?;
+            hashes.extend(said["hash"].as_str().map(String::from));
+        }
+    }
+    Ok(hashes)
+}
+
+impl Server {
+    /// Removes what the bucket keeps of the container images `subject`'s app `name` was published as at `earlier` (its
+    /// code before the one just listed) and no listed app is published as now (`sweep::unused`). Nothing else goes: an
+    /// image another server has kept for a deploy it hasn't listed yet is in no earlier code. A listing that can't be
+    /// read stops it, as what's used isn't known then. Another server that deploys another app published as the same
+    /// image as this one's earlier code, at this moment, can find it gone: its container says so on its first start
+    /// (`containers/built/<hash>` is absent) and a deploy again puts it back.
+    pub(super) async fn sweep_images(&self, subject: &str, name: &str, earlier: &str) -> Result<(), String> {
+        let (bucket, mut known) = (self.config.bucket.clone(), self.etags.lock().unwrap().clone());
+        let before = format!("{}source.zip", super::listed::kept(subject, name, earlier).map_err(|e| e.to_string())?);
+        tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let (zip, _) = bucket.read(&before).map_err(|e| e.to_string())?.ok_or(format!("{before} isn't in the bucket"))?;
+            let earlier = published_in(&zip).map_err(|e| format!("{before}: {e}"))?;
+            if earlier.is_empty() {
+                return Ok(());
+            }
+            let mut used = BTreeSet::new();
+            for (key, listing) in super::listed::read(&*bucket, &mut known).map_err(|e| e.to_string())? {
+                let Some((owner, name)) = key.strip_prefix("network/deployed/").and_then(|k| k.rsplit_once('/')) else { continue };
+                let Some(code) = listing.as_ref().and_then(|l| l["code"].as_str().filter(|_| l["generation"].is_u64())) else { continue };
+                let source = format!("{}source.zip", super::listed::kept(owner, name, code).map_err(|e| e.to_string())?);
+                let (zip, _) = bucket.read(&source).map_err(|e| e.to_string())?.ok_or(format!("{source} isn't in the bucket"))?;
+                used.extend(published_in(&zip).map_err(|e| format!("{source}: {e}"))?);
+            }
+            let mut built = BTreeMap::new();
+            for key in bucket.list("containers/built/").map_err(|e| e.to_string())? {
+                if let Some((json, _)) = bucket.read(&key).map_err(|e| e.to_string())? {
+                    let id = serde_json::from_slice::<Value>(&json).map_err(|e| format!("{key}: {e}"))?["id"].as_str().map(String::from);
+                    built.extend(id.map(|id| (key["containers/built/".len()..].to_string(), id)));
+                }
+            }
+            let gone = super::sweep::unused(&earlier, &built, &used);
+            // A record goes before its archive, so one that stays never names an archive that's gone.
+            for hash in &gone.built {
+                bucket.remove(&format!("containers/built/{hash}")).map_err(|e| e.to_string())?;
+            }
+            for id in &gone.archives {
+                bucket.remove(&format!("containers/{id}.tar")).map_err(|e| e.to_string())?;
             }
             Ok(())
         })
