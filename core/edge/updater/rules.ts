@@ -513,12 +513,15 @@ function catchUp(state: State, heard: Heard) {
       !wentBack.has(key) &&
       !on(state, reported[key]) &&
       updating(presence[key]) &&
-      !state.servers.some((server) => server.key === key),
+      // One that took it and is back on another, as the Cloudflare server is on its image's build each time it starts
+      // (`server-image/entrypoint.sh`), missed it too.
+      !state.servers.some((server) => server.key === key && server.ready === undefined),
   );
   if (!state.build || !missed.length) return;
   if (state.network_update_status === "up_to_date") return begin(state, state.build, heard);
   for (const key of missed) {
     state.went_back = state.went_back?.filter(({ server }) => server !== key);
+    state.servers = state.servers.filter((server) => server.key !== key);
     state.servers.push({ key, told: now, ...(begun(state, reported[key]) && { begun: true }) });
     state.behind = { ...state.behind, [key]: state.behind?.[key] ?? now };
     state.skipped = state.skipped.filter((skipped) => skipped !== key);

@@ -204,6 +204,11 @@ type Setup = {
   answersLate?: boolean;
   /** Whether each build a server's told to go on has the code of the one it runs, which it may then take in place. */
   inPlace?: boolean;
+  /**
+   * Whether a server's disk is its image's again at each start, as the Cloudflare server's container is
+   * (`server-image/entrypoint.sh`): it starts again on the image's build, the first, whatever it took since.
+   */
+  image?: boolean;
   /** The most states to look at, where it's more than the model checker's own. */
   most?: number;
 };
@@ -387,7 +392,8 @@ function machine(setup: Setup): Machine<World> {
         out.push([`${key} stops`, tell(stopped, { seen: key })]);
       }
       if (server.up === "stopped") {
-        const { record, status } = server.record.server_update_status === "verifying" ? serve(server.record, world.now, { step: "begun", subject: "network" }) : start(server.record, world.now);
+        const kept: Record = setup.image ? { ...server.record, server_update_status: "up_to_date", current: { build: BUILDS[0], program: PROGRAM }, next: null, went_back: null } : server.record;
+        const { record, status } = kept.server_update_status === "verifying" ? serve(kept, world.now, { step: "begun", subject: "network" }) : start(kept, world.now);
         out.push([`${key} starts again`, says(world, key, started(record), status, false)]);
       }
     }
@@ -502,6 +508,8 @@ const PTC = { a: ["users/andre"], n: ["network"], y: ["groups/systems"] };
 export const machines: Machine<World>[] = [
   // The network's one server, as PTC's is while its Cloudflare server is stopped: it's the last for everyone.
   machine({ name: "the network's one server", actsFor: { n: ["network"] }, builds: 2, crashes: 1, loses: 1, fails: 1, alarms: 3 }),
+  // PTC's one server, its Cloudflare server, which starts again on its image's build each time it wakes.
+  machine({ name: "a server that starts again on its image's build", actsFor: { n: ["network"] }, builds: 2, crashes: 2, loses: 0, fails: 0, alarms: 3, image: true }),
   machine({ name: "two newer builds before an update ends", actsFor: PTC, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
   machine({ name: "a newer build, and a server stopping at any step", actsFor: PTC, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
   machine({ name: "a newer build, and a report lost", actsFor: PTC, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),
