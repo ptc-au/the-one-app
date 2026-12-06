@@ -193,10 +193,14 @@ export const pending = () => {
 export const opens = (listed: Listed): Entrypoint | undefined => (listed.entrypoint ? (listed as Entrypoint) : undefined)
 
 /// Opens an app of an App Library: its entrypoint, or for an app with none, its page in Settings, by a link
-/// (`one:settings#app&name=<app>&for=<whose>`), growing out of its icon as any app does.
+/// (`one:settings#app&name=<app>&for=<whose>`), or one from the App Store, its page there, growing out of its icon as
+/// any app does.
 export const press = (listed: Listed, behind?: boolean, from?: From) => {
   if (opens(listed)) return launch(opens(listed)!, behind, from)
-  if (!behind) open(`settings#app&name=${encodeURIComponent(listed.settings.name)}&for=${encodeURIComponent(listed.settings.for)}`, { from })
+  if (behind) return
+  // One from the App Store has no screens until it's trusted: its App Store page says so.
+  if (listed.store) open(`app-store#/${encodeURIComponent(listed.app)}`, { from })
+  else open(`settings#app&name=${encodeURIComponent(listed.settings.name)}&for=${encodeURIComponent(listed.settings.for)}`, { from })
 }
 
 

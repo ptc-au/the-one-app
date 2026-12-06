@@ -321,7 +321,7 @@ function Page(props: { listed: Listed }) {
         </View>
       </View>
       <Show when={props.listed.store}>
-        <Text style={look.quiet}>Added from outside {network.name ?? "your network"}. It runs in a sandbox, walled off from your data, until an owner of the network trusts it.</Text>
+        <Text style={look.quiet}>Added from outside {network.name ?? "your network"}. Its tools run in a sandbox, walled off from your data, and its screens open once an owner of the network trusts it.</Text>
       </Show>
       <Show when={props.listed.about}><Text>{props.listed.about}</Text></Show>
       <Show when={props.listed.entrypoints.length}>

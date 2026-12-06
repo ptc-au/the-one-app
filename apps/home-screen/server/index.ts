@@ -57,6 +57,7 @@ interface ListedEntry extends Omit<Entry, "entrypoint"> {
   readonly title: string;
   readonly settings: { readonly for: string; readonly name: string };
   readonly added: boolean;
+  readonly store: boolean;
 }
 
 interface WidgetEntry {
@@ -95,7 +96,7 @@ const entrypointSchema = {
 
 const listedSchema = {
   type: "object",
-  required: ["entrypoint", "app", "name", "icon", "category", "title", "settings", "added"],
+  required: ["entrypoint", "app", "name", "icon", "category", "title", "settings", "added", "store"],
   properties: {
     ...entrypointSchema.properties,
     entrypoint: { type: ["string", "null"], description: "Its app's name and its page: notes/client/index.html, or null for an app with none" },
@@ -107,6 +108,7 @@ const listedSchema = {
       properties: { for: { type: "string" }, name: { type: "string" } },
     },
     added: { type: "boolean", description: "Whether it was added to this App Library from the App Store, so `library_remove` takes it out, rather than deployed for whose it is" },
+    store: { type: "boolean", description: "Whether it was added to the App Store from outside the network: untrusted, with no screens until an owner trusts it, so it opens its App Store page" },
   },
 } as const;
 
@@ -239,7 +241,7 @@ async function buildLibrary(env: Env<"APPS">, ctx: CallContext, subject: Subject
       const eps = a.entrypoints ?? [];
       const shown: (Omit<Entry, "entrypoint"> & { entrypoint: string | null })[] =
         eps.length === 0
-          ? a.settings?.some((s) => s.in !== "device" && (!s.owner || admins))
+          ? a.store || a.settings?.some((s) => s.in !== "device" && (!s.owner || admins))
             ? [{ entrypoint: null, app: a.app, name: a.title, icon: a.icon, category: a.category }]
             : []
           : eps.filter((ep) => ep.category !== "launcher").map((ep) => entryOf(a, ep));
@@ -247,7 +249,7 @@ async function buildLibrary(env: Env<"APPS">, ctx: CallContext, subject: Subject
         const key = `${a.app}\0${e.entrypoint ?? ""}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        entries.push({ ...e, title: a.title, settings: { for: scope, name: a.name }, added: a.store || !a.app.startsWith(`${scope}/apps/`) });
+        entries.push({ ...e, title: a.title, settings: { for: scope, name: a.name }, added: a.store || !a.app.startsWith(`${scope}/apps/`), store: a.store });
       }
     }
   }
