@@ -304,6 +304,7 @@ export const app = defineApp({
   badge,
   settings: [
     { in: "settings", name: "Vault", component: "accounts", icon: "client/vault.svg", group: "network", order: 3, badge: "vault_badge" },
+    { in: "settings", name: "Recently Deleted", component: "deleted", icon: "client/deleted.svg", group: "system", order: 2 },
     { in: "device", name: "Encryption", icon: "client/encryption.svg", component: "encryption", kinds: ["app"] },
     { in: "device", component: "wake-ups", kinds: ["app", "server"] },
   ],

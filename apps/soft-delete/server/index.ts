@@ -13,7 +13,7 @@ export const app = defineApp({
   subtitle: "Restore what you deleted",
   about: "Keeps what's deleted for 30 days, then deletes it for good. Restore anything before then, even an app you deleted.",
   category: "Utilities",
-  icon: "client/icon.svg",
+  icon: "icon.svg",
   // Its data is everyone's together: each item says whose it is, and only they reach it.
   own: "network",
   migrations: ["create table items (id text primary key, record text not null)"],
@@ -29,7 +29,6 @@ export const app = defineApp({
         "it made keeps it true from it. Each move waits for the answers.",
     },
   ],
-  settings: [{ in: "settings", name: "Recently Deleted", component: "deleted", icon: "client/icon.svg", group: "system", order: 2 }],
 });
 
 type Bound = Env<"DB" | "ARTIFACTS" | "HOOKS">;

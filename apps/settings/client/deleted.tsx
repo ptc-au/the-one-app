@@ -4,7 +4,6 @@
 // the same two are in its row's menu, and Delete All is for everything.
 import { createProjection, refresh, Show } from "solid-js"
 import { call, changed, confirm, Empty, Errored, Image, List, Loading, Menu, Row, Screen, Spinner, Split, styles, Text, toast, tokens, View } from "ui"
-import { list, purge as purgeItem, purge_all, restore as restoreItem } from "../server/index.ts"
 
 const look = styles({
   note: { color: tokens.colour.secondaryLabel, maxWidth: tokens.length.readable },
@@ -14,10 +13,32 @@ const look = styles({
   working: { width: tokens.length.control, alignItems: "center" },
 })
 
-/** A deleted item, as `list` answers it. */
-type Item = Awaited<ReturnType<typeof list>>["deleted"][number]
+/** A deleted item, as `soft-delete_list` answers it. */
+interface Item {
+  item: string
+  state: "deleted" | "purging"
+  artifacts: string[]
+  app: string | null
+  title: string
+  icon: string | null
+  opens: boolean
+  owner: string
+  names: string | null
+  by: string
+  at: number
+  purges: number
+  why: string | null
+}
 
-const itemsAnswer = createProjection(() => list({}))
+interface Restored {
+  restored: { artifact: string; as: string }[]
+  opens: boolean
+  title: string
+}
+
+const json = <T,>(tool: string, inputs: object = {}): Promise<T> => call(tool, inputs).then(JSON.parse)
+
+const itemsAnswer = createProjection(() => json<{ deleted: Item[] }>("soft-delete_list"))
 const items = () => itemsAnswer.deleted
 /// What the apps that name their own artifacts call them, by artifact, asked from this device: the Vault's are ids, as
 /// its items' names are encrypted, and only a server its person chose reads them.
@@ -85,7 +106,7 @@ async function doing<T>(does: () => Promise<T>): Promise<T | undefined> {
 }
 
 async function restore(item: Item) {
-  const restored = await doing(() => restoreItem({ item: item.item }))
+  const restored = await doing(() => json<Restored>("soft-delete_restore", { item: item.item }))
   if (!restored) return
   const moved = restored.restored.filter((one) => one.as !== one.artifact)
   if (moved.length) toast(`${named(moved[0].artifact)} is back as ${named(moved[0].as)}, beside the one made since.`)
@@ -94,12 +115,12 @@ async function restore(item: Item) {
 
 async function purge(item: Item) {
   const question = { heading: `Delete ${heading(item)} for good?`, text: "It can't be restored.", action: "Delete", destructive: true }
-  if (await confirm(question)) await doing(() => purgeItem({ item: item.item }))
+  if (await confirm(question)) await doing(() => json("soft-delete_purge", { item: item.item }))
 }
 
 async function purgeAll() {
   const question = { heading: "Delete everything for good?", text: "None of it can be restored.", action: "Delete All", destructive: true }
-  if (await confirm(question)) await doing(() => purge_all({}))
+  if (await confirm(question)) await doing(() => json("soft-delete_purge_all"))
 }
 
 /// Where this page loads an icon, from its address, `ui://icons/<sha256>/<file>`: beside its app's own files, at that hash, where the client serves every app's files by version (`<app>@<version>/`), so it's asked for once.

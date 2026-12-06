@@ -1313,7 +1313,7 @@ export const moved = onHook<{ artifact: string; to: "deleted" | "active" | "purg
       env.DB.sql.exec("update items set deleted = ? where id = ?", now(), id);
       if (about.agent) {
         const section = about.item ? `deleted#item=${encodeURIComponent(about.item)}` : "deleted";
-        await notify(env, ctx, `An agent deleted ${row.name}`, "It's in Recently Deleted for 30 days. Restore it there if you want it back.", section, "soft-delete");
+        await notify(env, ctx, `An agent deleted ${row.name}`, "It's in Recently Deleted for 30 days. Restore it there if you want it back.", section, "settings");
       }
     } else if (about.to === "active") {
       let name = row.name;
