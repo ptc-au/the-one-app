@@ -10,7 +10,7 @@
 import { verifiedKey } from "../ask.ts";
 import type { Subscription } from "./presence.ts";
 import { inside, reached } from "../origin.ts";
-import { admits, reader, servers } from "../presigner/presigner.ts";
+import { admits, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { durable } from "../durable.ts";
@@ -25,7 +25,7 @@ const refuse = (status: number, why: string) => new Response(why, { status });
  */
 async function admit(env: Env, request: Request, body: string) {
   const key = await verifiedKey(request, body);
-  const admitted = key && (await admits(reader(env), key, request.headers.get("one-token")));
+  const admitted = key && (await admits(env, key, request.headers.get("one-token")));
   if (!key || !admitted) return refuse(403, "This network doesn't know you");
   try {
     return { key, admitted, said: JSON.parse(body || "{}") as Record<string, unknown> };
@@ -91,12 +91,11 @@ async function handleSeen(env: Env, request: Request, url: URL) {
 async function handleAdmits(env: Env, request: Request) {
   const admitted = await admit(env, request, await request.text());
   if (admitted instanceof Response) return admitted;
-  const lists = reader(env);
-  if (!(await servers(lists)).includes(admitted.key)) return refuse(403, "Only the network's own servers run its relay");
+  if (!(await servers(env)).includes(admitted.key)) return refuse(403, "Only the network's own servers run its relay");
   const { key, token } = admitted.said as { key?: unknown; token?: unknown };
   if (typeof key !== "string" || !/^[0-9a-f]{64}$/.test(key)) return refuse(400, `It asks of a key, {"key": <it>, "token": <the token it showed>}`);
   const shown = typeof token === "string" ? token : null;
-  const its = await admits(lists, key, shown);
+  const its = await admits(env, key, shown);
   // A run of a client is on for the device it runs for, which its token names (the presigner checked it), and a server
   // for itself.
   const device = !its ? null : its.until === undefined ? key : (shown!.split(".")[1] ?? key);

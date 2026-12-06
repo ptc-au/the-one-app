@@ -20,7 +20,7 @@ import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { notify } from "../origin.ts";
-import { firstOwn, latestTelemetry, servers as listed, reader } from "../presigner/presigner.ts";
+import { firstOwn, latestTelemetry, servers as listed } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
@@ -228,7 +228,7 @@ export class Presence extends DurableObject<Env> {
    */
   async relay(key: string): Promise<string | null> {
     const was = (await this.ctx.storage.get<string>("relay")) ?? null;
-    const servers = await listed(reader(this.env));
+    const servers = await listed(this.env);
     const said = await this.ctx.storage.get<ServerStatus>(servers.map((server) => `presence ${server}`));
     const own = servers.filter((server) => {
       const status = said.get(`presence ${server}`);
@@ -254,7 +254,7 @@ export class Presence extends DurableObject<Env> {
 
   async active(key?: string): Promise<Active> {
     const was = await this.current();
-    const servers = await listed(reader(this.env));
+    const servers = await listed(this.env);
     const here = await this.presence(servers);
     const ready = servers.filter((server) => here[server]?.server_ready).sort((a, b) => Number(b === key) - Number(a === key));
     const at = was.key !== null ? here[was.key] : null;
@@ -362,7 +362,7 @@ export class Presence extends DurableObject<Env> {
    * holds its requests back until its person asks something.
    */
   async sleeping(): Promise<"asleep" | "waking" | null> {
-    const here = (await listed(reader(this.env))).some((key) => this.on(key));
+    const here = (await listed(this.env)).some((key) => this.on(key));
     const running = this.cloudflare && !!this.env.SERVER && (await durable(this.env.SERVER, "server", (server) => server.running()));
     const seen = { here, restarting: (await this.restarting()) !== null, running };
     return asleep(seen) ? "asleep" : waking(seen) ? "waking" : null;
@@ -540,7 +540,7 @@ export class Presence extends DurableObject<Env> {
     // A failed look is no news.
     if (first === undefined) return;
     const made = first === null ? undefined : /\/(\d{13})\d*-[^/]*$/.exec(first)?.[1];
-    const servers = await listed(reader(this.env));
+    const servers = await listed(this.env);
     const presence = await this.presence(servers);
     const was = (await storage.get<Outage>("untaken")) ?? null;
     const { kept, send } = taken(was, { now, waiting: made ? now - Number(made) : null, served: Object.values(presence).some((here) => here?.server_ready) });
@@ -593,7 +593,7 @@ export class Presence extends DurableObject<Env> {
       await this.ctx.storage.put("cloudflare", true);
     }
     const tunnel = await this.probe();
-    const servers = await listed(reader(this.env));
+    const servers = await listed(this.env);
     // How long it stays on with no call, in ms, as the network's owner chose (`sign-in set_network`'s `sleep_after`).
     const minutes = (await this.env.WHO?.sleepAfter?.()) ?? null;
     return { tunnel, servers, presence: await this.presence(servers), restarting: await this.restarting(), unserved: await this.lastUnserved(), sleepAfter: minutes && minutes * 60_000 };

@@ -7,14 +7,13 @@ interface __BaseEnv_Env {
 	TUNNEL_TOKEN: string;
 	RELAY_TOKEN: string;
 	UPDATER: DurableObjectNamespace<import("./edge").NetworkUpdater>;
-	CHANGES: DurableObjectNamespace<import("./edge").Changes>;
 	SEEN: DurableObjectNamespace<import("./edge").Seen>;
 	PRESENCE: DurableObjectNamespace<import("./edge").Presence>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./edge");
-		durableNamespaces: "NetworkUpdater" | "Changes" | "Seen" | "Presence";
+		durableNamespaces: "NetworkUpdater" | "Seen" | "Presence";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

@@ -15,7 +15,7 @@ import { followCore } from "./updater/core.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
 import { durable } from "./durable.ts";
 
-export { Network, Own, Changes } from "./presigner/presigner.ts";
+export { Network, Own } from "./presigner/presigner.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
 export { Seen } from "./mcp/seen.ts";
