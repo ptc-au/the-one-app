@@ -97,6 +97,12 @@ async function handle(request: Request<unknown, IncomingRequestCfProperties>, en
   const piece = PATHS[first as keyof typeof PATHS];
   if (piece) return unchanged(await page(request, env, PIECES[piece as keyof typeof PIECES].fetch(request, env, ctx)));
   const part = env.PARTS[first];
-  if (part) return unchanged(await page(request, env, (env[part as keyof Env] as unknown as Fetcher).fetch(request)));
+  if (part) {
+    // Strip internal-only header on public requests before forwarding to a part.
+    const forwarded = request.headers.has("one-internal-telemetry")
+      ? new Request(request, { headers: (() => { const h = new Headers(request.headers); h.delete("one-internal-telemetry"); return h; })() })
+      : request;
+    return unchanged(await page(request, env, (env[part as keyof Env] as unknown as Fetcher).fetch(forwarded)));
+  }
   return unchanged(await web.fetch(request, env));
 }

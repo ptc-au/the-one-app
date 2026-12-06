@@ -628,8 +628,8 @@ async function pipelineMeasured(
 ): Promise<boolean> {
   const part = env.PARTS?.["telemetry"];
   if (!part || !params) return false;
-  const service = env[part as keyof Env] as unknown as { ingest?: (batch: Record<string, unknown>) => Promise<boolean> } | undefined;
-  if (typeof service?.ingest !== "function") return false;
+  const service = env[part as keyof Env] as unknown as Fetcher | undefined;
+  if (typeof service?.fetch !== "function") return false;
   const rawRecords = params.records;
   const records = (Array.isArray(rawRecords) ? rawRecords : rawRecords ? [rawRecords] : []) as Record<string, unknown>[];
   if (!records.length) return false;
@@ -710,7 +710,12 @@ async function pipelineMeasured(
     }
   }
   if (!traces.length && !logs.length && !metrics.length) return false;
-  return service.ingest({ traces, logs, metrics });
+  const res = await service.fetch("https://internal/telemetry/client", {
+    method: "POST",
+    headers: { "content-type": "application/json", "one-internal-telemetry": "1" },
+    body: JSON.stringify({ traces, logs, metrics }),
+  });
+  return res.ok;
 }
 
 /**

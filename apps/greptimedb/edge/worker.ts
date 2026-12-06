@@ -27,7 +27,7 @@
 // so the Durable Object holds the outage, from the first request no server answered to the first a server answered or
 // a ready server said it's here, and keeps it then as a span of its own, `network unreachable`, that the first server
 // back sends on.
-import { DurableObject, WorkerEntrypoint, env } from "cloudflare:workers";
+import { DurableObject, env } from "cloudflare:workers";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import { ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace, type Context } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
@@ -365,17 +365,26 @@ async function pushed(request: Request): Promise<boolean> {
   return shown.length === expected.length && crypto.subtle.timingSafeEqual(shown, expected);
 }
 
-export default class extends WorkerEntrypoint {
-  /** Called over the edge's service binding by `core/edge/mcp/mcp.ts` for client telemetry batches. */
-  async ingest(batch: PipelineBatch): Promise<boolean> {
-    return sendToPipelines(batch);
-  }
-
+export default {
   /**
-   * Logpush's request (`POST /telemetry`), or a network server's telemetry batch (`POST /telemetry/ingest`, signed by its key).
+   * Logpush's request (`POST /telemetry`), a network server's telemetry batch (`POST /telemetry/ingest`, signed by its
+   * key), or a client batch stamped by `core/edge/mcp/mcp.ts` (`POST /telemetry/client`, internal service binding).
    */
-  override async fetch(request: Request) {
+  async fetch(request: Request) {
     const pathname = new URL(request.url).pathname;
+    if (pathname === "/telemetry/client") {
+      if (request.method !== "POST" || request.headers.get("one-internal-telemetry") !== "1") {
+        return new Response("Forbidden", { status: 403 });
+      }
+      let batch: PipelineBatch;
+      try {
+        batch = (await request.json()) as PipelineBatch;
+      } catch {
+        return new Response("What was sent isn't JSON", { status: 400 });
+      }
+      const ok = await sendToPipelines(batch);
+      return new Response(null, { status: ok ? 204 : 503 });
+    }
     if (pathname === "/telemetry/ingest") {
       if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
       const body = await request.text();
@@ -403,8 +412,8 @@ export default class extends WorkerEntrypoint {
     await sendToPipelines(batch).catch(() => {});
     if (Object.values(made).some(Boolean) || reached.length) await env.BATCH.get(env.BATCH.idFromName("edge")).add(made, reached);
     return new Response(null, { status: 204 });
-  }
-}
+  },
+} satisfies ExportedHandler;
 
 /** An outage: since when no server answered, until the last request none answered, how many and what the last said. */
 interface Outage {
