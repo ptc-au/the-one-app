@@ -372,9 +372,8 @@ impl Server {
     /// subscribes or stops (`events_subscribe`), and again each minute and as this server starts, as the edge may not have
     /// been there. Nothing without an address. The edge keeps one list, for those two events alone.
     pub(super) async fn subscribed(self: &Arc<Self>, app: &str, event: &str, who: &Principal) -> Result<(), String> {
-        let name = format!("{app}.{event}");
-        if name != "greptimedb.alert_firing" {
-            return Err(super::bindings::refused(format!("The edge is told who's subscribed to greptimedb.alert_firing alone, not {name}")));
+        if event != "alert_firing" {
+            return Err(super::bindings::refused(format!("The edge is told who's subscribed to alert_firing alone, not {app}.{event}")));
         }
         self.tell_edge(app, who).await
     }
@@ -410,8 +409,8 @@ impl Server {
     /// Tells the edge who's subscribed once someone subscribes to or leaves the network's alerts, so it holds them when it
     /// raises one with no server here. One it couldn't be told is told at the next minute's evaluation (`subscribed`).
     async fn alerts_changed(self: &Arc<Self>, name: &str, subject: &str, who: &Principal) {
-        let Some((app, _)) = name.split_once('.') else { return };
-        if app != "greptimedb" || !name.starts_with("greptimedb.alert_") || subject != "network" {
+        let Some((app, event)) = name.split_once('.') else { return };
+        if !matches!(event, "alert_firing" | "alert_resolved") || subject != "network" {
             return;
         }
         if let Err(why) = self.tell_edge(app, who).await {

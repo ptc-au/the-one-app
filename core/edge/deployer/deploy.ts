@@ -312,6 +312,15 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     // A new image is a new tag, as is an app's, and the Worker deployed again to take it.
     tag = (await hex(`${tag} ${JSON.stringify(containers)}`)).slice(0, 24);
   }
+  const pipelineBindings: { name: string; type: "pipelines"; stream: string }[] = [];
+  if (kind === "logpush") {
+    const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
+    if (bucket) {
+      const bound = await telemetryPipelines(api, account, bucket, deploy.token).catch(() => []);
+      pipelineBindings.push(...bound);
+      if (pipelineBindings.length) tag = (await hex(`${tag} ${JSON.stringify(pipelineBindings)}`)).slice(0, 24);
+    }
+  }
   // A Worker whose containers have no application yet is deployed again, as below: a Durable Object class has a container
   // only in a version uploaded after its application was made (6 Dec: a new script, the Cloudflare server's, ran with none).
   if (!again && live?.tag === tag && live.percentage === 100 && !(containers && (await applicationsMissing(api, account, name, containers)))) return { deployed: false };
@@ -332,15 +341,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     // It deploys with this deploy's token, which it's given each time it's deployed.
     secrets.CLOUDFLARE_API_TOKEN = deploy.token;
   }
-  const pipelineBindings: { name: string; type: "pipelines"; stream: string }[] = [];
-  if (kind === "logpush") {
-    secrets.LOGPUSH_SECRET = await logpushSecret(api, plan, at);
-    const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
-    if (bucket) {
-      const bound = await telemetryPipelines(api, account, bucket, deploy.token).catch(() => []);
-      pipelineBindings.push(...bound);
-    }
-  }
+  if (kind === "logpush") secrets.LOGPUSH_SECRET = await logpushSecret(api, plan, at);
   const durable = [...(config.durable_objects?.bindings ?? []), ...(bindings.durable_objects ?? [])];
   const missing = (script?: string) => script !== undefined && script !== name && !there.includes(script);
   const without = durable.some(({ script_name }) => missing(script_name)) || (config.services ?? []).some(({ service }: { service: string }) => missing(service));
@@ -688,7 +689,7 @@ async function checked(api: Cloudflare, plan: Plan, at: URL, deployed: string[])
     if (!deployed.includes(name)) continue;
     const now = await api.live(account, name);
     const was = plan.before[name];
-    const right = kind === "edge" ? now?.build === plan.version : kind === "server" || now?.tag === tag;
+    const right = kind === "edge" ? now?.build === plan.version : kind === "server" || kind === "logpush" || now?.tag === tag;
     if (!now || now.percentage !== 100 || now.version === was?.version || !right) return `Cloudflare says ${name} runs ${now ? `${now.version} at ${now.percentage}%` : "nothing"}, not the build deployed`;
   }
   const edge = plan.workers.find(({ kind }) => kind === "edge")!;
