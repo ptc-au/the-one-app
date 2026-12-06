@@ -9,7 +9,9 @@ license.workspace = true
 anyhow.workspace = true
 client = { path = "../../../../core/client" }
 data-encoding = "2"
+encryption = { path = "../../../../core/encryption", default-features = false }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+iroh-base = { version = "1.4", default-features = false, features = ["key"] }
 # Restoring from a backup in S3-compatible storage: requests signed here, and sent with reqwest.
 rusty-s3 = "0.11"
 serde = { version = "1", features = ["derive"] }

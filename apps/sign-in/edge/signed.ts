@@ -26,6 +26,60 @@ async function signedBy(key: unknown, signature: unknown, message: string) {
 /** What a device signs, before the call it made, so its signature can't be taken for any other it makes (`one/ask/1`). */
 export const SIGNED = "one/signed/1\n";
 
+/** What this edge signs before a D1 snapshot's JSON payload (`signSnapshot`), so it can't be taken for a call or key. */
+export const SNAPSHOT = "one/sign-in/snapshot/1\n";
+
+/** A D1 snapshot as `keep` writes it to the bucket: signed by this edge's key (`edgeKey`), which no server holds. */
+export interface Snapshot {
+  version: 1;
+  edge: string;
+  payload: string;
+  signature: string;
+}
+
+/** Signs `payload` (the JSON of the kept D1 tables) with this edge's key (`edgeKey`), which no server holds. */
+export async function signSnapshot(payload: string): Promise<Snapshot> {
+  const { key, public: edge } = await edgeKey();
+  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, text(SNAPSHOT + payload))));
+  return { version: 1, edge, payload, signature };
+}
+
+/**
+ * Parses and verifies `raw` (a snapshot from the bucket) against `expectedEdge`, returning its tables if valid or
+ * `null` if unsigned, malformed, signed by another key, or tampered with.
+ */
+export async function verifySnapshot(raw: string, expectedEdge: string): Promise<Record<string, Record<string, unknown>[]> | null> {
+  let parsed: Partial<Snapshot>;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    parsed.version !== 1 ||
+    typeof parsed.edge !== "string" ||
+    parsed.edge.toLowerCase() !== expectedEdge.toLowerCase() ||
+    typeof parsed.payload !== "string" ||
+    typeof parsed.signature !== "string"
+  ) {
+    return null;
+  }
+  if (!(await signedBy(parsed.edge.toLowerCase(), parsed.signature.toLowerCase(), SNAPSHOT + parsed.payload))) return null;
+  let tables: unknown;
+  try {
+    tables = JSON.parse(parsed.payload);
+  } catch {
+    return null;
+  }
+  if (typeof tables !== "object" || tables === null || Array.isArray(tables)) return null;
+  for (const rows of Object.values(tables as Record<string, unknown>)) {
+    if (!Array.isArray(rows) || rows.some((row) => typeof row !== "object" || row === null || Array.isArray(row))) return null;
+  }
+  return tables as Record<string, Record<string, unknown>[]>;
+}
+
 /** A call, as a device signed it: its `payload` is the call's JSON, `{name, arguments, at, nonce}`, as it was signed. */
 export interface Signed {
   by: string;

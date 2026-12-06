@@ -186,14 +186,14 @@ export class Own extends WorkerEntrypoint<Env, { app: string }> {
    * `change` is given theirs and asked again, so neither change is lost: the bucket writes only on a condition, its
    * ETag or nothing there.
    */
-  async update(name: string, change: (was: string | null) => string | Promise<string>): Promise<string> {
+  async update(name: string, change: (was: string | null) => string | null | Promise<string | null>): Promise<string | null> {
     const at = this.blob(name);
     for (;;) {
       const got = await bucket(this.env).fetch(at);
       if (!got.ok && got.status !== 404) throw new Error(`The bucket answered ${got.status} for ${name}`);
       const was = got.ok ? await got.text() : null;
       const now = await change(was);
-      if (now === was) return now;
+      if (now === was || now === null) return now;
       const condition: Record<string, string> = was === null ? { "if-none-match": "*" } : { "if-match": got.headers.get("etag")! };
       const wrote = await bucket(this.env).fetch(at, { method: "PUT", body: now, headers: condition });
       if (wrote.ok) return now;

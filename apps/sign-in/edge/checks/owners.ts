@@ -8,7 +8,8 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
 import { ask, env, network, query, type World } from "./qr.ts";
 
-const { SIGNED, holders } = await import("../signed.ts");
+const { SIGNED, SNAPSHOT, edgeKey, holders, verifySnapshot } = await import("../signed.ts");
+const { keep, secret } = await import("../auth.ts");
 
 type Phone = { key: string; sign: (name: string, args: Record<string, unknown>) => Promise<unknown> };
 
@@ -117,6 +118,80 @@ export const scenarios: Scenario<World>[] = [
       const now = owners(r);
       if (!now.length) return "the network was left with no owner";
       if (r.results.leave?.owners && now.includes("u-alice")) return "Alice was told she's off the owners, and still is one";
+      return null;
+    },
+  },
+  {
+    // A hacked server holding the bucket's keys replaces `accounts.json` with an unsigned, tampered, or self-signed
+    // snapshot making Mallory an owner. The edge refuses every forged copy on an empty D1, and an authentic snapshot
+    // never leaks D1's `secret`, session tokens, or OAuth tokens.
+    name: "a hacked server forges accounts.json, and the edge refuses it",
+    world: hacked(["owner", "accounts.json"]),
+    requests: {
+      snapshot: async (w) => {
+        const now = new Date().toISOString();
+        await w.db.prepare(`insert into session (id, "expiresAt", token, "createdAt", "updatedAt", "userId") values ('s1', ?, 'super-secret-session-token', ?, ?, 'u-alice')`).bind(now, now, now).run();
+        await w.db.prepare(`insert into account (id, "accountId", "providerId", "userId", "refreshToken", "createdAt", "updatedAt") values ('a1', 'g1', 'google', 'u-alice', 'super-secret-google-refresh', ?, ?)`).bind(now, now).run();
+        await w.db.prepare(`insert into passkey (id, name, "publicKey", "userId", "credentialID", counter, "deviceType", "backedUp", "createdAt") values ('pk1', 'Alice key', 'pub', 'u-alice', 'cred-1', 0, 'singleDevice', 0, ?)`).bind(now).run();
+        await w.db.prepare(`insert into "grant" (id, "userId", device, tool, arguments, name, "createdAt") values ('g1', 'u-alice', 'd-alice', 'vault_use', '{"item":"users/alice/made/vault/a1"}', 'Sync', ?)`).bind(now).run();
+        await w.db.prepare(`insert into setting (name, value) values ('domains', '["example.com"]')`).run();
+        await keep();
+        const authentic = w.own.get("accounts.json")!.data;
+        const dbSecret = await secret();
+        const leaked = [dbSecret, "super-secret-session-token", "super-secret-google-refresh"].filter((s) => authentic.includes(s));
+        const verified = await verifySnapshot(authentic, (await edgeKey()).public);
+
+        // Empty D1's durable tables (keeping `secret`, as D1's schema does) and try three forged snapshots.
+        await w.db.batch([
+          w.db.prepare(`delete from "grant"`),
+          w.db.prepare(`delete from device`),
+          w.db.prepare(`delete from passkey`),
+          w.db.prepare(`delete from owner`),
+          w.db.prepare(`delete from "user"`),
+          w.db.prepare(`delete from setting`),
+        ]);
+        const forgedPayload = JSON.stringify({
+          user: [{ id: "u-mallory", name: "mallory", email: "mallory@x", emailVerified: 1, image: null, createdAt: now, updatedAt: now, called: null, was: null, keyed: null, googleSince: null }],
+          owner: [{ userId: "u-mallory", createdAt: now }],
+          passkey: [],
+          device: [],
+          grant: [],
+          setting: [],
+          vaultWaiting: [],
+        });
+        // 1. Unsigned legacy format.
+        w.own.set("accounts.json", { data: forgedPayload });
+        await keep();
+        const afterUnsigned = w.db.query(`select "userId" from owner`);
+        // 2. Tampered payload with the real edge's key and signature.
+        const envelope = JSON.parse(authentic);
+        w.own.set("accounts.json", { data: JSON.stringify({ ...envelope, payload: forgedPayload }) });
+        await keep();
+        const afterTampered = w.db.query(`select "userId" from owner`);
+        // 3. Self-signed by the hacked server's own Ed25519 keypair.
+        const evil = (await crypto.subtle.generateKey("Ed25519", false, ["sign", "verify"])) as CryptoKeyPair;
+        const evilPub = bytesToHex(new Uint8Array(await crypto.subtle.exportKey("raw", evil.publicKey)));
+        const evilSig = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", evil.privateKey, new TextEncoder().encode(SNAPSHOT + forgedPayload))));
+        w.own.set("accounts.json", { data: JSON.stringify({ version: 1, edge: evilPub, payload: forgedPayload, signature: evilSig }) });
+        await keep();
+        const afterSelfSigned = w.db.query(`select "userId" from owner`);
+
+        // 4. Authentic edge-signed snapshot restores all durable tables.
+        w.own.set("accounts.json", { data: authentic });
+        await keep();
+        return { leaked, verified: !!verified, afterUnsigned: afterUnsigned.length, afterTampered: afterTampered.length, afterSelfSigned: afterSelfSigned.length };
+      },
+    },
+    always: (r) => {
+      const s = r.results.snapshot;
+      if (!s) return "snapshot check did not run";
+      if (s.leaked.length) return `snapshot leaked secret(s): ${s.leaked.length}`;
+      if (!s.verified) return "authentic snapshot failed verifySnapshot";
+      if (s.afterUnsigned || s.afterTampered || s.afterSelfSigned) return `forged snapshot was accepted: ${JSON.stringify(s)}`;
+      if (JSON.stringify(owners(r)) !== JSON.stringify(["u-alice"])) return `restored owners became ${owners(r)}`;
+      if (query(r, `select id from passkey`).length !== 1) return "restored passkey missing";
+      if (query(r, `select id from "grant"`).length !== 1) return "restored grant missing";
+      if (query(r, `select name from setting where name = 'domains'`).length !== 1) return "restored setting missing";
       return null;
     },
   },

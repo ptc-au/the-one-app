@@ -23,7 +23,7 @@ Bun.plugin({
 const log = console.log;
 console.log = (...said: unknown[]) => void (typeof said[0] === "string" && said[0].startsWith('{"telemetry"') ? null : log(...said));
 const { options, asked, expire } = await import("../auth.ts");
-const { SIGNED } = await import("../signed.ts");
+const { SIGNED, edgeKey, verifySnapshot } = await import("../signed.ts");
 const { default: worker } = await import("../worker.ts");
 /** The ten minutes' jobs, as the cron trigger runs them. */
 const scheduled = worker.scheduled as () => Promise<void>;
@@ -54,12 +54,13 @@ function own(blobs: Map<string, { data: string }>, contended: string[]) {
       await at("write", name);
       return !blobs.has(name) && !!blobs.set(name, { data });
     },
-    update: async (name: string, change: (was: string | null) => string | Promise<string>) => {
+    update: async (name: string, change: (was: string | null) => string | null | Promise<string | null>) => {
       for (;;) {
         await at("read", name);
         const got = blobs.get(name);
-        const now = await change(got?.data ?? null);
-        if (now === got?.data) return now;
+        const was = got?.data ?? null;
+        const now = await change(was);
+        if (now === was || now === null) return now;
         await at("write", name);
         if (blobs.get(name) !== got) continue;
         blobs.set(name, { data: now });
@@ -485,24 +486,27 @@ export const scenarios: Scenario<World>[] = [
     requests: {
       cron: async (w) => {
         await scheduled();
-        return JSON.parse(w.own.get("accounts.json")!.data);
+        return verifySnapshot(w.own.get("accounts.json")!.data, (await edgeKey()).public);
       },
       remove: (w) => ask(w, { ask: "remove_device", who: "alice", device: "d-laptop" }),
     },
     after: async (w, results) => {
       await scheduled();
-      results.again = JSON.parse(w.own.get("accounts.json")!.data);
+      results.again = await verifySnapshot(w.own.get("accounts.json")!.data, (await edgeKey()).public);
     },
     crashes: 1,
     loses: 1,
     always: (r) => {
       const { cron, again } = r.results;
       if (cron?.threw && !unsure(r, "cron")) return `the ten minutes' jobs failed: ${cron.threw}`;
+      if (!unsure(r, "cron") && !cron) return "the bucket's copy didn't verify against the edge's signing key";
+      if (!again) return "the jobs run again didn't write a verified snapshot";
       const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort().join(", ");
       // Jobs that stopped, or weren't answered by D1, kept what they kept, and the next run keeps the rest.
       for (const [table, held] of [["user", ["u-alice", "u-mallory"]], ["device", ["d-alice", "d-mallory"].map((name) => (r.world as World).phones![name].key)]] as const)
         if (!unsure(r, "cron") && held.some((id) => !cron[table].some((row: { id: string }) => row.id === id))) return `the bucket's copy lost one of ${held.join(", ")}: it has ${ids(cron[table])}`;
       if (ids(again.device) !== ids(query(r, "select id from device"))) return `the jobs run again kept devices ${ids(again.device)}`;
+      if (again.owner.map((row: { userId: string }) => row.userId).join(",") !== "u-alice") return `the bucket's copy lost owner: ${JSON.stringify(again.owner)}`;
       return null;
     },
   },

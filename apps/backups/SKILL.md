@@ -33,11 +33,14 @@ network's: only its owners use these tools.
   the red count on Backups in Settings (`badge`), a `one.backup` record in the network's telemetry, and the network's owner is notified once, until
   it's backed up again.
 
-When the bucket itself is gone, the network is restored into an empty one on any machine, with no network running:
+When the bucket or sign-in's D1 database is gone, the network is restored on any machine, with no network running:
 
-    one restore --from <destination> --to <empty bucket>
+    one restore --from <destination> --to <empty bucket> --d1 sign-in.sql --recovery-key-from <file>
 
 A destination or a bucket is a folder, or `https://<endpoint>/<bucket>[/<folder>]` with `--from-keys` or `--to-keys`
 naming a file of `ACCESS_KEY_ID=` and `SECRET_ACCESS_KEY=` lines. `--list` lists a destination's backups, and `--backup`
-picks one. Then a server is started on the bucket: the first one is the network's, and its other servers are added
-again.
+picks one. `--d1 <file.sql>` verifies sign-in's edge-signed D1 snapshot (`network/own/sign-in/accounts.json`) against
+an owner's recovery key (`--recovery-key-from`, checked via `keys/chosen`) or `--edge-key <hex>` and writes SQL that
+recreates sign-in's D1 tables (`wrangler d1 execute network-sign-in --remote --file sign-in.sql` after migrations); a
+forged or unsigned snapshot is refused. Then a server is started on the bucket: the first one is the network's, and its
+other servers are added again.

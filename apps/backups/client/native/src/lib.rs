@@ -5,24 +5,42 @@
 //! backup's list of blobs: a JSON object whose `blobs` are each a blob's `key` in the bucket, the `object` holding it, its `size` and its
 //! `sha256`. The name is when the backup was made, in milliseconds since 1970, so the newest is the last.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use std::{env, fs};
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::try_join_all;
+use iroh_base::{PublicKey, Signature};
 use rusty_s3::actions::{GetObject, ListObjectsV2, PutObject, S3Action};
 use rusty_s3::{Bucket, Credentials, UrlStyle};
 use serde::Deserialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const USAGE: &str = "one restore --from <destination> --to <bucket> [--backup <name>]\n\n\
+const USAGE: &str = "one restore --from <destination> [--to <bucket>] [--d1 <file.sql> (--edge-key <hex> | --recovery-key-from <file>)] [--backup <name>]\n\n\
     Restores a whole network from a backup into an empty bucket, with no network running, or carries on with one that\n\
-    was cut short, into the bucket it was restoring. A destination or a bucket is a\n\
-    folder, or S3-compatible storage as https://<endpoint>/<bucket>[/<folder>], whose keys are in the file\n\
-    --from-keys or --to-keys names, as ACCESS_KEY_ID=... and SECRET_ACCESS_KEY=... lines (the presigner's `secrets`\n\
-    has them). --backup names one of the destination's backups, the newest if left out, and with --list the\n\
-    destination's backups are listed instead.";
+    was cut short, into the bucket it was restoring. With --d1 <file.sql>, verifies the edge's signed sign-in D1\n\
+    snapshot (network/own/sign-in/accounts.json) against --edge-key or an owner's recovery key (--recovery-key-from)\n\
+    and writes SQL that recreates sign-in's D1 tables (`wrangler d1 execute network-sign-in --remote --file <file.sql>`).\n\
+    A destination or a bucket is a folder, or S3-compatible storage as https://<endpoint>/<bucket>[/<folder>], whose\n\
+    keys are in the file --from-keys or --to-keys names, as ACCESS_KEY_ID=... and SECRET_ACCESS_KEY=... lines (the\n\
+    presigner's `secrets` has them). --backup names one of the destination's backups, the newest if left out, and with\n\
+    --list the destination's backups are listed instead.";
+
+/// Sign-in's D1 snapshot blob key, signing prefix, and non-secret durable tables/columns (`apps/sign-in/edge/auth.ts`).
+const SIGN_IN_SNAPSHOT: &str = "network/own/sign-in/accounts.json";
+const SNAPSHOT_PREFIX: &str = "one/sign-in/snapshot/1\n";
+const KEPT: &[(&str, &[&str])] = &[
+    ("user", &["id", "name", "email", "emailVerified", "image", "createdAt", "updatedAt", "called", "was", "keyed", "googleSince"]),
+    ("owner", &["userId", "createdAt"]),
+    ("passkey", &["id", "name", "publicKey", "userId", "credentialID", "counter", "deviceType", "backedUp", "transports", "createdAt", "aaguid", "prfKey", "encryptedKey", "replaces", "device"]),
+    ("device", &["id", "userId", "kind", "name", "createdAt", "command"]),
+    ("grant", &["id", "userId", "device", "tool", "arguments", "name", "createdAt"]),
+    ("setting", &["name", "value"]),
+    ("vaultWaiting", &["artifact", "since"]),
+];
 
 /// How long a signed request to S3-compatible storage works for.
 const SIGNED_FOR: Duration = Duration::from_secs(300);
@@ -40,6 +58,22 @@ struct Blob {
     object: String,
     size: u64,
     sha256: String,
+}
+
+#[derive(Deserialize)]
+struct SnapshotEnvelope {
+    version: u8,
+    edge: String,
+    payload: String,
+    signature: String,
+}
+
+#[derive(Deserialize)]
+struct Chosen {
+    epoch: u64,
+    slots: BTreeMap<String, String>,
+    signature: String,
+    signer: String,
 }
 
 /// Where blobs are: a folder, or a bucket of S3-compatible storage with a folder in it.
@@ -183,6 +217,149 @@ fn size(bytes: u64) -> String {
     }
 }
 
+async fn fetch_blob(from: &Destination, blob: &Blob) -> Result<Vec<u8>> {
+    let data = from.get(&format!("objects/{}", blob.object)).await?;
+    let data = data.with_context(|| format!("{} is missing from the backup", blob.key))?;
+    if data_encoding::HEXLOWER.encode(&Sha256::digest(&data)) != blob.sha256 {
+        bail!("{} isn't what was backed up: the backup was changed", blob.key)
+    }
+    Ok(data)
+}
+
+fn parse_signature(hex: &str) -> Result<Signature> {
+    let bytes = data_encoding::HEXLOWER_PERMISSIVE.decode(hex.as_bytes()).context("invalid Ed25519 signature hex")?;
+    let bytes: [u8; 64] = bytes.try_into().map_err(|_| anyhow::anyhow!("Ed25519 signature must be 64 bytes"))?;
+    Ok(Signature::from_bytes(&bytes))
+}
+
+fn sql_literal(value: &Value) -> Result<String> {
+    match value {
+        Value::Null => Ok("NULL".to_owned()),
+        Value::Bool(b) => Ok(if *b { "1" } else { "0" }.to_owned()),
+        Value::Number(n) => Ok(n.to_string()),
+        Value::String(s) => {
+            if s.contains('\0') {
+                bail!("snapshot string contains a NUL byte")
+            }
+            Ok(format!("'{}'", s.replace('\'', "''")))
+        }
+        _ => bail!("snapshot column value must be a scalar SQLite value"),
+    }
+}
+
+/// Verifies `network/own/sign-in/accounts.json` against `--edge-key` and/or `--recovery-key-from` (via a signed
+/// `keys/chosen` blob in the backup), returning the verified SQL to recreate D1's tables and row counts per table.
+async fn verify_and_render_d1(
+    from: &Destination,
+    blobs: &[Blob],
+    edge_key_flag: Option<&String>,
+    recovery_key_from: Option<&String>,
+) -> Result<(String, String, Vec<(&'static str, usize)>)> {
+    if edge_key_flag.is_none() && recovery_key_from.is_none() {
+        bail!("Restoring sign-in's D1 tables requires --edge-key <hex> or --recovery-key-from <file> to verify the snapshot.")
+    }
+    let snapshot_blob = blobs
+        .iter()
+        .find(|blob| blob.key == SIGN_IN_SNAPSHOT)
+        .with_context(|| format!("This backup has no sign-in D1 snapshot ({SIGN_IN_SNAPSHOT})."))?;
+    let raw = fetch_blob(from, snapshot_blob).await?;
+    let envelope: SnapshotEnvelope = serde_json::from_slice(&raw)
+        .context("network/own/sign-in/accounts.json is not a signed snapshot (unsigned or malformed)")?;
+    if envelope.version != 1 {
+        bail!("Unsupported sign-in snapshot version {}", envelope.version);
+    }
+    let snapshot_edge: PublicKey = envelope
+        .edge
+        .to_ascii_lowercase()
+        .parse()
+        .context("network/own/sign-in/accounts.json has an invalid edge public key")?;
+    let edge_hex = snapshot_edge.to_string();
+
+    if let Some(given) = edge_key_flag {
+        let expected: PublicKey = given.trim().to_ascii_lowercase().parse().context("--edge-key is not a 64-hex Ed25519 public key")?;
+        if expected != snapshot_edge {
+            bail!(
+                "Sign-in snapshot was signed by edge {}…, not --edge-key {}…: refusing untrusted snapshot.",
+                &edge_hex[..8],
+                &expected.to_string()[..8]
+            );
+        }
+    }
+
+    if let Some(path) = recovery_key_from {
+        let text = fs::read_to_string(path).with_context(|| format!("couldn't read {path}"))?;
+        let owner_key = encryption::cipher::recovered(text.trim())?;
+        let expected_signer = encryption::cipher::signer(&owner_key).public();
+        let mut attested = false;
+        for blob in blobs.iter().filter(|blob| blob.key.ends_with("/keys/chosen")) {
+            let Some(artifact) = blob.key.strip_suffix("/keys/chosen") else { continue };
+            let bytes = fetch_blob(from, blob).await?;
+            let Ok(chosen) = serde_json::from_slice::<Chosen>(&bytes) else { continue };
+            if !chosen.signer.eq_ignore_ascii_case(&expected_signer.to_string()) {
+                continue;
+            }
+            let Ok(sig) = parse_signature(&chosen.signature) else { continue };
+            let mut servers: Vec<&str> = chosen.slots.keys().map(String::as_str).collect();
+            servers.sort();
+            let message = format!("one/encryption/1/servers\n{artifact}\n{}\n{}", chosen.epoch, servers.join("\n"));
+            if expected_signer.verify(message.as_bytes(), &sig).is_ok()
+                && servers.iter().any(|server| server.eq_ignore_ascii_case(&edge_hex))
+            {
+                attested = true;
+                break;
+            }
+        }
+        if !attested {
+            bail!(
+                "No keys/chosen blob signed by that recovery key attests edge {}…: refusing untrusted snapshot.",
+                &edge_hex[..8]
+            );
+        }
+    }
+
+    let sig = parse_signature(&envelope.signature).context("sign-in snapshot signature is malformed")?;
+    let signed_bytes = format!("{SNAPSHOT_PREFIX}{}", envelope.payload);
+    snapshot_edge
+        .verify(signed_bytes.as_bytes(), &sig)
+        .context("Sign-in snapshot signature verification failed: refusing forged or tampered snapshot")?;
+
+    let tables: BTreeMap<String, Vec<BTreeMap<String, Value>>> =
+        serde_json::from_str(&envelope.payload).context("sign-in snapshot payload is not a table map")?;
+    let allowed_tables: std::collections::HashSet<&str> = KEPT.iter().map(|(name, _)| *name).collect();
+    for table in tables.keys() {
+        if !allowed_tables.contains(table.as_str()) {
+            bail!("sign-in snapshot contains disallowed table {table:?}");
+        }
+    }
+
+    let mut sql = String::new();
+    let mut counts = Vec::with_capacity(KEPT.len());
+    for (table, allowed_columns) in KEPT {
+        let rows = tables.get(*table).map(Vec::as_slice).unwrap_or(&[]);
+        counts.push((*table, rows.len()));
+        for row in rows {
+            for column in row.keys() {
+                if !allowed_columns.contains(&column.as_str()) {
+                    bail!("sign-in snapshot table {table:?} contains disallowed column {column:?}");
+                }
+            }
+            let present: Vec<&str> = allowed_columns.iter().copied().filter(|col| row.contains_key(*col)).collect();
+            if present.is_empty() {
+                bail!("sign-in snapshot table {table:?} has an empty row");
+            }
+            let cols = present.iter().map(|col| format!("\"{col}\"")).collect::<Vec<_>>().join(", ");
+            let vals = present
+                .iter()
+                .map(|col| sql_literal(&row[*col]))
+                .collect::<Result<Vec<_>>>()?
+                .join(", ");
+            sql.push_str(&format!("INSERT INTO \"{table}\" ({cols}) VALUES ({vals});\n"));
+        }
+    }
+
+    Ok((edge_hex, sql, counts))
+}
+
 /// `one restore`, with the words after it.
 pub async fn restore(args: &[String]) -> Result<String> {
     let mut flags = std::collections::HashMap::new();
@@ -190,7 +367,7 @@ pub async fn restore(args: &[String]) -> Result<String> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--list" => flags.insert("list", String::new()),
-            flag @ ("--from" | "--to" | "--backup" | "--from-keys" | "--to-keys") => {
+            flag @ ("--from" | "--to" | "--backup" | "--from-keys" | "--to-keys" | "--d1" | "--edge-key" | "--recovery-key-from") => {
                 flags.insert(&flag[2..], words.next().context(USAGE)?.clone())
             }
             _ => bail!("{USAGE}"),
@@ -201,7 +378,9 @@ pub async fn restore(args: &[String]) -> Result<String> {
     if flags.contains_key("list") {
         return Ok(backups.iter().map(|name| name.trim_start_matches("backups/")).collect::<Vec<_>>().join("\n"));
     }
-    let to = Destination::at(flags.get("to").context(USAGE)?, flags.get("to-keys"))?;
+    if !flags.contains_key("to") && !flags.contains_key("d1") {
+        bail!("{USAGE}");
+    }
 
     let name = match flags.get("backup") {
         Some(name) => format!("backups/{name}"),
@@ -211,40 +390,66 @@ pub async fn restore(args: &[String]) -> Result<String> {
     let listed = from.get(&name).await?.with_context(|| format!("There's no backup {backup} there."))?;
     let listed: Listed = serde_json::from_slice(&listed).context("that backup's list of blobs isn't one")?;
 
-    // The network's list of servers isn't restored: the first server started on the bucket is its server then, as
-    // a new network's first is, since the ones it had may be gone with the bucket.
-    let blobs: Vec<Blob> = listed.blobs.into_iter().filter(|blob| blob.key != "network/servers").collect();
-    // A network is restored into an empty bucket, or into one that a restore of this backup was cut short in, which
-    // holds only blobs it has: it carries on from there, as a bucket writes each blob whole or not at all.
-    let there: std::collections::HashSet<String> = to.list("").await?.into_iter().collect();
-    let keys: std::collections::HashSet<&str> = blobs.iter().map(|blob| blob.key.as_str()).collect();
-    if let Some(other) = there.iter().find(|key| !keys.contains(key.as_str())) {
-        bail!(
-            "{} holds {other}, which backup {backup} doesn't. A network is restored into an empty bucket, or into one a \
-             restore of the same backup was cut short in.",
-            flags["to"]
-        )
+    // Verify the sign-in D1 snapshot BEFORE writing anything to --to or --d1 so a forged snapshot fails cleanly.
+    let verified_d1 = if flags.contains_key("d1") || flags.contains_key("edge-key") || flags.contains_key("recovery-key-from") {
+        Some(verify_and_render_d1(&from, &listed.blobs, flags.get("edge-key"), flags.get("recovery-key-from")).await?)
+    } else {
+        None
+    };
+
+    let mut summary = Vec::new();
+    if let Some(to_flag) = flags.get("to") {
+        let to = Destination::at(to_flag, flags.get("to-keys"))?;
+        // The network's list of servers isn't restored: the first server started on the bucket is its server then, as
+        // a new network's first is, since the ones it had may be gone with the bucket.
+        let blobs: Vec<Blob> = listed.blobs.into_iter().filter(|blob| blob.key != "network/servers").collect();
+        // A network is restored into an empty bucket, or into one that a restore of this backup was cut short in, which
+        // holds only blobs it has: it carries on from there, as a bucket writes each blob whole or not at all.
+        let there: std::collections::HashSet<String> = to.list("").await?.into_iter().collect();
+        let keys: std::collections::HashSet<&str> = blobs.iter().map(|blob| blob.key.as_str()).collect();
+        if let Some(other) = there.iter().find(|key| !keys.contains(key.as_str())) {
+            bail!(
+                "{to_flag} holds {other}, which backup {backup} doesn't. A network is restored into an empty bucket, or into one a \
+                 restore of the same backup was cut short in."
+            )
+        }
+        let blobs: Vec<Blob> = blobs.into_iter().filter(|blob| !there.contains(&blob.key)).collect();
+        let began = Instant::now();
+        for some in blobs.chunks(AT_ONCE) {
+            try_join_all(some.iter().map(|blob| async {
+                let data = fetch_blob(&from, blob).await?;
+                to.put(&blob.key, data).await
+            }))
+            .await?;
+        }
+        let bytes = blobs.iter().map(|blob| blob.size).sum();
+        summary.push(format!(
+            "Restored backup {backup}: {} blobs, {}, in {} ms{}. The first server started on it acts for the network, and \
+             its other servers are added again.",
+            blobs.len(),
+            size(bytes),
+            began.elapsed().as_millis(),
+            if there.is_empty() { String::new() } else { format!(", carrying on from the {} it had restored", there.len()) }
+        ));
     }
-    let blobs: Vec<Blob> = blobs.into_iter().filter(|blob| !there.contains(&blob.key)).collect();
-    let began = Instant::now();
-    for some in blobs.chunks(AT_ONCE) {
-        try_join_all(some.iter().map(|blob| async {
-            let data = from.get(&format!("objects/{}", blob.object)).await?;
-            let data = data.with_context(|| format!("{} is missing from the backup", blob.key))?;
-            if data_encoding::HEXLOWER.encode(&Sha256::digest(&data)) != blob.sha256 {
-                bail!("{} isn't what was backed up: the backup was changed", blob.key)
+
+    if let Some((edge_hex, sql, counts)) = verified_d1 {
+        let count_text = counts.iter().map(|(table, n)| format!("{table}: {n}")).collect::<Vec<_>>().join(", ");
+        if let Some(out) = flags.get("d1") {
+            let path = Path::new(out);
+            if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+                fs::create_dir_all(parent)?;
             }
-            to.put(&blob.key, data).await
-        }))
-        .await?;
+            fs::write(path, sql).with_context(|| format!("couldn't write {out}"))?;
+            summary.push(format!(
+                "Verified sign-in D1 snapshot (edge {}…) and wrote SQL to {out} ({count_text}). Apply after D1 migrations with: \
+                 wrangler d1 execute network-sign-in --remote --file {out}",
+                &edge_hex[..8]
+            ));
+        } else {
+            summary.push(format!("Verified sign-in D1 snapshot (edge {}…, {count_text}).", &edge_hex[..8]));
+        }
     }
-    let bytes = blobs.iter().map(|blob| blob.size).sum();
-    Ok(format!(
-        "Restored backup {backup}: {} blobs, {}, in {} ms{}. The first server started on it acts for the network, and \
-         its other servers are added again.",
-        blobs.len(),
-        size(bytes),
-        began.elapsed().as_millis(),
-        if there.is_empty() { String::new() } else { format!(", carrying on from the {} it had restored", there.len()) }
-    ))
+
+    Ok(summary.join("\n"))
 }

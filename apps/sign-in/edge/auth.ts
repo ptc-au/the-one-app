@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { addOwner, holders, opened, owners, proves, sealedWith } from "./signed.ts";
+import { addOwner, edgeKey, holders, opened, owners, proves, sealedWith, signSnapshot, verifySnapshot } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -34,7 +34,7 @@ declare global {
       VERSION: WorkerVersionMetadata;
       OWN: {
         write(name: string, data: string): Promise<boolean>;
-        update(name: string, change: (was: string | null) => string | Promise<string>): Promise<string>;
+        update(name: string, change: (was: string | null) => string | null | Promise<string | null>): Promise<string | null>;
         remove(name: string): Promise<void>;
       };
       NETWORK: {
@@ -235,40 +235,71 @@ export async function secret() {
 }
 
 /**
- * The tables that say who's in the network and what lets them in: its people, their passkeys, with each one's
- * encrypted key, their devices, and its settings (`domains`). They're kept in this app's own artifact as
- * `accounts.json` (`keep`), so a backup of the bucket holds them (the Backups app). Sessions, tokens and the secret
- * that signs them aren't, nor Google's accounts, which hold Google's tokens: after a loss, people sign in again with
- * their passkeys, and with Google, which Better Auth links to them again by their verified email.
+ * The tables and non-secret columns that say who's in the network, who owns it, and what lets them in: its people, its
+ * owners, their passkeys (with each one's `encryptedKey`, already HPKE-encrypted to the passkey's PRF key), their
+ * devices, their grants, its settings (`domains`, `retired`, branding), and Vault items waiting on approval. They're
+ * kept in this app's own artifact as `accounts.json` (`keep`), signed with this edge's Ed25519 key (`edgeKey`) so a
+ * compromised server holding the bucket's keys cannot forge an owner, device, or passkey, and so Backups copies them
+ * with the rest of the bucket.
+ *
+ * Secret-bearing and ephemeral tables (`secret`, `session`, `account`, `verification`, `jwks`, `oauth*`, `deviceCode`,
+ * `invite`, `rateLimit`, `signedNonce`) are never written: after a restore, people sign in again with their passkeys,
+ * Google relinks by verified email, and assistants re-authorize. Order matches foreign keys (`user` first).
  */
-const KEPT = ["user", "passkey", "device", "setting"] as const;
+export const KEPT = {
+  user: ["id", "name", "email", "emailVerified", "image", "createdAt", "updatedAt", "called", "was", "keyed", "googleSince"],
+  owner: ["userId", "createdAt"],
+  passkey: ["id", "name", "publicKey", "userId", "credentialID", "counter", "deviceType", "backedUp", "transports", "createdAt", "aaguid", "prfKey", "encryptedKey", "replaces", "device"],
+  device: ["id", "userId", "kind", "name", "createdAt", "command"],
+  grant: ["id", "userId", "device", "tool", "arguments", "name", "createdAt"],
+  setting: ["name", "value"],
+  vaultWaiting: ["artifact", "since"],
+} as const;
+
+type KeptTable = keyof typeof KEPT;
+const KEPT_TABLES = Object.keys(KEPT) as KeptTable[];
 
 /**
- * Keeps the database's people, passkeys and devices in the bucket, as `KEPT` says, writing only what changed. A
- * database with nobody in it, as one made anew after the old was lost, is given back what was kept, which is how a
- * network restored from a backup gets its people back. The edge calls this every ten minutes (`wrangler.jsonc`).
+ * Keeps the database's non-secret durable tables (`KEPT`) in the bucket as a signed snapshot (`accounts.json`),
+ * writing only when they changed. Because Ed25519 signatures are deterministic, an unchanged database produces the
+ * exact same bytes and skips the bucket write.
+ *
+ * If D1 has no users yet and `accounts.json` exists in the bucket, it restores from `accounts.json` ONLY if its
+ * signature verifies under THIS edge's key (`edgeKey`). Any unsigned, tampered, or differently-signed snapshot is
+ * refused without touching D1 or clobbering `accounts.json` (a lost D1 with a new secret is restored explicitly with
+ * `one restore --d1 ... --edge-key / --recovery-key-from`). The edge calls this every ten minutes (`wrangler.jsonc`).
  */
 export async function keep() {
-  const anyone = await DB.prepare("select 1 from user limit 1").first();
   // Its statements are said with the cron's, as `update` calls it back from the edge's Worker (`bound`).
-  await env.OWN.update("accounts.json", bound(async (was: string | null) => {
-    if (!anyone && was) {
-      const kept: Record<string, Record<string, unknown>[]> = JSON.parse(was);
-      await DB.batch(
-        KEPT.flatMap((table) =>
-          (kept[table] ?? []).map((row) => {
-            const columns = Object.keys(row);
-            const sql = `insert into "${table}" (${columns.map((column) => `"${column}"`).join(", ")}) values (${columns.map(() => "?").join(", ")})`;
-            return DB.prepare(sql).bind(...Object.values(row));
-          }),
-        ),
+  await env.OWN.update(
+    "accounts.json",
+    bound(async (was: string | null) => {
+      const rows = await DB.batch(
+        KEPT_TABLES.map((table) => DB.prepare(`select ${KEPT[table].map((column) => `"${column}"`).join(", ")} from "${table}" order by rowid`)),
       );
-      console.log(`Gave sign-in's database back its ${kept.user.length} people, as kept in the bucket`);
-      return was;
-    }
-    const rows = await DB.batch(KEPT.map((table) => DB.prepare(`select * from "${table}" order by rowid`)));
-    return JSON.stringify(Object.fromEntries(KEPT.map((table, at) => [table, rows[at].results])));
-  }));
+      if (rows[0].results.length === 0) {
+        if (!was) return null;
+        const kept = await verifySnapshot(was, (await edgeKey()).public);
+        if (!kept || !kept.user?.length) {
+          console.log(JSON.stringify({ telemetry: { error: "Refused sign-in snapshot in accounts.json: signature did not verify for this edge" } }));
+          return was;
+        }
+        const statements = KEPT_TABLES.flatMap((table) => {
+          const allowed = KEPT[table] as readonly string[];
+          return (kept[table] ?? []).map((row) => {
+            const columns = allowed.filter((column) => column in row);
+            const sql = `insert into "${table}" (${columns.map((column) => `"${column}"`).join(", ")}) values (${columns.map(() => "?").join(", ")})`;
+            return DB.prepare(sql).bind(...columns.map((column) => row[column]));
+          });
+        });
+        if (statements.length) await DB.batch(statements);
+        console.log(`Gave sign-in's database back its ${kept.user.length} people, as kept in the bucket`);
+        return was;
+      }
+      const payload = JSON.stringify(Object.fromEntries(KEPT_TABLES.map((table, at) => [table, rows[at].results])));
+      return JSON.stringify(await signSnapshot(payload));
+    }),
+  );
 }
 
 /**
