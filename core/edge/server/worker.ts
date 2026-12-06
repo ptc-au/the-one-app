@@ -103,6 +103,11 @@ export class Server extends DurableObject<ServerEnv> {
     await this.look();
   }
 
+  /** Whether its container runs, which is starting as much as it is up: the network isn't asleep while it does (`Presence.asleep`). */
+  running() {
+    return this.container.running;
+  }
+
   /** Whether it's looking, and whether it was told to look while it did. */
   looking = false;
   told = false;

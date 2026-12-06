@@ -35,7 +35,7 @@
 // have found no server, each within `ASK` of the last, for `NO_SERVER`, whatever a server's ready flag says, once, and
 // resolves once after it fired, when no call has found none for `ASK`.
 import type { Machine } from "../../../tooling/explore/states.ts";
-import { decide, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../server/decide.ts";
+import { asleep as sleeping, decide, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../server/decide.ts";
 import { ASK, NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
 import { KEEPALIVE } from "../relay/holder.ts";
 
@@ -70,6 +70,8 @@ type State = {
   outage: Outage | null;
   firing: boolean;
   sent: "no_server" | "no_server_resolved" | null;
+  /** What the last request in the background that found no server was told: that the network is asleep, or not. */
+  asleep: boolean | null;
   /** Whether the Cloudflare server can't start, as on a network with none. */
   broken: boolean;
   /** Whether a person's app reconnects to the relay every `AGAIN`, as it does while it finds no server. */
@@ -124,7 +126,7 @@ const AGAIN = 250;
  */
 const RETRY = 30_000;
 
-function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, outage: typeof alerted = alerted, forgets = false): Machine<State> {
+function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, outage: typeof alerted = alerted, forgets = false, sleeps: typeof sleeping = sleeping): Machine<State> {
   /** `Presence` looks whether there's a server, and sends what that says. */
   const alert = (state: State): State => {
     const { kept, send } = outage(state.outage, { now: state.now, unserved: state.unserved });
@@ -181,7 +183,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     const again = state.calling && none({ ...state, ...tried }, "call") ? { unserved: unserved(tried.unserved ?? state.unserved, last, "call"), asked: last } : {};
     // And the Cloudflare server, once it has stepped back, takes them, as it takes any call.
     const taken = state.calling && state.running && !aside && server !== "ready" ? { called: last, forgot: false } : {};
-    const after = { ...state, ...tried, ...again, ...taken, calling: "asked" in again, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica, did: false };
+    const after = { ...state, ...tried, ...again, ...taken, calling: "asked" in again, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica, asleep: null, did: false };
     // It looks where it's due to, or where `Presence` noticed a server gone and told it.
     return now >= due || (told && noticed) ? look(after) : alert(after);
   };
@@ -190,15 +192,15 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     breaks,
     most: 40_000_000,
     init: [
-      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
-      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, asleep: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, asleep: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
     ],
     moves: (state) => {
       const moves: [string, State][] = [];
       // `tells`: the edge tells the Cloudflare server it changed (`Presence.tell`), which it may not: both are steps.
       const env = (label: string, after: Partial<State>, looks = false, tells = false) => {
         if (state.left <= 0) return;
-        const next = { ...state, sent: null, did: false, ...after, left: state.left - 1 };
+        const next = { ...state, sent: null, did: false, asleep: null, ...after, left: state.left - 1 };
         const then = looks ? alert(next) : next;
         moves.push([label, then]);
         if (tells) moves.push([`${label}, and the edge tells the Cloudflare server`, decides(then)]);
@@ -213,7 +215,9 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       for (const request of REQUESTS) {
         if (!none(state, request)) continue;
         // `Presence` looks as it's told, but for its own notification.
-        env(`a ${request} finds no server`, { unserved: unserved(state.unserved, state.now, request), ...(request === "call" && { asked: state.now }) }, request !== "notification", request === "call");
+        // One in the background is told whether the network is asleep (`mcp/mcp.ts`).
+        const told = request === "background" ? { asleep: sleeps({ here: said(state), restarting: state.server === "restarting", running: state.running }) } : {};
+        env(`a ${request} finds no server`, { unserved: unserved(state.unserved, state.now, request), ...told, ...(request === "call" && { asked: state.now }) }, request !== "notification", request === "call");
       }
       if (!state.reconnecting && none(state, "relay")) env(`the app reconnects to the relay every ${AGAIN} ms till a server answers`, { reconnecting: true, unserved: unserved(state.unserved, state.now, "relay") }, true);
       if (state.calling) env("the person stops trying", { calling: false }, false);
@@ -255,6 +259,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     },
     always: (before, label, after) => {
       const looked = after.now > before.now;
+      // A request in the background is told the network is asleep only where no server is here or on its way, as it holds its requests back till its person asks.
+      if (after.asleep && (said(before) || before.server === "restarting" || before.running)) return `${label}: it was told the network is asleep with the server ${before.server}${before.running ? " and the Cloudflare server running" : ""}`;
       if (after.sent === "no_server" && before.firing) return `${label}: it fired again, with no server since ${after.outage?.since}, having fired already`;
       if (after.sent === "no_server" && (after.spell === null || after.now - after.spell < NO_SERVER)) return `${label}: it fired at ${after.now}, with calls finding no server only since ${after.spell}, short of ${NO_SERVER}`;
       if (after.sent === "no_server_resolved" && !before.firing) return `${label}: it resolved what never fired`;
@@ -315,5 +321,8 @@ export const machines: Machine<State>[] = [
     const done = decide(seen, kept);
     return seen.running ? done : { ...done, next: done.next !== null && done.next - seen.now <= LOOK ? null : done.next };
   }, probed, missed, true),
+  machine("mutant: a request in the background is told the network is asleep while a server restarts", decide, probed, missed, true, alerted, false, (seen) => sleeping({ ...seen, restarting: false })),
+  machine("mutant: a request in the background is told the network is asleep while the Cloudflare server starts", decide, probed, missed, true, alerted, false, (seen) => sleeping({ ...seen, running: false })),
+  machine("mutant: a request in the background is told the network is asleep whenever it finds no server", decide, probed, missed, true, alerted, false, () => true),
   machine("mutant: the edge's own notification wakes it too", decide, probed, (was, now, request) => missed(was, now, request === "notification" ? "call" : request), true),
 ];

@@ -96,6 +96,15 @@ export function unserved(was: number | null, now: number, request: Request): num
 }
 
 /**
+ * Whether the network is asleep, as a request in the background that finds no server is told (`Presence.asleep`): no
+ * server of the network is here (`here`), none is restarting onto an update, and its Cloudflare server doesn't run, which
+ * a call wakes. Otherwise a server is on its way, and the request is asked again.
+ */
+export function asleep(seen: { here: boolean; restarting: boolean; running: boolean }): boolean {
+  return !seen.here && !seen.restarting && !seen.running;
+}
+
+/**
  * What it keeps between looks: when it started, when it last stopped, when the network's tunnel last answered as it
  * looked while it wasn't running, which another of the network's servers did, and when a look while it ran last found
  * its own server still starting.
