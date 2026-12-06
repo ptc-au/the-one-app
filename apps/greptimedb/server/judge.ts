@@ -100,6 +100,8 @@ export interface Candidate {
   callers?: readonly Caller[];
   /** What the network's servers did about builds from 30 minutes before it began (`rules.ts`); `null` where unknown. */
   took?: readonly string[] | null;
+  /** Whether the network's servers came back ready after any restart/outage (`rules.ts`); `null` where unknown. */
+  serversReady?: boolean | null;
 }
 
 /** A client and the host it called from, with how many of its calls logged what a candidate is about. */
@@ -165,8 +167,12 @@ export function verdict(
   const release = releaseOf(candidate as Pick<Alert, "since" | "rose">, releases, now);
   const trouble = Object.keys(TROUBLE).find((name) => (answers[name] ?? 0) >= 0.5);
   const oneBuild = releases.filter((r) => r >= candidate.since && r <= now).length < 2;
+  // A short-lived release/restart burst only lasts a few minutes; if it's still going past 15 min without servers back ready, release noise doesn't suppress it.
+  const stillShortLived = now - candidate.since < 900 || candidate.serversReady === true;
   const noise = Object.keys(NOISE).find(
-    (name) => (answers[name] ?? 0) >= 0.5 && (!RELEASE_NOISE.includes(name) || (release !== null && (name !== "release" || oneBuild))),
+    (name) =>
+      (answers[name] ?? 0) >= 0.5 &&
+      (!RELEASE_NOISE.includes(name) || (release !== null && stillShortLived && (name !== "release" || oneBuild))),
   );
   if (trouble) {
     const label = TROUBLE[trouble]![0];
@@ -188,12 +194,16 @@ const questions = () =>
     ]),
   );
 
-const textOf = (c: Candidate) =>
-  `A candidate alert from a One App network's telemetry, found by a rule.
+const textOf = (c: Candidate, now: number) => {
+  const lasted = Math.max(0, Math.round((now - c.since) / 60));
+  const ready = c.serversReady === true ? "\nServers back ready: yes" : c.serversReady === false ? "\nServers back ready: no" : "";
+  return `A candidate alert from a One App network's telemetry, found by a rule.
 Rule: ${c.rule}. ${c.description}
-This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}${
+This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}
+Duration so far: ${lasted} min.${ready}${
     c.callers?.length ? `\nThe calls that logged it came from: ${c.callers.map((k) => `client ${k.client} on host ${k.host} (${k.calls} calls)`).join("; ")}` : ""
   }${tookText(c)}`;
+};
 
 // What the network's servers did about builds around a candidate (`took` in `rules.ts`), one line each.
 const tookText = (c: Candidate) =>
@@ -223,7 +233,7 @@ export async function ask(
   try {
     const response = await env.APPS.call<{ answers: Record<string, { noul: number }> }>("ai-gateway", "decisions", {
       model: asked,
-      input: textOf(candidate),
+      input: textOf(candidate, context.now),
       questions: questions(),
     });
     const answers = Object.fromEntries(Object.entries(response.answers).map(([name, a]) => [name, a.noul]));

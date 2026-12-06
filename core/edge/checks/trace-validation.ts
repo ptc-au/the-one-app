@@ -40,8 +40,8 @@ const [hours, command] = [Number(process.argv[2] ?? 1), process.argv[3] ?? "one"
 const sql = `SELECT trace_id, span_events FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp > now() - INTERVAL '${hours} hours' ORDER BY timestamp`;
 const answer = Bun.spawnSync([command, "greptimedb", "sql", "--sql", sql], { stderr: "inherit" });
 if (answer.exitCode !== 0) throw new Error(`${command} greptimedb sql failed`);
-const rows = JSON.parse(answer.stdout.toString()).results[0].rows as [string, { name: string; attributes: Record<string, string> }[]][];
-const spans = rows.map(([trace, events]) => ({ trace, events }));
+const rows = JSON.parse(answer.stdout.toString()).results[0].rows as [string, string | { name: string; attributes: Record<string, string> }[]][];
+const spans = rows.map(([trace, events]) => ({ trace, events: typeof events === "string" ? JSON.parse(events) : events }));
 const steps: Step[] = spans
   .flatMap((span) =>
     (span.events ?? [])

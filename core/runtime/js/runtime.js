@@ -562,6 +562,7 @@ function serverBindings(app) {
     }),
     TELEMETRY: Object.freeze({
       record: async (records, attributes = {}) => void (await platform("telemetry.record", { records, attributes })),
+      query: (sql) => platform("telemetry.query", { sql }),
     }),
     PUSH: Object.freeze({
       send: (devices, notification) => platform("push.send", { devices, notification }),

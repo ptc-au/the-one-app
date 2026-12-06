@@ -66,6 +66,10 @@ const QUIET = 120;
 const PATIENCE = 900;
 /** How long a candidate stays claimed by whoever asked the model about it, in seconds: longer than the model is given. */
 export const JUDGING = 120;
+/** Short-lived noise kinds (a build restart, release burst, or build note) are re-judged if the condition still holds past their normal length. */
+export const SHORT_LIVED_NOISE = new Set(["a release's burst", "servers restarting for builds", "a build or release"]);
+/** How long after a short-lived noise verdict a still-active candidate is judged again, in seconds. */
+export const REJUDGE_AFTER = 600;
 
 /** An alert's key: its labels as canonical JSON, keys sorted, so the same row of a query is the same alert each time. */
 export const key = (labels: Record<string, string>) =>
@@ -118,6 +122,9 @@ function step(was: Alert | undefined, row: Row | undefined, rule: Rule, now: num
   const next: Alert = { ...alert, seen: now, value: row.value, detail: row.detail, rose };
   if (next.state === "pending" && now - next.since >= (rule.for ?? 0) && !holding(next, releases, now)) return judge(next, now, claim);
   if (next.state === "judging" && now - next.asked! >= JUDGING) return judge(next, now, claim);
+  if (next.state === "quiet" && next.kind && SHORT_LIVED_NOISE.has(next.kind) && now - (next.judged ?? next.since) >= REJUDGE_AFTER) {
+    return judge(next, now, claim);
+  }
   return [next, null];
 }
 

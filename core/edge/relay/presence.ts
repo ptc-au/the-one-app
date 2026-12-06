@@ -20,7 +20,7 @@ import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { notify } from "../origin.ts";
-import { firstOwn, servers as listed, reader } from "../presigner/presigner.ts";
+import { firstOwn, latestTelemetry, servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
@@ -536,14 +536,22 @@ export class Presence extends DurableObject<Env> {
     const now = Date.now();
     if (now - ((await storage.get<number>("taking at")) ?? 0) < TAKING) return;
     await storage.put("taking at", now);
-    const first = await firstOwn(this.env, "greptimedb", "otlp/").catch(() => undefined);
+    const latest = await latestTelemetry(this.env).catch(() => undefined);
     // A failed look is no news.
-    if (first === undefined) return;
-    const made = first === null ? undefined : /\/(\d{13})\d*-[^/]*$/.exec(first)?.[1];
+    if (latest === undefined) return;
+    let waiting: number | null;
+    if (latest !== null) {
+      waiting = Math.max(0, now - latest);
+    } else {
+      const first = await firstOwn(this.env, "greptimedb", "otlp/").catch(() => undefined);
+      if (first === undefined) return;
+      const made = first === null ? undefined : /\/(\d{13})\d*-[^/]*$/.exec(first)?.[1];
+      waiting = made ? now - Number(made) : null;
+    }
     const servers = await listed(reader(this.env));
     const presence = await this.presence(servers);
     const was = (await storage.get<Outage>("untaken")) ?? null;
-    const { kept, send } = taken(was, { now, waiting: made ? now - Number(made) : null, served: Object.values(presence).some((here) => here?.server_ready) });
+    const { kept, send } = taken(was, { now, waiting, served: Object.values(presence).some((here) => here?.server_ready) });
     if (kept) {
       if (kept.since !== was?.since || kept.fired !== was.fired) await storage.put("untaken", kept);
     } else if (was) await storage.delete("untaken");

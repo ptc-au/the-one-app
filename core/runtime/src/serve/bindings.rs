@@ -4,7 +4,7 @@
 //! deploying an app from a repo (`env.APPS.deploy`).
 use super::{Principal, Server};
 use crate::bindings::{
-    PlatformAnswer, PlatformCall, container::Containers, edge, program, push, runtime::Observe, telemetry,
+    PlatformAnswer, PlatformCall, container::Containers, duckdb, edge, program, push, runtime::Observe, telemetry,
 };
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
@@ -152,6 +152,10 @@ impl Server {
                 let over = args["attributes"].as_object().cloned().unwrap_or_default();
                 self.export(&records, &over).await?;
                 Value::Null
+            }
+            "telemetry.query" => {
+                let sql = text("sql").to_string();
+                duckdb::query(self.config.work.clone(), self.config.bucket.clone(), sql).await.map_err(refused)?
             }
             "push.xWing" => push::x_wing(text("key"), text("signed")),
             "push.send" => {

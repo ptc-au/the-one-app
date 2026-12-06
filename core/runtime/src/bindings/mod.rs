@@ -3,6 +3,7 @@
 //! waits is aborted when its task is killed or cut off: its work is dropped (a request in flight is closed), and what
 //! follows its `await` never runs.
 pub mod container;
+pub mod duckdb;
 pub mod edge;
 pub mod fetch;
 pub mod program;

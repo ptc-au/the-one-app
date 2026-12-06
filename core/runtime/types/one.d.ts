@@ -637,6 +637,7 @@ export interface TelemetryRecord {
 /** `env.TELEMETRY`: records through the runtime's own OpenTelemetry SDK on this server, which exports them with the rest. */
 export interface Telemetry {
   record(records: readonly TelemetryRecord[], attributes?: Readonly<Record<string, string>>): Promise<void>;
+  query(sql: string): Promise<{ took_ms: number; results: { columns?: string[]; rows?: unknown[][] }[] }>;
 }
 
 /**

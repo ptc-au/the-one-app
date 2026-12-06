@@ -45,7 +45,7 @@ export const ENVIRONMENT = {
   GREPTIMEDB_SECRET_ACCESS_KEY: "to keep GreptimeDB's data in its bucket",
 } as const;
 
-type Bindings = Env<"ENVIRONMENT" | "CONTAINER" | "FETCH" | "NETWORK" | "BLOBS" | "APPS" | "EVENTS">;
+type Bindings = Env<"ENVIRONMENT" | "CONTAINER" | "FETCH" | "NETWORK" | "BLOBS" | "APPS" | "EVENTS" | "TELEMETRY">;
 type Reader = { readonly apps: readonly string[]; readonly me: string | null };
 
 const hex = (bytes: Uint8Array) => [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -79,16 +79,27 @@ export class Telemetry extends Actor<Bindings> {
   async query(statement: string, reader: Reader | null) {
     if (reader === null) return this.#sql(statement);
     if (/^\s*(show\s+tables|desc(ribe)?\s+(table\s+)?[\w."]+)\s*;?\s*$/i.test(statement)) return this.#sql(statement);
-    const columns = (
-      await this.#sql("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'")
-    ).results[0]!.rows!.map(([table, column, type]) => ({ table: String(table), column: String(column), type: String(type) }));
     const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
+    // Try DuckDB Iceberg reader first; fall back to GreptimeDB container during expand when telemetry/tables.json isn't provisioned yet.
+    try {
+      const scoped = Scope.duckdbQuery(statement, reader.apps, reader.me, nonce);
+      const explained = await this.env.TELEMETRY.query(`EXPLAIN (FORMAT JSON) ${scoped}`);
+      const planText = explained.results[0]?.rows?.[0]?.[1];
+      if (typeof planText !== "string") throw new RefusedError("One statement at a time: you read your telemetry with one SELECT");
+      Scope.checkDuckdb(planText, nonce);
+      return await this.env.TELEMETRY.query(scoped);
+    } catch (error) {
+      if (!message(error).includes("TELEMETRY_TABLES_MISSING")) throw error;
+    }
+    const columns = (
+      await this.#greptimeSql("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'")
+    ).results[0]!.rows!.map(([table, column, type]) => ({ table: String(table), column: String(column), type: String(type) }));
     const scoped = Scope.query(statement, columns, reader.apps, reader.me, nonce);
     // Only the first statement is planned; what followed it ran read-only, and isn't answered.
-    const plan = (await this.#sql(`EXPLAIN VERBOSE ${scoped}`)).results[0];
+    const plan = (await this.#greptimeSql(`EXPLAIN VERBOSE ${scoped}`)).results[0];
     if (!plan?.rows) throw new RefusedError("One statement at a time: you read your telemetry with one SELECT");
     Scope.check(plan.rows, nonce);
-    return this.#sql(scoped);
+    return this.#greptimeSql(scoped);
   }
 
   /** Evaluates the alert rules once, as a batch of telemetry sent to GreptimeDB does. */
@@ -292,8 +303,19 @@ export class Telemetry extends Actor<Bindings> {
     }
   }
 
-  // Runs SQL as the read-only user, and gives each statement's columns and rows, and how long it took, as GreptimeDB's HTTP API says.
+  // Runs SQL over the network's Iceberg telemetry tables via embedded DuckDB (`env.TELEMETRY.query`), falling back to
+  // GreptimeDB during expand on networks that don't have `telemetry/tables.json` yet.
   async #sql(statement: string): Promise<QueryResult & { took_ms: number }> {
+    try {
+      return await this.env.TELEMETRY.query(statement);
+    } catch (error) {
+      if (!message(error).includes("TELEMETRY_TABLES_MISSING")) throw error;
+      return this.#greptimeSql(statement);
+    }
+  }
+
+  // Runs SQL as the read-only user on the GreptimeDB container (expand fallback).
+  async #greptimeSql(statement: string): Promise<QueryResult & { took_ms: number }> {
     if (!this.#container || !holds({ by: this.env.NETWORK.self, until: this.#until }, this.env.NETWORK.self, Date.now())) {
       throw new StartingError(this.#failed);
     }

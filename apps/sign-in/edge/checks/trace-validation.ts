@@ -57,12 +57,12 @@ const live: Request[] = [];
 // Requests to it, calls from other Workers (`Who`) and its cron jobs (`traced.ts`), from the network's telemetry in
 // GreptimeDB (the skill `greptimedb`), whose span attributes are columns of their own.
 const named = ["POST /sign-in", "GET /sign-in", "Who/", "cron sign-in"].map((name) => `span_name LIKE '${name}%'`).join(" OR ");
-const sql = `SELECT span_name, timestamp, "span_attributes.one.statements" FROM opentelemetry_traces WHERE (${named}) AND "span_attributes.one.statements" IS NOT NULL AND timestamp > now() - INTERVAL '${hours} hours' ORDER BY timestamp`;
+const sql = `SELECT span_name, timestamp, json_extract_string(span_attributes, '$."one.statements"') FROM opentelemetry_traces WHERE (${named}) AND json_extract_string(span_attributes, '$."one.statements"') IS NOT NULL AND timestamp > now() - INTERVAL '${hours} hours' ORDER BY timestamp`;
 const answer = Bun.spawnSync(["one", "greptimedb", "sql", "--sql", sql], { stderr: "inherit" });
 if (answer.exitCode !== 0) throw new Error("one greptimedb sql failed");
-for (const [name, start, said] of JSON.parse(answer.stdout.toString()).results[0].rows as [string, number, string][]) {
+for (const [name, start, said] of JSON.parse(answer.stdout.toString()).results[0].rows as [string, string | number, string][]) {
   const statements = flat(JSON.parse(said)).filter((s) => kept(s.sql));
-  if (statements.length) live.push({ name, at: Math.round(start / 1e6), statements });
+  if (statements.length) live.push({ name, at: typeof start === "string" ? Date.parse(start) : Math.round(start / 1e6), statements });
 }
 
 // Each request: did the checks run one like it?

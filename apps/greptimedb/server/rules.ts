@@ -45,6 +45,18 @@ const BEHIND = 20;
 // reported in the 4 hours before (the edge's deploy puts the Cloudflare server at it too), and each 10 minutes' first
 // update of a device. A candidate that began just after one is judged knowing it (`alerts.ts`), which is how a release's
 // burst is told from a fault.
+const RELEASES_DUCKDB = `
+WITH took AS (
+  SELECT min(timestamp) AS first
+  FROM opentelemetry_traces
+  WHERE service_name = 'one-server' AND service_version IS NOT NULL AND timestamp > now() - INTERVAL '4 hours'
+  GROUP BY host_name, service_version)
+SELECT epoch(first) AS at FROM took WHERE first > now() - INTERVAL '30 minutes'
+UNION ALL
+SELECT epoch(min(timestamp)) FROM opentelemetry_logs
+WHERE body = 'one.client.updated' AND timestamp > now() - INTERVAL '30 minutes'
+GROUP BY time_bucket(INTERVAL '10 minutes', timestamp)`;
+
 const RELEASES = `
 WITH took AS (
   SELECT min(timestamp) AS first
@@ -192,7 +204,8 @@ const arrivingRows = ([minutes, why]: readonly [number, string]): Row[] =>
 // then, and what's found is judged as it was before them.
 async function releases(sql: Sql): Promise<number[]> {
   try {
-    return ((await sql(RELEASES)).results[0]?.rows ?? []).flatMap(([at]) => {
+    const res = await sql(RELEASES_DUCKDB).catch(() => sql(RELEASES));
+    return (res.results[0]?.rows ?? []).flatMap(([at]) => {
       const n = number(at);
       return n === null ? [] : [Math.trunc(n)];
     });
@@ -280,11 +293,17 @@ async function callers(sql: Sql, alert: Alert): Promise<Caller[]> {
   const seconds = now() - alert.since + 300;
   try {
     const rows = (
-      await sql(`SELECT t."span_attributes.mcp.client.name" AS client, t."resource_attributes.host.name" AS host, count(DISTINCT l.trace_id) AS calls
+      await sql(`SELECT json_extract_string(t.span_attributes, '$."mcp.client.name"') AS client, t.host_name AS host, count(DISTINCT l.trace_id) AS calls
+FROM opentelemetry_logs l JOIN opentelemetry_traces t ON t.trace_id = l.trace_id
+WHERE l.severity_number >= 17 AND l.body LIKE '${pattern}%' AND l.timestamp > now() - INTERVAL '${seconds} seconds'
+  AND t.timestamp > now() - INTERVAL '${seconds} seconds' AND json_extract_string(t.span_attributes, '$."mcp.client.name"') IS NOT NULL
+GROUP BY client, host ORDER BY calls DESC LIMIT 5`).catch(() =>
+        sql(`SELECT t."span_attributes.mcp.client.name" AS client, t."resource_attributes.host.name" AS host, count(DISTINCT l.trace_id) AS calls
 FROM opentelemetry_logs l JOIN opentelemetry_traces t ON t.trace_id = l.trace_id
 WHERE l.severity_number >= 17 AND l.body LIKE '${pattern}%' AND l.timestamp > now() - INTERVAL '${seconds} seconds'
   AND t.timestamp > now() - INTERVAL '${seconds} seconds' AND t."span_attributes.mcp.client.name" IS NOT NULL
-GROUP BY client, host ORDER BY calls DESC LIMIT 5`)
+GROUP BY client, host ORDER BY calls DESC LIMIT 5`),
+      )
     ).results[0]?.rows ?? [];
     return rows.map(([client, host, calls]) => ({ client: String(client), host: String(host), calls: Math.trunc(number(calls) ?? 0) }));
   } catch {
@@ -300,7 +319,7 @@ const BEFORE = 1800;
 // one went back, from the edge's `network update` spans) and each server start with the build it took (`server start`:
 // its span ends when the server is ready). Times are minutes from when the candidate began, so a model needn't weigh
 // dates. Empty where none happened, and `null` where the query fails: the judge is then told nothing of it.
-async function took(sql: Sql, alert: Alert): Promise<string[] | null> {
+async function took(sql: Sql, alert: Alert): Promise<{ lines: string[]; serversReady: boolean | null } | null> {
   const seconds = now() - alert.since + BEFORE;
   const at = (t: unknown) => {
     const m = Math.round(((number(t) ?? 0) - alert.since) / 60);
@@ -308,44 +327,58 @@ async function took(sql: Sql, alert: Alert): Promise<string[] | null> {
   };
   try {
     const builds = (
-      await sql(`SELECT "span_attributes.one.update.build" AS build, to_unixtime(min(timestamp)) AS published,
+      await sql(`SELECT json_extract_string(span_attributes, '$."one.update.build"') AS build, epoch(min(timestamp)) AS published,
+  epoch(min(timestamp_end) FILTER (WHERE json_extract_string(span_attributes, '$."one.update.status"') = 'restarting')) AS restarting,
+  epoch(min(timestamp_end) FILTER (WHERE json_extract_string(span_attributes, '$."one.update.status"') = 'up_to_date' AND duration_nano > 0)) AS done,
+  max(CAST(span_status_message AS VARCHAR)) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS went_back
+FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp_end > now() - INTERVAL '${seconds} seconds'
+GROUP BY build ORDER BY published`).catch(() =>
+        sql(`SELECT "span_attributes.one.update.build" AS build, to_unixtime(min(timestamp)) AS published,
   to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'restarting')) AS restarting,
   to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'up_to_date' AND duration_nano > 0)) AS done,
   max(CAST(span_status_message AS VARCHAR)) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS went_back
 FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp_end > now() - INTERVAL '${seconds} seconds'
-GROUP BY build ORDER BY published`)
+GROUP BY build ORDER BY published`),
+      )
     ).results[0]?.rows ?? [];
     const starts = (
-      await sql(`SELECT "resource_attributes.host.name" AS host, "resource_attributes.service.version" AS build, to_unixtime(timestamp) AS began, to_unixtime(timestamp_end) AS ready
-FROM opentelemetry_traces WHERE span_name = 'server start' AND timestamp > now() - INTERVAL '${seconds} seconds' ORDER BY timestamp`)
+      await sql(`SELECT host_name AS host, service_version AS build, epoch(timestamp) AS began, epoch(timestamp_end) AS ready
+FROM opentelemetry_traces WHERE span_name = 'server start' AND timestamp > now() - INTERVAL '${seconds} seconds' ORDER BY timestamp`).catch(() =>
+        sql(`SELECT "resource_attributes.host.name" AS host, "resource_attributes.service.version" AS build, to_unixtime(timestamp) AS began, to_unixtime(timestamp_end) AS ready
+FROM opentelemetry_traces WHERE span_name = 'server start' AND timestamp > now() - INTERVAL '${seconds} seconds' ORDER BY timestamp`),
+      )
     ).results[0]?.rows ?? [];
     const rose = Math.round(((alert.rose ?? alert.since) - alert.since) / 60);
     const ready = Math.max(...starts.map(([, , , t]) => number(t) ?? 0));
     const lag = Math.round(((alert.rose ?? alert.since) - ready) / 60);
     const unfinished = builds.filter(([, , restarting, done]) => restarting !== null && done === null).length;
     const slowest = Math.max(...starts.map(([, , began, end]) => Math.round((number(end) ?? 0) - (number(began) ?? 0))));
-    return [
-      ...(starts.length
-        ? [
-            `In short: ${starts.length} server starts, each ready within ${slowest} s, and ${
-              unfinished ? `${unfinished} update${unfinished > 1 ? "s" : ""} that began restarting did not finish` : "every update that began restarting finished"
-            }`,
-          ]
-        : []),
-      ...builds.map(([build, published, restarting, done, back]) =>
-        [
-          `Build ${build} was published ${at(published)}`,
-          restarting === null ? "its servers had not begun restarting" : `its servers began restarting ${at(restarting)}`,
-          done === null ? "the update was not done" : `every server was up to date ${at(done)}`,
-          ...(back ? [`a server kept its old build (${String(back).slice(0, 100)})`] : []),
-        ].join("; "),
-      ),
-      ...starts.map(([host, build, began, ready]) => `Server ${host} started build ${build} ${at(began)} and was ready ${Math.round((number(ready) ?? 0) - (number(began) ?? 0))} s later`),
-      ...(builds.length || starts.length ? [] : ["no build was published and no server restarted"]),
-      `Its value last rose ${rose} min after it began${
-        starts.length ? `, and ${Math.abs(lag)} min ${lag >= 0 ? "after" : "before"} the last server was ready` : ""
-      }`,
-    ];
+    const serversReady = starts.length > 0 ? unfinished === 0 && lag <= 5 : builds.length > 0 ? false : null;
+    return {
+      serversReady,
+      lines: [
+        ...(starts.length
+          ? [
+              `In short: ${starts.length} server starts, each ready within ${slowest} s, and ${
+                unfinished ? `${unfinished} update${unfinished > 1 ? "s" : ""} that began restarting did not finish` : "every update that began restarting finished"
+              }`,
+            ]
+          : []),
+        ...builds.map(([build, published, restarting, done, back]) =>
+          [
+            `Build ${build} was published ${at(published)}`,
+            restarting === null ? "its servers had not begun restarting" : `its servers began restarting ${at(restarting)}`,
+            done === null ? "the update was not done" : `every server was up to date ${at(done)}`,
+            ...(back ? [`a server kept its old build (${String(back).slice(0, 100)})`] : []),
+          ].join("; "),
+        ),
+        ...starts.map(([host, build, began, ready]) => `Server ${host} started build ${build} ${at(began)} and was ready ${Math.round((number(ready) ?? 0) - (number(began) ?? 0))} s later`),
+        ...(builds.length || starts.length ? [] : ["no build was published and no server restarted"]),
+        `Its value last rose ${rose} min after it began${
+          starts.length ? `, and ${Math.abs(lag)} min ${lag >= 0 ? "after" : "before"} the last server was ready` : ""
+        }`,
+      ],
+    };
   } catch {
     return null;
   }
@@ -357,6 +390,7 @@ async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: Ru
     .map((r) => ({ rule: r.rule as string, alert: JSON.parse(r.alert as string) as Alert }))
     .filter((r) => r.alert.state === "firing")
     .map((r) => ({ rule: r.rule, labels: r.alert.labels, detail: r.alert.detail, kind: r.alert.kind }));
+  const context = sql ? await took(sql, alert) : null;
   const verdict = await ask(
     env,
     {
@@ -368,7 +402,8 @@ async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: Ru
       since: alert.since,
       rose: alert.rose,
       callers: sql ? await callers(sql, alert) : [],
-      took: sql ? await took(sql, alert) : null,
+      took: context?.lines ?? null,
+      serversReady: context?.serversReady ?? null,
     },
     { firing, releases: lately, now: now() },
     modelOf(db),

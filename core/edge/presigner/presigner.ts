@@ -716,6 +716,33 @@ export async function firstOwn(env: Env, app: string, prefix: string): Promise<s
   return key ? key.slice(`${NETWORK}own/${app}/`.length) : null;
 }
 
+/**
+ * When the network's Iceberg telemetry traces table was last committed (ms since 1970), from the newest
+ * `metadata/NNNNN-*.metadata.json` object's LastModified timestamp, or `null` if `telemetry/tables.json` isn't
+ * provisioned yet.
+ */
+export async function latestTelemetry(env: Env): Promise<number | null> {
+  const got = await bucket(env).fetch(blob(env, "telemetry/tables.json"));
+  if (got.status === 404) return null;
+  if (!got.ok) throw new Error(`The bucket answered ${got.status} for telemetry/tables.json`);
+  const tables = (await got.json()) as Record<string, string>;
+  const prefix = tables.opentelemetry_traces;
+  if (!prefix) return null;
+  const url = new URL(env.BUCKET);
+  url.search = new URLSearchParams({ "list-type": "2", prefix: `${prefix.replace(/\/$/, "")}/metadata/` }).toString();
+  const listed = await bucket(env).fetch(url);
+  if (!listed.ok) throw new Error(`The bucket answered ${listed.status} for ${prefix}/metadata/`);
+  const xml = await listed.text();
+  let newest: number | null = null;
+  for (const match of xml.matchAll(/<Contents>[\s\S]*?<Key>([^<]+)<\/Key>[\s\S]*?<LastModified>([^<]+)<\/LastModified>[\s\S]*?<\/Contents>/g)) {
+    const [, key, modified] = match;
+    if (!key?.endsWith(".metadata.json")) continue;
+    const ms = Date.parse(modified!);
+    if (!Number.isNaN(ms) && (newest === null || ms > newest)) newest = ms;
+  }
+  return newest;
+}
+
 /** The list of servers kept under `prefix`, `null` if there's none yet. */
 async function list(env: Env, prefix: string): Promise<string[] | null> {
   const got = await bucket(env).fetch(blob(env, `${prefix}servers`));
