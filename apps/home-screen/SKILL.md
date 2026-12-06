@@ -4,14 +4,15 @@ description: Read before putting an app or a widget on a Home Screen page, arran
 metadata:
   title: "Home Screen"
   subtitle: "Your pages of apps"
-  about: "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category."
+  about: "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of the apps you've added, by category."
   category: Utilities
 ---
 
 Home Screen is the network's launcher: the app every client opens first, which draws the rest. It keeps how each
 owner's pages are arranged: `pages` gives an owner's Home Screen, `arrange` changes its pages, and `add` and `remove`
 put an app on them or take it off. A person edits their pages as on a phone: touch and hold, or right-click, then Edit
-Home Screen. Apps are deployed with the App Store, whose `app-store_marketplace` lists what could be.
+Home Screen. Apps come from the App Store, whose `app-store_marketplace` lists what could be, into an App Library
+(`library_add`), and from there onto pages.
 
 Its words:
 
@@ -22,11 +23,13 @@ Its words:
   the next. It holds only what was put there. A page can be hidden, kept but not shown, and a page with nothing on it
   goes. An owner's pages are one layout, so arranging everyone's or a group's arranges it for everyone who sees it.
   The user themselves arranges theirs, and a group's or the network's `owner`s theirs (`arranges`).
-- **App Library**: every app that runs for an owner, by category: what's deployed for them and for each broader
-  owner they're within. A user's, the one a person sees, shows theirs, their groups' and everyone's; asked for a group
-  (`pages`), its own and everyone's; for everyone, only everyone's. Each app is there once, as the narrowest
-  app's, and a group's opens for the group. An app deployed lands there, not on a page. An app goes on an
-  owner's pages only where it runs for them, deployed for them or for everyone (`pages`' `apps`).
+- **App Library**: an owner's apps, by category, as an iPhone's: what's deployed for them, and what was added for them
+  from the App Store (`library_add`, `added`), at once, with nothing built, which Remove App takes out again
+  (`library_remove`). A user's, the one a person sees, shows theirs, their groups' and everyone's; asked for a group
+  (`pages`), its own and everyone's; for everyone, only everyone's. A colleague's app, from a repo you may see, is in
+  the App Store, not your App Library, until you add it. Each app is there once, as the narrowest app's, and a group's
+  own opens for the group. An app deployed or added lands there, not on a page. An app goes on an owner's pages only
+  where it runs for them (`pages`' `apps`).
 - A background app, with no entrypoint, is only in the App Library, under Background Apps, and opens its section in
   Settings (its own page there, or a section of its sidebar); one with no section isn't listed on a computer's or a
   phone's screens, which ask Settings for them (`settings_sections`). `add` refuses it and `arrange` skips it, each

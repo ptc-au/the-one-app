@@ -65,8 +65,8 @@ export function Gallery(props: { owner: Owner }) {
 const carriedApps = (held: Held) => [held.item, ...(held.stack ?? [])].flatMap((item) => (item && !item.widget ? [{ item: item as Entrypoint, title: item === held.item ? (held.listed?.title ?? item.name) : item.name }] : []))
 
 /// An app dropped where it can't go, on an owner whose pages are someone else's to change, or one it doesn't open for: a
-/// sheet says so, and who can, or why, and it goes back. An app opens for whoever may see it, as sharing its repo
-/// publishes it: it isn't added to anyone.
+/// sheet says so, and who can, or why, and it goes back. An app goes on an owner's pages from their App Library, which
+/// the App Store adds it to.
 export function Refused(props: { owner: Owner; held: Held }) {
   const title = () => and(carriedApps(props.held).map(({ title }) => title))
   const unseen = () => carriedApps(props.held).filter(({ item }) => !runsFor(item, props.owner))
@@ -101,7 +101,7 @@ export function Refused(props: { owner: Owner; held: Held }) {
     >
       <Sheet heading={`${and(unseen().map(({ title }) => title))} ${unseen().length > 1 ? "don't" : "doesn't"} open for ${named(props.owner)}`} open={open()} onClose={dismiss}>
         <View style={looks.ask}>
-          <Text style={looks.askWhy}>{`An app opens for whoever can see it. Once ${unseen().length > 1 ? "they're" : "it's"} shared with ${named(props.owner)}, ${unseen().length > 1 ? "they're" : "it's"} in ${props.owner.subject ? "their" : "your"} App Library.`}</Text>
+          <Text style={looks.askWhy}>{`An app goes on a Home Screen from its App Library. Add ${unseen().length > 1 ? "them" : "it"} to ${props.owner.subject ? `${props.owner.name}'s` : "your"} App Library in the App Store first.`}</Text>
           <View style={looks.askButton}>
             <Button onPress={dismiss}>OK</Button>
           </View>

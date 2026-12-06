@@ -41,7 +41,8 @@ An app's own words are defined in that app's `SKILL.md`.
   app from the App Store puts it into an owner's App Library instantly. It's in the category `app-store`, which a client
   opens itself where there's no launcher yet to open it from.
 - **App Library**: the apps added for You, your Groups, or Everyone, grouped by category. Keeps colleagues' apps in a
-  large network from burying what you use.
+  large network from burying what you use. An app added from a git URL outside the network runs untrusted, and only
+  for whoever's App Library has it, until an owner of the network trusts it.
 - **App entrypoint**: an icon an app puts in the launcher (marked with `export const entrypoint = true`), with its name,
   category and page; people just see apps. It's on a Home Screen page or in an App Library, and in code it's an
   `entrypoint`.

@@ -21,7 +21,7 @@ export const app = defineApp({
   title: "Home Screen",
   subtitle: "Your pages of apps",
   about:
-    "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of every app you can reach, by category.",
+    "Your Home Screen, everyone's and your groups': pages of apps and widgets, arranged your way, and an App Library of the apps you've added, by category.",
   category: "Utilities",
   icon: "client/home.svg",
   migrations: ["create table kv (key text primary key, value text not null)"],
@@ -56,6 +56,7 @@ interface ListedEntry extends Omit<Entry, "entrypoint"> {
   readonly entrypoint: string | null;
   readonly title: string;
   readonly settings: { readonly for: string; readonly name: string };
+  readonly added: boolean;
 }
 
 interface WidgetEntry {
@@ -94,7 +95,7 @@ const entrypointSchema = {
 
 const listedSchema = {
   type: "object",
-  required: ["entrypoint", "app", "name", "icon", "category", "title", "settings"],
+  required: ["entrypoint", "app", "name", "icon", "category", "title", "settings", "added"],
   properties: {
     ...entrypointSchema.properties,
     entrypoint: { type: ["string", "null"], description: "Its app's name and its page: notes/client/index.html, or null for an app with none" },
@@ -105,6 +106,7 @@ const listedSchema = {
       required: ["for", "name"],
       properties: { for: { type: "string" }, name: { type: "string" } },
     },
+    added: { type: "boolean", description: "Whether it was added to this App Library from the App Store, so `library_remove` takes it out, rather than deployed for whose it is" },
   },
 } as const;
 
@@ -175,7 +177,8 @@ function entryOf(a: InstalledApp, ep: AppEntrypoint): Entry {
     name: ep.name,
     icon: ep.icon,
     category: ep.category && CATEGORY_SET.has(ep.category) ? ep.category : a.category,
-    ...(a.for.startsWith("groups/") ? { subject: a.for } : {}),
+    // A group's own app runs for the group; any other, one added to its App Library too, for whoever opens it.
+    ...(a.for.startsWith("groups/") && a.app.startsWith(`${a.for}/apps/`) ? { subject: a.for } : {}),
     ...(ep.badge ? { badge: `${a.name}_${ep.badge}` } : {}),
   };
 }
@@ -206,7 +209,7 @@ function unopenable(apps: readonly InstalledApp[], id: string, subject: Subject)
   if (found && (found.entrypoints ?? []).length === 0) {
     return `${found.title} is a background app, with no screen of its own, so it can't go on a page: it's only in the App Library, under Background Apps.`;
   }
-  return `${id} isn't deployed for ${subject}, nor in use for the network, so it can't go on a page. Deploy it first.`;
+  return `${id} isn't in ${subject}'s App Library, so it can't go on a page. Add it from the App Store first (\`library_add\`).`;
 }
 
 async function userGroups(env: Env<"APPS">): Promise<Subject[]> {
@@ -232,7 +235,7 @@ async function buildLibrary(env: Env<"APPS">, ctx: CallContext, subject: Subject
   for (const scope of scopes) {
     const scopedApps = await env.APPS.list({ subject: scope });
     for (const a of scopedApps) {
-      if (a.for !== scope) continue;
+      if (!a.library) continue;
       const eps = a.entrypoints ?? [];
       const shown: (Omit<Entry, "entrypoint"> & { entrypoint: string | null })[] =
         eps.length === 0
@@ -244,7 +247,7 @@ async function buildLibrary(env: Env<"APPS">, ctx: CallContext, subject: Subject
         const key = `${a.app}\0${e.entrypoint ?? ""}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        entries.push({ ...e, title: a.title, settings: { for: scope, name: a.name } });
+        entries.push({ ...e, title: a.title, settings: { for: scope, name: a.name }, added: a.store || !a.app.startsWith(`${scope}/apps/`) });
       }
     }
   }
@@ -272,7 +275,7 @@ const paged = (items: readonly StoredItem[], hidden: boolean): StoredPage => {
 
 export const library = query({
   description:
-    "Your App Library: every app that runs for you, yours, your groups' and everyone's, by category, as `pages` gives it: the Home Screen's App Library, at /home-screen/library.",
+    "Your App Library: every app deployed for you or added from the App Store (`library_add`), yours, your groups' and everyone's, by category, as `pages` gives it: the Home Screen's App Library, at /home-screen/library.",
   args: { type: "object" },
   returns: { type: "object", required: ["library"], properties: { library: { type: "array", items: { type: "object" } } } },
   async handler(_args, env: Env<"APPS">, ctx) {
@@ -282,7 +285,7 @@ export const library = query({
 
 export const pages = query({
   description:
-    "Gives your Home Screen: its pages, in order, each what's on it and whether it's hidden (`pages`), its App Library, every app that runs for you by category, yours, your groups' and everyone's (`library`), the widgets that could be put on a page (`widgets`), the apps that open on its pages (`apps`), whether you may arrange it, and the order you put your groups' Home Screens in (`order`). Asked for a group or for the network, it's theirs, with no order.",
+    "Gives your Home Screen: its pages, in order, each what's on it and whether it's hidden (`pages`), its App Library, every app deployed for you or added from the App Store by category, yours, your groups' and everyone's (`library`), the widgets that could be put on a page (`widgets`), the apps that open on its pages (`apps`), whether you may arrange it, and the order you put your groups' Home Screens in (`order`). Asked for a group or for the network, it's theirs, with no order.",
   args: { type: "object" },
   returns: {
     type: "object",
@@ -321,8 +324,8 @@ export const pages = query({
       widgets: { type: "array", items: widgetSchema, description: "The widgets that could be put on a page" },
       apps: {
         type: "array",
-        description: "The apps that open on its pages: theirs and the network's, each by its artifact and its name",
-        items: { type: "object", required: ["app", "name"], properties: { app: { type: "string" }, name: { type: "string" } } },
+        description: "The apps that open on its pages: theirs and the network's, each by its artifact, its name and whether it's in its App Library",
+        items: { type: "object", required: ["app", "name", "library"], properties: { app: { type: "string" }, name: { type: "string" }, library: { type: "boolean" } } },
       },
       order: orderSchema,
     },
@@ -372,7 +375,7 @@ export const pages = query({
       pages: resolvedPages,
       library: lib,
       widgets,
-      apps: installed.map((a) => ({ app: a.app, name: a.name })),
+      apps: installed.map((a) => ({ app: a.app, name: a.name, library: a.library })),
       ...(isPerson(subject) ? { order } : {}),
     };
   },
@@ -489,7 +492,7 @@ export const arrange = mutation({
 
 export const add = mutation({
   description:
-    "Puts an app on your Home Screen, last on its last page: one that runs for you, which is in your App Library. A background app, with no screen of its own, can't go on a page. Asked for a group or for the network, on theirs.",
+    "Puts an app on your Home Screen, last on its last page: one that runs for you, as one in your App Library does (`library_add` adds one from the App Store). A background app, with no screen of its own, can't go on a page. Asked for a group or for the network, on theirs.",
   args: addingSchema,
   returns: {
     type: "object",

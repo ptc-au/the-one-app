@@ -256,5 +256,17 @@ export async function keep(edited: Editing[]) {
   refresh(answered)
 }
 
+/// The owner whose App Library an app added from the App Store is in, where whoever holds it may take it out.
+export const removableFrom = (listed: Listed | undefined) => (listed?.added ? untrack(owners).find((owner) => owner.who === listed.settings.for && owner.arranges) : undefined)
+
+/// Takes an app added from the App Store out of an owner's App Library, as an iPhone's Remove App does, once its alert
+/// says that's what's wanted: what it kept stays, there when it's added again.
+export async function removeFromLibrary(owner: Owner, listed: Listed) {
+  const whose = owner.subject ? `${owner.name}'s App Library` : "your App Library"
+  if (!(await confirm({ heading: `Remove “${listed.title}”?`, text: `It's still in the App Store, and what it keeps stays, there when it's added to ${whose} again.`, action: "Remove from App Library", destructive: true }))) return
+  await call("library_remove", { app: listed.app }, { subject: owner.subject }).catch((error) => toast(error as Error))
+  refresh(answered)
+}
+
 /// Who an owner is in a sentence: you, Everyone, or a group by its name.
 export const named = (owner: Owner) => (owner.subject ? owner.name : "you")

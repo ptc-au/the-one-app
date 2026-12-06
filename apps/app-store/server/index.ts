@@ -1,4 +1,4 @@
-// App Store: lists every deployed app visible to the caller in two sections (network repos and outside URLs),
+// App Store: lists every app in the caller's App Store in two sections (the network's and those added from outside),
 // deduplicated to the broadest copy, with forks, disambiguated titles, and requirements.
 import { CATEGORIES, defineApp, query, RefusedError, type DeployedApp, type Env, type Subject } from "one";
 
@@ -17,7 +17,7 @@ const listedSchema = {
   required: [
     "name",
     "app",
-    "added",
+    "store",
     "fork_of",
     "title",
     "forks",
@@ -35,9 +35,9 @@ const listedSchema = {
   properties: {
     name: { type: "string", description: "Its own name" },
     app: { type: "string", description: "Its artifact: network/apps/notes, which tells apart two apps with a name" },
-    added: {
+    store: {
       type: "boolean",
-      description: "Whether an owner added it from a git URL outside the network, rather than it being an app of a repo here",
+      description: "Whether someone added it to the App Store from a git URL outside the network (`deploy`'s `store`): untrusted, it runs only for whoever adds it to an App Library (`library_add`)",
     },
     fork_of: { type: ["string", "null"], description: "The artifact of the app its repo was forked from, which lists it in `forks`" },
     title: { type: "string", description: "Its name, with whose it is where another app listed has the same: ClickUp (James)" },
@@ -94,7 +94,10 @@ function whoseLabel(owner: string, owners: readonly string[]): string {
 }
 
 async function buildMarketplace(env: Env<"APPS">) {
-  const visible = (await env.APPS.deployed()).filter((d) => d.icon);
+  // The App Store has the apps that run for whoever asks, and every one added to it from outside the network.
+  const [deployedApps, runs] = await Promise.all([env.APPS.deployed(), env.APPS.list()]);
+  const theirs = new Set(runs.map((a) => a.app));
+  const visible = deployedApps.filter((d) => d.icon && (d.store || theirs.has(d.app)));
 
   const grouped = new Map<string, DeployedApp[]>();
   for (const d of visible) {
@@ -136,7 +139,7 @@ async function buildMarketplace(env: Env<"APPS">) {
       return {
         name: basename(d.app),
         app: d.app,
-        added: !d.repo,
+        store: d.store,
         fork_of: d.fork && artifacts.has(d.fork) ? d.fork : null,
         title,
         forks: forks.get(d.app) ?? [],
@@ -162,7 +165,7 @@ async function buildMarketplace(env: Env<"APPS">) {
 
 export const marketplace = query({
   description:
-    "Lists every app the person sees, as its Marketplace shows them in two sections: the apps of repos in the network that they may see, and those an owner added from a git URL outside it (`added`). Each is by its artifact (`app`) once, as its broadest copy, the one that runs for the most, with who it runs for (`runs_for`). A fork of an app (`fork_of`) has a page of its own and is on its original's, not on a shelf. Each with what a person reads of it, its `category`, one of `categories`, and what it `requires`, each with why.",
+    "Lists every app in the App Store for the person, as its Marketplace shows them in two sections: the apps that run for them, the network's and those of repos in it that they may see, and those anyone added from a git URL outside it (`store`), which run only for whoever adds them to an App Library (`library_add`). Each is by its artifact (`app`) once, as its broadest copy, the one that runs for the most, with who it runs for (`runs_for`). A fork of an app (`fork_of`) has a page of its own and is on its original's, not on a shelf. Each with what a person reads of it, its `category`, one of `categories`, and what it `requires`, each with why.",
   args: { type: "object" },
   returns: {
     type: "object",
@@ -203,8 +206,8 @@ export const details = query({
 export const app = defineApp({
   name: "app-store",
   title: "App Store",
-  subtitle: "Find apps and add them to a Home Screen",
-  about: "Every app in your network, by what it's for: open one, or add it to your Home Screen, a group's or everyone's.",
+  subtitle: "Find apps and add them to your App Library",
+  about: "Every app in your network, and any you add from GitHub, by what it's for: add one to your App Library, a group's or everyone's, then to a Home Screen.",
   category: "Utilities",
   icon: "client/icon.svg",
 });

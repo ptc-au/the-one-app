@@ -79,14 +79,15 @@
             "forks": [
               {
                 "app": "users/james/apps/notes",
-                "name": "james/notes"
+                "name": "james/notes",
+                "library": false
               }
             ],
-            "added": false,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
           },
           {
             "name": "tasks",
@@ -114,11 +115,11 @@
             "trusted": true,
             "requires": [],
             "forks": [],
-            "added": false,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
           },
           {
             "name": "calendar-sync",
@@ -146,11 +147,11 @@
             "trusted": true,
             "requires": [],
             "forks": [],
-            "added": false,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
           },
           {
             "name": "recipes",
@@ -184,11 +185,11 @@
               }
             ],
             "forks": [],
-            "added": false,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
           },
           {
             "name": "photos",
@@ -216,11 +217,11 @@
             "trusted": true,
             "requires": [],
             "forks": [],
-            "added": false,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
           },
           {
             "name": "budget",
@@ -248,11 +249,11 @@
             "trusted": false,
             "requires": [],
             "forks": [],
-            "added": true,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": true
           },
           {
             "name": "readlist",
@@ -280,11 +281,11 @@
             "trusted": true,
             "requires": [],
             "forks": [],
-            "added": false,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
           },
           {
             "name": "timer",
@@ -312,11 +313,11 @@
             "trusted": true,
             "requires": [],
             "forks": [],
-            "added": false,
             "fork_of": null,
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
           },
           {
             "name": "notes",
@@ -346,11 +347,42 @@
             "trusted": true,
             "requires": [],
             "forks": [],
-            "added": false,
             "fork_of": "users/sam/apps/notes",
             "runs_for": [
               "users/sam"
-            ]
+            ],
+            "store": false
+          },
+          {
+            "name": "weather",
+            "app": "network/apps/weather",
+            "title": "Weather",
+            "icon": {
+              "$ref": "#/$defs/d6"
+            },
+            "subtitle": "Forecasts for where you are",
+            "about": "Hourly and ten-day forecasts, from a repo on GitHub.",
+            "category": "Lifestyle",
+            "entrypoints": [
+              {
+                "name": "Weather",
+                "icon": {
+                  "$ref": "#/$defs/d6"
+                }
+              }
+            ],
+            "widgets": [],
+            "tools": [
+              "weather_forecast"
+            ],
+            "trusted": false,
+            "requires": [],
+            "forks": [],
+            "fork_of": null,
+            "runs_for": [
+              "network"
+            ],
+            "store": true
           }
         ]
       },
@@ -375,11 +407,13 @@
         "apps": [
           {
             "app": "users/sam/apps/notes",
-            "name": "notes"
+            "name": "notes",
+            "library": true
           },
           {
             "app": "users/sam/apps/calendar-sync",
-            "name": "calendar-sync"
+            "name": "calendar-sync",
+            "library": true
           }
         ]
       },
@@ -1950,6 +1984,21 @@
     "taps": [
       "Notes (Sam)",
       "james/notes"
+    ]
+  },
+  "Add App": {
+    "like": "Marketplace",
+    "taps": [
+      {
+        "role": "button",
+        "name": "Add App"
+      }
+    ]
+  },
+  "App from outside": {
+    "like": "Marketplace",
+    "taps": [
+      "Weather"
     ]
   }
 }

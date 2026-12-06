@@ -34,6 +34,8 @@ export interface Listed extends Omit<Entrypoint, "entrypoint"> {
   entrypoint: string | null
   title: string
   settings: { for: string; name: string }
+  /** Whether it was added to this App Library from the App Store, rather than deployed for whose it is. */
+  added: boolean
 }
 
 /** A category of an App Library, as it shows it: its apps by name. */

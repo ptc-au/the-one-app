@@ -1,7 +1,7 @@
 // App Store UI: marketplace shelves and grids, app detail page with Open and Add to, and See All details.
 import { action, createMemo, createProjection, createSignal, For, refresh, Show } from "solid-js";
 import type { Element } from "solid-js";
-import { Button, call, changed, defineVars, Empty, Errored, go, Icon, Image, List, Loading, Menu, navigate, open, Pressable, Row, Screen, Search, Section, Shelf, Spinner, styles, Text, toast, tokens, View } from "ui";
+import { Button, call, changed, defineVars, Empty, Errored, Field, go, Icon, Image, Input, List, Loading, Menu, navigate, open, Pressable, Row, Screen, Search, Section, Sheet, Shelf, Spinner, styles, Text, toast, tokens, View } from "ui";
 import { marketplace as fetchMarketplace } from "../server/index.ts";
 
 const sizes = defineVars({ icon: 60, tile: 68, largeIcon: 120 });
@@ -37,6 +37,7 @@ const look = styles({
   tools: { flexDirection: "row", flexWrap: "wrap", columnGap: tokens.grid[4], rowGap: tokens.grid[1] },
   grows: { flexGrow: 1 },
   hidden: { display: "none" },
+  adding: { gap: tokens.grid[4] },
 });
 
 type Listed = Awaited<ReturnType<typeof fetchMarketplace>>["apps"][number];
@@ -46,7 +47,7 @@ interface Home {
   readonly name: string;
   readonly arranges: boolean;
   readonly pages: readonly { readonly items: readonly { readonly entrypoint?: string }[] }[];
-  readonly apps: readonly { readonly app: string; readonly name: string }[];
+  readonly apps: readonly { readonly app: string; readonly name: string; readonly library: boolean }[];
 }
 
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse);
@@ -124,39 +125,119 @@ function Chip(props: { chosen: boolean; onPress: () => void; children: Element }
   );
 }
 
-function AddTo(props: { listed: Listed }) {
+/// What a person does with an app on its page, as an iPhone's App Store has it: Add to App Library, at once, where it isn't
+/// in theirs, and Open where it is; then Add to: the App Library of a group they own or everyone's, where it isn't in it,
+/// and the Home Screen of whoever's App Library has it, where it isn't on it.
+function Get(props: { listed: Listed }) {
   const named = (home: Home) => home.apps.find((a) => a.app === props.listed.app)?.name;
-  const where = () =>
-    homes().filter(
-      (h) => h.arranges && named(h) && !h.pages.some((p) => p.items.some((i) => i.entrypoint?.startsWith(`${named(h)}/`))),
-    );
-  const opens = () => (props.listed.entrypoints.length ? homes().find((h) => named(h)) : undefined);
-  const add = action(async function* (home: Home) {
+  const kept = (home: Home) => home.apps.some((a) => a.app === props.listed.app && a.library);
+  const whose = (home: Home) => (home.subject ? `${home.name}'s ` : "");
+  const yours = () => homes().find((h) => !h.subject);
+  // In your App Library where it's in yours, a group's of yours or everyone's, which yours shows.
+  const reachable = () => homes().some(kept);
+  const libraries = () => homes().filter((h) => h.arranges && !kept(h) && (h.subject || !reachable()));
+  const screens = () =>
+    props.listed.entrypoints.length
+      ? homes().filter((h) => h.arranges && kept(h) && named(h) && !h.pages.some((p) => p.items.some((i) => i.entrypoint?.startsWith(`${named(h)}/`))))
+      : [];
+  const opens = () => (props.listed.entrypoints.length && reachable() ? homes().find((h) => named(h)) : undefined);
+  const added = action(async function* (kind: "library" | "home", home: Home) {
     try {
-      await call("home-screen_add", { entrypoint: named(home) }, { subject: home.subject });
-      toast(`Added to ${home.subject ? `${home.name}'s ` : ""}Home Screen`);
+      if (kind === "library") await call("library_add", { app: props.listed.app }, { subject: home.subject });
+      else await call("home-screen_add", { entrypoint: named(home) }, { subject: home.subject });
+      toast(`Added to ${whose(home)}${kind === "library" ? "App Library" : "Home Screen"}`);
       yield;
       refresh(homes);
     } catch (error) {
       toast(error as Error);
     }
   });
+  const more = () => [
+    ...libraries().filter((h) => h !== yours()).map((h) => ({ kind: "library" as const, home: h })),
+    ...screens().map((h) => ({ kind: "home" as const, home: h })),
+  ];
+  const groups = () =>
+    (["library", "home"] as const)
+      .map((kind) => ({ kind, label: kind === "library" ? "Add to App Library" : "Add to Home Screen", items: more().filter((m) => m.kind === kind) }))
+      .filter((g) => g.items.length);
   return (
     <View style={look.busy}>
-      <Show when={opens()}>{(home) => <Button onPress={() => open(named(home())!, { subject: home().subject })}>Open</Button>}</Show>
-      <Show when={props.listed.entrypoints.length && where().length}>
-        <Menu.Root onSelect={(value) => add(where().find((h) => (h.subject ?? "") === value)!)}>
-          <Menu.Trigger variant="secondary">Add to</Menu.Trigger>
+      <Show
+        when={opens()}
+        fallback={
+          <Show when={yours() && libraries().includes(yours()!)}>
+            <Button onPress={() => added("library", yours()!)}>Add to App Library</Button>
+          </Show>
+        }
+      >
+        {(home) => <Button onPress={() => open(named(home())!, { subject: home().subject })}>Open</Button>}
+      </Show>
+      <Show when={more().length}>
+        <Menu.Root onSelect={(value) => { const one = more().find((m) => `${m.kind}:${m.home.subject ?? ""}` === value)!; added(one.kind, one.home); }}>
+          <Menu.Trigger variant="secondary" size="icon" aria-label="Add to">
+            <Icon name="dots-three" />
+          </Menu.Trigger>
           <Menu.Positioner>
             <Menu.Content>
-              <For each={where()} keyed={(h) => h.subject ?? ""}>
-                {(h) => <Menu.Item value={h().subject ?? ""}>{h().subject ? `${h().name}'s Home Screen` : "Home Screen"}</Menu.Item>}
+              <For each={groups()} keyed={(g) => g.kind}>
+                {(g) => (
+                  <Menu.Group label={g().label}>
+                    <For each={g().items} keyed={(m) => m.home.subject ?? ""}>
+                      {(m) => <Menu.Item value={`${m().kind}:${m().home.subject ?? ""}`}>{m().home.subject ? m().home.name : "Yours"}</Menu.Item>}
+                    </For>
+                  </Menu.Group>
+                )}
               </For>
             </Menu.Content>
           </Menu.Positioner>
         </Menu.Root>
       </Show>
     </View>
+  );
+}
+
+/// An app's name from its git URL, as the App Store adds it: its repo's, lowercase letters, digits and hyphens.
+const nameOf = (url: string) =>
+  (url.trim().replace(/\.git$/, "").replace(/\/+$/, "").split("/").pop() ?? "")
+    .toLowerCase()
+    .replace(/[^a-z0-9-]+/g, "-")
+    .replace(/^[^a-z]+|-+$/g, "");
+
+/// Add App: any app at a git URL outside the network, such as GitHub's, into the App Store, built once for everyone and
+/// untrusted, walled off in a sandbox, then into your App Library and onto its page.
+function AddApp(props: { open: boolean; onClose: () => void }) {
+  const [url, setUrl] = createSignal("");
+  const [problem, setProblem] = createSignal<string>();
+  const [busy, setBusy] = createSignal(false);
+  const add = async () => {
+    const name = nameOf(url());
+    if (!name) return setProblem("Paste the address of a git repo, like https://github.com/owner/repo.");
+    setBusy(true);
+    setProblem();
+    try {
+      await call("deploy", { name, from: { source: url().trim() }, store: true });
+      await call("library_add", { app: `network/apps/${name}` });
+      toast("Added to App Library");
+      refresh(market);
+      refresh(homes);
+      setUrl("");
+      props.onClose();
+      go(() => navigate(`/${encodeURIComponent(`network/apps/${name}`)}`));
+    } catch (error) {
+      setProblem((error as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Sheet heading="Add App" open={props.open} onClose={props.onClose}>
+      <View style={look.adding}>
+        <Field label="Git URL" hint="Anyone here can add an app. It runs in a sandbox, walled off from your data, until an owner of the network trusts it." error={problem()}>
+          <Input value={url()} onChangeText={setUrl} onSubmitEditing={add} inputMode="url" autoCapitalize="none" autoCorrect={false} spellCheck={false} placeholder="https://github.com/owner/repo" autoFocus />
+        </Field>
+        <Button onPress={add} disabled={busy() || !url().trim()}>{busy() ? "Adding…" : "Add"}</Button>
+      </View>
+    </Sheet>
   );
 }
 
@@ -171,8 +252,8 @@ function Marketplace() {
   const sections = () => {
     const called = network.name ?? "your network";
     return [
-      { heading: `In ${called}`, apps: shelved().filter((listed) => !listed.added) },
-      { heading: `Added by ${called}`, apps: shelved().filter((listed) => listed.added) },
+      { heading: `In ${called}`, apps: shelved().filter((listed) => !listed.store) },
+      { heading: `Added from outside ${called}`, apps: shelved().filter((listed) => listed.store) },
     ].filter(({ apps }) => apps.length && (!category() || apps.some((listed) => listed.category === category())));
   };
   const shelves = (apps: readonly Listed[]) =>
@@ -236,9 +317,12 @@ function Page(props: { listed: Listed }) {
             <Text role="heading" aria-level={2} style={look.title}>{props.listed.title}</Text>
             <Show when={props.listed.subtitle}><Text style={look.quiet}>{props.listed.subtitle!}</Text></Show>
           </View>
-          <View style={look.row}><AddTo listed={props.listed} /></View>
+          <View style={look.row}><Get listed={props.listed} /></View>
         </View>
       </View>
+      <Show when={props.listed.store}>
+        <Text style={look.quiet}>Added from outside {network.name ?? "your network"}. It runs in a sandbox, walled off from your data, until an owner of the network trusts it.</Text>
+      </Show>
       <Show when={props.listed.about}><Text>{props.listed.about}</Text></Show>
       <Show when={props.listed.entrypoints.length}>
         <Section heading="On the Home Screen">
@@ -285,11 +369,13 @@ export function StoreShell(props: { app?: string; details?: boolean }) {
   const out = () => go(() => navigate(props.details ? `/${encodeURIComponent(props.app!)}` : "/"), { back: true });
   const opened = () => market.apps.find((listed) => listed.app === props.app);
   const covered = () => !!(props.app && opened());
+  const [adding, setAdding] = createSignal(false);
   return (
     <Errored heading="Can't show apps" screen={{ heading: "App Store" }}>
       <Loading fallback={<Screen heading={props.app ? undefined : "App Store"} back={!!props.app} onBack={out}><Spinner delay /></Screen>}>
         <View style={[look.grows, covered() && look.hidden]}>
-          <Screen heading="App Store"><Marketplace /></Screen>
+          <Screen heading="App Store" action={<Button variant="secondary" onPress={() => setAdding(true)}>Add App</Button>}><Marketplace /></Screen>
+          <AddApp open={adding()} onClose={() => setAdding(false)} />
         </View>
         <Show when={covered()}>
           <Show
@@ -303,7 +389,7 @@ export function StoreShell(props: { app?: string; details?: boolean }) {
                 </View>
               </Section>
               <Section heading="Runs">
-                <Text>{opened()!.trusted ? "Trusted, on your servers" : "Untrusted, in a sandbox"}</Text>
+                <Text>{opened()!.trusted ? "Trusted, on your servers" : opened()!.store ? "Untrusted, in a sandbox, for whoever adds it to an App Library" : "Untrusted, in a sandbox"}</Text>
               </Section>
             </Screen>
           </Show>

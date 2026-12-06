@@ -5,12 +5,13 @@ import { type Entrypoint, type Item, type Widget as WidgetItem } from "./types.t
 import { corner } from "./layout.ts"
 import { looks } from "./looks.ts"
 import { home, state, pins, room, laidPage, windowWidth } from "./store.ts"
-import { type Owner, owners, draft, addable, addToHome, removeFromHome } from "./owners.ts"
+import { type Owner, owners, draft, addable, addToHome, removeFromHome, removableFrom, removeFromLibrary } from "./owners.ts"
 import { AppIcon, Card, Tile } from "./tiles.tsx"
 
 /// What a finger holds, lifted over the dimmed Home Screen, as a phone's is, with its menu beside it, which grows out of
 /// it with a spring: Edit Home Screen and Remove App on a Home page; in the App Library, Add to Home Screen, onto any
-/// Home Screen whoever holds it arranges where it opens. Moving the finger, or on a Home
+/// Home Screen whoever holds it arranges where it opens, and Remove App for one added from the App Store, which takes
+/// it out of the App Library it was added to. Moving the finger, or on a Home
 /// page holding it a while longer, carries it into editing; anywhere else, Escape, a tap beside it or the device's own
 /// back puts it down.
 export function Holding(props: { owner: Owner; index: number; held: Held }) {
@@ -45,6 +46,12 @@ export function Holding(props: { owner: Owner; index: number; held: Held }) {
   // An app the device's own home screen opens by its link alone: one that opens for whoever opens it, not a group.
   const app = item && !item.widget ? (item as Entrypoint) : undefined
   const pinnable = pins() && !!app && !app.subject
+  // One added to an App Library from the App Store, which whoever holds it may take out of it.
+  const whose = library ? removableFrom(props.held.listed) : undefined
+  const unlisting = () => {
+    dismiss()
+    removeFromLibrary(whose!, props.held.listed!)
+  }
   const pinning = () => {
     dismiss()
     pinShortcut(app!.entrypoint).catch((error) => toast(error as Error))
@@ -88,6 +95,9 @@ export function Holding(props: { owner: Owner; index: number; held: Held }) {
         </Show>
         <Show when={pinnable}>
           <HoldItem label="Add to Android Home Screen" icon="device-mobile" onPress={pinning} />
+        </Show>
+        <Show when={whose}>
+          <HoldItem label="Remove App" icon="minus-circle" destructive onPress={unlisting} />
         </Show>
         <Show when={!library && item}>
           <HoldItem label={item?.widget ? "Remove Widget" : "Remove App"} icon="minus-circle" destructive onPress={removing} />
