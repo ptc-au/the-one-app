@@ -67,11 +67,6 @@ impl Listing {
 }
 
 impl Server {
-    /// Where Images' code is, which an app imports as `images`: its folder among the apps listed (`apps::unpack`).
-    pub(super) fn images(&self) -> Option<std::path::PathBuf> {
-        images(&self.config.work)
-    }
-
     /// Stops serving `app`: calls to it are refused from now, and its programs on this server end, as its process does.
     pub fn unload(&self, app: &str) {
         self.apps.write().unwrap().remove(app);
@@ -164,10 +159,10 @@ impl Server {
 
     /// The app `listing` names, from its kept build. Fails where it has no code (`code`).
     async fn built_listed(&self, listing: &Listing, root: std::path::PathBuf) -> anyhow::Result<crate::apps::Built> {
-        let (tools, images, builds) = (self.code().tools.clone(), self.images(), self.config.work.join("builds"));
+        let (tools, builds) = (self.code().tools.clone(), self.config.work.join("builds"));
         let (listing, bucket) = (listing.clone(), self.config.bucket.clone());
         let built =
-            tokio::task::spawn_blocking(move || listing.built(&*bucket, &tools, &root, images.as_deref(), &builds))
+            tokio::task::spawn_blocking(move || listing.built(&*bucket, &tools, &root, &builds))
                 .await??;
         built.ok_or_else(|| anyhow::anyhow!("it has no server/index.ts, which is what this server runs"))
     }
@@ -199,11 +194,6 @@ pub fn build_archive(
     std::fs::write(&writing, &archive)?;
     std::fs::rename(&writing, &file)?;
     Ok(Some(archive))
-}
-
-/// Where Images' code is among the apps unpacked under `work`.
-pub fn images(work: &std::path::Path) -> Option<std::path::PathBuf> {
-    crate::apps::code(&work.join("apps/images"))
 }
 
 /// What was read of each listing, by key: its etag, as the bucket's listing gives it, and what it says.
@@ -267,7 +257,6 @@ impl Listing {
         bucket: &(impl BucketStore + ?Sized),
         tools: &crate::apps::Tools,
         root: &std::path::Path,
-        images: Option<&std::path::Path>,
         builds: &std::path::Path,
     ) -> anyhow::Result<Option<crate::apps::Built>> {
         let Some(folder) = crate::apps::code(root) else { return Ok(None) };
@@ -275,7 +264,7 @@ impl Listing {
         if let Some(archive) = build_archive(bucket, builds, &self.name, &self.code, &key)? {
             return crate::apps::Built::open(&self.name, &self.code, &archive, folder).map(Some);
         }
-        let built = crate::apps::build_unpacked(tools, root, &self.code, &self.name, images, builds)?;
+        let built = crate::apps::build_unpacked(tools, root, &self.code, &self.name, builds)?;
         if let Some(built) = &built {
             // Every server builds it the same, so where another kept it first, theirs is as good.
             bucket.write_if_absent(&key, &built.archive()?)?;

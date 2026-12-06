@@ -195,8 +195,6 @@ export function typecheckApp(appDir: string): string[] {
         ...base.compilerOptions,
         paths: {
           one: [resolve(here, "../types/one.d.ts")],
-          // Images is a library app: other apps import its raster code (apps/images/SKILL.md).
-          images: [resolve(here, "../../../apps/images/server/index.ts")],
           ui: [join(ui, "src/types/ui.d.ts")],
           "ui/jsx-runtime": [join(ui, "src/types/jsx-runtime.d.ts")],
           "solid-js": [join(ui, "node_modules/solid-js")],

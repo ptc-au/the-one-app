@@ -270,12 +270,12 @@ impl Server {
         let generation = was.as_ref().and_then(|(_, _, l)| l["generation"].as_u64()).unwrap_or(0) + 1;
         let code = format!("{}.{generation}", source.commit);
         self.unpack_listed_apps(name).await;
-        let (work, tools, images, builds) =
-            (self.config.work.clone(), self.code().tools.clone(), self.images(), self.config.work.join("builds"));
+        let (work, tools, builds) =
+            (self.config.work.clone(), self.code().tools.clone(), self.config.work.join("builds"));
         let (app, built_code, zip) = (name.to_string(), code.clone(), source.zip.clone());
         let built = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
             let root = crate::apps::unpack(&work, &app, &built_code, || Ok(zip))?;
-            crate::apps::build_unpacked(&tools, &root, &built_code, &app, images.as_deref(), &builds)
+            crate::apps::build_unpacked(&tools, &root, &built_code, &app, &builds)
         })
         .await
         .map_err(|e| e.to_string())?

@@ -1,7 +1,0 @@
-{
-  "name": "images",
-  "private": true,
-  "scripts": {
-    "build:wasm": "cargo build --manifest-path raster/Cargo.toml --target wasm32-unknown-unknown --profile web && wasm-opt -Oz --all-features --strip-debug \"${CARGO_TARGET_DIR:-raster/target}/wasm32-unknown-unknown/web/raster_wasm.wasm\" -o server/raster.wasm"
-  }
-}

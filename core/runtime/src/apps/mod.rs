@@ -268,18 +268,16 @@ pub fn build_unpacked(
     root: &Path,
     commit: &str,
     app: &str,
-    images: Option<&Path>,
     work: &Path,
 ) -> Result<Option<Built>> {
     let Some(folder) = code(root) else { return Ok(None) };
     tools.install()?;
-    let mut built = bundle(tools, &folder, images, commit, app, work)?;
+    let mut built = bundle(tools, &folder, commit, app, work)?;
     built.client = page(tools, (app, commit, &built.folder, &built.routes), work)?;
     Ok(Some(built))
 }
 
 /// An app's code (`code`) made ready to bundle: its `package.json` dependencies installed, once, as npm's deploys do.
-/// What an app builds from other languages (Images' WebAssembly) is committed built, so no server compiles it.
 fn prepare(tools: &Tools, folder: &Path, app: &str) -> Result<()> {
     let manifest: Value = std::fs::read(folder.join("package.json"))
         .ok()
@@ -296,7 +294,7 @@ fn prepare(tools: &Tools, folder: &Path, app: &str) -> Result<()> {
 }
 
 /// An app's code (`code`) built: its packages installed, its server bundled, its screens listed.
-pub fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str, app: &str, work: &Path) -> Result<Built> {
+pub fn bundle(tools: &Tools, folder: &Path, commit: &str, app: &str, work: &Path) -> Result<Built> {
     let folder = folder.to_path_buf();
     let server = folder.join("server");
     anyhow::ensure!(server.join("index.ts").is_file(), "{app} has no server/index.ts at {commit}");
@@ -326,31 +324,9 @@ pub fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str,
                 "--log-level=warning",
                 "--legal-comments=none",
             ])
-            .args(images.map(|images| format!("--alias:images={}", images.join("server/index.ts").display())))
             .arg(format!("--outdir={}", out.display())),
         &format!("bundling {app}"),
     )?;
-    // An app that imports Images' raster code (`images`) starts its Worker beside its own code, as Images does.
-    let images = images.filter(|_| {
-        app != "images" && std::fs::read_to_string(out.join("index.js")).is_ok_and(|js| js.contains("raster.worker.ts"))
-    });
-    if let Some(images) = images {
-        prepare(tools, images, "images")?;
-        run(
-            Command::new(runtime.join("bundle/node_modules/.bin/esbuild"))
-                .arg(images.join("server/raster.worker.ts"))
-                .args([
-                    "--bundle",
-                    "--format=esm",
-                    "--platform=neutral",
-                    "--external:*.wasm",
-                    "--log-level=warning",
-                    "--legal-comments=none",
-                ])
-                .arg(format!("--outdir={}", out.display())),
-            "bundling Images' raster code",
-        )?;
-    }
     let routes =
         run(Command::new(&tools.bun).arg(runtime.join("check/routes.ts")).arg(&folder), &format!("{app}'s screens"))?;
     let routes: Vec<Route> = serde_json::from_slice(&routes).context("the screens' list")?;
@@ -364,10 +340,6 @@ pub fn bundle(tools: &Tools, folder: &Path, images: Option<&Path>, commit: &str,
     }
     for name in wasm {
         files.insert(format!("server/{name}"), std::fs::read(server.join(&name))?);
-    }
-    if let Some(images) = images {
-        files.insert("server/raster.worker.ts".into(), std::fs::read(out.join("raster.worker.js"))?);
-        files.insert("server/raster.wasm".into(), std::fs::read(images.join("server/raster.wasm"))?);
     }
     Ok(Built {
         app: app.into(),
