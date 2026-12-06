@@ -803,9 +803,8 @@ export async function untar(stream: ReadableStream<Uint8Array>, each: (path: str
 
 /**
  * Deletes from the account's registry the images of the Worker `name`'s repositories (its own and its apps') that neither
- * its live deployment nor the one before names (`unused`), as `wrangler containers images delete` does: each by its
- * digest, then Cloudflare's garbage collection of the layers no image has any more, which is what frees the account's
- * space (its limit is in `checks/assumptions.ts`, `registry-size`).
+ * its live deployment nor the one before names (`unused`), as `wrangler containers images delete` does: each tag, then
+ * Cloudflare's garbage collection of the layers (the account's limit is in `checks/assumptions.ts`, `registry-size`).
  */
 async function pruned(api: Cloudflare, account: string, name: string) {
   const deployments = (await api.ask(`/accounts/${account}/workers/scripts/${name}/deployments`)).deployments as { versions: { version_id: string }[] }[];
@@ -824,9 +823,12 @@ async function pruned(api: Cloudflare, account: string, name: string) {
   let deleted = 0;
   for (const repository of [name, `${name}-apps`]) {
     const registry = new Registry(`https://registry.cloudflare.com/v2/${account}/${repository}`, authorization);
-    const present = (await Promise.all((await registry.tags()).map((tag) => registry.has(tag)))).filter((digest) => digest !== null);
-    for (const digest of unused([...new Set(present)], seen)) {
-      await registry.ask(`manifests/${digest}`, { method: "DELETE" });
+    // Each tag with its digest. A `sha256:` tag is Cloudflare's own (an artifact it made for an image, which a delete refuses: 409), not one to delete.
+    const tags = (await Promise.all((await registry.tags()).filter((tag) => !tag.startsWith("sha256:")).map(async (tag) => [tag, await registry.has(tag)] as const))).filter((pair): pair is [string, string] => pair[1] !== null);
+    const gone = new Set(unused([...new Set(tags.map(([, digest]) => digest))], seen));
+    for (const [tag, digest] of tags) {
+      if (!gone.has(digest)) continue;
+      await registry.ask(`manifests/${tag}`, { method: "DELETE" });
       deleted++;
     }
   }

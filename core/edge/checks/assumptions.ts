@@ -106,9 +106,9 @@ export const assumptions = [
   },
   {
     id: "registry-delete",
-    says: "Deleting an image's manifest by its digest (`DELETE /v2/<account>/<repository>/manifests/<digest>`) removes every tag of it, and a `PUT /v2/gc/layers` after frees the layers no image has any more, as `wrangler containers images delete` does it.",
-    doc: "https://developers.cloudflare.com/containers/platform-details/limits/",
-    rulesOut: "a registry whose size stays as images are deleted (Wrangler's own source, `deleteContainerImage`, makes the same two requests; no doc of the request itself)",
+    says: "Deleting an image by its tag (`DELETE /v2/<account>/<repository>/manifests/<tag>`) frees its space, and a `PUT /v2/gc/layers` after collects layers nothing names, as `wrangler containers images delete` does. Deleting by digest, while a tag names it, does nothing. The artifact Cloudflare makes for each image (a `sha256:` tag, `application/vnd.cloudchamber.btrfs-chain.v1`) refuses a delete (409) and stays after its image goes.",
+    doc: "https://developers.cloudflare.com/containers/platform-details/image-management/",
+    rulesOut: "a registry whose images stay as the deployer deletes them (the 409 on Cloudflare's artifacts, measured 6 Dec, is left; no doc says when they go)",
   },
   {
     id: "presence-notices",
