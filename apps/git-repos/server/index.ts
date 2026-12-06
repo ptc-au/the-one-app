@@ -743,7 +743,7 @@ async function receivePack(env: Run & Env<"HOOKS">, ctx: CallContext, name: stri
         } else results.push([command.ref, moved]);
       }
       const updates = commands.filter((c) => state.refs[c.ref] !== changed.refs[c.ref]).map((c) => update(state, c.ref, c.new));
-      const why = await validated(env, name, who, updates, { pack: pack.length ? base64(pack) : null });
+      const why = await validated(env, name, who, updates, { pack: pack.length ? pack.toBase64() : null });
       if (why) {
         // What git is told is a line of text for each ref, which a NUL would end.
         const said = why.replace(/\s*[\x00-\x1f\x7f]+\s*/g, " ");
@@ -905,13 +905,6 @@ export const softDeleteMoved = onHook({
   },
 });
 
-// Base64 of bytes a repo's size, which spreading into one call's arguments overflows the stack for.
-function base64(bytes: Uint8Array): string {
-  let text = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(text);
-}
-
 // A repo an app was deployed from, as git clones it (`one::users/alice/made/git-repos/notes`, by whichever program's name), for
 // a server looking for the app's update: all of it as a bundle, where whoever the app is may read it. A repo this network
 // hasn't, as one in another network (`ptc::` deployed to `one::`) or one removed, is nothing this app gives.
@@ -929,7 +922,7 @@ export const source = onHook({
     const found = await Mirror.found(mirrors(env), repo);
     if (!found) return null;
     const bundle = await git(env.PROGRAM, found.folder, ["bundle", "create", "--quiet", "-", "--all"]);
-    return { bundle: base64(bundle.stdout) };
+    return { bundle: bundle.stdout.toBase64() };
   },
 });
 
