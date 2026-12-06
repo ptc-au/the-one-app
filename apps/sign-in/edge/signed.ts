@@ -9,9 +9,8 @@ import { XWing } from "@hpke/hybridkem-x-wing";
 import { bytesToHex, hexToBytes, randomBytes } from "@noble/hashes/utils.js";
 import { env } from "cloudflare:workers";
 import { DB, secret } from "./auth.ts";
-
-/** How long a signed call proves anything for, either side of now: as long as the edge takes an ask's clock to be off by (`core/edge/ask.ts`). */
-const FRESH = 15 * 60_000;
+/** How long a signed call proves anything for, either side of now: as long as the edge takes an ask's clock to be off by. */
+import { FRESH } from "../../../core/edge/ask.ts";
 
 /** Whether `signature` is `key`'s over `message`, both as hex. */
 async function signedBy(key: unknown, signature: unknown, message: string) {
@@ -63,14 +62,16 @@ export const edgeKey = async () =>
     return { key, public: bytesToHex(Uint8Array.from(atob(x!.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0))) };
   })());
 
-/** An X-Wing public key's size, in bytes: ML-KEM-768's and X25519's. */
-const X_WING_KEY = 1216;
 /** HPKE as the encryption app's `cipher` has it: X-Wing, HKDF-SHA256 and AES-256-GCM. */
 const kem = new XWing();
-const xWing = new CipherSuite({ kem, kdf: new HkdfSha256(), aead: new Aes256Gcm() });
-/** What's encrypted with X-Wing starts with: its HPKE suite's IDs (X-Wing, HKDF-SHA256, AES-256-GCM), then its encapsulated key. */
-const X_WING = [0x64, 0x7a, 0x00, 0x01, 0x00, 0x02];
-const ENCAPPED = 1120;
+const kdf = new HkdfSha256();
+const aead = new Aes256Gcm();
+const xWing = new CipherSuite({ kem, kdf, aead });
+/** An X-Wing public key's size, and its encapsulated key's, in bytes. */
+const X_WING_KEY = kem.publicKeySize;
+const ENCAPPED = kem.encSize;
+/** What's encrypted with X-Wing starts with: its HPKE suite's IDs, two bytes each, then its encapsulated key. */
+const X_WING = [kem.id, kdf.id, aead.id].flatMap((id) => [id >> 8, id & 0xff]);
 const text = (what: string) => new TextEncoder().encode(what);
 const base64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
 const unbase64 = (what: string) => Uint8Array.from(atob(what), (char) => char.charCodeAt(0));

@@ -30,10 +30,9 @@ async function key() {
 
 const xWing = new CipherSuite({ kem: new XWing(), kdf: new HkdfSha256(), aead: new Aes256Gcm() })
 const x25519 = new CipherSuite({ kem: new DhkemX25519HkdfSha256(), kdf: new HkdfSha256(), aead: new Chacha20Poly1305() })
-/** What's encrypted with X-Wing starts with: its HPKE suite's IDs (X-Wing, HKDF-SHA256, AES-256-GCM). */
-const X_WING = [0x64, 0x7a, 0x00, 0x01, 0x00, 0x02]
-/** An X-Wing encapsulated key's length. */
-const ENCAPPED = 1120
+/** What's encrypted with X-Wing starts with: its HPKE suite's IDs, two bytes each, then its encapsulated key. */
+const X_WING = [xWing.kem.id, xWing.kdf.id, xWing.aead.id].flatMap((id) => [id >> 8, id & 0xff])
+const ENCAPPED = xWing.kem.encSize
 
 const text = (/** @type {string} */ what) => new TextEncoder().encode(what)
 
