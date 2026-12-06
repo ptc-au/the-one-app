@@ -105,7 +105,7 @@ export async function forward(env: Env, message: string, hold?: number, signal?:
         step(parent, "origin call", start, { ...by, "one.tries": tries, "one.bytes": answered.length });
         return { answer: answered };
       }
-      // 530: no server is connected. 503: the one reached is stopping, or stepped aside. 502: the replica reached
+      // 530: no server is connected. 503: the one reached is stopping, stepped aside, or isn't the network's active server (`Server::refuses`). 502: the replica reached
       // couldn't reach its server, as a stopping server's cloudflared is still sent requests in its grace period after
       // its origin closed (`tunnel-502`); a server's origin never answers 502 itself (`origin.rs`).
       if (answer.status !== 530 && answer.status !== 503 && answer.status !== 502) return gaveUp(env, request, `The network's servers answered ${answer.status}: ${(await answer.text()).slice(0, 200)}`, answer.status === 504);

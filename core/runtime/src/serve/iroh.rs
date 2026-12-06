@@ -85,6 +85,8 @@ impl Server {
                         tokio::spawn(async move {
                             let Ok(message) = receive.read_to_end(LIMIT).await else { return };
                             let answer = match serde_json::from_slice::<Value>(&message) {
+                                // Taking nothing of it, so the device asks it elsewhere (`client::REFUSED`).
+                                Ok(message) if me.refuses(&message) => return drop(send.reset(client::REFUSED)),
                                 Ok(message) => me.over_iroh(&from, message).await,
                                 Err(e) => Some(super::mcp::error(&Value::Null, -32700, &e.to_string())),
                             };
@@ -117,7 +119,7 @@ impl Server {
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message["method"].as_str().unwrap_or_default().to_string();
-        if matches!(method.as_str(), "one/runtime" | "one/renamed" | "one/deployed" | "one/servers") {
+        if super::SERVERS_ASK.contains(&method.as_str()) {
             let answer = match method.as_str() {
                 "one/runtime" => self.runtime_for(&from.to_string(), &message["params"]).await,
                 "one/servers" => self.servers_changed(&from.to_string()).await,

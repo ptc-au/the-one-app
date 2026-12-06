@@ -152,6 +152,9 @@ impl Served {
     }
 }
 
+/// What the network's servers ask each other over iroh (`iroh.rs`), which any of them answers.
+const SERVERS_ASK: [&str; 4] = ["one/runtime", "one/renamed", "one/deployed", "one/servers"];
+
 /// Why a request by a device that's nobody's is refused (`Server::principal`).
 const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
 
@@ -233,7 +236,7 @@ pub struct Server {
     pub told: tokio::sync::broadcast::Sender<String>,
     /// Held while the core's apps are taken to this build, so a second run decides on what the first listed.
     pub updating: tokio::sync::Mutex<()>,
-    /// The write keys it holds, and whether it may run writes (`writes`).
+    /// The write keys it holds (`writes`).
     pub writes: writes::Store,
 }
 
@@ -243,7 +246,8 @@ impl Server {
         let me: Arc<OnceLock<Weak<Server>>> = Arc::default();
         let bucket = Arc::new(platform::Prefixed(config.bucket.clone(), config.prefix.clone()));
         let held = bindings::Held::new(&config.key, config.bucket.clone());
-        let actors = Arc::new(crate::actor::ActorHost::new(config.key.clone(), config.work.join("databases"), bucket));
+        // A server the edge reaches through the network's tunnel may be replaced, so it runs calls only while it's active.
+        let actors = Arc::new(crate::actor::ActorHost::new(config.key.clone(), config.work.join("databases"), bucket, config.origin_token.is_some()));
         let options = crate::engine::Options {
             actors: Some(actors.clone()),
             platform: Some(Arc::new(platform::Given { server: me.clone() })),
@@ -254,8 +258,7 @@ impl Server {
             ..Default::default()
         };
         let node = Node::start(config.threads, 2, options);
-        // A server the edge reaches through the network's tunnel may be replaced, so it writes only while it's active.
-        let writes = writes::Store::open(&config.work.join("writes.sqlite"), config.origin_token.is_some())?;
+        let writes = writes::Store::open(&config.work.join("writes.sqlite"))?;
         let server = Arc::new(Server {
             node,
             apps: RwLock::default(),
@@ -556,6 +559,20 @@ impl Server {
                 let why = format!("{name} runs on a device, and none of yours with the One App open is online.");
                 json!({ "name": "RefusedError", "message": why }).to_string()
             })
+    }
+
+    /// Whether this server refuses request `message`, as one that isn't the network's active one: that one holds the
+    /// network's databases, so this one takes no request but a `ping`, what servers ask each other (`SERVERS_ASK`) and
+    /// what names it (`_meta.server`), and the edge, or the device, asks again elsewhere. One that took it found the database's lease held by the
+    /// other, and answered that (personal network, 6 Dec: the Cloudflare server for 30 s after the main one was active
+    /// again).
+    pub fn refuses(&self, message: &Value) -> bool {
+        let method = message["method"].as_str().unwrap_or_default();
+        message.get("id").is_some()
+            && method != "ping"
+            && !SERVERS_ASK.contains(&method)
+            && message["params"]["_meta"]["server"].as_str() != Some(self.config.key.as_str())
+            && !self.actors.active()
     }
 
     /// The answer to one JSON-RPC message, or `None` for a notification. `trusted` is whether it came from the
@@ -986,6 +1003,11 @@ impl Server {
         let json_response = |status: StatusCode, body: String| (status, [(CONTENT_TYPE, "application/json")], body).into_response();
         match (&method, uri.path()) {
             (&Method::POST, "/server/call" | "/mcp") => match serde_json::from_slice::<Value>(&body) {
+                // Which the edge asks again, of the tunnel's replicas (`core/edge/origin.ts`).
+                Ok(message) if me.refuses(&message) => {
+                    let why = "This server isn't the network's active one now, so it takes no call. Ask again in a moment.";
+                    json_response(StatusCode::SERVICE_UNAVAILABLE, mcp::error(&message["id"], -32000, why).to_string())
+                }
                 Ok(mut message) => {
                     // Only a request over iroh says it came that way (`over_iroh`), and only the edge which device one
                     // through it is by (`whose_request`).

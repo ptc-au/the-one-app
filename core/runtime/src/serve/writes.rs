@@ -24,53 +24,25 @@
 use super::{Principal, Server};
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
 
 /// How long what a write answered is kept, in milliseconds.
 pub const KEPT: u64 = 24 * 60 * 60 * 1000;
 
-/// Whether this server may run writes now.
-#[derive(Debug)]
-pub enum Lease {
-    /// A server the edge doesn't reach through the network's tunnel, one alone in a network being built: there's no
-    /// other.
-    Always,
-    /// One of a network's, which may be replaced: until when the edge's word that it's active lasts.
-    Until(Option<Instant>),
-}
-
-/// The write keys this server holds, in its own SQLite file, and whether it may run writes.
+/// The write keys this server holds, in its own SQLite file.
 pub struct Store {
     db: Mutex<rusqlite::Connection>,
-    lease: Mutex<Lease>,
 }
 
 impl Store {
-    /// The keys kept at `path`, for a server that may be replaced (`replaced`) or not.
-    pub fn open(path: &std::path::Path, replaced: bool) -> anyhow::Result<Store> {
+    /// The keys kept at `path`.
+    pub fn open(path: &std::path::Path) -> anyhow::Result<Store> {
         let db = rusqlite::Connection::open(path)?;
         // What's committed survives the process stopping however it does, as the server's restart onto each build does.
         db.execute_batch(
             "pragma journal_mode = wal; pragma synchronous = normal;
              create table if not exists writes (key text primary key, record text not null);",
         )?;
-        let lease = if replaced { Lease::Until(None) } else { Lease::Always };
-        Ok(Store { db: Mutex::new(db), lease: Mutex::new(lease) })
-    }
-
-    /// Whether this server may run a write now.
-    pub fn writing(&self) -> bool {
-        match *self.lease.lock().unwrap() {
-            Lease::Always => true,
-            Lease::Until(until) => until.is_some_and(|until| Instant::now() < until),
-        }
-    }
-
-    /// The edge said this server is active, and answered what it sent then (`Some`), or it isn't (`None`).
-    pub fn active(&self, sent: Option<Instant>) {
-        if let Lease::Until(until) = &mut *self.lease.lock().unwrap() {
-            *until = sent.map(|sent| sent + super::presence::KEEPALIVE);
-        }
+        Ok(Store { db: Mutex::new(db) })
     }
 
     /// Claims `key` for `actor`'s call `asked`, made `now` (in milliseconds since 1970): what the server does with it.
@@ -215,7 +187,7 @@ impl Server {
             let why = "An idempotency key is when it was made, in milliseconds since 1970 (13 digits), a -, and 16 to 64 random letters, digits, - or _.";
             return not_run(3, "INVALID_PARAMS", why);
         }
-        if !self.writes.writing() {
+        if !self.actors.active() {
             let why = "This server isn't the network's active one now, so it runs no write. Ask again in a moment.";
             return not_run(14, "WRITE_NOT_RUN", why);
         }

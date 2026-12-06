@@ -1,6 +1,8 @@
 //! The Actors this server holds, each a database with SQLite storage (`ctx.storage.sql`, `setAlarm`, `alarm()`),
-//! held by one server of the network at a time (`database::lease`). A call for one another server holds is
-//! answered `HeldBy` that server, for the caller to pass on; where that server is gone (`gone`), it's taken over.
+//! held by one server of the network at a time (`database::lease`): the network's active one, which the edge names
+//! (`core/edge/relay/holder.ts`). It takes a database's lease over from whoever held it, as the log's entry number
+//! fences what that one writes late; a server that isn't active takes no calls (`serve::Server::refused`), so only
+//! its own housekeeping finds a database another holds, `HeldBy`.
 use crate::database::bucket::{BucketStore, Codec};
 use crate::database::lease::Seen;
 use crate::database::storage::{DatabaseStorage, Held, Place, SqlTx, StorageError};
@@ -9,6 +11,7 @@ use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Instant;
 
 /// An Actor instance: an app's, for one id (a subject's data, or a name the app gives).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -38,12 +41,25 @@ pub struct ActorHost {
     /// The databases with a transaction open, a turn of JavaScript's, and whether it set the alarm: another waits.
     open: Mutex<HashMap<ActorId, bool>>,
     closed: Condvar,
-    /// The network's servers that aren't here (`serve::presence::others`): a database whose lease one holds is taken over.
-    gone: Mutex<HashSet<String>>,
+    active: Mutex<Active>,
+    /// The databases it held as it was made active again, which another may have held meanwhile: each looks at its log
+    /// once before its copy is used.
+    stale: Mutex<HashSet<ActorId>>,
+}
+
+/// Whether this server is the network's active one.
+#[derive(Debug)]
+enum Active {
+    /// A server the edge doesn't reach through the network's tunnel, one alone in a network being built: there's no
+    /// other.
+    Always,
+    /// One of a network's, which may be replaced: until when the edge's word that it's active lasts.
+    Until(Option<Instant>),
 }
 
 impl ActorHost {
-    pub fn new(server: impl Into<String>, data_dir: impl Into<PathBuf>, bucket: Arc<dyn BucketStore>) -> Self {
+    /// The Actors of `server`, which may be `replaced` by another of the network's servers, or is the only one.
+    pub fn new(server: impl Into<String>, data_dir: impl Into<PathBuf>, bucket: Arc<dyn BucketStore>, replaced: bool) -> Self {
         Self {
             server: server.into(),
             data_dir: data_dir.into(),
@@ -51,13 +67,28 @@ impl ActorHost {
             slots: Mutex::default(),
             open: Mutex::default(),
             closed: Condvar::new(),
-            gone: Mutex::default(),
+            active: Mutex::new(if replaced { Active::Until(None) } else { Active::Always }),
+            stale: Mutex::default(),
         }
     }
 
-    /// Says which of the network's servers are gone, as the edge last said.
-    pub fn gone(&self, servers: impl IntoIterator<Item = String>) {
-        *self.gone.lock().unwrap() = servers.into_iter().collect();
+    /// Whether this server is the network's active one now, which holds its databases and runs its calls.
+    pub fn active(&self) -> bool {
+        match *self.active.lock().unwrap() {
+            Active::Always => true,
+            Active::Until(until) => until.is_some_and(|until| Instant::now() < until),
+        }
+    }
+
+    /// The edge said this server is active till `until` (`serve::presence`), or it isn't (`None`).
+    pub fn active_until(&self, until: Option<Instant>) {
+        if let Active::Until(was) = &mut *self.active.lock().unwrap() {
+            let now = Instant::now();
+            if !was.is_some_and(|was| now < was) && until.is_some_and(|until| now < until) {
+                self.stale.lock().unwrap().extend(self.slots.lock().unwrap().keys().cloned());
+            }
+            *was = until;
+        }
     }
 
     fn place(&self, id: &ActorId) -> Place {
@@ -75,21 +106,29 @@ impl ActorHost {
         Arc::clone(self.slots.lock().unwrap().entry(id.clone()).or_default())
     }
 
-    /// Runs `work` on `id`'s database where this server holds it, opening it (and taking its lease where it's
-    /// free) first. One that's lost the lease, or must be opened under other keys, is closed.
+    /// Runs `work` on `id`'s database where this server holds it, opening it (and taking its lease where it's free, or
+    /// from whoever holds it where this server is the active one) first. One that's lost the lease, or must be opened
+    /// under other keys, is closed.
     fn holding<R>(
         &self,
         id: &ActorId,
         codec: &Codec,
         work: impl FnOnce(&mut DatabaseStorage) -> std::result::Result<R, StorageError>,
     ) -> std::result::Result<R, StorageError> {
+        let stale = self.stale.lock().unwrap().remove(id);
         let slot = self.slot(id);
         let mut slot = slot.lock().unwrap();
+        if stale
+            && let Some(Held::Here(storage)) = slot.as_mut()
+            && let Err(StorageError::HeldBy(_)) = storage.renew()
+        {
+            *slot = None;
+        }
         if slot.is_none() {
             *slot = Some(DatabaseStorage::open(self.place(id), codec.clone(), true)?);
         }
         if let Some(Held::By { holder: Some(holder), number }) = slot.as_ref()
-            && self.gone.lock().unwrap().contains(holder)
+            && self.active()
         {
             *slot = Some(DatabaseStorage::take_over(self.place(id), codec.clone(), Some(holder.clone()), *number, false)?);
         }

@@ -250,7 +250,7 @@ async fn serve() -> anyhow::Result<()> {
             let actors = |run: u64| {
                 let at = folder.join(run.to_string());
                 let _ = std::fs::remove_dir_all(folder.join((run.saturating_sub(1)).to_string()));
-                Arc::new(ActorHost::new("explore", at, Arc::new(Memory::default())))
+                Arc::new(ActorHost::new("explore", at, Arc::new(Memory::default()), false))
             };
             let mut run = 0;
             let mut e = Engine::new(Options {
