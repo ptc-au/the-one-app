@@ -86,7 +86,8 @@ export async function search(file: string, index: number, threads = Number(proce
   });
   await Promise.all(workers.map((worker) => worker.terminate()));
   const counts = new Int32Array(shared.counts);
-  return { states: Math.min(Atomics.load(counts, COUNT), most), short: Atomics.load(counts, STOP) === 1, violated };
+  const states = Atomics.load(counts, COUNT);
+  return { states: Math.min(states, most), short: states > most, violated };
 }
 
 // A state's key is hashed field by field as it's walked, in two 32-bit lanes, rather than written out as a string and
@@ -190,7 +191,10 @@ async function work<S>(machine: Machine<S>, worker: number, { table: buffer, cou
   };
   const violated = new Map<string, string[]>();
   const breaks = (invariant: string | null, trace: () => string[]) => {
-    if (invariant && (!violated.has(invariant) || violated.get(invariant)!.length > trace().length)) violated.set(invariant, trace());
+    if (!invariant) return;
+    if (!violated.has(invariant) || violated.get(invariant)!.length > trace().length) violated.set(invariant, trace());
+    // A mutant is killed by its first violation, so nothing more is looked at.
+    if (machine.breaks) Atomics.store(counts, STOP, 1);
   };
   // The path to where it is: the steps to the first state on it, and each state on it with its moves. A machine's
   // first states are each on the stack from the start, under the one being explored, with no move taken yet: they
