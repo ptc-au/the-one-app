@@ -14,14 +14,13 @@
   "rules": [{ "type": "Text", "globs": ["**/*.md"] }],
   // The network's updater (`updater/updater.ts`) and when a list of servers last changed (`Changes` in
   // `presigner/presigner.ts`), which take a deploy's code once they're idle, or after 5 seconds where they're busy; and
-  // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); who's here (`relay/presence.ts`); and who claimed each write's key (`relay/writes.ts`).
+  // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); and who's here (`relay/presence.ts`).
   "durable_objects": {
     "bindings": [
       { "name": "UPDATER", "class_name": "NetworkUpdater" },
       { "name": "CHANGES", "class_name": "Changes" },
       { "name": "SEEN", "class_name": "Seen" },
-      { "name": "PRESENCE", "class_name": "Presence" },
-      { "name": "WRITES", "class_name": "Writes" }
+      { "name": "PRESENCE", "class_name": "Presence" }
     ],
     "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
   },
@@ -29,7 +28,8 @@
     { "tag": "v1", "new_sqlite_classes": ["NetworkUpdater", "Changes"] },
     { "tag": "v2", "new_sqlite_classes": ["Seen"] },
     { "tag": "v3", "new_sqlite_classes": ["Presence"] },
-    { "tag": "v4", "new_sqlite_classes": ["Writes"] }
+    { "tag": "v4", "new_sqlite_classes": ["Writes"] },
+    { "tag": "v5", "deleted_classes": ["Writes"] }
   ],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
   // TUNNEL_TOKEN and RELAY_TOKEN the network's tunnels', which `deployer/deploy.ts` gives it (`origin.ts`, `relay/relay.ts`). `wrangler dev` takes them from its environment.

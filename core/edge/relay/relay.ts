@@ -58,7 +58,6 @@ export default {
     // `/relay/seen` is what clients and servers from before 2 Dec ask it as.
     if (url.pathname === "/presence" || url.pathname === "/relay/seen") return handleSeen(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
-    if (url.pathname === "/relay/writes") return handleWrites(env, request);
     if (url.pathname === "/relay/released") return handleReleased(env, request);
     if (url.pathname === "/relay/admits") return handleAdmits(env, request);
     if (url.pathname === "/relay/subscriptions") return handleSubscriptions(env, request);
@@ -71,24 +70,6 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-
-/**
- * A server claims a write's idempotency key just before it runs it (`core/runtime/src/serve/writes.rs`): a POST of
- * `{"subject": <whose>, "key": <it>, "actor": <who asks>, "asked": <what, hashed>}`, told `{"claimed": null}` where
- * it's this call's, or `{"claimed": {actor, asked}}`, who claimed it first (`writes.ts`).
- */
-async function handleWrites(env: Env, request: Request) {
-  if (request.method !== "POST") return refuse(405, "A server claims a write's key with a POST");
-  const admitted = await admit(env, request, await request.text());
-  if (admitted instanceof Response) return admitted;
-  if (admitted.admitted.until !== undefined) return refuse(403, "Only a server claims a write's key");
-  const { subject, key, actor, asked } = admitted.said;
-  const text = (value: unknown, most: number) => typeof value === "string" && value.length > 0 && value.length <= most;
-  if (!text(subject, 200) || !text(key, 100) || !/^\d{13}-[A-Za-z0-9_-]{16,64}$/.test(key as string) || typeof actor !== "string" || actor.length > 200 || !text(asked, 100))
-    return refuse(400, `A server claims a key with {"subject", "key": <13 digits>-<16 to 64 of base64url>, "actor", "asked"}`);
-  const claimed = await durable(env.WRITES, subject as string, (writes) => writes.claim(key as string, actor, asked as string));
-  return Response.json({ claimed });
-}
 
 /**
  * A server or a device of the network's asks who's here, of the keys it names: `?keys=<key>,<key>`, and is told
