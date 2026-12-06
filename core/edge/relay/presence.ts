@@ -18,6 +18,7 @@
 // to the network's servers through the edge's tunnel (`origin.ts`), and given each as it next says what it is.
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
+import { durable } from "../durable.ts";
 import { notify } from "../origin.ts";
 import { servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
@@ -220,7 +221,7 @@ export class Presence extends DurableObject<Env> {
     );
     try {
       // Disposed of as it's read, so the updater's call ends as it answers, as Cloudflare's RPC lifecycle has it.
-      using answered = await this.env.UPDATER.getByName("network").update(input, servers);
+      using answered = await durable(this.env.UPDATER, "network", (updater) => updater.update(input, servers));
       if (answered.broadcast) {
         await this.ctx.storage.put("update", answered.broadcast);
         this.ctx.waitUntil(notify(this.env, answered.broadcast));
@@ -269,7 +270,7 @@ export class Presence extends DurableObject<Env> {
    */
   tell() {
     if (!this.cloudflare || !this.env.SERVER) return;
-    this.ctx.waitUntil(this.env.SERVER.getByName("server").look().catch((error) => console.log(JSON.stringify({ presence: "Cloudflare server not told", error: String(error) }))));
+    this.ctx.waitUntil(durable(this.env.SERVER, "server", (server) => server.look()).catch((error) => console.log(JSON.stringify({ presence: "Cloudflare server not told", error: String(error) }))));
   }
 
   /**

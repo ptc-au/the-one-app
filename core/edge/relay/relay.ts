@@ -13,7 +13,8 @@ import { reached } from "../origin.ts";
 import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
-import { here as asked, presence, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
+import { durable } from "../durable.ts";
+import { presence, spoken, talk, SPEAKS, type Presence, type Protocol, type ServerDaemonStatus, type ServerMembership } from "./common.ts";
 
 /** What a range is, said: `1`, `1 to 2`, or `none`. */
 const named = (protocol: Protocol | undefined) => (!protocol ? "none" : protocol.oldest === protocol.newest ? `${protocol.oldest}` : `${protocol.oldest} to ${protocol.newest}`);
@@ -85,7 +86,7 @@ async function handleWrites(env: Env, request: Request) {
   const text = (value: unknown, most: number) => typeof value === "string" && value.length > 0 && value.length <= most;
   if (!text(subject, 200) || !text(key, 100) || !/^\d{13}-[A-Za-z0-9_-]{16,64}$/.test(key as string) || typeof actor !== "string" || actor.length > 200 || !text(asked, 100))
     return refuse(400, `A server claims a key with {"subject", "key": <13 digits>-<16 to 64 of base64url>, "actor", "asked"}`);
-  const claimed = await env.WRITES.getByName(subject as string).claim(key as string, actor, asked as string);
+  const claimed = await durable(env.WRITES, subject as string, (writes) => writes.claim(key as string, actor, asked as string));
   return Response.json({ claimed });
 }
 
@@ -225,4 +226,4 @@ async function handleReleased(env: Env, request: Request) {
 }
 
 /** Gives what `call` gives of the network's one `Presence` (`presence.ts`). */
-const relay = <T,>(env: Env, call: (presence: DurableObjectStub<import("./presence.ts").Presence>) => Promise<T>) => asked(env.PRESENCE, call);
+const relay = <T,>(env: Env, call: (presence: DurableObjectStub<import("./presence.ts").Presence>) => Promise<T>) => durable(env.PRESENCE, "network", call);

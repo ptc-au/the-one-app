@@ -8,6 +8,7 @@
 // and who they are is the app's to say that signs people in: it's bound here as WHO, by `edge.js`, and asked
 // `who(request)` (`apps/sign-in/edge/worker.ts`). With no such app, only devices signing with their key come in.
 import { verifiedKey, unsigned, hex } from "../ask.ts";
+import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import type { Request as Asked } from "../server/decide.ts";
 import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
@@ -181,10 +182,10 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   const asked = routes(body);
   if (asked && !who.session && who.apps) return withCookies(await router(env, asked, new URL(request.url).origin, who), who.cookies);
   // What an assistant has seen is kept here, as it says none itself; a browser's page keeps its own.
-  const seen = who.session ? undefined : env.SEEN.getByName(who.device);
-  const said = await attested(env, who, seen ? withSeen(body, await seen.seen()) : body);
+  const keeps = !who.session;
+  const said = await attested(env, who, keeps ? withSeen(body, await durable(env.SEEN, who.device, (seen) => seen.seen())) : body);
   const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
-  if (seen) await sawIn(seen, answer);
+  if (keeps) await sawIn(env, who.device, answer);
   if (!(await nobodys(answer))) return withCookies(answer, who.cookies);
   if (who.challenge) return new Response(null, { status: 401, headers: { "www-authenticate": who.challenge } });
   // A browser is told why, which it shows where it signs in again (`clients/web/host.js`), where signing in again
@@ -226,13 +227,13 @@ function withSeen(body: string, seen: Record<string, number>) {
 }
 
 /** Keeps what the answer says was seen (`_meta.session`), before it's answered, so the next request says it. */
-async function sawIn(seen: DurableObjectStub<import("./seen.ts").Seen>, answer: Response) {
+async function sawIn(env: Env, device: string, answer: Response) {
   if (!answer.headers.get("content-type")?.startsWith("application/json")) return;
   const said = await answer
     .clone()
     .json()
     .then((json: any) => json?.result?._meta?.session, () => undefined);
-  if (typeof said === "object" && said !== null) await seen.saw(said);
+  if (typeof said === "object" && said !== null) await durable(env.SEEN, device, (seen) => seen.saw(said));
 }
 
 /**

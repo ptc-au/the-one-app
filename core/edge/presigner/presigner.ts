@@ -10,6 +10,7 @@
 // lately, and runs no app code. An app's part is given only `Network` or `Own`: nothing but an ask signed by a
 // server's key reaches the rest.
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { durable } from "../durable.ts";
 import { forward, notify } from "../origin.ts";
 import { presence } from "../relay/common.ts";
 import { AwsClient } from "aws4fetch";
@@ -138,7 +139,7 @@ export class Network extends WorkerEntrypoint<Env> {
       const was: string[] | null = got.ok ? await got.json() : null;
       if (was?.includes(key)) return;
       // Said before it's written, as a server's write of it is (`write`).
-      await changes(this.env).hold(was === null ? "absent" : "any");
+      await changes(this.env, (lists) => lists.hold(was === null ? "absent" : "any"));
       const condition: Record<string, string> = was === null ? { "if-none-match": "*" } : { "if-match": got.headers.get("etag")! };
       const wrote = await bucket(this.env).fetch(at, { method: "PUT", body: JSON.stringify([...(was ?? []), key]), headers: condition });
       if (wrote.ok) return;
@@ -244,7 +245,7 @@ export class Own extends WorkerEntrypoint<Env, { app: string }> {
   /** Tells `Changes` of a write of a log's entry before it's made, as `sign` does. */
   async writing(name: string) {
     const key = `${NETWORK}own/${this.ctx.props.app}/${name}`;
-    if (LOG.test(key)) await changes(this.env).writing(key);
+    if (LOG.test(key)) await changes(this.env, (lists) => lists.writing(key));
   }
 }
 
@@ -310,9 +311,9 @@ async function sign(env: Env, by: string, token: string | null, body: string) {
   const refused = await allowed(env, by, token, ask);
   if (refused) return problem(403, refused);
   // Said before it's signed, so no list read from now on is believed until what's signed has had its time to land.
-  if (LIST.test(ask.key)) await changes(env).hold(ask.operation === "write" ? "absent" : "any");
-  if (MEMBERS.test(ask.key)) await changes(env).hold("any");
-  if (LOG.test(ask.key)) await changes(env).writing(ask.key);
+  if (LIST.test(ask.key)) await changes(env, (lists) => lists.hold(ask.operation === "write" ? "absent" : "any"));
+  if (MEMBERS.test(ask.key)) await changes(env, (lists) => lists.hold("any"));
+  if (LOG.test(ask.key)) await changes(env, (lists) => lists.writing(ask.key));
   const { method, url, headers } = request(env, ask);
   url.searchParams.set("X-Amz-Expires", String(SIGNED_FOR));
   const signed = await bucket(env).sign(url, { method, headers, aws: { signQuery: true } });
@@ -340,9 +341,9 @@ async function write(env: Env, by: string, token: string | null, ask: string, se
   if (refused) return problem(403, refused);
   if (LIST.test(asked.key)) return listed(env, by, asked, await sent.text());
   // Said before it's sent, so no list read from now on is believed until what's sent has had its time to land.
-  if (LIST.test(asked.key)) await changes(env).hold(asked.operation === "write" ? "absent" : "any");
-  if (MEMBERS.test(asked.key)) await changes(env).hold("any");
-  if (LOG.test(asked.key)) await changes(env).writing(asked.key);
+  if (LIST.test(asked.key)) await changes(env, (lists) => lists.hold(asked.operation === "write" ? "absent" : "any"));
+  if (MEMBERS.test(asked.key)) await changes(env, (lists) => lists.hold("any"));
+  if (LOG.test(asked.key)) await changes(env, (lists) => lists.writing(asked.key));
   const { method, url, headers } = request(env, asked);
   headers["content-length"] = length;
   headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
@@ -376,7 +377,7 @@ async function listed(env: Env, by: string, asked: Ask, list: string) {
   const was: string[] = got.ok ? await got.json() : [by];
   const added = keys.filter((key) => !was.includes(key));
   if (added.length) return problem(403, `Only an owner of the network puts a server on its list, with add_server: ${added.map((key) => `${key.slice(0, 8)}…`).join(", ")} isn't on it`);
-  await changes(env).hold(asked.operation === "write" ? "absent" : "any");
+  await changes(env, (lists) => lists.hold(asked.operation === "write" ? "absent" : "any"));
   const { method, url, headers } = request(env, asked);
   const wrote = await bucket(env).fetch(url, { method, headers, body: list });
   return new Response(wrote.body, { status: wrote.status, headers: { "content-type": "application/octet-stream" } });
@@ -414,7 +415,7 @@ async function read(env: Env, by: string, token: string | null, body: string) {
   }
   if (!response) return new Response(null, { status: 404, headers: { "content-type": "application/octet-stream" } });
   const got = await response;
-  if (asked && got.status === 404) await changes(env).absent(ask.key);
+  if (asked && got.status === 404) await changes(env, (lists) => lists.absent(ask.key));
   const tag = got.headers.get("etag");
   const write = got.headers.get("x-amz-meta-one-write");
   // Only what the presigner says itself is JSON, so a server tells it from the bucket's answer by its type. A blob's
@@ -637,7 +638,7 @@ export class Changes extends DurableObject<Env> {
   }
 }
 
-export const changes = (env: Env) => env.CHANGES.getByName("lists");
+export const changes = <R>(env: Env, call: (lists: DurableObjectStub<Changes>) => Promise<R>) => durable(env.CHANGES, "lists", call);
 
 /** A log entry's key, as its log's prefix and its number. */
 const numbered = (key: string): [string, number] => [key.slice(0, -16), Number(key.slice(-16))];
@@ -655,7 +656,7 @@ export function reader(env: Env, key?: string): Lists {
     // What's asked for before this request next waits is asked for at once: `allowed` asks for every list it needs so.
     if (!asking) {
       const [prefixes, about] = [[] as string[], lists.asked ? undefined : key];
-      asking = { prefixes, asked: Promise.resolve().then(() => ((asking = undefined), changes(env).ask(prefixes, about))) };
+      asking = { prefixes, asked: Promise.resolve().then(() => ((asking = undefined), changes(env, (lists) => lists.ask(prefixes, about)))) };
       lists.asked ??= asking.asked;
     }
     const at = asking.prefixes.push(prefix) - 1;

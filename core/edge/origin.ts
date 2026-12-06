@@ -12,7 +12,8 @@
 // long held calls have found none is how a server that went without a word is taken as gone.
 import { hex } from "./ask.ts";
 import type { Request } from "./server/decide.ts";
-import { SPEAKS, here } from "./relay/common.ts";
+import { durable } from "./durable.ts";
+import { SPEAKS } from "./relay/common.ts";
 
 /** A W3C `traceparent`: its trace and span. */
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
@@ -54,7 +55,7 @@ export function step(parent: string | undefined, name: string, start: number, at
  * stop left with a replica were held and failed for a minute before one woke it (PTC, 4 Dec).
  */
 export async function reached(env: Env, request: Request, answer: Response): Promise<Response> {
-  if (answer.status === 530 || answer.status === 502 || answer.status === 503 || answer.status === 504) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
+  if (answer.status === 530 || answer.status === 502 || answer.status === 503 || answer.status === 504) await durable(env.PRESENCE, "network", (presence) => presence.unserved(request)).catch(() => {});
   return answer;
 }
 
@@ -121,7 +122,7 @@ export async function forward(env: Env, message: string, hold = HOLD, signal?: A
 
 /** `why` no server took a call, which `Presence` is told where it's no server's answer (`unserved`): a call the edge gave up on counts, as one that found none (`reached`) does. */
 async function gaveUp(env: Env, request: Request, why: string, unanswered: boolean): Promise<Forwarded> {
-  if (unanswered) await here(env.PRESENCE, (presence) => presence.unserved(request)).catch(() => {});
+  if (unanswered) await durable(env.PRESENCE, "network", (presence) => presence.unserved(request)).catch(() => {});
   return { why };
 }
 

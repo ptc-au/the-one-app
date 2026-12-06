@@ -11,7 +11,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { EdgeDeploy } from "../deployer/deployer.ts";
 import { changes } from "../presigner/presigner.ts";
-import { here } from "../relay/common.ts";
+import { durable } from "../durable.ts";
 import { digest, expire, hidden, initial, pseudonymous, said, statusOf, update, type ActsFor, type Input, type Presence, type Reported, type Said, type State } from "./rules.ts";
 
 declare global {
@@ -64,14 +64,14 @@ export class NetworkUpdater extends DurableObject<Env> {
       changed: expired.changed,
     });
     say(expired.said);
-    await here(this.env.PRESENCE, (presence) => presence.updated(expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true }));
+    await durable(this.env.PRESENCE, "network", (presence) => presence.updated(expired.due ? { now: true } : expired.changed ? { expired: true } : { status: true }));
   }
 
   /** Has the deployer deploy the edge of `build` by `until`, or says at once that it can't, as where it isn't deployed yet. */
   async deploy({ build, until }: { build: string; until: number }) {
-    if (this.env.DEPLOYER) return this.env.DEPLOYER.getByName("edge").deploy({ build, until, bucket: this.env.BUCKET });
+    if (this.env.DEPLOYER) return durable(this.env.DEPLOYER, "edge", (deployer) => deployer.deploy({ build, until, bucket: this.env.BUCKET }));
     const why = "the network has no deployer yet: its owner deploys the edge once from where releases are made (`bun edge.js deploy`)";
-    this.ctx.waitUntil(here(this.env.PRESENCE, (presence) => presence.updated({ edge_deploy: { build, why, setup: true } })));
+    this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.updated({ edge_deploy: { build, why, setup: true } })));
   }
 
   async reported(): Promise<Record<string, Reported>> {
@@ -85,7 +85,7 @@ export class NetworkUpdater extends DurableObject<Env> {
    */
   async actsFor(presence: Record<string, Presence | null>): Promise<ActsFor> {
     try {
-      return await changes(this.env).actsFor(Object.keys(presence));
+      return await changes(this.env, (lists) => lists.actsFor(Object.keys(presence)));
     } catch (error) {
       console.log(JSON.stringify({ telemetry: { name: "network update", start: Date.now(), end: Date.now(), attributes: {}, error: `Whom each server acts for wasn't read: ${error}` } }));
       return undefined;

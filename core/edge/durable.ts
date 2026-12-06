@@ -1,0 +1,40 @@
+// How the edge's Workers call a Durable Object: every call goes through `durable`.
+
+/**
+ * How long a call to a Durable Object is tried again, in milliseconds. A deploy resets the objects on the code before
+ * (`Error: Durable Object reset because its code was updated.`) and leaves them on it while they're busy, up to
+ * `max_delay` in `wrangler.jsonc`. Cloudflare marks such an error `retryable` and has callers try again, on a new
+ * stub, waiting longer each time, here up to a second, so a try comes soon after the switch. An `overloaded` one isn't
+ * tried again, as the docs say. It's within what a server waits for an answer, 15 seconds.
+ */
+const SWITCH = 12_000;
+
+type Options = {
+  /** Where the object is made, for its first call (`getByName`'s `locationHint`). */
+  hint?: DurableObjectLocationHint;
+  /** Whether the call is safe to make twice, as one that reads, or that the object keeps once, is. `true` unless said. */
+  repeat?: boolean;
+};
+
+/**
+ * Gives what `call` gives of the object `name` of `namespace`, tried again, with a new stub, for up to `SWITCH` where
+ * its error is `retryable` and not `overloaded`, and the call is safe to repeat.
+ */
+export async function durable<T extends Rpc.DurableObjectBranded | undefined, R>(
+  namespace: DurableObjectNamespace<T>,
+  name: string,
+  call: (stub: DurableObjectStub<T>) => Promise<R>,
+  { hint, repeat = true }: Options = {},
+): Promise<R> {
+  const until = Date.now() + SWITCH;
+  for (let wait = 250; ; wait = Math.min(wait * 2, 1_000)) {
+    try {
+      return await call(namespace.getByName(name, hint ? { locationHint: hint } : undefined));
+    } catch (error) {
+      const { retryable, overloaded } = error as { retryable?: boolean; overloaded?: boolean };
+      if (!repeat || !retryable || overloaded || Date.now() + wait > until) throw error;
+      console.log(JSON.stringify({ durable: "tried again", name, error: String(error) }));
+      await scheduler.wait(wait);
+    }
+  }
+}

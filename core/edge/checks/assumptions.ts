@@ -21,6 +21,12 @@ export const assumptions = [
     rulesOut: "the network's update never waking for a deadline it set (`checks/update.ts` lets time pass to it)",
   },
   {
+    id: "do-reset-retryable",
+    says: "A call to a Durable Object that fails because a deploy reset it (`Durable Object reset because its code was updated.`) or its connection broke has an error with `retryable` true, and asking again on a new stub reaches the object on its new code. An error with `overloaded` true says the object is shedding load, and asking again makes it worse.",
+    doc: "https://developers.cloudflare.com/durable-objects/best-practices/error-handling/",
+    rulesOut: "a deploy of the edge failing the calls running in its objects (`durable.ts` asks again where `retryable` and not `overloaded`, and only where the call is safe to repeat)",
+  },
+  {
     id: "do-rpc-cron",
     says: "A call from one Worker's Durable Object to another's (`Presence.tell` to `Server.look`) may fail or never arrive, and a Worker's cron trigger runs its scheduled handler each minute its expression names, whatever else was or wasn't sent.",
     doc: "https://developers.cloudflare.com/durable-objects/best-practices/error-handling/, https://developers.cloudflare.com/workers/configuration/cron-triggers/",

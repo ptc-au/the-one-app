@@ -11,7 +11,7 @@ import relay from "./relay/relay.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
 import { followCore } from "./updater/core.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
-import { here } from "./relay/common.ts";
+import { durable } from "./durable.ts";
 
 export { Network, Own, Changes } from "./presigner/presigner.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
@@ -73,7 +73,7 @@ export default {
     const failed = (outcome: boolean) => {
       const { kept, report } = tallied(counted, Date.now(), outcome);
       counted = kept;
-      if (report) ctx.waitUntil(here(env.PRESENCE, (presence) => presence.failed()).catch(() => {}));
+      if (report) ctx.waitUntil(durable(env.PRESENCE, "network", (presence) => presence.failed()).catch(() => {}));
     };
     try {
       const answer = await handle(request, env, ctx);

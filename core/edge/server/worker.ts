@@ -23,7 +23,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import type { Network } from "../presigner/presigner.ts";
-import { here as asked, type Presence } from "../relay/common.ts";
+import { durable } from "../durable.ts";
+import type { Presence } from "../relay/common.ts";
 import type { Presence as Here } from "../relay/presence.ts";
 import { APPS } from "./apps.ts";
 import { decide, type Kept } from "./decide.ts";
@@ -83,14 +84,14 @@ const PLACES = ["wnam", "enam", "sam", "weur", "eeur", "apac", "oc", "afr", "me"
  * edge says (`Network.location`): only its first call is placed by the hint, and none is given where the bucket's place
  * is none of those, as where it's up to Cloudflare.
  */
-async function object(env: ServerEnv, name = "server") {
+async function object<R>(env: ServerEnv, call: (server: DurableObjectStub<Server>) => Promise<R>, name = "server") {
   const place = (await env.NETWORK.location())?.toLowerCase();
-  return env.SERVER.getByName(name, { locationHint: PLACES.find((one) => one === place) });
+  return durable(env.SERVER, name, call, { hint: PLACES.find((one) => one === place) });
 }
 
 export default {
   async scheduled(_controller, env) {
-    await (await object(env)).look();
+    await object(env, (server) => server.look());
   },
 } satisfies ExportedHandler<ServerEnv>;
 
@@ -137,7 +138,7 @@ export class Server extends DurableObject<ServerEnv> {
     // Asked in one call, tunnel first, as where the tunnel has no replica `Presence` takes the servers it lost as gone.
     // Asked while it runs too: aside, it's no replica (`core/runtime/src/serve/tunnel.rs`), so the tunnel losing
     // the server it stepped aside for is seen. Disposed of once it's copied, so the call ends as it answers.
-    using looked = await asked(this.env.PRESENCE, (presence) => presence.looked());
+    using looked = await durable(this.env.PRESENCE, "network", (presence) => presence.looked());
     const { tunnel, unserved, servers: listed } = looked;
     const servers = listed.filter((key) => key !== mine);
     const here: Record<string, Presence | null> = Object.fromEntries(Object.entries(looked.presence));
@@ -179,7 +180,7 @@ export class Server extends DurableObject<ServerEnv> {
     const image = container.images.server;
     if (image !== (await storage.get<string>("warmed"))) {
       await storage.put("warmed", image);
-      for (let at = 0; at < WARMS; at++) this.ctx.waitUntil((await object(this.env, `warm ${at}`)).warm(image));
+      for (let at = 0; at < WARMS; at++) this.ctx.waitUntil(object(this.env, (server) => server.warm(image), `warm ${at}`));
     }
   }
 
@@ -201,7 +202,7 @@ export class Server extends DurableObject<ServerEnv> {
     const identity = await this.ctx.storage.get<string>("identity");
     // What the network's servers say of their environment, as they last started, over
     // what its Worker's secrets give (`/relay/environment`).
-    const environment = await asked(this.env.PRESENCE, async (presence) => ({ ...(await presence.environment()) }));
+    const environment = await durable(this.env.PRESENCE, "network", async (presence) => ({ ...(await presence.environment()) }));
     this.container.start({
       image: this.container.images.server,
       instance: INSTANCE,
@@ -223,7 +224,7 @@ export class Server extends DurableObject<ServerEnv> {
     // shared type of `ctx.exports` doesn't know of.
     await this.container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
     const key = await this.ctx.storage.get<string>("key");
-    if (key) await asked(this.env.PRESENCE, (presence) => presence.starting(key));
+    if (key) await durable(this.env.PRESENCE, "network", (presence) => presence.starting(key));
     console.log(JSON.stringify({ server: "started", why, joined: !!identity, environment: Object.keys(environment).length }));
   }
 

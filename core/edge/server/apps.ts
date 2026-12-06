@@ -16,6 +16,7 @@
  * it again.
  */
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
+import { durable } from "../durable.ts";
 
 export const APPS = "10.0.0.9:80";
 /** How long a container has to answer on its port once it's started, as a pod's readiness probe allows. */
@@ -43,21 +44,22 @@ export class Apps extends WorkerEntrypoint<ServerEnv> {
     const url = new URL(request.url);
     if (url.pathname === "/start" && request.method === "POST") {
       const { name, ...start } = (await request.json()) as { name: string } & Start;
-      const why = await this.env.APP_CONTAINER.getByName(name).start(start);
+      const why = await durable(this.env.APP_CONTAINER, name, (app) => app.start(start));
       return why ? new Response(why, { status: 502 }) : new Response("up");
     }
     if (url.pathname === "/stop" && request.method === "POST") {
       const { name } = (await request.json()) as { name: string };
-      await this.env.APP_CONTAINER.getByName(name).stop();
+      await durable(this.env.APP_CONTAINER, name, (app) => app.stop());
       return Response.json({});
     }
     if (url.pathname === "/running" && request.method === "POST") {
       const { name } = (await request.json()) as { name: string };
-      return Response.json({ running: await this.env.APP_CONTAINER.getByName(name).running() });
+      return Response.json({ running: await durable(this.env.APP_CONTAINER, name, (app) => app.running()) });
     }
     const [, c, name, ...rest] = url.pathname.split("/");
     if (c !== "c" || !name) return new Response(`Nothing at ${url.pathname}: an app's container is at /c/<name>/`, { status: 404 });
-    return this.env.APP_CONTAINER.getByName(name).fetch(new Request(new URL(`/${rest.join("/")}${url.search}`, url), request));
+    // Its body is read once, so it isn't asked again.
+    return durable(this.env.APP_CONTAINER, name, (app) => app.fetch(new Request(new URL(`/${rest.join("/")}${url.search}`, url), request)), { repeat: false });
   }
 }
 

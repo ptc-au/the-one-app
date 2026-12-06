@@ -1,19 +1,9 @@
 // What the edge (`relay.ts`, `presence.ts`) and the network's Cloudflare server's Worker (`server/worker.ts`) both say:
-// what a server says of itself, and how the Durable Object of who's here is reached.
-import type { Presence as Here } from "./presence.ts";
+// what a server says of itself, and the keys of who's here.
+import { durable } from "../durable.ts";
 /** The protocols the edge speaks, and the cutoff for parts too old to say theirs (`core/protocol.json`). */
 import PROTOCOL_CONFIG from "../../protocol.json";
 
-/**
- * How long a call to the Durable Object of who's here is tried again, in milliseconds. A deploy leaves the object on the
- * code before while it's busy, up to `max_delay` in `wrangler.jsonc`, and a Worker on either side of the deploy may
- * call it meanwhile, as Cloudflare says (Durable Objects' "Code updates"): a call the other doesn't take yet, or no
- * longer, fails until it's switched over. That's also what a reset or a broken connection to it fails with, which
- * Cloudflare has callers try again, on a new stub, waiting longer each time, here up to a second, so a try comes soon
- * after it's switched over. An overloaded one isn't tried again. It's within what a server waits for an answer,
- * 15 seconds.
- */
-const SWITCH = 12_000;
 /** The protocols a part speaks, from `oldest` to `newest` (`core/protocol.json`). */
 export type Protocol = { oldest: number; newest: number };
 /** The protocols the edge speaks, from `oldest` to `newest`. */
@@ -63,23 +53,9 @@ export interface Presence {
   answered?: boolean;
 }
 
-/** Gives what `call` gives of the network's one `Presence`, tried again for up to `SWITCH` where it fails. */
-export async function here<T>(presences: DurableObjectNamespace<Here>, call: (presence: DurableObjectStub<Here>) => Promise<T>): Promise<T> {
-  const until = Date.now() + SWITCH;
-  for (let wait = 250; ; wait = Math.min(wait * 2, 1_000)) {
-    try {
-      return await call(presences.getByName("network"));
-    } catch (error) {
-      if ((error as { overloaded?: boolean }).overloaded || Date.now() + wait > until) throw error;
-      console.log(JSON.stringify({ presence: "tried again", error: String(error) }));
-      await scheduler.wait(wait);
-    }
-  }
-}
-
 /** Whether each of `keys`, servers' and devices', is here (`Presence`), or `null` for one never seen. */
 export async function presence(env: Env, keys: string[]): Promise<Record<string, Presence | null>> {
   // Disposed of once it's copied, so the relay's call ends as it answers. Its own keys are copied, not its disposer.
-  using presence = await here(env.PRESENCE, (presence) => presence.presence(keys));
+  using presence = await durable(env.PRESENCE, "network", (presence) => presence.presence(keys));
   return Object.fromEntries(Object.entries(presence));
 }

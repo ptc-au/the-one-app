@@ -8,7 +8,7 @@
 // after it publishes that, so a network's `latest` for a kind of machine moves once its installer is published, and a
 // client is never told of a build its network has no app of.
 import { networkApp } from "../presigner/presigner.ts";
-import { here } from "../relay/common.ts";
+import { durable } from "../durable.ts";
 
 import { RELEASES } from "./releases.ts";
 /** The kinds of machine the core makes builds for, as `core/runtime/src/serve/builds.rs` names them. */
@@ -67,7 +67,7 @@ export async function followCore(env: Env): Promise<string | undefined> {
     }
   }
   const published = Object.values(serving).sort((a, b) => count(b) - count(a))[0];
-  if (published) await here(env.PRESENCE, (presence) => presence.updated({ published, latest, serving }));
+  if (published) await durable(env.PRESENCE, "network", (presence) => presence.updated({ published, latest, serving }));
   return published;
 }
 

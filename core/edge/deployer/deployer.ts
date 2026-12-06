@@ -10,7 +10,7 @@
 // `tooling/release` packs), taken only as the platform signed it (`RELEASE_KEY`), as `one` takes a build.
 import { DurableObject, WorkflowEntrypoint, type WorkflowEvent, type WorkflowStep } from "cloudflare:workers";
 import { hexToBytes } from "@noble/hashes/utils.js";
-import { here } from "../relay/common.ts";
+import { durable } from "../durable.ts";
 import type { Presence } from "../relay/presence.ts";
 import { RELEASE_KEY, RELEASES } from "../updater/releases.ts";
 import { deploy, made, untar } from "./deploy.ts";
@@ -76,7 +76,7 @@ export class EdgeDeploy extends DurableObject<DeployerEnv> {
   /** Tells the network's updater how the deploy of `asked.build` ended, and forgets it. */
   async ended(asked: Asked, how: { why?: string; setup?: boolean }) {
     await this.ctx.storage.delete(["asked", "started"]);
-    await here(this.env.PRESENCE, (presence) => presence.updated({ edge_deploy: { build: asked.build, ...how } }));
+    await durable(this.env.PRESENCE, "network", (presence) => presence.updated({ edge_deploy: { build: asked.build, ...how } }));
   }
 }
 
