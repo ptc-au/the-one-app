@@ -74,9 +74,9 @@ struct OpenApp: OpenIntent {
     }
 }
 
-/// Tells Device Activity whether this iPhone is on its charger, as a Shortcuts automation runs it when the phone is
-/// plugged in or unplugged, without opening the app: the app's Rust tells it (`charger` in src/lib.rs), once its client
-/// has opened.
+/// Tells your network whether this iPhone is on its charger, as a Shortcuts automation runs it when the phone is
+/// plugged in or unplugged, without opening the app: the app's Rust publishes `device.power` (`charger` in src/lib.rs),
+/// once its client has opened.
 @available(iOS 17.0, *)
 struct OnCharger: AppIntent {
     static let title: LocalizedStringResource = "On Charger"
@@ -103,7 +103,7 @@ struct OnChargerFailed: Error, CustomLocalizedStringResourceConvertible {
     var localizedStringResource: LocalizedStringResource { "Your network wasn't told. Is this app signed in?" }
 }
 
-/// Where the app's Rust says whether Device Activity was told (`charger` in src/lib.rs), for each `OnCharger` it was
+/// Where the app's Rust says whether the network was told (`charger` in src/lib.rs), for each `OnCharger` it was
 /// given, by the id it was given with.
 @objc(OneChargerReported)
 final class OneChargerReported: NSObject {

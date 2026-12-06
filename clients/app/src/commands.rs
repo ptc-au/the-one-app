@@ -143,6 +143,7 @@ pub(crate) async fn update() -> Result<String, String> {
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_theone_client_MainActivity_visible(_env: jni::JNIEnv, _activity: jni::objects::JObject, on_screen: jni::sys::jboolean) {
+    crate::suspended::android_visible(on_screen != 0);
     if crate::opened_views().is_none() {
         return;
     }

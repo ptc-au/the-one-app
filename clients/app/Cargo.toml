@@ -43,10 +43,13 @@ window = [
   "dep:remote_shell_client",
   "dep:chrome_client",
   "dep:objc2",
+  "dep:objc2-app-kit",
   "dep:objc2-core-foundation",
   "dep:objc2-foundation",
   "dep:objc2-ui-kit",
   "dep:gtk",
+  "dep:zbus",
+  "dep:futures-util",
   "dep:resvg",
   "dep:windows",
   "dep:ico",
@@ -142,20 +145,25 @@ rlimit = "0.11"
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 objc2 = { version = "0.6", optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSNotification"], optional = true }
 # What the system counts as the app's graphics memory (`TASK_VM_INFO`'s ledger), for its memory report (`memory`).
 mach2 = "0.6"
 
-# A Mac app's menu bar (`host`, `computer`), and each app's icon as its bundle's .icns (`shortcuts`).
+# A Mac app's menu bar (`host`, `computer`), each app's icon as its bundle's .icns (`shortcuts`), and sleep/wake notices (`suspended`).
 [target.'cfg(target_os = "macos")'.dependencies]
 icns = { version = "0.5", default-features = false, optional = true }
 muda = { version = "0.20", optional = true }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSGeometry"], optional = true }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace"], optional = true }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "NSGeometry", "NSNotification"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # Its ring, as a StatusNotifierItem over D-Bus, as KDE's and GNOME's (with its extension) panels show one, Wayland's too.
 tray-icon = { version = "0.25", optional = true, default-features = false, features = ["ksni"] }
 # The program's name and class, as GTK's windows have them (`computer::launcher`), and GTK's alert (`alert`).
 gtk = { version = "0.18", optional = true }
+# Sleep/wake notices from systemd-logind (`PrepareForSleep` on the system D-Bus, `suspended`).
+zbus = { version = "5", optional = true }
+futures-util = { version = "0.3", optional = true }
 
 # A push that wakes the phone starts the client without its window (`Java_app_theone_client_Notifications_wake`).
 [target.'cfg(target_os = "android")'.dependencies]
@@ -186,4 +194,4 @@ libc = "=0.2.189"
 # A tap on the status bar scrolls the app that's showing to its top (`status_bar`), and a swipe in from the edge
 # takes an app home (`edge`).
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"], optional = true }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIGeometry", "UIGestureRecognizer", "UIInterface", "UIPanGestureRecognizer", "UIResponder", "UIScreenEdgePanGestureRecognizer", "UIScrollView", "UIView", "UIWindow"], optional = true }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIApplication", "UIGeometry", "UIGestureRecognizer", "UIInterface", "UIPanGestureRecognizer", "UIResponder", "UIScreenEdgePanGestureRecognizer", "UIScrollView", "UIView", "UIWindow"], optional = true }

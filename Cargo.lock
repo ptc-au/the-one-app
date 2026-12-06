@@ -333,6 +333,7 @@ dependencies = [
  "dirs",
  "ed25519-dalek 3.0.0",
  "encryption",
+ "futures-util",
  "global-hotkey",
  "gtk",
  "icns",
@@ -346,6 +347,7 @@ dependencies = [
  "notifications_client",
  "notify",
  "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit 0.3.2",
@@ -375,6 +377,7 @@ dependencies = [
  "url",
  "widgets",
  "windows",
+ "zbus 5.19.0",
 ]
 
 [[package]]

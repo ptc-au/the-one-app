@@ -36,4 +36,34 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://developer.apple.com/documentation/technotes/tn3179-understanding-local-network-privacy",
         rules_out: "a Mac's local network privacy needing more than the one permission given to the app; a shim's copy of the program (`shortcuts.rs`) with the app's UUID",
     },
+    Assumption {
+        id: "macos-sleep-wake",
+        says: "macOS posts NSWorkspaceWillSleepNotification before the machine sleeps and NSWorkspaceDidWakeNotification when it wakes, on NSWorkspace.sharedWorkspace.notificationCenter.",
+        doc: "https://developer.apple.com/documentation/appkit/nsworkspace/willsleepnotification",
+        rules_out: "the machine sleeping and waking without NSWorkspace posting will-sleep and did-wake notices (`suspended.rs`)",
+    },
+    Assumption {
+        id: "ios-background-foreground",
+        says: "iOS posts UIApplicationDidEnterBackgroundNotification when the app enters the background (where iOS suspends it) and UIApplicationWillEnterForegroundNotification when it returns to the foreground, not on initial launch.",
+        doc: "https://developer.apple.com/documentation/uikit/uiapplication/didenterbackgroundnotification",
+        rules_out: "iOS suspending the app in the background without posting background/foreground lifecycle notices (`suspended.rs`)",
+    },
+    Assumption {
+        id: "windows-power-broadcast",
+        says: "Windows sends WM_POWERBROADCAST with PBT_APMSUSPEND when suspending and PBT_APMRESUMEAUTOMATIC whenever the system resumes from sleep, to all top-level windows (not HWND_MESSAGE windows).",
+        doc: "https://learn.microsoft.com/en-us/windows/win32/power/wm-powerbroadcast",
+        rules_out: "Windows suspending and resuming without sending WM_POWERBROADCAST to a top-level window (`suspended.rs`)",
+    },
+    Assumption {
+        id: "linux-logind-sleep",
+        says: "systemd-logind emits org.freedesktop.login1.Manager.PrepareForSleep(true) on the system D-Bus before suspending and PrepareForSleep(false) after resuming.",
+        doc: "https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.login1.html",
+        rules_out: "a systemd Linux host suspending and resuming without logind emitting PrepareForSleep (`suspended.rs`)",
+    },
+    Assumption {
+        id: "android-activity-lifecycle",
+        says: "Android calls Activity.onStop when the activity is no longer visible (where the system may freeze or suspend the process) and Activity.onStart when it returns to the foreground.",
+        doc: "https://developer.android.com/guide/components/activities/activity-lifecycle",
+        rules_out: "Android backgrounding and resuming the activity without onStop/onStart (`suspended.rs`, `MainActivity.kt`)",
+    },
 ];
