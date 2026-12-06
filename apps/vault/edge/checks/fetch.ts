@@ -341,7 +341,7 @@ export const scenarios: Scenario<FetchWorld>[] = [
     },
   },
   {
-    name: "OAuth refresh at edge with union of scopes (proactive on expiry/scopes, reactive on 401, invalid_grant)",
+    name: "OAuth refresh at edge with union of scopes (proactive on missing token or scopes, reactive on 401, invalid_grant)",
     world: () => makeWorld({ granted: false, apiRejectsFirstToken: true }),
     requests: {
       // Proactive refresh because requested scopes include gmail.modify not in grantedScopes.

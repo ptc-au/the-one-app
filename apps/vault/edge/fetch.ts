@@ -126,7 +126,6 @@ export class Refused extends Error {
 }
 
 const METHODS = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
-const REFRESH_SKEW_MS = 60_000;
 const HOP_BY_HOP = new Set([
   "connection",
   "keep-alive",
@@ -162,10 +161,10 @@ export function needsScopeRefresh(requested?: readonly string[], granted?: reado
   return mergeScopes(requested).some((s) => !have.has(s));
 }
 
-/** Whether an OAuth access token should be refreshed before sending the request. */
-export function needsTokenRefresh(oauth: OAuthConfig, hasAccessToken: boolean, now: number): boolean {
+/** Whether an OAuth access token must be refreshed before sending the request; one that expired is refreshed when the
+ * provider answers 401. */
+export function needsTokenRefresh(oauth: OAuthConfig, hasAccessToken: boolean): boolean {
   if (!hasAccessToken) return true;
-  if (typeof oauth.expiresAt === "number" && oauth.expiresAt <= now + REFRESH_SKEW_MS) return true;
   if (needsScopeRefresh(oauth.scopes, oauth.grantedScopes)) return true;
   return false;
 }
@@ -635,7 +634,6 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
     }
     headers.set("accept-encoding", "identity");
 
-    const now = (deps.now ?? Date.now)();
     const doFetch = deps.fetch ?? globalThis.fetch;
     const timeoutMs = (req.timeout ?? 30) * 1000;
     const reqBody =
@@ -688,7 +686,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
       let accessToken: string | null = null;
       let tokenHosts: string[] | undefined;
 
-      if (oauth && needsTokenRefresh(oauth, Boolean(given), now) && oauth.refreshToken) {
+      if (oauth && needsTokenRefresh(oauth, Boolean(given)) && oauth.refreshToken) {
         const fresh = await refreshOAuth(deps, asked.artifact, owner, subject, background, oauth, asked.signed, asked.outside, targetUrl, proving);
         accessToken = fresh.accessToken;
         tokenHosts = fresh.hosts;
