@@ -409,7 +409,7 @@ export default {
       .filter((item) => item.EventType);
     const reached = items.map(span).filter((reach) => reach !== undefined);
     const { otlp: made, batch } = taken();
-    await sendToPipelines(batch).catch(() => {});
+    await sendToPipelines(batch).catch((err) => console.warn("pipeline send failed:", err instanceof Error ? err.message : String(err)));
     if (Object.values(made).some(Boolean) || reached.length) await env.BATCH.get(env.BATCH.idFromName("edge")).add(made, reached);
     return new Response(null, { status: 204 });
   },
@@ -444,7 +444,7 @@ export class Batch extends DurableObject {
       }
     }
     const { otlp: ended, batch: endedBatch } = taken();
-    await sendToPipelines(endedBatch).catch(() => {});
+    await sendToPipelines(endedBatch).catch((err) => console.warn("pipeline send failed:", err instanceof Error ? err.message : String(err)));
     if (outage !== was) await (outage ? this.ctx.storage.put("outage", outage) : this.ctx.storage.delete("outage"));
     // One write, so what one Tail Worker event made is kept whole or not at all.
     const kept = Object.fromEntries(
