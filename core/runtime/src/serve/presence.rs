@@ -242,6 +242,7 @@ impl Lifecycle {
             return false;
         }
         open.moved = moved;
+        self.server.forget_servers();
         let aside = self.aside.load(Ordering::SeqCst);
         self.look_others().await;
         aside != self.aside.load(Ordering::SeqCst)

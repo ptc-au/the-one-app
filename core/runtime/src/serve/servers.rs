@@ -1,47 +1,25 @@
 //! The network's list of servers (`network/servers`): a server alone only takes one off it, so a hacked one can't put its
-//! own there. A server that joined once and never came back, as one does that started in a new work
-//! folder, stays on it and a client that asks each in turn waits on it, so each server takes off those that have not
-//! answered for long enough.
+//! own there. One that joined once and never came back stays on it until an owner takes it off (`remove_server`).
 use super::Server;
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// How often the servers on the list are asked, in seconds.
-pub const EVERY: u64 = 60;
-
-/// How long what's read of the list and the servers' addresses is kept, if the word of a change (`one/servers`) never came.
-const KEPT: Duration = Duration::from_secs(10 * 60);
 
 /// What this server has read of `network/servers` and each server's address, kept in memory: a server that joins, is
-/// taken off or comes back at another address says so (`one/servers`), and each looks again then.
+/// taken off or comes back at another address says so (`one/servers`), and each looks again then, and as the edge
+/// says one came or went (`presence.rs`).
 #[derive(Default)]
 pub struct Known {
-    at: Option<Instant>,
     keys: Option<Vec<String>>,
     addresses: HashMap<String, ::iroh::EndpointAddr>,
 }
 
-/// How long a server has gone without answering, from the first time it didn't, before it's taken off the list: one that's
-/// down for a restart, the night or a week away comes back to it, as a server taken off is put back only by an owner.
-pub const DEAD_AFTER: Duration = Duration::from_secs(7 * 24 * 60 * 60);
-
-/// How long a server has to answer a ping (`ping`).
-const WITHIN: Duration = Duration::from_secs(5);
-
 impl Server {
     /// The network's list of servers (`network/servers`).
     pub(super) async fn server_keys(&self) -> Result<Vec<String>, String> {
-        {
-            let mut known = self.known.lock().unwrap();
-            if known.at.is_some_and(|at| at.elapsed() > KEPT) {
-                *known = Known::default();
-            }
-            if let Some(keys) = &known.keys {
-                return Ok(keys.clone());
-            }
+        if let Some(keys) = &self.known.lock().unwrap().keys {
+            return Ok(keys.clone());
         }
         let bucket = self.config.bucket.clone();
         let keys: Vec<String> = tokio::task::spawn_blocking(move || bucket.read("network/servers"))
@@ -50,9 +28,7 @@ impl Server {
             .map_err(|e| e.to_string())?
             .and_then(|(b, _)| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
-        let mut known = self.known.lock().unwrap();
-        known.at.get_or_insert_with(Instant::now);
-        known.keys = Some(keys.clone());
+        self.known.lock().unwrap().keys = Some(keys.clone());
         Ok(keys)
     }
 
@@ -83,11 +59,12 @@ impl Server {
         Some(address)
     }
 
-    /// What the server `key` answers `message` over iroh within `WITHIN`, where it answers at all.
+    /// What the server `key` answers `message` over iroh, where it answers at all: where it isn't reached, iroh's
+    /// connection says so as QUIC's idle timeout ends it.
     async fn asked(&self, key: &str, address: &::iroh::EndpointAddr, message: &Value) -> Option<Value> {
         let answer = async {
             let reached = self.reach(key, address).await.ok()?;
-            tokio::time::timeout(WITHIN, reached.ask(message.to_string().as_bytes(), |_| {})).await.ok()?.ok()
+            reached.ask(message.to_string().as_bytes(), |_| {}).await.ok()
         }
         .await;
         // Where it doesn't answer, it may be at another address now.
@@ -145,49 +122,5 @@ impl Server {
         }
         self.listings().await.map_err(|e| format!("{e:#}"))?;
         Ok(json!({}))
-    }
-
-    /// Takes off the network's list each server, but this one, that hasn't answered for `dead_after`, keeping the last
-    /// server.
-    pub async fn prune(&self, dead_after: Duration) -> Result<(), String> {
-        let listed = self.server_keys().await?;
-        let others: Vec<&String> = listed.iter().filter(|k| **k != self.config.key).collect();
-        let answered = futures::future::join_all(others.iter().map(|k| self.answers(k))).await;
-        // Where none answers, it's this server that's cut off, as far as it can tell, so it takes none off.
-        if !answered.iter().any(|a| *a) {
-            return Ok(());
-        }
-        let now = Instant::now();
-        let mut dead = vec![];
-        {
-            let mut silent = self.held.silent.lock().unwrap();
-            silent.retain(|k, _| listed.contains(k));
-            for (key, answered) in others.iter().zip(answered) {
-                if answered {
-                    silent.remove(*key);
-                } else if now.duration_since(*silent.entry((*key).clone()).or_insert(now)) >= dead_after {
-                    dead.push((*key).clone());
-                }
-            }
-        }
-        if dead.is_empty() {
-            return Ok(());
-        }
-        let bucket = self.config.bucket.clone();
-        tokio::task::spawn_blocking(move || {
-            bucket.update("network/servers", &|was| {
-                let listed: Vec<String> = was.and_then(|b| serde_json::from_slice(b).ok()).unwrap_or_default();
-                let kept: Vec<&String> = listed.iter().filter(|k| !dead.contains(k)).collect();
-                // The network keeps a server.
-                let kept = if kept.is_empty() { listed.iter().collect() } else { kept };
-                serde_json::to_vec(&kept).unwrap_or_default()
-            })
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| e.to_string())?;
-        self.forget_servers();
-        self.tell_servers("one/servers", json!({})).await;
-        Ok(())
     }
 }

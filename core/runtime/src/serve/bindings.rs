@@ -20,8 +20,6 @@ pub struct Held {
     pub reach: super::reach::Kept,
     /// The network's edge key and its signed X-Wing key, cached once read (`/encryption/keys/edge`).
     pub edge: std::sync::Mutex<Option<(String, String)>>,
-    /// When each server on the network's list was first found not answering, until it answers (`prune`).
-    pub silent: std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
     /// The tasks it's running (`tasks`).
     pub tasks: super::tasks::Tasks,
     /// What the network's edge was last told of who's subscribed to the alerts (`subscribed`).
@@ -36,7 +34,6 @@ impl Held {
             programs: Default::default(),
             reach: Default::default(),
             edge: Default::default(),
-            silent: Default::default(),
             tasks: Default::default(),
             told: Default::default(),
         }
