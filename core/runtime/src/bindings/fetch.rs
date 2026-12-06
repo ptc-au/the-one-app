@@ -24,7 +24,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use url::Url;
 
-const REFRESH_SKEW_MS: u64 = 60_000;
 const ALLOWED_METHODS: &[&str] = &["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 
 /// Where this runtime instance is executing.
@@ -615,10 +614,9 @@ impl FetchBinding {
                 let f = field.as_deref().unwrap_or("access_token");
                 check_allowed_host(&url, &item.hosts, f)?;
                 let existing = item.fields.get(f);
+                // One that expired is refreshed when the provider answers 401, below.
                 let should_refresh = oauth.as_ref().is_some_and(|o| {
-                    existing.is_none()
-                        || o.expires_at.is_some_and(|exp| exp <= ctx.now_ms.saturating_add(REFRESH_SKEW_MS))
-                        || needs_scope_refresh(&o.scopes, o.granted_scopes.as_deref())
+                    existing.is_none() || needs_scope_refresh(&o.scopes, o.granted_scopes.as_deref())
                 });
 
                 let token = if should_refresh && item.local_oauth_refresh_token.is_some() {
