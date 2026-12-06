@@ -1,7 +1,0 @@
-{
-  "name": "agent-skills",
-  "private": true,
-  "dependencies": {
-    "yaml": "^2.7.0"
-  }
-}
