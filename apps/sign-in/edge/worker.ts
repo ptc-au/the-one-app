@@ -6,7 +6,7 @@
 import { env, WorkerEntrypoint } from "cloudflare:workers";
 import { requireMcpAuth } from "@better-auth/mcp";
 import { bytesToHex } from "@noble/hashes/utils.js";
-import { problem } from "../../../core/edge/status.ts";
+import { Code, problem, status } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
 import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, secretOpened, spent, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
@@ -285,7 +285,12 @@ export class Who extends WorkerEntrypoint {
     if (!request.headers.has("authorization")) {
       // Through Better Auth's own handler, which answers a session Google alone made as nobody's (`setupOnly`).
       const answer = await auth.handler(new Request(`${url.origin}/sign-in/auth/get-session`, { headers: request.headers }));
-      // Better Auth's own error (its database was busy, a migration under way) is an object with no session: nobody's, as null is.
+      // Better Auth's own failure (its database was busy, a migration under way) answers 500: not "nobody's", which would
+      // sign a browser out, but an answer to try again (`status` 503, as `core/edge/mcp/mcp.ts` says one).
+      if (answer.status >= 500) {
+        const why = "Signing in is busy. Try again in a moment.";
+        return { refused: Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: why, data: status(Code.UNAVAILABLE, "SIGN_IN_UNAVAILABLE", why) } }, { status: 503 }) };
+      }
       const signedIn = await answer.json<{ session?: { id: string }; user?: { name: string } } | null>();
       const headers = answer.headers;
       if (signedIn?.session && signedIn.user) {
