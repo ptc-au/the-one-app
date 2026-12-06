@@ -37,6 +37,14 @@ cd "$here"
 # copied. Same means the same in both working trees, uncommitted changes too.
 differs() { git -C "$1" diff --no-renames --name-only -z HEAD && git -C "$1" ls-files -oz --exclude-standard; }
 
+# Every package folder with a lockfile that a build or a check reads is installed, which takes a second from bun's cache
+# and fails with "not found" (`@noble/hashes`) where it hasn't been: the UI library's packages, which the renderer's
+# `include_bytes!` reads (`cargo build` fails, "couldn't read .../core/ui/node_modules/@phosphor-icons"), the edge's and
+# each app's, which their checks (`tooling/explore`) import.
+for lock in core/ui/bun.lock core/edge/bun.lock apps/*/bun.lock apps/*/edge/bun.lock; do
+  [[ -f $lock ]] && mise exec -C "$here/${lock%/*}" -- bun install --frozen-lockfile >/dev/null
+done
+
 head=$(git rev-parse HEAD)
 git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r there; do
   [[ $there != "$here" ]] && built=$(stat -c %Y "$there"/$marker 2>/dev/null) || continue
@@ -96,10 +104,6 @@ done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
     grep -lsF -e "$there/" -e "$their_git/" target/{,*/}*/build/*/{output,root-output} | while read -r output; do
       time=$(stat -c %y "$output") && sed -i -e "s|$their_git/|$our_git/|g" -e "s|$there/|$here/|g" "$output" && touch -d "$time" "$output"
     done || true
-    # Kept with the build, since what's copied may be what a later "found possibly newer version of crate" (E0460) comes of.
-    # The renderer's `include_bytes!` read the UI library's packages, so a first `cargo build` fails ("couldn't read
-    # .../core/ui/node_modules/@phosphor-icons") until they're installed, which takes a second from bun's cache.
-    mise exec -C "$here/core/ui" -- bun install --frozen-lockfile >/dev/null
     echo "Copied the build of $there (at $(git -C "$there" rev-parse --short HEAD))" | tee target/copied-from
     exit 0
   fi
