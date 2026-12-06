@@ -1,24 +1,28 @@
-//! Encrypted artifacts and databases: opening an artifact's keys from the network's edge (`/encryption/keys/open`)
-//! for one call and letting go of them with the call (`Codec::Encrypted`).
+//! Encrypted artifacts and databases: One Core's Encryption (`encryption_*` tools), key-choice storage (`chosen`),
+//! and opening an artifact's keys from the network's edge (`/encryption/keys/open`) for one call and letting go of
+//! them with the call (`Codec::Encrypted`).
+pub mod chosen;
+mod tools;
+
+pub use chosen::{Choice, Chosen, keep_chosen, parse_choice, read_chosen};
+
 use super::{Principal, Server};
 use crate::database::bucket::{BucketStore, Codec, WriteStatus};
 use base64::Engine as _;
 use encryption::cipher;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// Which machines open an encrypted artifact, as kept in `<artifact>/keys/chosen`.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Chosen {
-    pub epoch: u32,
-    pub slots: BTreeMap<String, String>,
-    #[serde(default)]
-    pub signature: String,
-    #[serde(default)]
-    pub signer: String,
-}
+/// The migrations of an `encryption` database, one per owner (`ActorId`: app `encryption`, key `users/<name>`,
+/// `groups/<name>`, or `network`). Exact 5-statement order matches existing live databases (`pragma user_version = 5`).
+pub(super) const SCHEMA: [&str; 5] = [
+    r#"create table key (id integer primary key check (id = 1), "check" text not null, name text)"#,
+    "create table devices (device text primary key, name text not null, slot text not null)",
+    "create table asking (device text primary key, name text not null, x_wing text)",
+    "create table owners (who text primary key, slot text not null)",
+    "create table encrypted (artifact text primary key)",
+];
 
 /// Whose an artifact is, by its name: `users/<name>`, `groups/<name>`, or `network`.
 pub fn owner_of(name: &str) -> Option<&str> {
@@ -45,15 +49,15 @@ pub fn keeper(artifact: &str) -> Option<(&str, &str)> {
     }
 }
 
-fn whom(owner: &str) -> &str {
+pub(super) fn whom(owner: &str) -> &str {
     if owner == "network" { "the network" } else { owner.rsplit('/').next().unwrap_or(owner) }
 }
 
-fn whose(owner: &str) -> String {
+pub(super) fn whose(owner: &str) -> String {
     format!("{}'s", whom(owner))
 }
 
-/// Exact refusal reason and message when the edge didn't hand an encrypted artifact's keys (`encryption.ex` 120-172).
+/// Exact refusal reason and message when the edge didn't hand an encrypted artifact's keys.
 pub fn unopened_refusal(
     artifact: &str,
     owner: &str,
@@ -165,7 +169,7 @@ pub fn open_sealed_keys(
 /// Re-encrypts every blob under `bucket_prefix` encrypted under an epoch older than `epoch`, each by its name as it
 /// was sealed (its key less `strip` where the runtime keeps a database, as it is where `env.BLOBS` keeps a blob), skipping `keys/` and
 /// replacing conditionally on the read ETag so concurrent writes aren't overwritten and removed blobs aren't written
-/// back (`Encryption.reencrypted/3`). One that doesn't open with the artifact's keys stops it, saying which.
+/// back. One that doesn't open with the artifact's keys stops it, saying which.
 pub fn reencrypt_blobs(
     bucket: &dyn BucketStore,
     bucket_prefix: &str,
@@ -235,29 +239,24 @@ impl Server {
     /// Reads `<artifact>/keys/chosen` raw from the bucket where `env.BLOBS` keeps it.
     pub(super) async fn read_chosen(&self, artifact: &str) -> Option<Chosen> {
         let bucket = self.config.bucket.clone();
-        let key = format!("{artifact}/keys/chosen");
-        tokio::task::spawn_blocking(move || {
-            let (bytes, _) = bucket.read(&key).ok()??;
-            serde_json::from_slice::<Chosen>(&bytes).ok()
-        })
-        .await
-        .ok()
-        .flatten()
+        let artifact = artifact.to_string();
+        tokio::task::spawn_blocking(move || read_chosen(&*bucket, &artifact).ok().flatten().map(|(c, _)| c))
+            .await
+            .ok()
+            .flatten()
     }
 
     /// The name `owner`'s key was made under: `owner`, unless they were renamed since (the `encryption` database's).
     pub(super) async fn keyed_owner(&self, owner: &str) -> String {
-        let actors = self.actors.clone();
         let owner_s = owner.to_string();
-        tokio::task::spawn_blocking(move || {
-            let id = crate::actor::ActorId::new("encryption", owner_s.clone());
-            if let Ok((Some(name), _)) = actors.call(&id, &Codec::Plain, &[], crate::database::lease::Seen::Any, |tx| {
-                let rows = tx.exec("select name from key where name is not null", &[], true).unwrap_or_default();
-                Ok(rows.first().and_then(|r| r["name"].as_str()).filter(|s| !s.is_empty()).map(String::from))
-            }) {
-                return name;
-            }
-            owner_s
+        self.encryption_db(owner, move |tx| {
+            let rows = tx.exec("select name from key where name is not null", &[], true).unwrap_or_default();
+            Ok(rows
+                .first()
+                .and_then(|r| r["name"].as_str())
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .unwrap_or(owner_s.clone()))
         })
         .await
         .unwrap_or_else(|_| owner.to_string())
@@ -309,20 +308,13 @@ impl Server {
         if online.is_empty() {
             return vec![];
         }
-        let actors = self.actors.clone();
-        let owner_s = owner.to_string();
-        let held: Vec<String> = tokio::task::spawn_blocking(move || {
-            let id = crate::actor::ActorId::new("encryption", owner_s);
-            actors
-                .call(&id, &Codec::Plain, &[], crate::database::lease::Seen::Any, |tx| {
-                    let rows = tx.exec("select device from devices order by device", &[], true).unwrap_or_default();
-                    Ok(rows.into_iter().filter_map(|r| r["device"].as_str().map(String::from)).collect::<Vec<_>>())
-                })
-                .map(|(devices, _)| devices)
-                .unwrap_or_default()
-        })
-        .await
-        .unwrap_or_default();
+        let held = self
+            .encryption_db(owner, |tx| {
+                let rows = tx.exec("select device from devices order by device", &[], true).unwrap_or_default();
+                Ok(rows.into_iter().filter_map(|r| r["device"].as_str().map(String::from)).collect::<Vec<_>>())
+            })
+            .await
+            .unwrap_or_default();
         held.into_iter().filter_map(|d| online.get(&d).cloned().map(|addr| (d, addr))).collect()
     }
 
@@ -354,7 +346,7 @@ impl Server {
 
     /// Opens an encrypted artifact's codec and epoch for `who`: asks the edge, falls back to an online key-holding
     /// device (`from_device`) for a user's signed call, retries the edge once, and otherwise refuses with One Core's
-    /// exact `KEY_NOT_SET_UP` / `NO_SERVER_OPENS_KEY` wording (`encryption.ex` 120-172).
+    /// exact `KEY_NOT_SET_UP` / `NO_SERVER_OPENS_KEY` wording.
     pub(super) async fn open_encrypted(&self, artifact: &str, who: &Principal) -> Result<(Codec, u32), String> {
         let owner = owner_of(artifact).ok_or_else(|| {
             json!({ "name": "RefusedError", "message": format!("{artifact} has no owner") }).to_string()

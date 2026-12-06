@@ -110,8 +110,10 @@ impl Server {
             "fetch" => self.vault_fetch(&call, &who).await,
             "apps.call" => {
                 let (app, tool) = (args["app"].as_str().unwrap_or_default(), args["tool"].as_str().unwrap_or_default());
-                let mutation =
-                    self.served(app).and_then(|s| s.tool(tool).map(|t| t["kind"] == "mutation")).unwrap_or(false);
+                let mutation = match self.served(app) {
+                    Some(s) => s.tool(tool).is_some_and(|t| t["kind"] == "mutation"),
+                    None => super::tools::is_mutation(app, tool),
+                };
                 if args["reading"] == true && mutation {
                     return Err(refused(format!("A query only reads, so it calls no mutation: {app}_{tool} is one.")));
                 }
@@ -187,14 +189,15 @@ impl Server {
 
     /// `ctx.owns(subject)`: whether whoever called is `subject`, or its owner: one of the network's owners for the
     /// network, or whom the apps that validate `reach` say owns a group.
-    async fn owns(&self, who: &Principal, subject: &str) -> bool {
+    pub(super) async fn owns(&self, who: &Principal, subject: &str) -> bool {
         let Some(actor) = who.actor.as_deref() else { return who.caller["kind"] == "housekeeping" };
         actor == subject
             || (subject == "network" && self.config.owners.iter().any(|o| o == actor))
             || self.reaches(actor, "owner", subject).await.is_ok()
     }
 
-    /// Another app's query or mutation, as the same subject: one this server runs.
+    /// Another app's query or mutation, as the same subject: one this server runs, or one of One Core's own namespaces
+    /// (Encryption, Vault).
     pub(super) async fn apps_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
         if let Some(served) = self.served(app) {
             // An app reaches only the apps that run for whoever its call is for, as a person does.
@@ -204,6 +207,9 @@ impl Server {
                 );
             }
             return self.call(&served, tool, args, who, true).await;
+        }
+        if let Some(result) = self.core_internal(app, tool, args.clone(), who).await {
+            return result;
         }
         Err(json!({ "name": "RefusedError", "message": format!("There's no tool {app}_{tool}.") }).to_string())
     }
@@ -408,6 +414,7 @@ impl Server {
             Some(served) if !path.contains("..") => {
                 std::fs::read_to_string(served.folder.join(path)).map(Value::String).unwrap_or(Value::Null)
             }
+            _ if path == "SKILL.md" => super::skills::core_skill(app).map(|(text, _)| Value::String(text)).unwrap_or(Value::Null),
             _ => Value::Null,
         }
     }
@@ -480,12 +487,7 @@ impl Server {
             parts[2..].iter().take(2).copied().collect()
         };
         let app = format!("network/apps/{}", call.app);
-        let about: Vec<&str> = if call.app == "encryption"
-            && super::encryption::owner_of(name) == Some(subject)
-            && matches!(relation, "viewer" | "owner")
-        {
-            vec![]
-        } else if name == format!("{}/own/{}", self.owner_of(&call.app, Some(subject)), call.app) {
+        let about: Vec<&str> = if name == format!("{}/own/{}", self.owner_of(&call.app, Some(subject)), call.app) {
             vec![asking]
         } else if kind.first() == Some(&"own") {
             return Err(no_access(format!("{name} is an app's own artifact, which only that app reaches")));

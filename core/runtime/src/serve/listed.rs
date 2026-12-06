@@ -240,6 +240,9 @@ pub fn wanted(read: Vec<(String, Option<Value>)>) -> BTreeMap<String, Listing> {
     let mut wanted: BTreeMap<String, Listing> = BTreeMap::new();
     for (key, listing) in read {
         let Some(listing) = listing.and_then(|l| Listing::read(&key, &l)) else { continue };
+        if super::tools::owns_namespace(&listing.name) {
+            continue;
+        }
         if wanted.get(&listing.name).is_none_or(|had| listing.rank() < had.rank()) {
             wanted.insert(listing.name.clone(), listing);
         }

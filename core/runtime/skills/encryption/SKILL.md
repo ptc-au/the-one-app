@@ -77,7 +77,7 @@ artifact's keys, or `encrypted: "made/<app>/<name>"`, with those of an artifact 
 `"made/vault/items"`). Its database and blobs then reach the bucket encrypted, and only the edge opens their keys, for
 one call of the owner's at a time.
 
-- A blob's name and size aren't hidden, so name blobs by what says nothing. The names under `keys/` are this app's.
+- A blob's name and size aren't hidden, so name blobs by what says nothing. The names under `keys/` are One Core's.
 - What a person types that's secret is encrypted on their device, by an input that says so: `{ type: "string",
   format: "secret", unlocked_on: "unlocked_on" }`, where `unlocked_on` names a read-only tool of the app that answers
   what `env.APPS.call("encryption", "unlocked_on", { artifact })` does, all of it: the list of servers its owner chose

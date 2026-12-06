@@ -1,5 +1,5 @@
-//! What the security apps (Sign-In, Encryption, the Vault) are given beyond every app's bindings: the network's edge,
-//! asked as this server (`env.EDGE`, `env.NETWORK.edge()`), the network's servers by name (`env.NETWORK.servers()`),
+//! What the security apps (Sign-In, the Vault) are given beyond every app's bindings: the network's edge,
+//! asked as this server (`env.EDGE`), the network's servers by name (`env.NETWORK.servers()`),
 //! its first owner (`env.USERS`), who called by the program they called from (`ctx.caller.client`, `xWing`), and the
 //! Vault's secrets, which only the network's edge opens (`env.SECRETS`).
 use super::{Principal, Server};
@@ -15,7 +15,7 @@ fn signed(who: &Principal) -> Value {
 
 /// The bindings this module answers.
 pub fn answers(what: &str) -> bool {
-    ["network.edge", "network.servers", "edge.fetch", "users.firstOwner", "users.rename"].contains(&what)
+    ["network.servers", "edge.fetch", "users.firstOwner", "users.rename"].contains(&what)
         || what.starts_with("secrets.")
 }
 
@@ -56,14 +56,6 @@ impl Server {
             "users.firstOwner" => self.network_owner().await?,
             "users.rename" => {
                 self.rename(args["from"].as_str().unwrap_or_default(), args["to"].as_str().unwrap_or_default()).await?
-            }
-            "network.edge" => {
-                // The edge's key and the X-Wing key it published, signed by it (`apps/encryption/edge/worker.ts`),
-                // asked of it once per run (`edge_machine`), as an app asks at each call it takes.
-                match self.edge_machine().await? {
-                    Some((key, x_wing)) => json!({ "key": key, "xWing": x_wing }),
-                    None => Value::Null,
-                }
             }
             "edge.fetch" => {
                 let path = args["path"].as_str().unwrap_or_default();

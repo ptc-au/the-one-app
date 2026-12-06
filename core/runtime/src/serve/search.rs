@@ -227,7 +227,10 @@ impl Server {
                     None => full.to_string(),
                 };
                 let description = listed["description"].as_str().unwrap_or_default().to_string();
-                let about = app.as_ref().and_then(|a| apps.get(a)).and_then(|a| self.app_skill(a)).map(|(_, d)| d);
+                let about = app
+                    .as_ref()
+                    .and_then(|a| apps.get(a).and_then(|a| self.app_skill(a)).or_else(|| super::skills::core_skill(a)))
+                    .map(|(_, d)| d);
                 let task = app.is_none() && super::tasks::OWN.contains(&name.as_str());
                 Entry {
                     path: app.iter().cloned().chain([name.clone()]).collect::<Vec<_>>().join("."),
@@ -295,14 +298,19 @@ impl Server {
                 shown.push(app);
             }
         }
-        // The skill of each app a match is in, as many as fit, and how to read the rest.
+        // The skill of each app (or core subsystem) a match is in, as many as fit, and how to read the rest.
         let skills: Vec<(String, String)> = shown
             .iter()
             .filter_map(|name| {
-                let app = apps.get(*name)?;
-                let (text, _) = self.app_skill(app)?;
+                let (title, text) = match apps.get(*name) {
+                    Some(app) => (
+                        app.described["app"]["title"].as_str().unwrap_or(name).to_string(),
+                        self.app_skill(app)?.0,
+                    ),
+                    None => super::skills::core_skill_with_title(name)?,
+                };
                 let body = text.splitn(3, "---").nth(2).unwrap_or(&text).trim().to_string();
-                Some((name.to_string(), format!("## {} ({name})\n\n{body}", app.described["app"]["title"].as_str().unwrap_or(name))))
+                Some((name.to_string(), format!("## {title} ({name})\n\n{body}")))
             })
             .collect();
         let (mut used, mut rest) = (0usize, vec![]);
@@ -311,7 +319,13 @@ impl Server {
             if at == 0 || used <= SKILLS {
                 lines.push(text.clone());
             } else {
-                rest.push(if mode == "cli" { format!("`one {name}`") } else { format!(r#"skills {{ app: "{name}", name: "{name}" }}"#) });
+                rest.push(if mode == "cli" {
+                    format!("`one {name}`")
+                } else if apps.contains_key(name.as_str()) {
+                    format!(r#"skills {{ app: "{name}", name: "{name}" }}"#)
+                } else {
+                    format!(r#"skills {{ name: "{name}" }}"#)
+                });
             }
         }
         if !rest.is_empty() {

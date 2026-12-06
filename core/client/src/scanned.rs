@@ -2,7 +2,7 @@
 //! that holds the device's key, outside any page. A new device's code carries its public key (`?let_in=<code>&key=<64 hex>`),
 //! and a page that lets it in hands it the person's key, encrypted to that one. The page is the network's, so that
 //! key, which a page tells, could be any: where the camera read a code, the key it carried is the only one this device
-//! hands the person's key to (`apps/encryption`'s `device-key`), so a page the network changed can't steer it to another.
+//! hands the person's key to (`core/encryption`'s `device-key`), so a page the network changed can't steer it to another.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};

@@ -758,6 +758,7 @@ impl Server {
             }
         }
         if link {
+            out.extend(tools::listed_by_link());
             return out;
         }
         // One Core's own come first, and are all there is in code mode, where a script finds the rest by searching.
@@ -792,15 +793,26 @@ impl Server {
         let name = params["name"].as_str().unwrap_or_default();
         let mut args = params["arguments"].clone();
         let show = args.as_object_mut().and_then(|a| a.remove("show"));
-        // A sharing link's holder calls only an app's tool that says it may (`call`): none of One Core's own, nor a screen.
+        // A sharing link's holder calls only a tool that says it may (`byLink`): no screen and no other core tool.
         if who.actor.as_deref().is_some_and(is_link)
-            && (tools::has(name) || self.of(name).is_none_or(|(app, tool)| app.tool(&tool).is_none()))
+            && ((tools::has(name) && !tools::by_link(name))
+                || (!tools::has(name) && self.of(name).is_none_or(|(app, tool)| app.tool(&tool).is_none())))
         {
             let why = format!("{name} isn't a tool that a sharing link's holder calls");
             return mcp::failure(&json!({ "name": "RefusedError", "message": why }).to_string());
         }
-        if let Some(result) = self.core_call(name, &args, who, params["_meta"]["mode"].as_str().unwrap_or("mcp")).await
+        if let Some(mut result) =
+            self.core_call(name, &args, who, params["_meta"]["mode"].as_str().unwrap_or("mcp")).await
         {
+            if tools::no_store(name) {
+                mcp::meta(&mut result).insert("noStore".into(), json!(true));
+            }
+            if result["isError"] != true
+                && !tools::read_only(name)
+                && let Some(app) = tools::app_of(name)
+            {
+                self.changed_by(app, &json!({ "kind": "mutation" }), who);
+            }
             return result;
         }
         let Some((app, tool)) = self.of(name) else { return mcp::failed(&format!("There's no tool {name}."), 2, None) };

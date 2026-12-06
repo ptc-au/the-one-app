@@ -116,8 +116,29 @@ impl Server {
                 Ok(link) => mcp::answered(link),
                 Err(why) => refused(why),
             },
-            _ => return None,
+            _ => match name.strip_prefix("encryption_") {
+                Some(tool) => match self.encryption_tool(tool, args, who).await? {
+                    Ok(answer) => mcp::answered(answer),
+                    Err(why) => mcp::failure(&why),
+                },
+                None => return None,
+            },
         })
+    }
+
+    /// Calls a tool of One Core's own namespaces (including internal tools like `encryption_unlocked_on`) on behalf of
+    /// an app (`env.APPS.call`), returning the raw JSON answer or error string.
+    pub(super) async fn core_internal(
+        &self,
+        app: &str,
+        tool: &str,
+        args: Value,
+        who: &Principal,
+    ) -> Option<Result<Value, String>> {
+        match app {
+            "encryption" => self.encryption_tool(tool, &args, who).await,
+            _ => None,
+        }
     }
 
     /// `apps`: the apps that run for whoever asks, by name, with their trust, where each came from and which others
@@ -244,7 +265,7 @@ impl Server {
         let reach = |from: &str| -> Vec<String> {
             let (mut seen, mut todo) = (vec![], vec![from.to_string()]);
             while let Some(next) = todo.pop() {
-                if next == "core" || seen.contains(&next) {
+                if next == "core" || owns_namespace(&next) || seen.contains(&next) {
                     continue;
                 }
                 todo.extend(requires(&next).keys().cloned());
@@ -253,7 +274,7 @@ impl Server {
             seen
         };
         let mut whys: std::collections::BTreeMap<String, Vec<String>> = Default::default();
-        for (required, why) in mine.iter().filter(|(n, _)| *n != "core") {
+        for (required, why) in mine.iter().filter(|(n, _)| *n != "core" && !owns_namespace(n)) {
             for reached in reach(required) {
                 let list = whys.entry(reached).or_default();
                 let why = why.as_str().unwrap_or_default().to_string();
@@ -330,7 +351,7 @@ impl Server {
         // The requirements that don't run for them, each by the app that requires it.
         let missing: Vec<Value> = mine
             .iter()
-            .filter(|(n, _)| self.served(n).is_none())
+            .filter(|(n, _)| *n != "core" && !owns_namespace(n) && self.served(n).is_none())
             .map(|(n, why)| json!({ "name": n, "title": n, "by": name, "why": why }))
             .collect();
         Ok(json!({ "title": app.described["app"]["title"], "asks": asks, "missing": missing }))
@@ -440,4 +461,35 @@ pub fn read_only(name: &str) -> bool {
 /// Whether `name` is a tool of One Core's own that this server answers.
 pub fn has(name: &str) -> bool {
     TOOLS.iter().any(|t| t["name"] == name)
+}
+
+/// Whether `namespace` (e.g., `"encryption"`, `"vault"`) is served by One Core itself rather than a deployed app.
+pub fn owns_namespace(namespace: &str) -> bool {
+    TOOLS.iter().any(|t| t["_meta"]["app"].as_str() == Some(namespace))
+}
+
+/// The namespace (`_meta.app`) of a core tool, if it belongs to a named core subsystem.
+pub fn app_of(name: &str) -> Option<&'static str> {
+    TOOLS.iter().find(|t| t["name"] == name).and_then(|t| t["_meta"]["app"].as_str())
+}
+
+/// Whether One Core's own tool `name` says `noStore` (its answer may not be kept unencrypted by clients or write logs).
+pub fn no_store(name: &str) -> bool {
+    TOOLS.iter().any(|t| t["name"] == name && t["_meta"]["noStore"] == true)
+}
+
+/// Whether One Core's own tool `name` may be called by a sharing link's holder (`byLink`).
+pub fn by_link(name: &str) -> bool {
+    TOOLS.iter().any(|t| t["name"] == name && t["_meta"]["byLink"] == true)
+}
+
+/// One Core's own tools that a sharing link's holder may call.
+pub fn listed_by_link() -> Vec<Value> {
+    TOOLS.iter().filter(|t| t["_meta"]["byLink"] == true).cloned().collect()
+}
+
+/// Whether `(app, tool)` is a mutating tool of One Core's own (for `env.APPS.call` inside a query).
+pub fn is_mutation(app: &str, tool: &str) -> bool {
+    let full = format!("{app}_{tool}");
+    TOOLS.iter().any(|t| t["name"] == full && t["annotations"]["readOnlyHint"] != true)
 }

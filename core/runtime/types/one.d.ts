@@ -535,8 +535,6 @@ export interface Network {
   readonly address: string | null;
   /** The servers currently acting for this network, with each server's own device id if it has one. */
   servers(): Promise<readonly { readonly key: string; readonly device?: string | null; readonly name?: string | null }[]>;
-  /** The network's edge, which alone holds encrypted artifacts' keys: its key and the X-Wing key it published, signed by it; `null` in a network being built, with no edge. */
-  edge(): Promise<{ readonly key: string; readonly xWing: string } | null>;
   /** This server's key. */
   readonly self: string;
   /** The server the network's edge names as active, in the edge's epoch (which only rises), or `null` before it says. */

@@ -24,7 +24,6 @@ export const app = defineApp({
   own: "network",
   requires: {
     database: "to keep your inbox",
-    encryption: "to encrypt what's sent to your devices",
   },
   migrations: [
     `create table notifications (

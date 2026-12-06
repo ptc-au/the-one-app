@@ -10,6 +10,25 @@ use std::path::Path;
 
 const BUILDING_APPS: &str = include_str!("../../SKILL.md");
 const ADDING_APPS: &str = include_str!("../../skills/adding-apps/SKILL.md");
+const ENCRYPTION: &str = include_str!("../../skills/encryption/SKILL.md");
+
+/// One Core's own subsystem skills, keyed by tool namespace (`_meta.app`).
+pub fn core_skill(name: &str) -> Option<(String, String)> {
+    let text = match name {
+        "encryption" => ENCRYPTION,
+        _ => return None,
+    };
+    let frontmatter = read(name, text).ok()?;
+    Some((text.to_string(), frontmatter["description"].as_str()?.to_string()))
+}
+
+/// Title and full `SKILL.md` text for a core subsystem skill.
+pub fn core_skill_with_title(name: &str) -> Option<(String, String)> {
+    let (text, _) = core_skill(name)?;
+    let frontmatter = read(name, &text).ok()?;
+    let title = frontmatter["metadata"]["title"].as_str().unwrap_or(name).to_string();
+    Some((title, text))
+}
 
 /// Where a skill's files are read from.
 enum From {
@@ -166,7 +185,11 @@ impl Skill {
 impl Server {
     /// Every skill there is, One Core's own first, then the UI library's, then each app's in the order of their names.
     pub fn skills_found(&self, seen: &super::visible::Seen) -> Vec<Skill> {
-        let mut found = vec![own("building-apps", BUILDING_APPS), own("adding-apps", ADDING_APPS)];
+        let mut found = vec![
+            own("building-apps", BUILDING_APPS),
+            own("adding-apps", ADDING_APPS),
+            own("encryption", ENCRYPTION),
+        ];
         for skill in in_folder(&self.code().library().folder, "ui", "ui", None) {
             found.push(skill);
         }

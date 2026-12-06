@@ -133,6 +133,11 @@ impl Server {
             .chain(listed.iter().filter(|o| o.starts_with("groups/")).map(|g| g.trim_end_matches('/').to_string()));
         let mut unheard = vec![];
         for scope in scopes {
+            if let Err(why) = self.encryption_on_renamed(&scope, old, new).await {
+                if !unheard.iter().any(|u: &Value| u["app"] == "encryption") {
+                    unheard.push(json!({ "app": "encryption", "why": why }));
+                }
+            }
             let who = Principal {
                 actor: None,
                 subject: Some(scope),

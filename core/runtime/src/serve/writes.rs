@@ -151,7 +151,7 @@ impl Server {
         let key = params["_meta"]["idempotencyKey"].as_str()?;
         let name = params["name"].as_str().unwrap_or_default();
         let (reads, secret) = if super::tools::has(name) {
-            (super::tools::read_only(name), false)
+            (super::tools::read_only(name), super::tools::no_store(name))
         } else {
             let (app, tool) = self.of(name)?;
             match app.tool(&tool) {

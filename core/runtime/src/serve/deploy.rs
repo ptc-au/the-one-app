@@ -83,6 +83,9 @@ impl Server {
         {
             return Err(refused("An app's name is lowercase letters, digits and hyphens, starting with a letter"));
         }
+        if super::tools::owns_namespace(name) {
+            return Err(refused(format!("{name} is part of One Core, not an app to deploy.")));
+        }
         let from = &inputs["from"];
         if from["dirty"] == true && !self.config.development {
             return Err(refused(format!(

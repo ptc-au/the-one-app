@@ -110,7 +110,6 @@ export const app = defineApp({
     ) without rowid`,
   ],
   requires: {
-    encryption: "to say whose devices and servers hold your key",
     notifications: "to tell you when an agent saves something to your Vault",
     "soft-delete": "to delete and restore your items",
     permissions: "to let an app reach an item's contents",

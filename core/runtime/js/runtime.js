@@ -576,7 +576,6 @@ function bindingsFor(ns, app, subject, reading = false) {
       active: () => platform("network.active"),
       firstOwner: () => platform("network.firstOwner"),
       setOwner: (change, owner) => platform("network.setOwner", { change, owner }),
-      edge: () => platform("network.edge"),
     }),
     ...deviceBindings(app),
   };

@@ -1608,5 +1608,669 @@
     }
    }
   }
+ },
+ {
+  "name": "encryption_ask",
+  "description": "Asks for your key: Unlock with Passkey, on the sign-in page, then lets this device hold it",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string",
+     "format": "device",
+     "description": "The device's key. This device's, if left out"
+    },
+    "name": {
+     "type": "string",
+     "format": "device-name",
+     "description": "What to call it"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "encryption"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "device"
+   ]
+  }
+ },
+ {
+  "name": "encryption_check",
+  "description": "Says in the network's telemetry how what's encrypted for you stands, as the clock does every 10 minutes: a\nrecord `one.encryption.access` for each artifact, `incomplete` while the network's edge is waiting for your\nkey, or a server holds it, and `one.encryption.wraps`, how many of what's handed over is encrypted with\nX-Wing and how many with X25519, as before it. Answers as `key`'s `access`.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "encryption"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "access": {
+     "type": "array",
+     "description": "Each artifact encrypted for you, and which machines hold your key for it: the network's edge, which hands it\nto a server for a call of yours, and none other. Until it holds it, calls of that artifact fail.\n",
+     "items": {
+      "type": "object",
+      "properties": {
+       "artifact": {
+        "type": "string"
+       },
+       "servers": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "What its machine is called"
+          },
+          "x_wing": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"
+          }
+         },
+         "required": [
+          "key",
+          "name",
+          "x_wing"
+         ]
+        },
+        "description": "The servers that hold it"
+       },
+       "missing": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "What its machine is called"
+          },
+          "x_wing": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"
+          }
+         },
+         "required": [
+          "key",
+          "name",
+          "x_wing"
+         ]
+        },
+        "description": "The network's servers that are waiting for it, which published an X-Wing key to be handed it by"
+       },
+       "extra": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "What its machine is called"
+          },
+          "x_wing": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"
+          }
+         },
+         "required": [
+          "key",
+          "name",
+          "x_wing"
+         ]
+        },
+        "description": "Servers that hold it and are no longer on the network's list"
+       },
+       "problems": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Each of those, as a person reads it"
+       }
+      },
+      "required": [
+       "artifact",
+       "servers",
+       "missing",
+       "extra",
+       "problems"
+      ]
+     }
+    },
+    "wraps": {
+     "type": "object",
+     "description": "How many of your key's copies and the keys handed to servers are encrypted with X-Wing, and how many with X25519, as before it",
+     "properties": {
+      "x_wing": {
+       "type": "integer"
+      },
+      "x25519": {
+       "type": "integer"
+      }
+     },
+     "required": [
+      "x_wing",
+      "x25519"
+     ]
+    }
+   },
+   "required": [
+    "access",
+    "wraps"
+   ]
+  }
+ },
+ {
+  "name": "encryption_hand_over",
+  "description": "Lets a device of yours hold your key, from a device that holds it: the one whose QR code your person scanned\nto let it in, or to unlock their Vault there, by its key as the code says it. Whoever holds that device has your\nkey from then on, so only for a device your person named as theirs and in front of them\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string",
+     "description": "The device's key, as its QR code says it"
+    },
+    "name": {
+     "type": "string",
+     "description": "What it's called"
+    },
+    "x_wing": {
+     "type": "string",
+     "description": "The X-Wing key it published, signed by its own, as `sign-in_scanned` says it"
+    },
+    "keys": {
+     "type": "string",
+     "format": "device-key",
+     "description": "Your key, encrypted to that device, which this device fills in"
+    }
+   },
+   "required": [
+    "device",
+    "name"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "encryption"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "device"
+   ]
+  }
+ },
+ {
+  "name": "encryption_key",
+  "description": "Says which of your devices are trusted, which want to be, what this device holds of your key, and which servers hold the keys of what's encrypted for you, and which should",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string",
+     "format": "device",
+     "description": "The device's key. This device's, if left out"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "encryption",
+   "noStore": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "owner": {
+     "type": "string",
+     "description": "Whose key"
+    },
+    "device": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "The device asked about: none for a browser or an assistant, which can't hold a key"
+    },
+    "check": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "What tells the key from another, once there's one"
+    },
+    "slot": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "The key, encrypted to the device asked about, if it holds it"
+    },
+    "devices": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "device": {
+        "type": "string",
+        "description": "The device's key"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "device",
+       "name"
+      ]
+     },
+     "description": "The devices that hold it"
+    },
+    "asking": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "device": {
+        "type": "string",
+        "description": "The device's key"
+       },
+       "name": {
+        "type": "string"
+       },
+       "x_wing": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"
+       }
+      },
+      "required": [
+       "device",
+       "name"
+      ]
+     },
+     "description": "The devices asking to"
+    },
+    "wrapped": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "A group's or the network's key, encrypted to your own, which your passkey opens on the sign-in page"
+    },
+    "access": {
+     "type": "array",
+     "description": "Each artifact encrypted for you, and which machines hold your key for it: the network's edge, which hands it\nto a server for a call of yours, and none other. Until it holds it, calls of that artifact fail.\n",
+     "items": {
+      "type": "object",
+      "properties": {
+       "artifact": {
+        "type": "string"
+       },
+       "servers": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "What its machine is called"
+          },
+          "x_wing": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"
+          }
+         },
+         "required": [
+          "key",
+          "name",
+          "x_wing"
+         ]
+        },
+        "description": "The servers that hold it"
+       },
+       "missing": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "What its machine is called"
+          },
+          "x_wing": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"
+          }
+         },
+         "required": [
+          "key",
+          "name",
+          "x_wing"
+         ]
+        },
+        "description": "The network's servers that are waiting for it, which published an X-Wing key to be handed it by"
+       },
+       "extra": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "key": {
+           "type": "string"
+          },
+          "name": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "What its machine is called"
+          },
+          "x_wing": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "The X-Wing key it published, signed by its own, which what's encrypted to it is encrypted to"
+          }
+         },
+         "required": [
+          "key",
+          "name",
+          "x_wing"
+         ]
+        },
+        "description": "Servers that hold it and are no longer on the network's list"
+       },
+       "problems": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Each of those, as a person reads it"
+       }
+      },
+      "required": [
+       "artifact",
+       "servers",
+       "missing",
+       "extra",
+       "problems"
+      ]
+     }
+    }
+   },
+   "required": [
+    "owner",
+    "device",
+    "check",
+    "slot",
+    "devices",
+    "asking",
+    "wrapped",
+    "access"
+   ]
+  }
+ },
+ {
+  "name": "encryption_reencrypt",
+  "description": "Encrypts again with the newest keys each blob of what's encrypted for you that's encrypted with an older\nepoch's, so keys a server held before a device took them off at a new epoch open none of it. A device of\nyours does it as it takes servers' keys off; it's done for your call alone, as the edge hands the keys for it.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "encryption"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "artifacts": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "artifact": {
+        "type": "string"
+       },
+       "epoch": {
+        "type": "integer"
+       },
+       "blobs": {
+        "type": "integer",
+        "description": "How many blobs it encrypted again"
+       }
+      },
+      "required": [
+       "artifact",
+       "epoch",
+       "blobs"
+      ]
+     }
+    }
+   },
+   "required": [
+    "artifacts"
+   ]
+  }
+ },
+ {
+  "name": "encryption_revoke",
+  "description": "Takes a device's copy of your key away, or its asking for one",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string",
+     "format": "device",
+     "description": "The device's key. This device's, if left out"
+    }
+   },
+   "required": [
+    "device"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "encryption"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "device"
+   ]
+  }
+ },
+ {
+  "name": "encryption_store",
+  "description": "Stores what the network's sign-in page encrypted with your passkey, which nothing else can make: your new key's\ncheck, as it's first made (`check`), your key for a\ndevice of yours (`device`), the keys of what's encrypted for you for the servers that act for you\n(`artifacts`), or a group's or the network's key encrypted to your own (`wrapped`). Only the sign-in page calls it.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "check": {
+     "type": "string",
+     "description": "What tells your key from another, as it's first made"
+    },
+    "device": {
+     "type": "object",
+     "properties": {
+      "key": {
+       "type": "string"
+      },
+      "name": {
+       "type": "string"
+      },
+      "check": {
+       "type": "string"
+      },
+      "slot": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "key",
+      "name",
+      "check",
+      "slot"
+     ]
+    },
+    "wrapped": {
+     "type": "object",
+     "properties": {
+      "check": {
+       "type": "string"
+      },
+      "slot": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "check",
+      "slot"
+     ]
+    },
+    "artifacts": {
+     "type": "array",
+     "items": {
+      "type": "object"
+     }
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "encryption"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "wrapped": {
+     "type": "boolean"
+    },
+    "artifacts": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "artifact": {
+        "type": "string"
+       },
+       "servers": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      },
+      "required": [
+       "artifact",
+       "servers"
+      ]
+     }
+    }
+   },
+   "required": [
+    "device",
+    "wrapped",
+    "artifacts"
+   ]
+  }
  }
 ]

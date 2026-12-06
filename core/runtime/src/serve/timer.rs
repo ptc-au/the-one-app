@@ -69,6 +69,7 @@ impl Server {
                 }
                 ticks += 1;
                 me.schedules(now, &mut looked);
+                me.core_schedules(now, &mut looked);
             }
         });
     }
@@ -170,5 +171,41 @@ impl Server {
                 });
             }
         }
+    }
+
+    /// Runs One Core's own scheduled jobs (Encryption's 10-minute telemetry check), deduplicated across servers in
+    /// the same `schedules` database table used by app schedules.
+    fn core_schedules(self: &Arc<Self>, now: i64, looked: &mut HashMap<(String, String), i64>) {
+        let Some(at) = Utc.timestamp_millis_opt(now).single() else { return };
+        let Ok(cron) = "*/10 * * * *".parse::<croner::Cron>() else { return };
+        let Ok(due) = cron.find_previous_occurrence(&at, true) else { return };
+        let due = due.timestamp_millis();
+        let (name, export) = ("encryption".to_string(), "checkEvery10Minutes".to_string());
+        if looked.insert((name.clone(), export.clone()), due) == Some(due) {
+            return;
+        }
+        let me = self.clone();
+        self.rt.spawn_blocking(move || {
+            let mark = |tx: &mut crate::database::storage::SqlTx<'_>| {
+                let rows = tx.exec("select at from scheduled where export = ?1", &[json!(export)], false)?;
+                let last = rows.first().and_then(|r| r["at"].as_i64());
+                if last.is_some_and(|last| last >= due) {
+                    return Ok(false);
+                }
+                let set =
+                    "insert into scheduled (export, at) values (?1, ?2) on conflict (export) do update set at = excluded.at";
+                tx.exec(set, &[json!(export), json!(due)], false)?;
+                Ok(last.is_some())
+            };
+            let id = ActorId::new(name.clone(), "schedules");
+            match me.actors.call(&id, &Codec::Plain, &[SCHEDULED], Seen::Any, mark) {
+                Ok((true, _)) => {}
+                Ok((false, _)) | Err(crate::database::storage::StorageError::HeldBy(_)) => return,
+                Err(e) => return eprintln!("{name}'s schedule {export}: {e:?}"),
+            }
+            if let Err(why) = me.rt.block_on(me.encryption_checking("network")) {
+                eprintln!("{name}'s schedule {export} for network: {why}");
+            }
+        });
     }
 }

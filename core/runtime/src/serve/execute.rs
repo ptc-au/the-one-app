@@ -25,7 +25,12 @@ impl Server {
                 .iter()
                 .filter_map(|t| t["_meta"]["app"].as_str())
                 .filter_map(|app| {
-                    let described = apps.get(app).and_then(|a| self.app_skill(a)).map(|(_, d)| d).unwrap_or_default();
+                    let described = apps
+                        .get(app)
+                        .and_then(|a| self.app_skill(a))
+                        .or_else(|| super::skills::core_skill(app))
+                        .map(|(_, d)| d)
+                        .unwrap_or_default();
                     Some((app.to_string(), Value::String(described)))
                 })
                 .collect()
