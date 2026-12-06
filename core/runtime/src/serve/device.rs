@@ -1,5 +1,5 @@
-//! The runtime on a person's device: it runs its apps' functions placed on a device (`placement: "device"`, or
-//! `smart` with a device's bindings) when a server acting for its person asks, with the device's own bindings
+//! The runtime on a person's device: it runs its apps' functions that run on a device: those whose bindings it has (a device's own, or only what a
+//! server's has too) when a server acting for its person asks, with the device's own bindings
 //! (`crate::device`). It rides the client of the program it's built into (`client::Client`: the One App, `one` on a
 //! server's machine, or `serve --device`): each app's device functions are tools of the device's own (`DeviceTools`,
 //! `<app>_<function>`), and what else a function asks for (`env.BLOBS`, `env.APPS`, ...) it asks its server
@@ -100,7 +100,7 @@ impl OnDevice {
         let entry = built["entry"].as_str().context("no entry")?;
         let bindings: BTreeMap<String, Vec<String>> = serde_json::from_value(built["bindings"].clone())?;
         let described: Value = serde_json::from_str(&self.node().load(app, files, entry).await?)?;
-        super::placed(app, &described, &bindings)?;
+        super::crons(app, &described)?;
         Ok(Arc::new(Served {
             owner: "network".into(),
             name: app.into(),
@@ -123,7 +123,7 @@ impl OnDevice {
     async fn call(&self, app: &str, export: &str, arguments: Value) -> Result<Value, String> {
         let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
         let served = self.served(app, arguments["code"].as_str().unwrap_or_default()).await?;
-        let def = served.tools().find(|t| t["export"] == export).filter(|t| served.on_device(t));
+        let def = served.tools().find(|t| t["export"] == export).filter(|t| served.on_a_device(t));
         let Some(def) = def else {
             return Err(refused(format!("{app}_{export} isn't a function that runs on a device.")));
         };

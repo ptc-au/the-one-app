@@ -93,7 +93,7 @@ pub struct Served {
     pub code: String,
     pub described: Value,
     pub routes: Vec<Route>,
-    /// The bindings each function names on its `env`, by its export, which say where a `smart` one runs.
+    /// The bindings each function names on its `env`, by its export, which say where it runs.
     pub bindings: BTreeMap<String, Vec<String>>,
     pub folder: PathBuf,
     /// Its screens' page, built: what's under `client/` of its files.
@@ -139,17 +139,26 @@ impl Served {
         self.tools().filter(|t| t["internal"] != true)
     }
 
-    /// Whether a function runs on a device: placed there, or `smart` and using a device's own bindings.
+    /// Whether a function runs on a device: it uses a device's own binding and none that only a server gives.
     pub fn on_device(&self, def: &Value) -> bool {
-        let device = || {
-            let export = def["export"].as_str().unwrap_or_default();
-            self.bindings.get(export).into_iter().flatten().any(|b| DEVICE_BINDINGS.contains(&b.as_str()))
-        };
-        match def["placement"].as_str() {
-            Some("device") => true,
-            Some("server") => false,
-            _ => device(),
-        }
+        self.uses(def).any(|b| DEVICE_BINDINGS.contains(&b)) && self.uses(def).all(|b| DEVICE_BINDINGS.contains(&b) || PORTABLE_BINDINGS.contains(&b) || b == "BLOBS")
+    }
+
+    /// Whether a device runs a function as well as a server does: it uses only what both give (`PORTABLE_BINDINGS`), so
+    /// it runs on its caller's device where that has a runtime, and on the active server where it hasn't (a browser, a
+    /// schedule).
+    pub fn portable(&self, def: &Value) -> bool {
+        self.uses(def).all(|b| PORTABLE_BINDINGS.contains(&b))
+    }
+
+    /// Whether a device runs a function: `on_device` or `portable`.
+    pub fn on_a_device(&self, def: &Value) -> bool {
+        self.on_device(def) || self.portable(def)
+    }
+
+    fn uses(&self, def: &Value) -> impl Iterator<Item = &str> {
+        let export = def["export"].as_str().unwrap_or_default();
+        self.bindings.get(export).into_iter().flatten().map(String::as_str)
     }
 }
 
@@ -162,10 +171,12 @@ const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approv
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
 pub const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
 
-/// Refuses a version whose function placed on a server uses a device's own binding, which it would never have, or
-/// whose schedule's cron isn't one.
-pub fn placed(app: &str, described: &Value, bindings: &BTreeMap<String, Vec<String>>) -> Result<()> {
-    let functions = described["tools"].as_array().into_iter().chain(described["triggers"].as_array()).flatten();
+/// The bindings a device's runtime gives as well as a server's (`one.d.ts`'s `PortableBinding`). A function that also
+/// uses a device's, with `BLOBS` its device asks its server for (`one/platform`), runs on that device.
+pub const PORTABLE_BINDINGS: [&str; 3] = ["FETCH", "APPS", "ASSETS"];
+
+/// Refuses a version whose schedule's cron isn't one.
+pub fn crons(app: &str, described: &Value) -> Result<()> {
     for f in described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule") {
         let cron = f["cron"].as_str().unwrap_or_default();
         if let Err(e) = cron.parse::<croner::Cron>() {
@@ -173,12 +184,6 @@ pub fn placed(app: &str, described: &Value, bindings: &BTreeMap<String, Vec<Stri
                 "{app}'s {} has the cron \"{cron}\", which isn't one: {e}",
                 f["export"].as_str().unwrap_or_default()
             );
-        }
-    }
-    for f in functions.filter(|f| f["placement"] == "server") {
-        let export = f["export"].as_str().unwrap_or_default();
-        if let Some(b) = bindings.get(export).into_iter().flatten().find(|b| DEVICE_BINDINGS.contains(&b.as_str())) {
-            anyhow::bail!("{app}'s {export} is placed on a server and uses env.{b}, which only a device gives");
         }
     }
     Ok(())
@@ -340,7 +345,7 @@ impl Server {
             untrusted = Some(process);
             described
         };
-        placed(&built.app, &described, &built.bindings)?;
+        crons(&built.app, &described)?;
         let client = self.page(&built.app, &built.commit, &built.client)?;
         let folder = built.folder;
         let commit = built.commit;
@@ -517,8 +522,7 @@ impl Server {
             }
             let (_id, answer) = process.call(export, &args, who.subject.as_deref());
             answer.await?
-        } else if app.on_device(def) {
-            let device = self.device_for(who, &name, &args).await?;
+        } else if let Some(device) = self.runs_on(app, def, who, &name, &args).await? {
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
                 .await?
         } else {
@@ -546,7 +550,20 @@ impl Server {
         Ok(answer)
     }
 
-    /// The device a function placed on one runs on for `who`, among theirs that are online: the device that asked,
+    /// The device a function runs on, or none where it runs on this server: one that uses a device's bindings, on one of
+    /// the person's; one that `portable`, on the device that called where that's online.
+    async fn runs_on(&self, app: &Served, def: &Value, who: &Principal, name: &str, args: &Value) -> Result<Option<String>, String> {
+        if app.on_device(def) {
+            return self.device_for(who, name, args).await.map(Some);
+        }
+        if !app.portable(def) {
+            return Ok(None);
+        }
+        let Some(caller) = who.caller["device"].as_str() else { return Ok(None) };
+        Ok(self.reachable(who).await.into_iter().any(|(d, _)| d == caller).then(|| caller.to_string()))
+    }
+
+    /// The device a function that uses a device's bindings runs on for `who`, among theirs that are online: the device that asked,
     /// else the one its `device` input names, else the one they used last. Which one they're at is theirs to know,
     /// so the last used is a guess (`checks/assumptions`), and each is theirs to run it on.
     async fn device_for(&self, who: &Principal, name: &str, args: &Value) -> Result<String, String> {

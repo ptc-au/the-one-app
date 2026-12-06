@@ -36,7 +36,6 @@ export const wall = query({
     },
     required: ["servers"],
   },
-  placement: "server",
   async handler(_args, env: Env<"NETWORK" | "RUNTIME">) {
     const servers = await env.NETWORK.servers();
     return { servers: await Promise.all(servers.map((one) => env.RUNTIME.wall(one.key))) };

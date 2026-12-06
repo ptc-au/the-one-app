@@ -2,7 +2,7 @@
 // the app, is never opened) in the Mac's own device set, called `One: <name>`. What each is (its name, what it's for,
 // whose, which Mac) is a row in the app's database, and where it is in its life is what the Mac's `simctl` says
 // except while a call is under way (`kept`), which `STEPS` is the rules of. A Mac's side is this app's
-// `placement: "device"` functions, asked with `env.DEVICES.call`, running Xcode's `simctl` and idb (fbidb.io).
+// functions that use a device's bindings, asked with `env.DEVICES.call`, running Xcode's `simctl` and idb (fbidb.io).
 //
 // idb's companion, from idb's own release, pinned here and checked, and its CLI, in a Python of its own made with
 // uv, are installed the first time, in this app's folder on the Mac.
@@ -183,7 +183,6 @@ const udidArg = { type: "object", required: ["udid"], properties: { udid: { type
 export const about = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"SHELL" | "DEVICE">) => {
     const xcode = await env.SHELL.run("xcrun --find simctl");
     return { lacks: xcode.exit === 0 ? null : "Xcode's simctl isn't here: install Xcode" };
@@ -194,7 +193,6 @@ export const about = query({
 export const states = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"SHELL" | "FILES">) => Object.fromEntries(Object.values(await devices(env)).map((d) => [d.udid, d.state])),
 });
 
@@ -202,7 +200,6 @@ export const states = query({
 export const createDevice = mutation({
   internal: true,
   args: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     interface Type {
       readonly name: string;
@@ -233,7 +230,6 @@ export const createDevice = mutation({
 export const boot = mutation({
   internal: true,
   args: udidArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const booted = await env.SHELL.run(`xcrun simctl boot ${q(args.udid)}`, { timeout: 120 });
     if (booted.exit !== 0 && !booted.stderr.includes("current state: Booted")) throw new Error(booted.stderr.trim());
@@ -246,7 +242,6 @@ export const boot = mutation({
 export const connect = mutation({
   internal: true,
   args: udidArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await env.SHELL.run(`${(await idb(env)).idb} disconnect ${q(args.udid)}`, { timeout: 30 });
     if (!(await describe(env, args.udid))) throw new Error("idb couldn't reach it");
@@ -262,7 +257,6 @@ async function shutdown(env: Mac, udid: string) {
 export const shutDown = mutation({
   internal: true,
   args: udidArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await shutdown(env, args.udid);
     return {};
@@ -272,7 +266,6 @@ export const shutDown = mutation({
 export const deleteDevice = mutation({
   internal: true,
   args: udidArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     if (args.udid in (await devices(env))) {
       await shutdown(env, args.udid);
@@ -286,7 +279,6 @@ export const deleteDevice = mutation({
 export const screenshot = mutation({
   internal: true,
   args: { type: "object", required: ["udid", "key"], properties: { udid: { type: "string" }, key: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
     const file = `${env.FILES.folder}/shot-${args.udid}.png`;
     await simctl(env, ["io", args.udid, "screenshot", "--type=png", file], 30);
@@ -305,7 +297,6 @@ export const act = mutation({
     required: ["udid", "plays"],
     properties: { udid: { type: "string" }, plays: { type: "array", items: { type: "array", items: { type: "string" } } } },
   },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const screen = await describe(env, args.udid);
     if (!screen) throw new RefusedError("It isn't running.\n\n`start` starts it.");
@@ -322,7 +313,6 @@ export const act = mutation({
 export const openOnMac = mutation({
   internal: true,
   args: { type: "object", required: ["udid", "url"], properties: { udid: { type: "string" }, url: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await simctl(env, ["openurl", args.udid, args.url]);
     return {};
@@ -333,7 +323,6 @@ export const openOnMac = mutation({
 export const installApp = mutation({
   internal: true,
   args: { type: "object", required: ["udid"], properties: { udid: { type: "string" }, key: { type: "string" }, url: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
     const work = `${env.FILES.folder}/install-${crypto.randomUUID()}`;
     try {
@@ -362,7 +351,6 @@ export const installApp = mutation({
 export const screens = query({
   internal: true,
   args: { type: "object", required: ["udids"], properties: { udids: { type: "array", items: { type: "string" } } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const out: Record<string, { width: number; height: number }> = {};
     for (const udid of args.udids) {
@@ -377,7 +365,6 @@ export const screens = query({
 export const stream = mutation({
   internal: true,
   args: { type: "object", required: ["udid", "request"], properties: { udid: { type: "string" }, request: { type: "object" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const request = args.request as { offer: string; iceServers: JsonObject[]; sender: Record<string, { url: string; sha256: string }> };
     const { started } = await idb(env);

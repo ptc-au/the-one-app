@@ -168,7 +168,6 @@ export const accounts = query({
 export const sign_in = mutation({
   description:
     "Starts signing a Google account in, for every Google app you have, or with `account`, signing that one in again, and gives the url to open, where Google signs you in.",
-  placement: "server",
   args: { type: "object", properties: { account: string("The account's address, to suggest it to Google") } },
   returns: {
     type: "object",
@@ -200,7 +199,6 @@ export const sign_in = mutation({
 export const oauth_client = query({
   description:
     "The Vault's own, which only it calls, for a sign-in of its person's with no Google client of theirs: the network's Google client and its sign-in page, which the Vault's edge makes token requests with",
-  placement: "server",
   args: { type: "object", properties: {} },
   returns: {
     type: "object",

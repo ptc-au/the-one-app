@@ -374,12 +374,10 @@ const actorClass = (ns, name) => ns[name] ?? (ns.app?.database?.name === name ? 
 
 /**
  * A device's own bindings (`env.INSPECTOR`, `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY`, `env.SHELL`,
- * `env.FILES`, `env.MCP`, `env.DEVICE`), which a function placed on a server is refused, as is any function where this runtime
- * isn't a device's.
+ * `env.FILES`, `env.MCP`, `env.DEVICE`), which any function is refused where this runtime isn't a device's.
  */
-function deviceBindings(app, placement) {
+function deviceBindings(app) {
   const here = (name) => {
-    if (placement === "server") throw new RefusedError(`env.${name} is a device's, and this function's placement is "server"`);
     if (HERE.device === null) throw new RefusedError(`env.${name} is a device's, and this runs on a server`);
     return HERE.device;
   };
@@ -443,9 +441,8 @@ function deviceBindings(app, placement) {
   };
 }
 
-/** The bindings in `env` for a version of an app, a call's subject, and its function: where it's placed, and whether
- * it's a query, which only reads: its database's, and the queries it calls. */
-function bindingsFor(ns, app, subject, placement, reading = false) {
+/** The bindings in `env` for a version of an app, a call's subject, and whether its function is a query, which only reads: its database's, and the queries it calls. */
+function bindingsFor(ns, app, subject, reading = false) {
   const cls = databaseClass(ns);
   const db = storage(reading);
   const env = {
@@ -496,7 +493,7 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
       setOwner: (change, owner) => platform("network.setOwner", { change, owner }),
       edge: () => platform("network.edge"),
     }),
-    ...deviceBindings(app, placement),
+    ...deviceBindings(app),
   };
   return Object.freeze({ ...env, ...serverBindings(ns.app) });
 }
@@ -954,7 +951,7 @@ function start(t, code, kind, actor, member, args, subject, caller) {
     if (kind === 0) {
       const fn = ns[member];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
-      const env = bindingsFor(ns, app, subject, fn.placement, fn.kind === "query");
+      const env = bindingsFor(ns, app, subject, fn.kind === "query");
       const ctx = contextFor(subject, caller === null ? null : JSON.parse(caller), waiting);
       if (fn.kind === "webhook") {
         // What it was sent, and its Response as plain data: its status, headers and body in base64.

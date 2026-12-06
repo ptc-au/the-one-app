@@ -1,5 +1,5 @@
 // Chrome: a Google Chrome of the person's own, on their computer where the One App is open, driven over the Chrome
-// DevTools Protocol (`env.CHROME`, on the device: this app's `placement: "device"` functions run beside it, so each
+// DevTools Protocol (`env.CHROME`, on the device: this app's functions that use a device's bindings run beside it, so each
 // tool's many DevTools commands cost no round trip). It runs hidden, nothing drawn on anyone's screen, or with `headed`
 // as Chrome's own window for an app whose person uses it live. Its tools are Playwright MCP's, named as it names them
 // without `browser_`, and each takes the browser's `session`.
@@ -59,7 +59,6 @@ export const app = defineApp({
 export const about = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"DEVICE" | "CHROME">) => ({ name: env.DEVICE.name, os: env.DEVICE.os, chrome: (await env.CHROME.version()) !== null }),
 });
 
@@ -67,7 +66,6 @@ export const about = query({
 export const folders = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: (_args, env: Env<"CHROME">) => env.CHROME.list(),
 });
 
@@ -76,7 +74,6 @@ const sessionArg = { type: "string" } as const;
 // Starts a browser here, from `userData`'s blob if it's new.
 export const launch = mutation({
   internal: true,
-  placement: "device",
   args: {
     type: "object",
     required: ["session", "headed"],
@@ -103,7 +100,6 @@ const cdpOf = (env: Env<"CHROME">, session: string): Cdp => (method, params) => 
 /** One tool, `tool`, done to the page, as `page.ts` says. */
 export const drive = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["session", "tool", "args"], properties: { session: sessionArg, tool: { type: "string" }, args: { type: "object" } } },
   handler: (args, env: Env<"CHROME">) => act(cdpOf(env, args.session), args.tool, { ...(args.args as JsonObject), session: args.session }),
 });
@@ -111,14 +107,12 @@ export const drive = mutation({
 /** One of a browser's screen's actions, by pixels. */
 export const pixels = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["session", "action", "inputs"], properties: { session: sessionArg, action: { type: "string" }, inputs: { type: "object" } } },
   handler: (args, env: Env<"CHROME">) => screenAction(cdpOf(env, args.session), args.action, args.inputs as JsonObject),
 });
 
 export const stop = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["session", "pack"], properties: { session: sessionArg, pack: { type: "boolean" } } },
   handler: async (args, env: Env<"CHROME">) => {
     if (args.pack) return { ...(await env.CHROME.quit(args.session)) };
@@ -130,7 +124,6 @@ export const stop = mutation({
 /** Puts the tarball `quit` packed in the artifact as `key`. */
 export const sendPacked = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["session", "artifact", "key"], properties: { session: sessionArg, artifact: { type: "string" }, key: { type: "string" } } },
   handler: async (args, env: Env<"CHROME" | "BLOBS">) => {
     const artifact = await env.BLOBS.open(args.artifact, "editor");
@@ -144,7 +137,6 @@ export const sendPacked = mutation({
 // what it read, and leaves only the gathered blob.
 export const gather = mutation({
   internal: true,
-  placement: "device",
   args: {
     type: "object",
     required: ["session", "artifact", "key", "fields"],

@@ -74,7 +74,6 @@ export const onRenamed = onHook({
 
 export const channels = query({
   description: "Lists channels with latest activity and bridge/sync status.",
-  placement: "server",
   args: { type: "object", properties: {} },
   async handler(_args, env: Env<"DB" | "HOOKS">) {
     const rows = env.DB.sql
@@ -198,7 +197,6 @@ export const widget = query({
 
 export const post = mutation({
   description: "Posts a new message to a channel.",
-  placement: "server",
   changes: ["channels", "read", "widget"],
   args: {
     type: "object",
@@ -229,7 +227,6 @@ export const post = mutation({
 
 export const reply = mutation({
   description: "Replies in a message's thread.",
-  placement: "server",
   changes: ["thread", "read"],
   args: {
     type: "object",
@@ -261,7 +258,6 @@ export const reply = mutation({
 
 export const edit = mutation({
   description: "Edits a message's body.",
-  placement: "server",
   idempotent: true,
   args: {
     type: "object",
@@ -279,7 +275,6 @@ export const edit = mutation({
 export const delete_message = mutation({
   name: "delete",
   description: "Soft-deletes a message.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {
@@ -291,7 +286,6 @@ export const delete_message = mutation({
 
 export const react = mutation({
   description: "Adds or removes an emoji reaction on a message.",
-  placement: "server",
   idempotent: true,
   args: {
     type: "object",
@@ -316,7 +310,6 @@ export const react = mutation({
 
 export const label = mutation({
   description: "Adds or removes labels on a message or task.",
-  placement: "server",
   idempotent: true,
   args: {
     type: "object",
@@ -377,7 +370,6 @@ export const schemas_create = mutation({
 
 export const task_create = mutation({
   description: "Creates a claimable task in a channel.",
-  placement: "server",
   changes: ["read", "badge"],
   args: {
     type: "object",
@@ -435,7 +427,6 @@ export const task_renew = mutation({
 
 export const task_complete = mutation({
   description: "Marks a task completed.",
-  placement: "server",
   idempotent: true,
   changes: ["read", "badge"],
   args: { type: "object", properties: { id: { type: "string" }, summary: { type: "string" } }, required: ["id"] },
@@ -468,7 +459,6 @@ export const task_release = mutation({
 
 export const task_block = mutation({
   description: "Marks a task blocked with a reason.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" }, reason: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {
@@ -480,7 +470,6 @@ export const task_block = mutation({
 
 export const task_unblock = mutation({
   description: "Unblocks a task back to ready.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {
@@ -502,7 +491,6 @@ export const task_cancel = mutation({
 
 export const task_reopen = mutation({
   description: "Reopens a completed, failed, or cancelled task.",
-  placement: "server",
   idempotent: true,
   args: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
   async handler(args, env: Env<"DB" | "EVENTS">) {

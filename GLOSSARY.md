@@ -69,8 +69,8 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Widget**: what an app shows on a Home Screen page at a glance. The app returns a layout from a fixed list of parts,
   in a phone's own sizes, and each client draws it. So one widget shows in the client, on a phone's own home screen, and
   to an agent as text. A control in one calls a tool.
-- **Tool**: a named `query` or `mutation` an app defines, run in V8 on a server or locally on a device (`placement:
-  "device"` / `"smart"`). Apps, agents and scheduled jobs all call the same tools. Avoid: action.
+- **Tool**: a named `query` or `mutation` an app defines, run in V8 on a server or on a device, where its bindings
+  are. Apps, agents and scheduled jobs all call the same tools. Avoid: action.
 - **Event**: a named signal an app emits (`env.EVENTS.emit`), delivered at least once to subscribers (`onEvent`).
 - **Grant**: a signed permission (such as `vault_use`) authorizing a specific call or background job to use a protected
   capability without a live tap on the user's device.

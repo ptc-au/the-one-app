@@ -153,7 +153,7 @@ impl Server {
                 // built-in tools, by its name.
                 let named = args["tool"].as_str().unwrap_or_default();
                 let own =
-                    self.served(&call.app).is_some_and(|s| s.tools().any(|t| t["export"] == named && s.on_device(t)));
+                    self.served(&call.app).is_some_and(|s| s.tools().any(|t| t["export"] == named && s.on_a_device(t)));
                 let tool = if own { format!("{}_{named}", call.app) } else { named.to_string() };
                 let device = args["device"].as_str().unwrap_or_default();
                 plain(self.device_call(device, &tool, args["args"].clone(), &who, DEVICE_WAITS).await?)

@@ -3,7 +3,7 @@
 // of the machine's own. What each is (its name, what it's for, whose, which machine) is a row in the app's database;
 // where it is in its life is what the machine says (its processes, and the `.stopping` file a stop leaves) except
 // while a call is under way (`kept`), which `STEPS` is the rules of. A machine's side is this app's
-// `placement: "device"` functions, asked with `env.DEVICES.call`.
+// functions that use a device's bindings, asked with `env.DEVICES.call`.
 //
 // The emulator's own network gives a phone's apps the machine's 127.0.0.1 at 10.0.2.2, with no way not to. So each
 // runs in a network of its own (pasta), reaching the internet as the machine does but nothing on its 127.0.0.1, which
@@ -266,7 +266,6 @@ async function freePort(env: Machine): Promise<number> {
 export const about = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"SHELL" | "DEVICE">) => {
     const kvm = await env.SHELL.run("[ -e /dev/kvm ]");
     if (kvm.exit !== 0) return { lacks: "Android's emulator needs KVM here (/dev/kvm)" };
@@ -280,7 +279,6 @@ export const about = query({
 export const states = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"SHELL" | "FILES">) => {
     const out: Record<string, "running" | "stopping"> = {};
     for (const id of Object.keys(await processes(env))) {
@@ -297,7 +295,6 @@ const idArg = { type: "object", required: ["id"], properties: { id: { type: "str
 export const makeAvd = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const home = await sdkReady(env);
     const image = `system-images;${ANDROID};${TAG};${await abi(env)}`;
@@ -322,7 +319,6 @@ export const makeAvd = mutation({
 export const launch = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const home = await sdkReady(env);
     const id = args.id;
@@ -347,7 +343,6 @@ export const launch = mutation({
 export const status = query({
   internal: true,
   args: { type: "object", required: ["id", "port"], properties: { id: { type: "string" }, port: { type: "integer" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const home = await sdk(env);
     // A phone takes a while to start, and nothing says when it has. The emulator tells adb's server it's there, unless
@@ -364,7 +359,6 @@ export const status = query({
 export const kill = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL">) => {
     await env.SHELL.run(`systemctl --user kill --signal=KILL ${q(`${scope(args.id)}.scope`)}`, { timeout: 30 });
     return {};
@@ -375,7 +369,6 @@ export const kill = mutation({
 export const saveAndStop = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const pid = (await processes(env))[args.id]?.emulator;
     if (typeof pid !== "number") return {};
@@ -388,7 +381,6 @@ export const saveAndStop = mutation({
 export const removeAvd = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const avd = avdHome(env);
     await env.SHELL.run(
@@ -407,7 +399,6 @@ export const adbCommand = mutation({
     required: ["id", "args", "timeout"],
     properties: { id: { type: "string" }, args: { type: "array", items: { type: "string" } }, timeout: { type: "integer" } },
   },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => adb(env, args.id, args.args, args.timeout),
 });
 
@@ -415,7 +406,6 @@ export const adbCommand = mutation({
 export const chromeFirstRun = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await adb_(env, args.id, ["shell", "am start -a android.intent.action.VIEW -d about:blank"], 30);
     for (const button of ["Use without an account", "No thanks"]) {
@@ -431,7 +421,6 @@ export const chromeFirstRun = mutation({
 export const screenshot = mutation({
   internal: true,
   args: { type: "object", required: ["id", "key"], properties: { id: { type: "string" }, key: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
     const home = await sdk(env);
     const file = `${env.FILES.folder}/shot-${args.key.split("/").pop()}.png`;
@@ -448,7 +437,6 @@ export const screenshot = mutation({
 export const installApk = mutation({
   internal: true,
   args: { type: "object", required: ["id"], properties: { id: { type: "string" }, key: { type: "string" }, url: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
     const file = `${env.FILES.folder}/install-${crypto.randomUUID()}.apk`;
     try {
@@ -475,7 +463,6 @@ export const stream = mutation({
     required: ["id", "request"],
     properties: { id: { type: "string" }, request: { type: "object" } },
   },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "DEVICE">) => {
     const home = await sdk(env);
     const request = args.request as { offer: string; iceServers: JsonObject[]; sender: Record<string, { url: string; sha256: string }> };

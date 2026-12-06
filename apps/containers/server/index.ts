@@ -1,6 +1,6 @@
 // Containers: Linux containers on the user's Linux machines (their servers), run by Podman through its own CLI as the
 // user the One App runs as there: rootless where that's how Podman is set up. A machine's side is this app's
-// `placement: "device"` functions, asked with `env.DEVICES.call`. Each container carries labels saying whose it is
+// functions that use a device's bindings, asked with `env.DEVICES.call`. Each container carries labels saying whose it is
 // (`one.whose`), what it's called, what it's for, its size, restart policy and who asked for it, so Podman holds all
 // of it; the app's own database keeps only each name with the machine its container is on, so a name is taken while
 // that machine is off too. An image made with `commit` carries its own `one.whose` and `one.name`. Another network's
@@ -178,7 +178,6 @@ const forMade = { type: "object", required: ["made"], properties: { made: { type
 export const about = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"SHELL" | "DEVICE">) => {
     const sealingKey = env.DEVICE.sealingKey;
     if ((await env.SHELL.run("command -v podman")).exit !== 0) return { lacks: "Podman isn't installed", sealingKey };
@@ -192,7 +191,6 @@ export const containersHere = query({
   internal: true,
   name: "containersHere",
   args: forMade,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => containers(env, args.made),
 });
 
@@ -209,7 +207,6 @@ export const imagesHere = query({
   internal: true,
   name: "imagesHere",
   args: forMade,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) =>
     (await json<PodmanImage[]>(env, ["images", "--format", "json"])).map((i) => {
       const labels = i.Labels ?? {};
@@ -298,7 +295,6 @@ function whyNotBuilt(stderr: string): string {
 export const desktop = mutation({
   internal: true,
   args: { type: "object", required: ["made", "start"], properties: { made: { type: "string" }, start: { type: "boolean" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "ASSETS">) => {
     const folder = `${env.FILES.folder}/desktop`;
     const sources = await Promise.all(FILES_OF_DESKTOP.map(async (f) => [f, await (await env.ASSETS.fetch(`server/desktop/${f}`)).arrayBuffer()] as const));
@@ -339,14 +335,12 @@ async function prune(env: Machine, made: string, keep: string | null): Promise<s
 export const hasImage = query({
   internal: true,
   args: { type: "object", required: ["image"], properties: { image: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => ((await podman(env, ["image", "exists", args.image], 10)).exit === 0 ? args.image : null),
 });
 
 export const pull = mutation({
   internal: true,
   args: { type: "object", required: ["image"], properties: { image: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await podman_(env, ["pull", "--quiet", args.image], 900);
     return { image: args.image };
@@ -356,7 +350,6 @@ export const pull = mutation({
 export const newestDesktop = query({
   internal: true,
   args: forMade,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => ({ image: (await desktops(env, args.made))[0] ?? null }),
 });
 
@@ -396,7 +389,6 @@ async function start(env: Machine, id: string) {
 export const createContainer = mutation({
   internal: true,
   args: { type: "object", required: ["spec"], properties: { spec: { type: "object" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const spec = args.spec as unknown as Spec;
     const [cpus, memory] = SIZES[spec.size]!;
@@ -439,7 +431,6 @@ const idArg = { type: "object", required: ["id"], properties: { id: { type: "str
 export const startContainer = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await start(env, args.id);
     return {};
@@ -449,7 +440,6 @@ export const startContainer = mutation({
 export const stopContainer = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await podman_(env, ["stop", args.id]);
     return {};
@@ -459,7 +449,6 @@ export const stopContainer = mutation({
 export const removeContainer = mutation({
   internal: true,
   args: idArg,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await podman_(env, ["rm", "--force", "--time", "2", args.id]);
     await env.SHELL.run(`rm -f ${q(usedFile(env, args.id))}`);
@@ -471,7 +460,6 @@ export const removeContainer = mutation({
 export const clean = mutation({
   internal: true,
   args: { type: "object", required: ["made", "idle", "removeAfter"], properties: { made: { type: "string" }, idle: { type: "integer" }, removeAfter: { type: "integer" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const now = Date.now();
     const all = await containers(env, args.made);
@@ -497,7 +485,6 @@ export const logs_ = query({
   internal: true,
   name: "logsOf",
   args: { type: "object", required: ["id", "tail"], properties: { id: { type: "string" }, tail: { type: "integer" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">): Promise<Ran> => podman(env, ["logs", "--tail", `${args.tail}`, args.id], 30),
 });
 
@@ -518,7 +505,6 @@ export const execIn = mutation({
       },
     },
   },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "DEVICE">) => {
     await touch(env, args.id);
     const secrets: Record<string, string> = {};
@@ -538,7 +524,6 @@ export const execIn = mutation({
 export const readFile = mutation({
   internal: true,
   args: { type: "object", required: ["id", "path", "key", "limit"], properties: { id: { type: "string" }, path: { type: "string" }, key: { type: "string" }, limit: { type: "integer" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
     await touch(env, args.id);
     return within(env, async (folder) => {
@@ -562,7 +547,6 @@ export const readFile = mutation({
 export const writeFile = mutation({
   internal: true,
   args: { type: "object", required: ["id", "path", "key"], properties: { id: { type: "string" }, path: { type: "string" }, key: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
     await touch(env, args.id);
     return within(env, async (folder) => {
@@ -579,7 +563,6 @@ export const writeFile = mutation({
 export const commitContainer = mutation({
   internal: true,
   args: { type: "object", required: ["id", "image", "labels"], properties: { id: { type: "string" }, image: { type: "string" }, labels: { type: "object", additionalProperties: { type: "string" } } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const changes = Object.entries(args.labels as Record<string, string>).flatMap(([k, v]) => ["--change", `LABEL ${k}=${v}`]);
     await podman_(env, ["commit", "--quiet", ...changes, args.id, args.image]);
@@ -590,7 +573,6 @@ export const commitContainer = mutation({
 export const removeImageById = mutation({
   internal: true,
   args: { type: "object", required: ["image"], properties: { image: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await podman_(env, ["rmi", args.image]);
     return {};
@@ -601,7 +583,6 @@ export const removeImageById = mutation({
 export const screenshotOf = mutation({
   internal: true,
   args: { type: "object", required: ["id", "key"], properties: { id: { type: "string" }, key: { type: "string" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
     await touch(env, args.id);
     return within(env, async (folder) => {
@@ -619,7 +600,6 @@ export const screensHere = query({
   internal: true,
   name: "screensHere",
   args: forMade,
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     const running = (await containers(env, args.made)).filter((c) => c.state === "running");
     if (running.length === 0) return [];
@@ -639,7 +619,6 @@ export const screensHere = query({
 export const resizeDisplay = mutation({
   internal: true,
   args: { type: "object", required: ["id", "width", "height"], properties: { id: { type: "string" }, width: { type: "integer" }, height: { type: "integer" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await touch(env, args.id);
     const { width: w, height: h } = args;
@@ -654,7 +633,6 @@ export const resizeDisplay = mutation({
 export const xdotool = mutation({
   internal: true,
   args: { type: "object", required: ["id", "args"], properties: { id: { type: "string" }, args: { type: "array", items: { type: "string" } } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await touch(env, args.id);
     await podman_(env, ["exec", args.id, "xdotool", ...args.args], 30);
@@ -677,7 +655,6 @@ export const requestPort = mutation({
       body: { type: "string" },
     },
   },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await touch(env, args.id);
     const published = await podman(env, ["port", args.id, `${args.port}/tcp`], 10);
@@ -718,7 +695,6 @@ export const requestPort = mutation({
 export const streamOf = mutation({
   internal: true,
   args: { type: "object", required: ["id", "request"], properties: { id: { type: "string" }, request: { type: "object" } } },
-  placement: "device",
   handler: async (args, env: Env<"SHELL" | "FILES">) => {
     await touch(env, args.id);
     const request = args.request as { offer: string; iceServers: JsonObject[]; sender: Record<string, { url: string; sha256: string }> };

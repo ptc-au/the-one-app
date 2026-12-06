@@ -1,5 +1,5 @@
 // An app's deploy check on the V8 runtime: `bun core/runtime/check/check.ts <app-dir> [--untrusted]`.
-// Strict tsgo checks what the types say (descriptions, bindings by placement, no Node or Deno APIs); the rules here
+// Strict tsgo checks what the types say (descriptions, no Node or Deno APIs); the rules here
 // are what types can't say.
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -21,6 +21,8 @@ interface ParsedFile {
 }
 
 const TOOLS = ["query", "mutation"];
+/** The bindings only a device gives, where a function runs by its bindings (`DeviceBinding` in `one.d.ts`). */
+const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
 const FUNCTIONS = [...TOOLS, "schedule", "onEvent", "onHook", "webhook"];
 
 function lineAt(code: string, offset: number): number {
@@ -147,12 +149,12 @@ function untrusted(file: ParsedFile, findings: Finding[]): void {
     const env = handler?.params?.[kind === "schedule" ? 0 : 1]?.name;
     const refuse = (at: any, message: string) =>
       findings.push({ file: file.rel, line: lineAt(file.code, at.start), rule: "untrusted-permissions", message });
-    if (str(prop(def, "placement")) === "device") refuse(node, "an untrusted app runs on servers only");
     if (!env || !handler.body) return;
     walk(handler.body, (inner) => {
       if (inner.type === "MemberExpression" && inner.object?.name === env) {
         const binding = inner.property?.name;
         if (binding === "PROGRAM" || binding === "DEVICES") refuse(inner, `an untrusted app can't use \`env.${binding}\``);
+        if (DEVICE_BINDINGS.includes(binding)) refuse(inner, `an untrusted app runs on servers only, and \`env.${binding}\` is a device's`);
         if (binding === "AI" && !covers(permissions, "ai")) refuse(inner, 'uses `env.AI` without `"ai"` in `permissions`');
         if (binding === "NOTIFY" && !covers(permissions, "notify")) refuse(inner, 'uses `env.NOTIFY` without `"notify"` in `permissions`');
       }

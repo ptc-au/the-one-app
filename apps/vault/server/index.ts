@@ -215,7 +215,6 @@ export const list = query({
   description:
     "Lists the Vault's items: each one's fields (a secret one never with its value), the sites its secrets are\nsent to, the apps switched on for it and whether agents may use it. With them, the requests still\nwaiting for their person, and the apps that use the Vault.\n",
   noStore: true,
-  placement: "server",
   args: { type: "object", properties: {} },
   returns: {
     type: "object",
@@ -558,7 +557,6 @@ export const handle = mutation({
 export const redeem = mutation({
   description:
     "Spends a handle and gives its secret to what runs the command: sealed to the device that asks, which alone\nopens it, as `one vault run` does, or to the device a trusted app runs a command on (Remote Shell, Containers).\nOver the web it's refused. You don't call it: those do.\n",
-  placement: "server",
   args: {
     type: "object",
     properties: {
@@ -607,7 +605,6 @@ export const redeem = mutation({
 export const request = mutation({
   description:
     "Asks the person for a key, token, password or sign-in, for an app or for you to use, instead of handling\nits value yourself. Answers with a link to give them: they pick one of their items or type a new one on\ntheir own device, and you never see it. Tell them; `list` says how it went once they say they've answered.\n",
-  placement: "server",
   args: {
     type: "object",
     properties: {
@@ -866,7 +863,6 @@ export const items = query({
 export const sign_in = mutation({
   description:
     "For an app's code: starts an OAuth sign-in to an outside service for the app that calls this, and\nanswers the link its person opens in their browser. The tokens become the item `item`, switched on for the\napp. `client` is the item holding the client_id the service gave, and its client_secret, which goes only\nto its sites, so the service's token address is one of them. `hosts` are the token address's site, names\nunder it, or the client's sites, and `item` a new one or one this sign-in made before.\n",
-  placement: "server",
   args: {
     type: "object",
     properties: {
@@ -938,7 +934,6 @@ export const names = query({
   description:
     "What items are called, by their artifacts, deleted ones too: an item's artifact is named by an id, as its name is encrypted. Recently Deleted asks it",
   noStore: true,
-  placement: "server",
   args: {
     type: "object",
     properties: { artifacts: { type: "array", items: { type: "string" }, description: "Items' artifacts, as `list` gives them" } },
@@ -1106,7 +1101,6 @@ export const oauth_callback = mutation({
   description:
     "Finishes a sign-in to an outside service, or with `again`, starts it again. The network's edge calls this when the service sends its person back, and their page answers how it ended, and where it began.",
   byLink: true,
-  placement: "server",
   args: {
     type: "object",
     properties: {

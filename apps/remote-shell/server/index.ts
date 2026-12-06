@@ -1,5 +1,5 @@
 // Remote Shell: commands and file transfers on the user's own devices, by name. Each runs on the device itself, in
-// this app's `placement: "device"` functions (`env.SHELL`, `env.FILES`), as the person the One App runs as, and is
+// this app's functions that use a device's bindings (`env.SHELL`, `env.FILES`), as the person the One App runs as, and is
 // logged there in `ran.jsonl` in the app's folder, and a transfer goes through the app's artifact (`env.BLOBS`) as
 // bytes in the host, never in V8. A server asks a device with `env.DEVICES.call`; a device answers
 // only a server acting for its person, and a call is only ever for its own person's devices.
@@ -22,7 +22,6 @@ export const app = defineApp({
 export const about = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: (_args, env: Env<"DEVICE">) => ({ name: env.DEVICE.name, os: env.DEVICE.os, sealingKey: env.DEVICE.sealingKey }),
 });
 
@@ -35,7 +34,6 @@ async function log(env: Env<"FILES">, ctx: CallContext, entry: JsonObject) {
 /** Runs a command here, with each secret opened by this device's key. What it printed of a secret is `<concealed>`. */
 export const runCommand = mutation({
   internal: true,
-  placement: "device",
   args: {
     type: "object",
     required: ["command", "timeout"],
@@ -67,7 +65,6 @@ export const runCommand = mutation({
 /** Puts the file, or the folder as a gzipped tar of what's in it, at `path` in this app's artifact as `key`. */
 export const sendFile = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["path", "key"], properties: { path: { type: "string" }, key: { type: "string" } } },
   handler: async (args, env: Env<"FILES" | "BLOBS">, ctx) => {
     const { body, ...file } = await env.FILES.read(args.path);
@@ -80,7 +77,6 @@ export const sendFile = mutation({
 /** Writes the blob `key` at `path`, as `meta` says it was sent. */
 export const receiveFile = mutation({
   internal: true,
-  placement: "device",
   args: {
     type: "object",
     required: ["path", "key", "meta"],
@@ -112,7 +108,6 @@ export const receiveFile = mutation({
 /** Copies a file or folder on this device, keeping modes. */
 export const copyLocal = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["from", "to"], properties: { from: { type: "string" }, to: { type: "string" } } },
   handler: async (args, env: Env<"FILES">, ctx) => {
     const copied = await env.FILES.copy(args.from, args.to);

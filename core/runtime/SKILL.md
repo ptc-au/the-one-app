@@ -1,6 +1,6 @@
 ---
 name: building-apps
-description: Read before making or changing an app on the V8 runtime. Examples first, covering queries, mutations, the database Actor, bindings, placement, screens, and the deploy check.
+description: Read before making or changing an app on the V8 runtime. Examples first, covering queries, mutations, the database Actor, bindings, screens, and the deploy check.
 ---
 
 An app is a folder of TypeScript: `server/` for what it does and `client/routes/` for its screens. Its words are its
@@ -100,9 +100,13 @@ A mutation sets the alarm with `await env.DB.setAlarm(at)`, and reaches the clas
 | `NOTIFY`, `EVENTS`, `HOOKS` | Notifications, the app's events, and the hooks it offers. Servers only. |
 | `PROGRAM`, `DEVICES`, `WEBHOOKS` | Programs on the server, the subject's devices, and addresses outside services post to. Servers only. |
 
-`placement` is `"smart"` by default (where its bindings allow), `"server"`, or `"device"`, which can't use the
-servers-only bindings. A device keeps a copy of only the databases its person uses, and its mutations queue to the
-holder.
+A tool runs where its bindings are, so there's nothing to set. If the runtime that's calling it has all of them, it runs
+there. Else if one device has all of them, it runs on that device. Else it runs on the active server. A device has
+`FETCH`, `APPS` and `ASSETS` (a tool with only these, or nothing, runs on its caller's device where that has a
+runtime: the One App, `one`; a browser has none, so its calls run on the server), its own `CHROME`, `DESKTOP`,
+`ACCESSIBILITY`, `SHELL`, `FILES`, `MCP`, `INSPECTOR` and `DEVICE`, and `BLOBS` through its server. Any other binding
+is the server's, and a tool using one runs there. Databases stay on the active server: a client's speed comes from its
+query cache and optimistic mutations.
 
 ## Bytes
 

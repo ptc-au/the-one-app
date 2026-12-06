@@ -1,6 +1,6 @@
 // Inspector: an agent reads an app's native window on any of its person's devices and drives it, as a test would. A
 // native window on a computer serves the inspector's protocol (`clients/app/renderer/src/inspect.rs`, which documents
-// it): the device's `inspect` function (placement `device`, `env.INSPECTOR`) answers each of this app's tools for it,
+// it): the device's `inspect` function (`env.INSPECTOR`) answers each of this app's tools for it,
 // and `windows` lists them. The devices are those `env.DEVICES.list()` gives: the caller's own, and for a network's
 // owner, every one.
 import { defineApp, mutation, query, RefusedError, ToolResult, type Env, type JsonObject, type JsonSchema } from "one";
@@ -46,7 +46,6 @@ interface Answer {
 export const inspect = mutation({
   internal: true,
   args: { type: "object", properties: { op: { type: "string" }, args: anything }, required: ["op"] },
-  placement: "device",
   handler: (args, env: Env<"INSPECTOR">): Promise<Answer> => env.INSPECTOR.call(args.op, (args.args ?? {}) as JsonObject),
 });
 

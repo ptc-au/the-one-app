@@ -119,7 +119,7 @@ export type InferSchema<S extends JsonSchema> =
   : JsonValue;
 
 
-// Callers and placement.
+// Callers.
 
 /** Who a call runs for, as its owner's name says. A sharing link is a subject of its own. */
 export type Subject = `users/${string}` | `groups/${string}` | "network" | `links/${string}`;
@@ -158,9 +158,6 @@ export type Permission =
   | `event:${string}`
   | "notify"
   | "ai";
-
-/** Where a function runs: on the person's device, on a server, or `smart` (the default), where its bindings allow. */
-export type Placement = "device" | "server" | "smart";
 
 // The database: an Actor, with a Durable Object's storage API over SQLite.
 
@@ -454,8 +451,8 @@ export interface Program {
     },
   ): Promise<{ readonly code: number; readonly stdout: ReadableStream<Uint8Array>; readonly stderr: ReadableStream<Uint8Array> }>;
   /**
-   * Starts `command` as this app's program `name`, kept running on this machine (a server, or with `placement:
-   * "device"` the person's own device) past the call that starts it, until `stop`, it ends, or the runtime does; a
+   * Starts `command` as this app's program `name`, kept running on this machine (a server, or the person's own device
+   * for a function that runs there) past the call that starts it, until `stop`, it ends, or the runtime does; a
    * program already running by that name is left as it is. It's given a free local port as `PORT`, to be reached at
    * `http://127.0.0.1:<port>`, and its standard input and output (`write`, `read`).
    */
@@ -479,7 +476,7 @@ export interface Program {
 
 /**
  * `env.DEVICES`: the devices the caller may reach (the subject's, and for a network's owner asking for it, every one),
- * and calling a tool on one of them: this app's `placement: "device"` functions, or the device's built-in tools
+ * and calling a tool on one of them: this app's functions that use a device's bindings, or the device's built-in tools
  * (`events_subscriptions`, `events_switch`, `load_now` and `ai-usage_read`, which the One App on a computer and `one` on a
  * server answer). Its answer, or a `RefusedError` for what the device couldn't do (`{ error }`, as a device's own tools
  * say it).
@@ -999,12 +996,13 @@ export interface Bindings<D extends Actor<any> = Actor> {
 }
 
 export type BindingName = keyof Bindings;
-export type ServerBinding = "AI" | "NOTIFY" | "EVENTS" | "HOOKS" | "DEVICES" | "WEBHOOKS" | "NETWORK" | "RUNTIME" | "ARTIFACTS" | "ENVIRONMENT" | "CONTAINER" | "TELEMETRY" | "PUSH" | "EDGE" | "USERS";
 export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY" | "SHELL" | "FILES" | "MCP" | "DEVICE";
-export type AllowedBindings<P extends Placement> =
-  P extends "device" ? Exclude<BindingName, ServerBinding>
-  : P extends "server" ? Exclude<BindingName, DeviceBinding>
-  : BindingName;
+/**
+ * Where a function runs is where its bindings are: here if this peer has all of them, else on the one peer that does
+ * (a device with the device's own, called directly), else on the active server. A device has these and a device's own
+ * (and `BLOBS`, which it asks its server for); a server has all the rest.
+ */
+export type PortableBinding = "FETCH" | "APPS" | "ASSETS";
 
 /** The bindings a function uses, by name: `Env<"DB" | "AI">`, or `Env<"DB", Board>` for the app's own `Actor`. */
 export type Env<K extends BindingName = never, D extends Actor<any> = Actor> = { readonly [P in K]: Bindings<D>[P] };
@@ -1066,13 +1064,12 @@ type Exposure =
  * What a query or mutation's handler is given and answers. A handler that answers bytes (a file, a picture) returns a
  * `Response`, whose body streams from the host when it came from `env.BLOBS`, `env.FETCH` or `env.ASSETS`.
  */
-type Definition<Args extends ObjectSchema, Result, P extends Placement, B extends AllowedBindings<P>, D extends Actor<any>> =
+type Definition<Args extends ObjectSchema, Result, B extends BindingName, D extends Actor<any>> =
   Exposure & {
     /** The tool's name where its export's can't be it, such as `delete`. */
     readonly name?: string;
     readonly args: Args;
     readonly returns?: ObjectSchema;
-    readonly placement?: P;
     /** What an untrusted app's function reaches. */
     readonly permissions?: readonly Permission[];
     /** Whether a sharing link's holder may call it. */
@@ -1081,8 +1078,8 @@ type Definition<Args extends ObjectSchema, Result, P extends Placement, B extend
     readonly handler: (args: InferSchema<Args>, env: Env<B, D>, ctx: CallContext) => Result | Promise<Result>;
   };
 
-export type QueryDefinition<Args extends ObjectSchema, Result, P extends Placement, B extends AllowedBindings<P>, D extends Actor<any>> =
-  Definition<Args, Result, P, B, D> & {
+export type QueryDefinition<Args extends ObjectSchema, Result, B extends BindingName, D extends Actor<any>> =
+  Definition<Args, Result, B, D> & {
     /** Seconds a client takes its answer as fresh, as HTTP's `Cache-Control: max-age`, where time changes it. */
     readonly maxAge?: number;
     /** A call nobody waits on (a device's own refresh), which doesn't keep a sleeping server awake. */
@@ -1091,8 +1088,8 @@ export type QueryDefinition<Args extends ObjectSchema, Result, P extends Placeme
     readonly noStore?: boolean;
   };
 
-export type MutationDefinition<Args extends ObjectSchema, Result, P extends Placement, B extends AllowedBindings<P>, D extends Actor<any>> =
-  Definition<Args, Result, P, B, D> & {
+export type MutationDefinition<Args extends ObjectSchema, Result, B extends BindingName, D extends Actor<any>> =
+  Definition<Args, Result, B, D> & {
     /** Asked again, it does what it did: MCP's `idempotentHint`. */
     readonly idempotent?: boolean;
     /** The queries whose answers it may change, as TanStack Query's `invalidateQueries`; all of them if left out. */
@@ -1114,19 +1111,17 @@ export interface MutationHandle<Args extends ObjectSchema, Result> {
 export declare function query<
   const Args extends ObjectSchema = EmptyObjectSchema,
   Result = unknown,
-  const P extends Placement = "smart",
-  const B extends AllowedBindings<P> = never,
+  const B extends BindingName = never,
   D extends Actor<any> = Actor,
->(definition: QueryDefinition<Args, Result, P, B, D>): QueryHandle<Args, Result>;
+>(definition: QueryDefinition<Args, Result, B, D>): QueryHandle<Args, Result>;
 
 /** A mutation changes something. */
 export declare function mutation<
   const Args extends ObjectSchema = EmptyObjectSchema,
   Result = unknown,
-  const P extends Placement = "smart",
-  const B extends AllowedBindings<P> = never,
+  const B extends BindingName = never,
   D extends Actor<any> = Actor,
->(definition: MutationDefinition<Args, Result, P, B, D>): MutationHandle<Args, Result>;
+>(definition: MutationDefinition<Args, Result, B, D>): MutationHandle<Args, Result>;
 
 // Schedules, events, hooks and webhooks. They run on servers.
 //

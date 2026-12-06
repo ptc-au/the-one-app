@@ -74,14 +74,12 @@ const used = { type: "object", properties: { by: { type: ["string", "null"] }, d
 export const desktopStatus = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => ({ ...(await Desktop.status(env)), used: await lastUse(env) }),
 });
 
 /** One of Computer Use's actions on this computer's screen, noting its use where it's one. */
 export const desktopAct = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
   handler: async (args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => {
     await noteUse(env, args.used as Use | undefined);
@@ -92,7 +90,6 @@ export const desktopAct = mutation({
 /** This computer's screen as live video, for the viewer whose offer is in `request`. */
 export const desktopStream = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["request"], properties: { request: { type: "object" } } },
   handler: (args, env: Env<"DESKTOP">) => env.DESKTOP.stream(args.request as JsonObject),
 });
@@ -101,14 +98,12 @@ export const desktopStream = mutation({
 export const phoneStatus = query({
   internal: true,
   args: { type: "object" },
-  placement: "device",
   handler: async (_args, env: Env<"ACCESSIBILITY" | "FILES">) => ({ ...(await env.ACCESSIBILITY.screen()), used: await lastUse(env) }),
 });
 
 /** One of Computer Use's actions on this phone's screen, noting its use where it's one. */
 export const phoneAct = mutation({
   internal: true,
-  placement: "device",
   args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
   handler: async (args, env: Env<"ACCESSIBILITY" | "FILES">) => {
     await noteUse(env, args.used as Use | undefined);

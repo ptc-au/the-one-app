@@ -362,7 +362,7 @@ impl Server {
         });
         // The code of the app's that the device runs it with, which it asks for once (`one/built`), and which says it's
         // an app's function, not a tool of the device's own program's (`events_switch`).
-        let function = self.of(tool).filter(|(s, export)| s.tools().any(|t| t["export"] == export.as_str() && s.on_device(t)));
+        let function = self.of(tool).filter(|(s, export)| s.tools().any(|t| t["export"] == export.as_str() && s.on_a_device(t)));
         if let Some((served, _)) = function {
             message["params"]["arguments"]["code"] = json!(served.code);
             message["params"]["_meta"]["one/code"] = json!(served.code);
