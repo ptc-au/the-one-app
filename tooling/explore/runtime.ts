@@ -93,6 +93,8 @@ export class Runtime {
   #seq = 0;
   #idle = 0;
   #next = 0;
+  /** What waits for the runtime to have nothing left but to wait on a step (`#settled`). */
+  #onIdle: (() => void)[] = [];
   #waiting = new Map<number, { resolve: (value: any) => void; reject: (why: unknown) => void }>();
   /** Which request each call is, by its id. */
   #who = new Map<number, string | undefined>();
@@ -176,8 +178,8 @@ export class Runtime {
 
   #settled() {
     return new Promise<void>((done) => {
-      const check = () => (this.#idle === this.#seq ? done() : setImmediate(check));
-      check();
+      if (this.#idle === this.#seq) return done();
+      this.#onIdle.push(done);
     });
   }
 
@@ -204,7 +206,10 @@ export class Runtime {
   }
 
   #heard(message: any) {
-    if (message.idle !== undefined) this.#idle = message.idle;
+    if (message.idle !== undefined) {
+      this.#idle = message.idle;
+      if (this.#idle === this.#seq) for (const done of this.#onIdle.splice(0)) done();
+    }
     else if (message.loaded !== undefined) this.#loaded?.(message);
     else if (message.answer) {
       const { id, ok, value } = message.answer;

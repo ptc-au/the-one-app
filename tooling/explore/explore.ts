@@ -367,6 +367,13 @@ async function share<W>(scenario: Scenario<W>, prefix: Prefix, split?: { asked: 
   return { interleavings, violated };
 }
 
+/** `threads` workers that have each imported `file`, for `shared` to give each scenario's interleavings to. */
+async function pool(file: string, threads: number) {
+  const workers = Array.from({ length: threads }, () => new Worker(new URL(import.meta.url), { workerData: { file } }));
+  await Promise.all(workers.map((worker) => new Promise<void>((ready, fail) => (worker.once("error", fail), worker.once("message", () => ready())))));
+  return workers;
+}
+
 /**
  * Every interleaving of the scenario at `index` of `file`, shared among `threads` workers, as TLC and Stateright search on
  * each core: each runs the interleavings under a prefix it's given, and when one is idle with nothing left to give out, a busy
@@ -374,10 +381,10 @@ async function share<W>(scenario: Scenario<W>, prefix: Prefix, split?: { asked: 
  * interleaving is run once, by one of them, and they count the interleavings one model checker does. Of the
  * counterexamples to each invariant, the shortest.
  */
-async function shared(file: string, index: number, threads: number) {
-  const workers = Array.from({ length: threads }, () => new Worker(new URL(import.meta.url), { workerData: { file, index } }));
+async function shared(workers: Worker[], index: number) {
+  const threads = workers.length;
   const queue: Prefix[] = [[]];
-  const ready = new Set<number>();
+  const ready = new Set<number>(workers.keys());
   const busy = new Set<number>();
   const asked = new Set<number>();
   // A busy worker that had none to give is on its last share's last picks.
@@ -390,7 +397,7 @@ async function shared(file: string, index: number, threads: number) {
         for (const worker of ready) {
           if (busy.has(worker) || !queue.length) continue;
           busy.add(worker), dry.delete(worker);
-          workers[worker].postMessage({ job: queue.shift() });
+          workers[worker].postMessage({ job: queue.shift(), index });
         }
         const idle = ready.size - busy.size;
         if (ready.size === threads && !busy.size && !queue.length && !asked.size) return done();
@@ -415,9 +422,10 @@ async function shared(file: string, index: number, threads: number) {
           dispatch();
         });
       });
+      dispatch();
     });
   } finally {
-    await Promise.all(workers.map((worker) => worker.terminate()));
+    for (const worker of workers) worker.removeAllListeners("message").removeAllListeners("error");
   }
   return { interleavings, violated };
 }
@@ -461,7 +469,7 @@ export function impure(file: string) {
 
 if (!isMainThread) {
   // A worker of `shared`: it runs each share it's given, telling between runs whether it was asked for one.
-  const { file, index } = workerData as { file: string; index: number };
+  const { file } = workerData as { file: string };
   const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
   let working = false;
   let asked = false;
@@ -470,6 +478,7 @@ if (!isMainThread) {
     else if (message.split) asked = true;
     if (!message.job) return;
     working = true;
+    asked = false;
     const split = {
       asked: () => {
         const was = asked;
@@ -478,7 +487,7 @@ if (!isMainThread) {
       },
       give: (work: Prefix[]) => parentPort!.postMessage({ work }),
     };
-    const { interleavings, violated } = await share(scenarios[index], message.job, split);
+    const { interleavings, violated } = await share(scenarios[message.index], message.job, split);
     working = false;
     parentPort!.postMessage({ done: { interleavings, violated: [...violated].map(([invariant, r]) => [invariant, r.trace, JSON.stringify(r.results)]) } });
   });
@@ -501,6 +510,8 @@ if (!isMainThread) {
   if (runs) console.log(`simulating ${runs} runs of each, seed ${seed} (EXPLORE_SEED=${seed} runs them again)`);
   for (const file of process.argv.slice(2).map((file) => resolve(file))) {
     const { scenarios } = (await import(Bun.pathToFileURL(file).href)) as { scenarios: Scenario[] };
+    // The workers of a file's scenarios live as long as they do, each importing the checks file, and starting what it runs, once.
+    const workers = threads > 1 && !runs ? await pool(file, threads) : [];
     for (const [index, scenario] of scenarios.entries()) {
       const started = performance.now();
       if (runs) {
@@ -514,8 +525,8 @@ if (!isMainThread) {
         continue;
       }
       const { interleavings, violated } =
-        threads > 1
-          ? await shared(file, index, threads)
+        workers.length
+          ? await shared(workers, index)
           : await explore(scenario).then(({ interleavings, violated }) => ({ interleavings, violated: new Map([...violated].map(([invariant, r]) => [invariant, { trace: r.trace, answers: JSON.stringify(r.results) }])) }));
       const took = Math.floor((performance.now() - started) / 1000);
       console.log(`${violated.size ? "BROKEN" : "ok    "} ${scenario.name}: ${interleavings} interleavings, ${took} s${violated.size ? `, ${violated.size} invariant(s) violated` : ""}`);
@@ -524,6 +535,7 @@ if (!isMainThread) {
         console.log(`  ${invariant}\n  counterexample:\n    ${trace.join("\n    ")}\n  answers: ${answers}\n`);
       }
     }
+    await Promise.all(workers.map((worker) => worker.terminate()));
   }
   process.exit(failed ? 1 : 0);
 }
