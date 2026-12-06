@@ -524,8 +524,8 @@ function serverBindings(app) {
       handOver: (secret, to) => platform("secrets.handOver", { secret, to }),
       jwt: (key, claims) => platform("secrets.jwt", { key, claims }),
       async crypt(what, key, data, aad) {
-        const answer = await platform("secrets.crypt", { op: what, key, data: bytesBase64(new Uint8Array(data)), aad });
-        return Uint8Array.from(base64.atob(answer), (c) => c.charCodeAt(0)).buffer;
+        const answer = await platform("secrets.crypt", { op: what, key, data: new Uint8Array(data).toBase64(), aad });
+        return Uint8Array.fromBase64(answer).buffer;
       },
       token: (item, request) => platform("secrets.token", { item, request }),
       async fetch(item, fields, request) {
@@ -575,7 +575,7 @@ function serverBindings(app) {
         const stdin = options.stdin === undefined ? undefined : (await blob(options.stdin)).id;
         const { args = [], cwd = null, env = {} } = options;
         const r = await platform("program.output", { command, args, cwd, env, blob: stdin });
-        const err = Uint8Array.from(base64.atob(r.stderr), (c) => c.charCodeAt(0));
+        const err = Uint8Array.fromBase64(r.stderr);
         const stderr = new streams.ReadableStream({ start(c) { c.enqueue(err); c.close(); } });
         return { code: r.code, stdout: new HostBlob(r.blob).stream(), stderr };
       },
@@ -880,7 +880,7 @@ function errorFrom(text) {
 /** Another app's answer as its code gave it, from `plain`'s: a `ToolResult`, or a `Response` for a file. */
 function answered(value) {
   if (value?.$result) return new ToolResult(value.$result.structuredContent, value.$result.images);
-  if (value?.$file) return new Response(Uint8Array.from(base64.atob(value.$file.base64), (c) => c.charCodeAt(0)), { headers: { "content-type": value.$file.mimeType } });
+  if (value?.$file) return new Response(Uint8Array.fromBase64(value.$file.base64), { headers: { "content-type": value.$file.mimeType } });
   return value;
 }
 
@@ -889,13 +889,7 @@ async function plain(value) {
   if (value instanceof ToolResult) return { $result: { structuredContent: value.structuredContent, images: value.images } };
   if (!(value instanceof Response)) return value;
   const bytes = new Uint8Array(await value.arrayBuffer());
-  return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytesBase64(bytes) } };
-}
-
-function bytesBase64(bytes) {
-  let s = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return base64.btoa(s);
+  return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytes.toBase64() } };
 }
 
 function settle(t, ok, value, op = op_settled) {
@@ -965,7 +959,7 @@ function start(t, code, kind, actor, member, args, subject, caller) {
         // What it was sent, and its Response as plain data: its status, headers and body in base64.
         const request = new Request(a.url, { method: a.method, headers: a.headers, body: a.body ?? null });
         result = PromisePrototypeThen(Promise.resolve(fn.handler(request, env, ctx)), async (r) => ({
-          $response: { status: r.status, headers: Object.fromEntries(r.headers), base64: bytesBase64(await r.bytes()) },
+          $response: { status: r.status, headers: Object.fromEntries(r.headers), base64: (await r.bytes()).toBase64() },
         }));
       } else result = fn.kind === "schedule" ? fn.handler(env, ctx) : fn.handler(a, env, ctx);
     } else {
