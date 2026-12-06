@@ -178,6 +178,14 @@ impl Containers {
         let none = BTreeMap::new();
         if podman(&["image", "exists", &image], &none).await.is_err() {
             podman(&["build", "--quiet", "--tag", &image, &context.to_string_lossy()], &none).await?;
+            // The app's images of its earlier code go: nothing else removes them, and each is hundreds of MB. Podman
+            // refuses one a container uses (another server's, on this machine), which stays until that one's gone.
+            let earlier = format!("reference=localhost/one-runtime-{app}");
+            for tag in podman(&["images", "--filter", &earlier, "--format", "{{.Repository}}:{{.Tag}}"], &none).await?.lines() {
+                if tag != image {
+                    let _ = podman(&["rmi", tag], &none).await;
+                }
+            }
         }
         let _ = podman(&["rm", "--force", "--time", "60", &name], &none).await;
         let env =

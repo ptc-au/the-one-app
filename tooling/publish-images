@@ -67,6 +67,7 @@ for folder in "${unpublished[@]}"; do
   tag=localhost/one-image:${hash:0:16}
   podman build --quiet --pull=newer --tag "$tag" "$work/context" >/dev/null
   podman save --format oci-archive --output "$work/$name" "$tag"
+  podman rmi "$tag" >/dev/null
   gh release upload "$release" --clobber "$work/$name"
   jq -n --arg hash "$hash" --arg url "https://github.com/$repo/releases/download/$release/$name" \
     --arg sha256 "$(sha256sum "$work/$name" | cut -c1-64)" '{hash: $hash, url: $url, sha256: $sha256}' >"$folder/published.json"
