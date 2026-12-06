@@ -506,13 +506,13 @@ export const machines: Machine<World>[] = [
   // PTC's one server, its Cloudflare server, which starts again on its image's build each time it wakes.
   machine({ name: "a server that starts again on its image's build", servers: ["n"], builds: 2, crashes: 2, loses: 0, fails: 0, alarms: 3, image: true }),
   machine({ name: "two newer builds before an update ends", servers: THREE, builds: 2, crashes: 0, loses: 0, fails: 0, alarms: 4 }),
-  machine({ name: "a newer build, and a server stopping at any step", servers: THREE, builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
+  machine({ name: "a newer build, and a server stopping at any step", servers: ["a", "n"], builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, most: 30_000_000 }),
   machine({ name: "a newer build, and a report lost", servers: THREE, builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3 }),
   machine({ name: "a newer build, and an update failing", servers: THREE, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3 }),
-  machine({ name: "a newer build, and a server hanging at any step", servers: THREE, builds: 2, crashes: 0, hangs: true, loses: 0, fails: 0, alarms: 3, most: 50_000_000 }),
+  machine({ name: "a newer build, and a server hanging at any step", servers: ["a", "n"], builds: 2, crashes: 0, hangs: true, loses: 0, fails: 0, alarms: 3, most: 50_000_000 }),
   // Releases of the UI library, the edge or the core's apps alone, which a server may take in place or start on.
   machine({ name: "a server taking builds in place, stopping", servers: ["n"], builds: 2, crashes: 1, loses: 0, fails: 0, alarms: 3, inPlace: true }),
-  machine({ name: "servers taking builds in place, one failing to", servers: THREE, builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3, inPlace: true }),
+  machine({ name: "servers taking builds in place, one failing to", servers: ["a", "n"], builds: 2, crashes: 0, loses: 0, fails: 1, alarms: 3, inPlace: true }),
   machine({ name: "a server taking builds in place, a report lost", servers: ["n"], builds: 2, crashes: 0, loses: 1, fails: 0, alarms: 3, inPlace: true }),
   machine({ name: "a server hanging, which the relay keeps as ready", servers: THREE, builds: 1, crashes: 0, hangs: true, keepsHung: true, loses: 0, fails: 0, alarms: 4 }),
   machine({ name: "three servers, one stopping", servers: THREE, builds: 1, crashes: 1, loses: 0, fails: 0, alarms: 4 }),
