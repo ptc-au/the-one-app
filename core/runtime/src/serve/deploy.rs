@@ -638,12 +638,17 @@ fn read_repo(
             None => source.to_string(),
         };
         let limit: &[&str] = if trusted || bundle.is_some() { &[] } else { &UNTRUSTED };
-        git(
-            &fetches,
-            limit,
-            &["clone", "--quiet", "--bare", "--filter=blob:none", "--", &url, &copy.to_string_lossy()],
-        )
-        .map_err(|e| format!("git clone said: {e}"))?;
+        // Git 2.43 ignores `--filter` on local clones (`uploadpack.allowFilter` is off by default), yet still marks
+        // origin as a promisor remote; cloning a local shallow repo then loops spawning `promisor-remote` fetches
+        // (`git-upload-pack` -> `pack-objects`) until the machine runs out of memory or tasks.
+        let local = url.starts_with("file://") || Path::new(&url).exists();
+        let copy_path = copy.to_string_lossy();
+        let mut clone = vec!["clone", "--quiet", "--bare"];
+        if !local {
+            clone.push("--filter=blob:none");
+        }
+        clone.extend(["--", &url, &copy_path]);
+        git(&fetches, limit, &clone).map_err(|e| format!("git clone said: {e}"))?;
         let rev = from["commit"].as_str().or(from["ref"].as_str()).unwrap_or("HEAD");
         let commit = trimmed(
             git(&copy, &[], &["rev-parse", "--verify", "--quiet", "--end-of-options", &format!("{rev}^{{commit}}")])
