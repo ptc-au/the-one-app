@@ -8,9 +8,8 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use tokio::sync::mpsc;
 
-/// What the sandbox's heap may hold: a script's data is a tool's answers, which a run keeps to 60 KB of what it gives back.
-const HEAP: usize = 256 << 20;
-const OUT_OF_MEMORY: &str = "OutOfMemory: the script held more than its 256 MB.";
+/// What a script that reached its heap limit, V8's own for the machine's memory, is told.
+const OUT_OF_MEMORY: &str = "OutOfMemory: the script held more than its heap may.";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Said {
@@ -142,7 +141,6 @@ fn run(bundle: String, script: String, said: mpsc::UnboundedSender<Said>, mut an
                 crate::engine::embedded(deno_crypto::deno_crypto::init(None)),
                 crate::engine::embedded(codemode::init()),
             ],
-            create_params: Some(v8::CreateParams::default().heap_limits(0, HEAP)),
             ..Default::default()
         });
         let (ended, finished) = tokio::sync::oneshot::channel();

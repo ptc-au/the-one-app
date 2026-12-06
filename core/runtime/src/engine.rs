@@ -239,8 +239,6 @@ struct Fns {
 pub struct Options {
     /// How long a task's JavaScript may run without an `await` before it's cut off.
     pub cut_off: Duration,
-    /// The most an isolate's heap may hold; reaching it makes the isolate again.
-    pub heap: usize,
     /// Whether each call is kept with what it was handed, to replay it.
     pub record: bool,
     pub table: Arc<Table>,
@@ -269,7 +267,6 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             cut_off: Duration::from_millis(50),
-            heap: 512 << 20,
             record: false,
             table: Arc::default(),
             actor_waits: Arc::default(),
@@ -414,7 +411,6 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
     let mut js = JsRuntime::new(RuntimeOptions {
         extensions: extensions(),
         startup_snapshot: options.snapshot,
-        create_params: Some(v8::CreateParams::default().heap_limits(0, options.heap)),
         ..Default::default()
     });
     js.v8_isolate().set_host_initialize_import_meta_object_callback(crate::modules::import_meta);
@@ -422,7 +418,8 @@ fn isolate(options: &Options, host: &Shared, oom: &Arc<AtomicBool>) -> anyhow::R
     if let Some(pool) = &options.pool {
         js.op_state().borrow_mut().put::<Arc<crate::pool::Pool>>(pool.clone());
     }
-    // Near its limit, the JavaScript running stops and the isolate is made again; the headroom lets it stop cleanly.
+    // Near its heap limit, which is V8's own for the machine's memory, the JavaScript running stops and the isolate is
+    // made again; the headroom lets it stop cleanly.
     let (handle, flag) = (js.v8_isolate().thread_safe_handle(), oom.clone());
     js.add_near_heap_limit_callback(move |current, _| {
         flag.store(true, Ordering::Release);
