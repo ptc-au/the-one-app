@@ -536,22 +536,14 @@ export class Presence extends DurableObject<Env> {
     const now = Date.now();
     if (now - ((await storage.get<number>("taking at")) ?? 0) < TAKING) return;
     await storage.put("taking at", now);
-    const latest = await latestTelemetry(this.env).catch(() => undefined);
+    const first = await firstOwn(this.env, "greptimedb", "otlp/").catch(() => undefined);
     // A failed look is no news.
-    if (latest === undefined) return;
-    let waiting: number | null;
-    if (latest !== null) {
-      waiting = Math.max(0, now - latest);
-    } else {
-      const first = await firstOwn(this.env, "greptimedb", "otlp/").catch(() => undefined);
-      if (first === undefined) return;
-      const made = first === null ? undefined : /\/(\d{13})\d*-[^/]*$/.exec(first)?.[1];
-      waiting = made ? now - Number(made) : null;
-    }
+    if (first === undefined) return;
+    const made = first === null ? undefined : /\/(\d{13})\d*-[^/]*$/.exec(first)?.[1];
     const servers = await listed(reader(this.env));
     const presence = await this.presence(servers);
     const was = (await storage.get<Outage>("untaken")) ?? null;
-    const { kept, send } = taken(was, { now, waiting, served: Object.values(presence).some((here) => here?.server_ready) });
+    const { kept, send } = taken(was, { now, waiting: made ? now - Number(made) : null, served: Object.values(presence).some((here) => here?.server_ready) });
     if (kept) {
       if (kept.since !== was?.since || kept.fired !== was.fired) await storage.put("untaken", kept);
     } else if (was) await storage.delete("untaken");

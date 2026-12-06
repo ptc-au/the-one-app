@@ -316,7 +316,10 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   if (kind === "logpush") {
     const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
     if (bucket) {
-      const bound = await telemetryPipelines(api, account, bucket, deploy.token).catch(() => []);
+      const bound = await telemetryPipelines(api, account, bucket, deploy.token).catch((err) => {
+        console.warn(`telemetryPipelines skipped: ${err instanceof Error ? err.message : String(err)}`);
+        return [];
+      });
       pipelineBindings.push(...bound);
       if (pipelineBindings.length) tag = (await hex(`${tag} ${JSON.stringify(pipelineBindings)}`)).slice(0, 24);
     }
