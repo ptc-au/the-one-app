@@ -1321,12 +1321,8 @@ export interface Ask {
   check?: boolean;
   /** With `picture`: the picture the person sets for themselves, as base64, or null to go back to Google's. */
   image?: unknown;
-  /** With `passkey_request`: `{ path, body, cookie, reply }` as JSON, encrypted to this edge by the device that asks, or as it was before, these: */
+  /** With `passkey_request`: `{ path, body, cookie, reply }` as JSON, encrypted to this edge by the device that asks. */
   request?: unknown;
-  /** the sign-in page's request (`PASSKEY_REQUESTS`), what it sends, as a GET's query or a POST's JSON, and the cookies it was given back. */
-  path?: unknown;
-  body?: unknown;
-  cookie?: unknown;
   /** The call its person's device signed that this ask is for (`signed.ts`), and who that person is, where it isn't `who`. */
   signed?: unknown;
   asker?: string;
@@ -1812,13 +1808,13 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
   // A phone's app sends its passkey's request encrypted to this edge (`request`, which its device encrypts: `edge` in
   // `client::resolve`), with the key its answer is encrypted with (`reply`), so the server that passes both on reads
   // and changes neither: not the session's cookies, the key a passkey's PRF output derives, nor the servers listed.
-  // One whose device doesn't encrypt it yet sends it as JSON; an app from before sends it as it is.
+  // One that isn't encrypted to this edge is refused: a server that passes it on would read it.
   if (ask === "passkey_request") {
-    if (about.request === undefined) return passkeyRequest(auth, origin, user, String(about.path ?? ""), about.body, String(about.cookie ?? ""));
-    const sealed = await opened(String(about.request), "one/edge/1");
+    const sealed = about.request === undefined ? null : await opened(String(about.request), "one/edge/1");
+    if (!sealed) return { error: "A passkey's request is encrypted to the network's edge by the device that asks. Update the app." };
     let asked: { path?: unknown; body?: unknown; cookie?: unknown; reply?: unknown };
     try {
-      asked = JSON.parse(sealed ? new TextDecoder().decode(sealed) : String(about.request));
+      asked = JSON.parse(new TextDecoder().decode(sealed));
     } catch {
       return { error: "That isn't a passkey's request." };
     }
