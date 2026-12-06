@@ -3,6 +3,7 @@ import { createMemo, Show } from "solid-js";
 import { List, Row, Screen, Section, navigate } from "ui";
 import { draft, submit } from "../../server/index.ts";
 
+export const entrypoint = true;
 export const description = "Your draft expense claim: its receipts, finance's replies, and what's left to fill in";
 
 export default function Draft() {
