@@ -66,8 +66,6 @@ const named = (protocol: Protocol | undefined) => (!protocol ? "none" : protocol
 
 const MEMBERSHIPS: ServerMembership[] = ["joining", "active", "leaving"];
 const SAID: ServerDaemonStatus[] = ["starting", "running", "stopping"];
-/** What a server is told where it said no status it may say. */
-export const STATUS = `A server says what it is with {"server_membership": ${MEMBERSHIPS.join("|")}, "server_daemon_status": ${SAID.join("|")}}`;
 
 /** What a server says of its update, which the relay passes to the network's updater. */
 const UPDATE: (keyof Reported)[] = ["name", "installed", "server_update_status", "next_build", "program_name", "program", "next_program", "went_back"];

@@ -3,7 +3,7 @@
 // It runs the real step (`server/decide.ts`) as its Durable Object does (`server/worker.ts`), each time it looks,
 // against the network's one other server, which may crash, restart onto an update and be back, or come back, or go
 // without a word (its power or its network), whose tunnel replica Cloudflare drops only later, if at all before
-// `Presence` notices it said nothing (`NOTICED`), answering 502 or nothing meanwhile, or whose network comes back; clients making any request the edge
+// `Presence` notices it went quiet (`NOTICED`), answering 502 or nothing meanwhile, or whose network comes back; clients making any request the edge
 // passes to the servers (`REQUESTS`), each telling `Presence` as it finds none (`origin.ts`), and the edge's own
 // notifications; the relay's tunnel, run by one server, having none while the relay moves to another; a person's
 // alarm set for later; and time, which passes by a look at a time, or the longer spans the Cloudflare server waits for at once
@@ -16,11 +16,11 @@
 // and then says it has taken no call, as what it took is in the program that ended; `Presence` keeps the last it
 // was told, which that program's last word said (`Presence.report`). Each look asks the tunnel first (`Presence.probe`): a server that's
 // ready answers, one restarting has no replica for a moment, and one gone answers 502 or nothing, which `Presence`
-// takes as none once it has lasted `DEAD`, or none once Cloudflare drops its replica, and then takes it as gone. The Cloudflare server steps aside while the server is
+// takes as none once it has lasted `DEAD`, or none once Cloudflare drops its replica, and which the Cloudflare server then starts for, whatever `Presence` has of the server. The Cloudflare server steps aside while the server is
 // ready as `Presence` has it, and back once it isn't (`core/runtime/src/serve/presence.rs`'s `look_others`), as it looks, by `ASIDE`; aside, it takes
 // no call and is no replica, so the tunnel is the server's alone.
 //
-// Invariants: it starts only while no other server is ready or restarting onto an update, as `Presence` has it once
+// Invariants: it starts only while no other server is ready (with a replica in the tunnel) or restarting onto an update, as `Presence` has it once
 // the tunnel was asked, so a release doesn't start it, nor the relay moving; and only for the tunnel losing the server
 // it had since it last stopped, a client's request, an alarm or its timed jobs; the tunnel losing a server a look saw
 // on has it running by the next look, as a call that found no server does while none is restarting, and nothing
@@ -37,6 +37,7 @@
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { decide, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../server/decide.ts";
 import { ASK, NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
+import { KEEPALIVE } from "../relay/holder.ts";
 
 /** `gone`: it went without a word, so it takes no call, but `Presence` has it as ready still. */
 type Server = "ready" | "restarting" | "gone" | "off";
@@ -89,8 +90,8 @@ type State = {
 };
 
 const AFTER = [LOOK * 3, IDLE * 2];
-/** How long `Presence` takes to notice a server that went without a word: it says nothing for 45 s, and it looks every 15 s. */
-const NOTICED = 60_000;
+/** How long `Presence` takes to notice a server that went without a word: its alarm, `KEEPALIVE` after it last answered it. */
+const NOTICED = KEEPALIVE;
 /** How often the Cloudflare server looks whether to step aside (`core/runtime/src/serve/presence.rs`'s `EVERY`). */
 const ASIDE = 15_000;
 
@@ -123,7 +124,7 @@ const AGAIN = 250;
  */
 const RETRY = 30_000;
 
-function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, learns = true, outage: typeof alerted = alerted, forgets = false): Machine<State> {
+function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, outage: typeof alerted = alerted, forgets = false): Machine<State> {
   /** `Presence` looks whether there's a server, and sends what that says. */
   const alert = (state: State): State => {
     const { kept, send } = outage(state.outage, { now: state.now, unserved: state.unserved });
@@ -136,8 +137,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
   /** The Cloudflare server's Durable Object asks the tunnel, then `Presence`, then decides. */
   const decides = (state: State): State => {
     const tunnel = probe(state);
-    // With no replica, `Presence` takes a server it hadn't heard from since as gone.
-    const server = learns && tunnel === "empty" && state.server === "gone" ? "off" : state.server;
+    const { server } = state;
     const answered = state.server === "ready" ? state.now : state.answered;
     const { act, kept, next } = step(
       {
@@ -169,7 +169,7 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     const due = state.broken || state.running ? state.now + wanted : Math.min(state.wake ?? Infinity, state.looked + SAFETY);
     const by = Math.min(wanted, due - state.now);
     const now = state.now + by;
-    // `Presence` notices a server that went without a word by `NOTICED`, as it said nothing.
+    // `Presence` notices a server that went without a word by `NOTICED`, as it went quiet.
     const noticed = state.went !== null && now - state.went >= NOTICED;
     const server = noticed ? "off" : state.server;
     // The Cloudflare server looks whether to step aside within `ASIDE`.
@@ -262,8 +262,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       if (looked && !after.firing && after.spell !== null && after.now - after.spell >= NO_SERVER) return `${label}: requests found no server from ${after.spell} to ${after.unserved}, and it hasn't fired at ${after.now}`;
       const slept = before.kept.slept ?? 0;
       if (!before.running && after.running) {
-        // As its look saw the server, once it had asked the tunnel.
-        if (said(after) || after.server === "restarting") return `${label}: it started while the other server was ${after.server}, as Presence had it`;
+        // As its look saw the server, once it had asked the tunnel: one `Presence` has as ready that the tunnel takes no call for isn't.
+        if ((said(after) && !unserving(after)) || after.server === "restarting") return `${label}: it started while the other server was ${after.server}, as Presence had it`;
         const lost = after.lost !== null && after.answered !== null && after.answered > slept && unserving(after);
         const asked = after.asked !== null && after.asked > slept && after.now - after.asked < SAFETY;
         const alarmed = after.alarm !== null && after.alarm > slept && after.alarm <= after.now;
@@ -294,17 +294,17 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
 export const machines: Machine<State>[] = [
   machine("the network's Cloudflare server, run while it's used", decide),
   // Mutants: each must break an invariant.
-  machine("mutant: the alert fires as soon as a request finds no server", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, since: was.since - NO_SERVER }, seen)),
-  machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, true, (was, seen) => alerted(was && seen.unserved !== null && seen.now - seen.unserved >= ASK ? null : was, seen)),
-  machine("mutant: the alert fires again each time requests come back", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, fired: false }, seen)),
+  machine("mutant: the alert fires as soon as a request finds no server", decide, probed, missed, true, (was, seen) => alerted(was && { ...was, since: was.since - NO_SERVER }, seen)),
+  machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, (was, seen) => alerted(was && seen.unserved !== null && seen.now - seen.unserved >= ASK ? null : was, seen)),
+  machine("mutant: the alert fires again each time requests come back", decide, probed, missed, true, (was, seen) => alerted(was && { ...was, fired: false }, seen)),
   machine("mutant: it starts whenever no server is ready, as one restarting onto an update isn't", (seen, kept) => decide({ ...seen, restarting: false }, kept), probed, missed, true),
   machine("mutant: it stops once it has run for 5 min, whatever it was asked", (seen, kept) => decide({ ...seen, called: null }, kept), probed, missed, true),
-  machine("mutant: Presence forgets the calls a server's program took before it restarted onto an update, as before 4 Dec", decide, probed, missed, true, true, alerted, true),
+  machine("mutant: Presence forgets the calls a server's program took before it restarted onto an update, as before 4 Dec", decide, probed, missed, true, alerted, true),
   machine("mutant: alarms don't wake it", (seen, kept) => decide({ ...seen, alarms: [] }, kept), probed, missed, true),
   machine("mutant: an alarm the server that's ready runs keeps it running", (seen, kept) => decide(seen.running ? { ...seen, ready: false } : seen, kept), probed, missed, true),
   machine("mutant: the tunnel isn't asked, as before 4 Dec: only a request wakes it", decide, () => null, missed, true),
   machine("mutant: only Cloudflare's 530 is no replica, as before 4 Dec's test: a frozen server's 502s aren't", decide, (state) => (replica(state) && state.server === "gone" ? null : probed(state)), missed, true),
-  machine("mutant: Presence doesn't take a server the tunnel lost as gone, but waits for it to say nothing for 45 s", decide, probed, missed, true, false),
+  machine("mutant: a server Presence has as ready keeps it stopped with no replica in the tunnel, till Presence notices it's gone", (seen, kept) => decide({ ...seen, tunnel: seen.ready && seen.tunnel === "empty" ? "answered" : seen.tunnel }, kept), probed, missed, true),
   machine("mutant: the tunnel losing its server starts it even after it stopped with none there", (seen, kept) => decide(seen, { ...kept, served: kept.served === null ? null : Infinity }), probed, missed, true),
   machine("mutant: any request a client makes wakes it, as from 3 Dec, the app's relay retries and an open window's listening too", decide, probed, (was, now, request) => missed(was, now, request === "notification" ? request : "call"), true),
   machine("mutant: it doesn't look at the alarms and timed jobs it saw due, but leaves them to the cron", (seen, kept) => {

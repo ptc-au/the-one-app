@@ -52,7 +52,7 @@ function machine(name: string, isHere: Here, counts: Counts, deadline: boolean, 
       const moves: [string, State][] = [];
       const did = (state: State): State => ({ ...state, does: state.does - 1 });
       // The edge looks: one not here any more is replaced by the Cloudflare server.
-      if (s.edge.active === "home" && !isHere(counts(s.edge), undefined, s.now, KEEPALIVE, Infinity))
+      if (s.edge.active === "home" && !isHere(counts(s.edge), s.now, KEEPALIVE))
         moves.push(["the edge looks and makes the Cloudflare server active", told({ ...s, edge: { ...s.edge, active: "cloudflare" } })]);
       if (s.now < END) {
         const now = s.now + STEP;
@@ -97,6 +97,6 @@ export const machines: Machine<State>[] = [
   machine("no two servers run writes as the active one moves", here, answered, true),
   // Mutants: each must break the invariant.
   machine("mutant: a WebSocket that ended is gone at once", here, (edge) => (edge.open ? edge.answered : undefined), true, true),
-  machine("mutant: one is here while its WebSocket is open, answered or not", (answered, heard, now, keepalive, silent) => answered !== undefined || here(answered, heard, now, keepalive, silent), answered, true, true),
+  machine("mutant: one is here while its WebSocket is open, answered or not", (answered, now, keepalive) => answered !== undefined || here(answered, now, keepalive), answered, true, true),
   machine("mutant: the home server writes while its WebSocket seems open", here, answered, false, true),
 ];

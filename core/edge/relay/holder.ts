@@ -34,10 +34,10 @@ export function active(was: Active, stays: boolean, ready: string[]): Active {
 
 /**
  * Whether a server is here at `now` (`Presence.on`): the edge last answered a ping over its WebSocket, or accepted it,
- * at `answered`, less than `keepalive` before; or it posted what it is at `heard`, less than `silent` before.
+ * at `answered`, less than `keepalive` before.
  */
-export function here(answered: number | undefined, heard: number | undefined, now: number, keepalive: number, silent: number): boolean {
-  return (answered !== undefined && now - answered < keepalive) || (heard !== undefined && now - heard < silent);
+export function here(answered: number | undefined, now: number, keepalive: number): boolean {
+  return answered !== undefined && now - answered < keepalive;
 }
 
 /**

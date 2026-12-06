@@ -620,6 +620,8 @@ export function statusOf(state: State, reported: Record<string, Reported>) {
     went_back: (state.went_back ?? []).map(({ server, why, retry_at }) => ({ server, name: name(server), why, retry_at: retry_at ?? null })),
     skipped: state.skipped.map(name),
     edge: state.edge ?? null,
+    // The one server that may restart, and by when it's to be back, which the edge takes as restarting till then (`relay/presence.ts`).
+    restarting: state.restarting ? { key: state.restarting.key, until: state.restarting.until } : null,
     edge_update: state.edge_update ? { status: state.edge_update.status, build: state.edge_update.build, why: state.edge_update.why ?? null, until: state.edge_update.until ?? null, retry_at: state.edge_update.retry_at ?? null } : null,
     servers: instructions(state, reported),
     timings: {

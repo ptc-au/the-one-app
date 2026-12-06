@@ -24,6 +24,7 @@
 import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { Machine } from "../../../tooling/explore/states.ts";
+import { KEEPALIVE } from "../relay/holder.ts";
 import {
   alarmAt,
   covered,
@@ -69,10 +70,10 @@ function relative(value: unknown, now: number, times = false): unknown {
 }
 
 /**
- * How long a server that hung is still connected and ready at the relay, at most: it last answered the heartbeat as
- * it hung, the relay takes one that hasn't for `SILENT` (45 s) as gone, and looks every `SILENT / 3` (`worker.ts`).
+ * How long a server that hung is still connected and ready at the relay, at most: it last pinged as it hung, and the
+ * relay takes one it hasn't answered for `KEEPALIVE` as gone, at its alarm then (`relay/presence.ts`).
  */
-const DROPPED = 60_000;
+const DROPPED = KEEPALIVE;
 
 /** When the model begins, in ms since 1970: the decisions read a time only against another, so which doesn't matter, but it's not 0. */
 const START = 1_000_000;
@@ -265,7 +266,7 @@ function machine(setup: Setup): Machine<World> {
       const server = world.servers[key];
       if (server.hung !== undefined) {
         if (setup.keepsHung) continue;
-        // The relay closes its connection once it hasn't answered the heartbeat for `SILENT`, and it restarts itself
+        // The relay closes its connection once it hasn't answered a ping for `KEEPALIVE`, and it restarts itself
         // once its liveness check has failed for long enough, which may be before or after.
         const with_ = (up: Server["up"]) => ({ ...world.servers, [key]: { ...server, up } });
         if (server.up === "running") out.push([`${key} hasn't answered the relay's heartbeat, so it's dropped`, tell({ ...world, servers: with_("dropped") }, { seen: key })]);

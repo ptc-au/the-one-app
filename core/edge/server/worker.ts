@@ -139,11 +139,9 @@ export class Fallback extends DurableObject<ServerEnv> {
     // Asked while it runs too: aside, it's no replica (`core/runtime/src/serve/tunnel.rs`), so the tunnel losing
     // the server it stepped aside for is seen. Disposed of once it's copied, so the call ends as it answers.
     using looked = await durable(this.env.PRESENCE, "network", (presence) => presence.looked());
-    const { tunnel, unserved, servers: listed, sleepAfter } = looked;
+    const { tunnel, unserved, servers: listed, sleepAfter, restarting } = looked;
     const servers = listed.filter((key) => key !== mine);
     const here: Record<string, Presence | null> = Object.fromEntries(Object.entries(looked.presence));
-    // One that stopped to take an update, and isn't back yet, is back within seconds.
-    const restarting = (key: string) => ["stopping", "starting"].includes(here[key]?.server_daemon_status ?? "") && here[key]?.server_update_status !== "up_to_date";
     const was = await storage.get<number>(["started", "slept", "served", "starting"]);
     const kept: Kept = { started: was.get("started") ?? null, slept: was.get("slept") ?? null, served: was.get("served") ?? null, starting: was.get("starting") ?? null };
     const { act, kept: keep, why, next } = decide(
@@ -152,7 +150,8 @@ export class Fallback extends DurableObject<ServerEnv> {
         running: container.running,
         up: !!mine && here[mine]?.server_daemon_status === "running",
         ready: servers.some((key) => here[key]?.server_ready),
-        restarting: servers.some(restarting),
+        // One the network's update has restarting onto its build is back within seconds.
+        restarting: restarting !== null && servers.includes(restarting),
         unserved,
         tunnel,
         called: (mine && here[mine]?.last_call) || null,
@@ -224,8 +223,6 @@ export class Fallback extends DurableObject<ServerEnv> {
     // Where its server reaches the apps' containers (`apps.ts`), by this Worker's own entrypoint, which the edge's
     // shared type of `ctx.exports` doesn't know of.
     await this.container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
-    const key = await this.ctx.storage.get<string>("key");
-    if (key) await durable(this.env.PRESENCE, "network", (presence) => presence.starting(key));
     console.log(JSON.stringify({ server: "started", why, joined: !!identity, environment: Object.keys(environment).length }));
   }
 

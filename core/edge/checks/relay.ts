@@ -4,9 +4,9 @@
 // what it is, the edge names the relay's server, which the server takes from the answer and runs the relay or stops it
 // (`core/runtime/src/serve/tunnel.rs`'s `relay`). Two network servers and a person's computer, which is on the network's list of servers but not
 // one of its own, each of which may say what it is, stall (alive, saying nothing, as one whose liveness check fails
-// does, still running what it ran), die (its relay with it), be taken for gone by the edge once it's said nothing for
-// 45 s, and come back; or stop for good, saying so first, as `one serve run` does as its machine stops it. Each says what it is a few times at most; then 45 s pass, so the edge takes one that's dead for
-// gone, and each that's alive says what it is once more, as one does every 15 s.
+// does, still running what it ran), die (its relay with it), be taken for gone by the edge once it hasn't answered it for
+// `KEEPALIVE`, and come back; or stop for good, saying so first, as `one serve run` does as its machine stops it. Each says what it is a few times at most; then `KEEPALIVE` passes, so the edge takes one that's dead
+// for gone, and each that's alive says what it is once more.
 //
 // Invariants: the relay's server is always one of the network's own; it's another only once the one before isn't
 // here or said it's stopping for good, so whoever is connected stays while it can; it isn't one that said it's stopping

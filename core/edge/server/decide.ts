@@ -6,8 +6,8 @@
 // its machine goes off or its network drops (4 Dec: PTC's one machine is on Wi-Fi that cuts out), unless one of the
 // network's servers is ready, or is restarting onto an update, which is back within seconds and the edge holds calls
 // for: so a release's restart doesn't start it. Its Durable Object asks the tunnel at each look (`Presence.probe`), and Cloudflare says there's no replica (530) once a server's cloudflared has gone, at once where it
-// closed and within QUIC's idle timeout where its network dropped; `Presence` then takes every server it hadn't heard
-// from since as gone, where it would have waited 45 s for one that went without a word. It starts too when a call finds
+// closed and within QUIC's idle timeout where its network dropped; it then starts, whichever server `Presence` still
+// has as ready, where that would wait `KEEPALIVE` for one that went without a word. It starts too when a call finds
 // no server to take it (the edge holds it meanwhile, `origin.ts`), as after it stopped with
 // every server still off; and for the network's timed jobs, as nothing else runs them while every server is off: at
 // the next alarm one of them saw (a person's timer, `core/runtime/src/serve/timer.rs`), and every `WAKE` for the
@@ -52,7 +52,7 @@ export type Seen = {
   up: boolean;
   /** Whether another of the network's servers is ready. */
   ready: boolean;
-  /** Whether another stopped to restart onto an update and isn't back yet (`Presence`'s `STOPPING`, a minute at most). */
+  /** Whether another is restarting onto an update, as the network's update has it, till it's to be back (`Presence.restarting`). */
   restarting: boolean;
   /** When a call last found no server to take it (`Presence.unserved`). */
   unserved: number | null;
@@ -141,7 +141,9 @@ function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
     return { act: "nothing", kept: { ...kept, started, served, starting }, why: "" };
   }
   const nothing = { act: "nothing" as const, kept: { ...kept, started: null, served, starting: null }, why: "" };
-  if (ready || seen.restarting) return nothing;
+  // A tunnel with no replica has no server that takes a call, whichever `Presence` still has as ready: it takes a server
+  // as gone only once it hasn't answered it for `KEEPALIVE`, as one taken as gone sooner may still run writes.
+  if ((ready && seen.tunnel !== "empty") || seen.restarting) return nothing;
   // The tunnel had a server since it last stopped, and has none now.
   const lost = seen.tunnel === "empty" && kept.served !== null && kept.served > slept;
   // A call the edge still holds tells `Presence` at each try (`origin.ts`), so one told within the longest gap between

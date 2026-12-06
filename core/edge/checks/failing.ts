@@ -1,6 +1,6 @@
 // The alert for the edge's Worker failing most of its requests (`relay/outage.ts`, `failing`), in every interleaving of
 // an isolate reporting that it fails (`Presence.failed`) and time passing, a minute at a time, with `Presence` looking
-// after each (it looks at each report and at its alarm, every `SILENT / 3`, while it keeps an outage).
+// after each (it looks at each report and at its alarm, set for when the answer next can change while it keeps an outage).
 //
 // Invariants: it fires only once reports have come for `FAILING`, each within `FAILING_HOLD` of the one before, and only
 // once for such a run; it resolves once, and only what fired; and once reports stop for `FAILING_HOLD` it isn't firing.

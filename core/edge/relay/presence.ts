@@ -2,9 +2,9 @@
 // devices was last here, and what each server says it is, which the edge's pieces and the network's servers ask
 // (`/presence`, `relay.ts`).
 //
-// A server is here while it says what it is, every 15 s (`core/runtime/src/serve/presence.rs`), which it does only
-// while it does real work, and a device while it's connected to the network's relay, as the server running that
-// says each time it says what it is (`devices`). Otherwise each was last seen when it last was. A server says what it
+// A server is here while its WebSocket here is open and answered (`KEEPALIVE`, `core/runtime/src/serve/presence.rs`),
+// and a device while it's connected to the network's relay, as the server running that says each time it says what
+// it is (`devices`). Otherwise each was last seen when it last was. A server says what it
 // is as that changes too (`core/runtime/src/serve/presence.rs`): its `server_membership`, whether it's one of the
 // network's servers, and its `server_daemon_status`, whether its program is starting, running or stopping. It's
 // ready once it's active, running and here.
@@ -25,7 +25,7 @@ import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
 import { unserved, type Request, type Tunnel } from "../server/decide.ts";
-import { failing, outage, taken, type Outage } from "./outage.ts";
+import { ASK, FAILING, FAILING_HOLD, failing, NO_SERVER, outage, taken, type Outage } from "./outage.ts";
 
 declare global {
   interface Env {
@@ -60,11 +60,6 @@ type Raised = { seq: number; occurrence: { eventId: string; name: string; timest
 /** How soon after a call found no server another is let tell the Cloudflare server (`unserved`): a held call finds none every 250 ms. */
 const TELL = 2_000;
 
-/**
- * How long a server may say nothing before it's taken as gone: it says what it is every 15 s
- * (`core/runtime/src/serve/presence.rs`).
- */
-const SILENT = 45_000;
 /** How a server's WebSocket ends as it stops on purpose, having stopped writing: it's gone at once. */
 export const STOPPING_CLOSE = { code: 1000, reason: "stopping" };
 
@@ -74,13 +69,6 @@ export const STOPPING_CLOSE = { code: 1000, reason: "stopping" };
  */
 const SEEN = JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/seen", params: { moved: true } });
 const SAID = JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/seen", params: { moved: false } });
-/**
- * How long a server that isn't here is still starting or stopping as it said, in milliseconds: one says it's starting
- * just before it's here, and one stopping to start again, to take an update, is starting again within a minute. Past
- * that it's stopped.
- */
-const STARTING = 60_000;
-const STOPPING = 60_000;
 /** How long `probe` waits for the network's tunnel to answer: under a look of the Cloudflare server's (`server/decide.ts`). */
 const PROBE = 1_500;
 /** How long the network's tunnel answers 502 or nothing before it's taken as having no replica (`probe`). */
@@ -104,8 +92,6 @@ function told(name: string, attributes: Record<string, string | number | boolean
   console.log(JSON.stringify({ telemetry: { name, traceparent: `00-${trace}-${id(8)}-01`, parent: `00-${trace}-${id(8)}-01`, start: at, end: at, attributes, ...(error && { error }) } }));
 }
 export class Presence extends DurableObject<Env> {
-  /** When each server last said what it is, by its key, which is how it's here (`report`). */
-  heard = new Map<string, number>();
   /** The runs of clients connected to the network's relay, by the device each is for, as the server running it last said. */
   devices = new Map<string, string[]>();
   /** Whether the Cloudflare server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
@@ -117,7 +103,6 @@ export class Presence extends DurableObject<Env> {
     super(ctx, env);
     ctx.waitUntil(this.sealing().catch((error) => console.log(JSON.stringify({ presence: "environment not sealed yet", error: String(error) }))));
     ctx.blockConcurrencyWhile(async () => {
-      for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
       this.cloudflare = (await ctx.storage.get<boolean>("cloudflare")) ?? false;
       // A server's `ping` is answered without waking this object (`KEEPALIVE`).
@@ -170,8 +155,8 @@ export class Presence extends DurableObject<Env> {
     const report = reportOf(key, said);
     if (typeof report === "string") return socket.send(JSON.stringify({ error: report }));
     const { version, protocol, status, update, devices, error } = report;
-    const now = await this.report(key, version, protocol, status, update, devices, true);
-    const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...now.presence }).map(([name, value]) => [`one.${name}`, value]));
+    const presence = await this.report(key, version, protocol, status, update, devices);
+    const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...presence }).map(([name, value]) => [`one.${name}`, value]));
     console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes, error } }));
     socket.send(JSON.stringify(await this.told()));
   }
@@ -212,22 +197,16 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * A server says what it is, `status`, its build, `version`, and the protocols it speaks, every `SILENT / 3` while it
-   * does real work, which is how it's here. The other servers are told where that changed. Gives its presence now,
-   * where the network's update is (`update`, the updater's last word to every server), and how many times a server has
-   * come or gone (`moved`), by which a server that missed being told looks again.
+   * A server says what it is, `status`, its build, `version`, and the protocols it speaks, over its WebSocket as that
+   * changes. The other servers are told where that changed. Gives its presence now.
    */
-  async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: Record<string, string[]>, socket = false) {
+  async report(key: string, version: string, protocol: Protocol | undefined, status?: ServerStatus, update?: Reported, devices?: Record<string, string[]>) {
     const was = status && (await this.ctx.storage.get<ServerStatus>(`presence ${key}`));
     // The last call it took is kept, as one whose program restarted onto an update says it has taken none: those it
     // took are in the program that ended, whose last word said when. The network's Cloudflare server, told so, stopped
     // at once as idle while calls came every few seconds (PTC, 4 Dec).
     const last_call = Math.max(status?.last_call ?? 0, was?.last_call ?? 0) || undefined;
-    const now = Date.now();
-    // One that says it over its WebSocket is here while that's open; one that posts it, while it says it every `SILENT / 3`.
-    if (!socket) this.heard.set(key, now);
-    await this.ctx.storage.put({ ...(!socket && { [`heard ${key}`]: now }), [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: { ...status, ...(last_call && { last_call }) } }) });
-    if (!socket) await this.wake(now + SILENT / 3);
+    await this.ctx.storage.put({ [`version ${key}`]: version, [`protocol ${key}`]: protocol ?? null, ...(status && { [`presence ${key}`]: { ...status, ...(last_call && { last_call }) } }) });
     // Starting, stopping, joining or leaving moves it, as coming or going does; saying the same again doesn't.
     if (status && (was?.server_membership !== status.server_membership || was?.server_daemon_status !== status.server_daemon_status)) await this.seen(true);
     await this.moved(key, true);
@@ -235,16 +214,15 @@ export class Presence extends DurableObject<Env> {
     if ((await this.ctx.storage.get<Outage>("outage")) || (await this.ctx.storage.get<Outage>("failing"))) await this.look();
     const relay = await this.relay(key);
     if (relay === key && devices) await this.connected(devices);
-    const now_active = await this.active(key);
-    const [presence, said, moved] = await Promise.all([this.presence([key]), this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved")]);
-    return { presence: presence[key], update: said ?? null, moved: moved ?? 0, relay, active: now_active, devices: Object.fromEntries(this.devices) };
+    await this.active(key);
+    return (await this.presence([key]))[key];
   }
 
   /**
    * The server that runs the network's relay, as `key` says what it is (`holder.ts`), kept: a relay that's gone is run
-   * again by the next of the network's servers to say what it is, within 15 s, and whoever was connected to it before
-   * connects again. One stopping for good runs it no more, as its relay stops with it: where the edge waited for it to
-   * fall silent (`SILENT`), a call over the relay found no server for over a minute (PTC, 4 Dec). One stopping to
+   * again by the next of the network's servers to say what it is, or at the alarm, and whoever was connected to it
+   * before connects again. One stopping for good runs it no more, as its relay stops with it: where the edge waited for
+   * it to go quiet, a call over the relay found no server for over a minute (PTC, 4 Dec). One stopping to
    * restart onto an update keeps it, as `one serve run` keeps the relay running through the restart.
    */
   async relay(key: string): Promise<string | null> {
@@ -279,8 +257,8 @@ export class Presence extends DurableObject<Env> {
     const here = await this.presence(servers);
     const ready = servers.filter((server) => here[server]?.server_ready).sort((a, b) => Number(b === key) - Number(a === key));
     const at = was.key !== null ? here[was.key] : null;
-    // Restarting onto an update by the same key, for as long as `presence` takes it for starting or stopping.
-    const restarting = at?.server_update_status === "verifying" && (at.server_daemon_status === "stopping" || at.server_daemon_status === "starting");
+    // Restarting onto an update by the same key, for as long as the network's update gives it to be back.
+    const restarting = was.key !== null && was.key === (await this.restarting());
     const now = active(was, was.key !== null && servers.includes(was.key) && (!!at?.server_ready || restarting), ready);
     if (now === was) return was;
     await this.ctx.storage.put("active", now);
@@ -341,11 +319,10 @@ export class Presence extends DurableObject<Env> {
       this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`)),
       this.ctx.storage.get<ServerStatus>(keys.map((key) => `presence ${key}`)),
     ]);
-    const heard = (key: string) => Math.max(left.get(`seen ${key}`) ?? 0, said.get(`presence ${key}`)?.at ?? 0, this.heard.get(key) ?? 0);
+    const heard = (key: string) => Math.max(left.get(`seen ${key}`) ?? 0, said.get(`presence ${key}`)?.at ?? 0);
     const gone = new Set(keys.filter((key) => !this.on(key) && Date.now() - heard(key) > REAP));
-    for (const key of gone) this.heard.delete(key);
     for (let at = 0; at < gone.size; at += 32) {
-      await this.ctx.storage.delete([...gone].slice(at, at + 32).flatMap((key) => [`version ${key}`, `protocol ${key}`, `presence ${key}`, `seen ${key}`, `here ${key}`, `heard ${key}`]));
+      await this.ctx.storage.delete([...gone].slice(at, at + 32).flatMap((key) => [`version ${key}`, `protocol ${key}`, `presence ${key}`, `seen ${key}`, `here ${key}`]));
     }
     return keys.filter((key) => !gone.has(key));
   }
@@ -374,16 +351,6 @@ export class Presence extends DurableObject<Env> {
   tell() {
     if (!this.cloudflare || !this.env.FALLBACK) return;
     this.ctx.waitUntil(durable(this.env.FALLBACK, "server", (server) => server.look()).catch((error) => console.log(JSON.stringify({ presence: "Cloudflare server not told", error: String(error) }))));
-  }
-
-  /**
-   * A server is starting, as the network's Cloudflare server is from the moment it's started (`server/worker.ts`),
-   * before it can say so itself.
-   */
-  async starting(key: string) {
-    const was = await this.ctx.storage.get<ServerStatus>(`presence ${key}`);
-    await this.ctx.storage.put(`presence ${key}`, { server_membership: was?.server_membership ?? "active", server_daemon_status: "starting", at: Date.now() } satisfies ServerStatus);
-    if (was?.server_daemon_status !== "starting") await this.seen(true);
   }
 
   /**
@@ -439,26 +406,30 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Whether calls find a server (`outage.ts`), as a call finds none and every `SILENT / 3` while it keeps an outage; and
-   * what that sends, sent.
+   * Whether calls find a server (`outage.ts`), as a call finds none and at the alarm when the answer next can change
+   * while it keeps an outage; and what that sends, sent.
    */
   async look() {
     const { storage } = this.ctx;
     const now = Date.now();
     const was = (await storage.get<Outage>("outage")) ?? null;
-    const { kept, send } = outage(was, { now, unserved: await this.lastUnserved() });
+    const unservedAt = await this.lastUnserved();
+    const { kept, send } = outage(was, { now, unserved: unservedAt });
     if (kept) {
       if (kept.since !== was?.since || kept.fired !== was.fired) await storage.put("outage", kept);
     } else if (was) await storage.delete("outage");
     if (send) await this.alerted(send, (kept ?? was)!.since, now);
     const failed = (await storage.get<Outage>("failing")) ?? null;
-    const next = failing(failed, { now, failed: (await storage.get<number>("failed at")) ?? null });
+    const failedAt = (await storage.get<number>("failed at")) ?? null;
+    const next = failing(failed, { now, failed: failedAt });
     if (next.kept) {
       if (next.kept.since !== failed?.since || next.kept.fired !== failed.fired) await storage.put("failing", next.kept);
     } else if (failed) await storage.delete("failing");
     if (next.send) await this.alerted(next.send, (next.kept ?? failed)!.since, now);
     await this.deliver();
-    if (kept || next.kept || ((await storage.get<Delivery[]>("outbox")) ?? []).length) await this.wake(now + SILENT / 3);
+    // Each kept goes as calls stop finding none for `ASK`, or as the edge stops failing for `FAILING_HOLD`, or fires.
+    if (kept && unservedAt !== null) await this.wake(Math.min(unservedAt + ASK, kept.fired ? Infinity : kept.since + NO_SERVER));
+    if (next.kept && failedAt !== null) await this.wake(Math.min(failedAt + FAILING_HOLD, next.kept.fired ? Infinity : next.kept.since + FAILING));
   }
 
   /** An isolate of the edge's Worker failed most of its requests lately (`edge.ts`), now. */
@@ -558,19 +529,20 @@ export class Presence extends DurableObject<Env> {
     if (send) {
       await this.alerted(send, (kept ?? was)!.since, now);
       await this.deliver();
-      await this.wake(now + SILENT / 3);
     }
   }
 
-  /** Sends each delivery that's due, signed as Standard Webhooks says; one that fails waits, and goes after `TRIES`. */
+  /**
+   * Sends each delivery that's due, signed as Standard Webhooks says; one that fails waits, and goes after `TRIES`. Its
+   * alarm is at the next one due.
+   */
   async deliver() {
     const { storage } = this.ctx;
     const due = ((await storage.get<Delivery[]>("outbox")) ?? []).filter((delivery) => delivery.at <= Date.now());
-    if (!due.length) return;
     // Each is left to this send for `SENDING`, so another look meanwhile doesn't send it too.
     const change = async (f: (outbox: Delivery[]) => Delivery[]) => storage.put("outbox", f((await storage.get<Delivery[]>("outbox")) ?? []));
     const ids = new Set(due.map((delivery) => delivery.id));
-    await change((outbox) => outbox.map((delivery) => (ids.has(delivery.id) ? { ...delivery, at: Date.now() + SENDING } : delivery)));
+    if (due.length) await change((outbox) => outbox.map((delivery) => (ids.has(delivery.id) ? { ...delivery, at: Date.now() + SENDING } : delivery)));
     for (const delivery of due) {
       const failed = await send(delivery);
       const tries = delivery.tries + 1;
@@ -579,6 +551,8 @@ export class Presence extends DurableObject<Env> {
         outbox.flatMap((kept) => (kept.id !== delivery.id ? [kept] : !failed || tries >= TRIES ? [] : [{ ...kept, tries, at: Date.now() + WAITS[Math.min(tries, WAITS.length) - 1] }])),
       );
     }
+    const waiting = ((await storage.get<Delivery[]>("outbox")) ?? []).map((delivery) => delivery.at);
+    if (waiting.length) await this.wake(Math.min(...waiting));
   }
 
   /** When a client's request last found no server (`unserved`), or `null`. */
@@ -592,7 +566,7 @@ export class Presence extends DurableObject<Env> {
    * call last found no server. Each look was four calls to the edge, which Cloudflare bills each. The first look tells
    * it the Cloudflare server's Durable Object is there to be told (`tell`).
    */
-  async looked(): Promise<{ tunnel: Tunnel | null; servers: string[]; presence: Record<string, Here | null>; unserved: number | null; sleepAfter: number | null }> {
+  async looked(): Promise<{ tunnel: Tunnel | null; servers: string[]; presence: Record<string, Here | null>; restarting: string | null; unserved: number | null; sleepAfter: number | null }> {
     if (!this.cloudflare) {
       this.cloudflare = true;
       await this.ctx.storage.put("cloudflare", true);
@@ -601,17 +575,16 @@ export class Presence extends DurableObject<Env> {
     const servers = await listed(reader(this.env));
     // How long it stays on with no call, in ms, as the network's owner chose (`sign-in set_network`'s `sleep_after`).
     const minutes = (await this.env.WHO?.sleepAfter?.()) ?? null;
-    return { tunnel, servers, presence: await this.presence(servers), unserved: await this.lastUnserved(), sleepAfter: minutes && minutes * 60_000 };
+    return { tunnel, servers, presence: await this.presence(servers), restarting: await this.restarting(), unserved: await this.lastUnserved(), sleepAfter: minutes && minutes * 60_000 };
   }
 
   /**
    * Asks the network's tunnel whether a replica answers, as the Cloudflare server's Durable Object does at each look
    * (`server/worker.ts`), and gives what it found, or `null` where it can't tell yet. It asks with no origin secret,
    * so a server refuses it at once (403) and runs nothing for it. Where Cloudflare says there's none (530,
-   * `tunnel-530`), or the tunnel has answered 502 or nothing within `PROBE` for `DEAD`, every server not heard from
-   * since is gone, as one whose machine is off or whose network dropped is, or one stopping for good, but for one
-   * starting or restarting onto an update: with no replica that answers, it takes no call through the edge, and the
-   * relay it ran is gone with its tunnel's.
+   * `tunnel-530`), or the tunnel has answered 502 or nothing within `PROBE` for `DEAD`, it's empty: no server takes a
+   * call through the edge, whatever `presence` says of them, which takes a server as gone only once the edge hasn't
+   * answered it for `KEEPALIVE`, as one taken as gone sooner may still run writes (`holder.ts`).
    */
   async probe(): Promise<Tunnel | null> {
     const now = Date.now();
@@ -627,37 +600,24 @@ export class Presence extends DurableObject<Env> {
     const since = answer?.status === 530 ? now : ((await this.ctx.storage.get<number>("tunnel unanswered")) ?? now);
     if (answer?.status !== 530) await this.ctx.storage.put("tunnel unanswered", since);
     if (now - since < DEAD) return null;
-    const asked = since;
-    const said = await this.ctx.storage.get<ServerStatus>([...this.heard.keys()].map((key) => `presence ${key}`));
-    for (const [key, heard] of this.heard) {
-      // One starting isn't in the tunnel yet, and one stopping to restart onto an update is back in seconds; one
-      // stopping for good, as its machine shuts down, is gone with its replica.
-      const status = said.get(`presence ${key}`);
-      const restarting = status?.server_daemon_status === "stopping" && status.server_update_status !== "up_to_date";
-      if (heard >= asked || status?.server_daemon_status === "starting" || restarting) continue;
-      this.heard.delete(key);
-      await this.ctx.storage.delete(`heard ${key}`);
-      await this.moved(key, true, heard);
-    }
-    const relay = await this.ctx.storage.get<string>("relay");
-    if (relay && !this.on(relay)) await this.connected({});
     return "empty";
   }
 
   /** Whether each of `keys` is here, as the relay's `presence` says. */
   async presence(keys: string[]): Promise<Record<string, Here | null>> {
-    const [left, said] = await Promise.all([
+    const [left, said, restarting] = await Promise.all([
       this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`)),
       this.ctx.storage.get<ServerStatus>(keys.map((key) => `presence ${key}`)),
+      this.restarting(),
     ]);
     const presence = (key: string): Here | null => {
       const [connected, last_seen, status] = [this.on(key), left.get(`seen ${key}`), said.get(`presence ${key}`)];
       if (!connected && last_seen === undefined && !status) return null;
       const here: Here = { connected, ...(!connected && last_seen !== undefined && { last_seen }) };
       if (!status) return here;
-      const { server_membership, server_daemon_status: daemon, server_update_status, last_call, alarm, aside, at } = status;
-      const lasts = daemon === "starting" ? STARTING : daemon === "stopping" ? STOPPING : 0;
-      const server_daemon_status = connected || Date.now() - at < lasts ? daemon : "stopped";
+      const { server_membership, server_daemon_status: daemon, server_update_status, last_call, alarm, aside } = status;
+      // One gone is stopped, but the one the network's update has restarting, which is as it last said till it's back.
+      const server_daemon_status = connected || key === restarting ? daemon : "stopped";
       const server_ready = server_membership === "active" && server_daemon_status === "running" && !aside;
       const server_ready_reason: ServerReadyReason | undefined = server_ready ? undefined
         : server_daemon_status === "stopped" ? "stopped"
@@ -671,13 +631,22 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
+   * The server the network's update has restarting onto its build, till its time to be back is up (`updater/rules.ts`'s
+   * `restarting`), as its last word to every server says, or `null`.
+   */
+  async restarting(): Promise<string | null> {
+    const update = await this.ctx.storage.get<string>("update");
+    const slot: { key: string; until: number } | null | undefined = update ? JSON.parse(update).params?.restarting : null;
+    return slot && Date.now() < slot.until ? slot.key : null;
+  }
+
+  /**
    * Whether `device` is here: the edge answered a server over its WebSocket within `KEEPALIVE`, open or since ended
-   * without its saying it's stopping, or it said what it is within `SILENT`; and a device is connected to the relay.
+   * without its saying it's stopping; and a device is connected to the relay.
    */
   on(device: string) {
-    const [open, closed, heard] = [this.answered(device), this.closed.get(device), this.heard.get(device)];
-    const answered = open ?? closed;
-    if (answered !== undefined || heard !== undefined) return here(answered, heard, Date.now(), KEEPALIVE, SILENT);
+    const answered = this.answered(device) ?? this.closed.get(device);
+    if (answered !== undefined) return here(answered, Date.now(), KEEPALIVE);
     return this.devices.has(device);
   }
 
@@ -693,27 +662,12 @@ export class Presence extends DurableObject<Env> {
     await this.ctx.storage.put({ [`here ${device}`]: here, ...(!here && { [`seen ${device}`]: at }) });
     if (!server) return;
     told("relay server here", { "one.server": device, "one.here": here });
-    // One gone as it said it's starting or stopping is so till that lasts (`presence`), when every server is told again.
-    const status = !here && (await this.ctx.storage.get<ServerStatus>(`presence ${device}`));
-    const lasts = !status ? 0 : status.server_daemon_status === "starting" ? STARTING : status.server_daemon_status === "stopping" ? STOPPING : 0;
-    if (status && Date.now() < status.at + lasts) {
-      await this.ctx.storage.put(`lasts ${device}`, status.at + lasts);
-      await this.wake(status.at + lasts);
-    }
     await this.seen();
     await this.updated({ seen: device });
   }
 
-  /** Every `SILENT / 3` while a server is here: one that hasn't said what it is within `SILENT` has gone since it last did. */
+  /** At `KEEPALIVE` after a server was last answered, and whenever an outage or a delivery is due. */
   async alarm() {
-    for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
-    const lasts = await this.ctx.storage.list<number>({ prefix: "lasts " });
-    const ended = [...lasts].filter(([, until]) => Date.now() >= until).map(([at]) => at);
-    if (ended.length) {
-      await this.ctx.storage.delete(ended);
-      await this.seen();
-    }
-    for (const [at, until] of lasts) if (!ended.includes(at)) await this.wake(until);
     for (const [key, closed] of this.closed) {
       if (Date.now() - closed < KEEPALIVE) continue;
       this.closed.delete(key);
@@ -741,7 +695,6 @@ export class Presence extends DurableObject<Env> {
       for (const key of new Set(this.ctx.getWebSockets().map((socket) => this.ctx.getTags(socket)[0])))
         if (this.on(key) && (await this.relay(key)) !== relay) break;
     }
-    if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.wake(Date.now() + SILENT / 3);
     for (const closed of this.closed.values()) await this.wake(closed + KEEPALIVE);
     for (const socket of this.ctx.getWebSockets()) if (socket.readyState === WebSocket.OPEN) await this.wake(this.last(socket) + KEEPALIVE);
   }

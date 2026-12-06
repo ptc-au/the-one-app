@@ -118,8 +118,8 @@ export const assumptions = [
   },
   {
     id: "presence-notices",
-    says: "A server that says nothing for 45 s is gone at `Presence`, which looks every 15 s (`relay/presence.ts`, `SILENT`), so one that went without a word is ready there for 60 s at most.",
-    doc: "core/edge/relay/presence.ts",
+    says: "A Durable Object's alarm runs at the time it was set for, or retried soon after, so a server the edge hasn't answered over its WebSocket for 30 s is gone at `Presence`'s alarm then (`relay/holder.ts`, `KEEPALIVE`), and one that went without a word is ready there for about 30 s at most.",
+    doc: "https://developers.cloudflare.com/durable-objects/api/alarms/",
     rulesOut: "a server that went without a word covering for the Cloudflare server for good (`NOTICED` in `checks/server.ts`)",
   },
   {

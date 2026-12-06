@@ -2,7 +2,7 @@
 // (`core/runtime/src/serve/tunnel.rs`): it says who's
 // here (`Presence`), whom the relay admits (`/relay/admits`), and passes the relay's own paths on to its tunnel.
 //
-// A server says what it is here every 15 s and as that changes (`/presence`), and Update Now (`/relay/update`) and a
+// A server says what it is here over its WebSocket as that changes (`/presence`), and Update Now (`/relay/update`) and a
 // build published (`/relay/released`) are told to the network's updater (`updater/updater.ts`).
 //
 // Parts of the platform talk where the protocols they speak overlap (`core/protocol.json`): a server says the range it
@@ -14,7 +14,7 @@ import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { durable } from "../durable.ts";
-import { presence, reportOf, SPEAKS, STATUS, type Presence } from "./common.ts";
+import { presence, SPEAKS, type Presence } from "./common.ts";
 
 const refuse = (status: number, why: string) => new Response(why, { status });
 
@@ -60,16 +60,14 @@ export default {
 
 /**
  * A server or a device of the network's asks who's here, of the keys it names: `?keys=<key>,<key>`, and is told
- * `{"presence": {<key>: <Presence>}, "protocol": <the edge's>}` and the edge's build as `one-version`. A server says
- * what it is with a POST of `{"server_membership": <it>, "server_daemon_status": <it>, "version": <its build>,
- * "protocol": <its>}`, every 15 s while it does real work and as that changes, and is told where the network's update
- * is (`update`, a JSON-RPC notification, or `null`) and how many times a server has come or gone (`moved`).
+ * `{"presence": {<key>: <Presence>}, "protocol": <the edge's>}` and the edge's build as `one-version`.
  *
- * A server may instead open a WebSocket here, signed as a GET is: it says what it is over it as that changes, is told
- * the same as each answer and whenever any of it changes, and is here while it's open (`Presence.fetch`).
+ * A server opens a WebSocket here, signed as a GET is: it says what it is over it as that changes, is told where the
+ * network's update is and who's on as each answer and whenever any of it changes, and is here while it's open
+ * (`Presence.fetch`).
  */
 async function handleSeen(env: Env, request: Request, url: URL) {
-  const admitted = await admit(env, request, request.method === "POST" ? await request.text() : "");
+  const admitted = await admit(env, request, "");
   if (admitted instanceof Response) return admitted;
   const { key } = admitted;
   if (request.headers.get("upgrade")?.toLowerCase() === "websocket") {
@@ -78,17 +76,6 @@ async function handleSeen(env: Env, request: Request, url: URL) {
     passed.headers.set("one-server", key);
     // A WebSocket is opened once, so it isn't asked again.
     return durable(env.PRESENCE, "network", (presence) => presence.fetch(passed), { repeat: false });
-  }
-  if (request.method === "POST") {
-    if (admitted.admitted.until !== undefined) return refuse(403, "Only a server says what it is");
-    const report = reportOf(key, admitted.said);
-    if (typeof report === "string") return refuse(400, report);
-    const { version, protocol, status, update, devices, error } = report;
-    const now = await relay(env, (relay) => relay.report(key, version, protocol, status, update, devices));
-    const attributes = Object.fromEntries(Object.entries({ server: key.slice(0, 8), ...now.presence }).map(([name, value]) => [`one.${name}`, value]));
-    console.log(JSON.stringify({ telemetry: { start: Date.now(), end: Date.now(), attributes, error } }));
-    if (!status) return refuse(400, STATUS);
-    return Response.json({ update: now.update, moved: now.moved, relay: now.relay, active: now.active, devices: now.devices }, { headers: { "one-version": env.VERSION } });
   }
   const keys = (url.searchParams.get("keys") ?? "").split(",").filter((key) => /^[0-9a-f]{64}$/.test(key));
   const [here, active] = await Promise.all([presence(env, keys.slice(0, 1000)), relay(env, (relay) => relay.current())]);
