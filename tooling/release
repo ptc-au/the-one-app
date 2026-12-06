@@ -82,7 +82,9 @@ done
 ((${#wanted[@]})) || wanted=(server edge client)
 # A release of servers has the edge at its build too, as its deploy is what puts the build's image in the Cloudflare server
 # (`core/edge/deployer/deploy.ts`): without it the image kept the build before, and each cold start restarted onto the network's.
-if [[ " ${wanted[*]} " == *" server"* ]]; then
+# Only the run asked for it adds the edge: the server and edge parts it runs again as itself inherit `edge_with_server`,
+# where each adding it again ran the release again without end (7 Dec, 29,000 processes and the host out of memory).
+if [[ -z ${edge_with_server:-} && " ${wanted[*]} " == *" server"* ]]; then
   export edge_with_server=yes
   [[ " ${wanted[*]} " == *" edge "* ]] || wanted+=(edge)
 fi
