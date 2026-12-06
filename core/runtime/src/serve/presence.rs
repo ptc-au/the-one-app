@@ -125,6 +125,7 @@ impl Lifecycle {
                         Ok(opened) => {
                             // A Cloudflare server knows whether it steps aside before it says what it is.
                             self.look_others().await;
+                            self.say_environment().await;
                             (session, say) = (Some(opened), true);
                         }
                         Err(why) => eprintln!("Couldn't open this server's WebSocket at the edge, so it's opened again: {why:#}"),
@@ -259,6 +260,41 @@ impl Lifecycle {
         let close = CloseFrame { code: CloseCode::Normal, reason: "stopping".into() };
         if let Err(why) = async { open.socket.send(Message::text(said)).await?; open.socket.close(Some(close)).await }.await {
             eprintln!("Couldn't say at the edge this server is stopping: {why:#}");
+        }
+    }
+
+    /// Says this server's env file at the edge (`/relay/environment`), as its WebSocket opens: the network's Cloudflare
+    /// server is started with it (`core/edge/server/worker.ts`), and has no env file of its own, so the bucket's keys
+    /// and every app's reach it from the servers that have them, and a key rotated in theirs reaches it as they start
+    /// again. Personal's Cloudflare server had no bucket keys on the runtime, and `one serve run` took it for a device,
+    /// which never served (6 Dec). The file is the one `one serve run` gives each build (`clients/cli/src/serving/daemon.rs`),
+    /// beside this server's home, but for what the Cloudflare server is given by its Worker, which the edge refuses.
+    /// The Cloudflare server says nothing, as what it has is what it was given.
+    async fn say_environment(&self) {
+        if on_cloudflare() {
+            return;
+        }
+        let Some(file) = self.server.config.work.parent().map(|server| server.join("env")) else { return };
+        let Ok(given) = dotenvy::from_path_iter(&file) else { return };
+        let own = |name: &str| name.starts_with("ONE_") || matches!(name, "TUNNEL_TOKEN" | "RELAY_TOKEN" | "PORT");
+        let environment: serde_json::Map<String, Value> =
+            given.filter_map(Result::ok).filter(|(name, _)| !own(name)).map(|(name, value)| (name, json!(value))).collect();
+        if environment.is_empty() {
+            return;
+        }
+        let path = "/relay/environment";
+        let body = json!({ "environment": environment }).to_string();
+        let said = async {
+            let mut request = client::web()?.post(format!("{}{path}", self.network.address.trim_end_matches('/')));
+            for (name, value) in self.network.signed(&self.key, path, &body)? {
+                request = request.header(name, value);
+            }
+            request.header("content-type", "application/json").body(body.clone()).timeout(Duration::from_secs(10)).send().await?.error_for_status()?;
+            anyhow::Ok(())
+        };
+        match said.await {
+            Ok(()) => eprintln!("This server said its environment at the edge: {} names", environment.len()),
+            Err(why) => eprintln!("Couldn't say this server's environment at the edge, so the Cloudflare server has what was said before: {why:#}"),
         }
     }
 

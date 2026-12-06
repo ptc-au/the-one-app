@@ -9407,6 +9407,7 @@ dependencies = [
  "deno_web",
  "deno_webidl",
  "dirs",
+ "dotenvy",
  "ed25519-dalek 2.2.0",
  "encryption_client",
  "flate2",
