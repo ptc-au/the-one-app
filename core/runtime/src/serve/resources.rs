@@ -99,7 +99,7 @@ fn listed(app: &super::Served, library: &Library) -> Vec<Value> {
             }
             let icons: Vec<Value> = app.described["app"]["icon"]
                 .as_str()
-                .and_then(|i| icon(&app.code_folder(), i))
+                .and_then(|i| icon(&app.folder, i))
                 .map(|src| json!({ "src": src }))
                 .into_iter()
                 .collect();

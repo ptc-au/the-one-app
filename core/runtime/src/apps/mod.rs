@@ -253,10 +253,9 @@ pub fn unpack(work: &Path, app: &str, commit: &str, source: impl FnOnce() -> Res
     Ok(root)
 }
 
-/// Where an app's code is in its folder `root`: the folder itself, which has its `server/index.ts`, or its `v8/` in a
-/// repo whose apps keep their code there still (another repo's, deployed from a commit of it). None where it has none.
+/// An app's code is its folder `root`, which has its `server/index.ts`. None where it has none.
 pub fn code(root: &Path) -> Option<PathBuf> {
-    [root.to_path_buf(), root.join("v8")].into_iter().find(|folder| folder.join("server/index.ts").is_file())
+    root.join("server/index.ts").is_file().then(|| root.to_path_buf())
 }
 
 /// Builds `app` from its source unpacked at `root` (`unpack`): its server and its screens' page. `None` where it has
@@ -403,7 +402,7 @@ fn page(tools: &Tools, built: (&str, &str, &Path, &[Route]), work: &Path) -> Res
             .arg(tools.ui.join("build/app.js"))
             .arg(source.join("client"))
             .arg(&out)
-            .arg(format!("apps/{app}/{}client", if folder.ends_with("v8") { "v8/" } else { "" })),
+            .arg(format!("apps/{app}/client")),
         &format!("building {app}'s screens"),
     )?;
     let page = files(&out).into_iter().map(|path| Ok((path.clone(), std::fs::read(out.join(&path))?))).collect();

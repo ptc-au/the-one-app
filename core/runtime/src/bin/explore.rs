@@ -195,9 +195,8 @@ fn build(runtime: PathBuf, folder: &Path, app: &str, archive: &Path) -> anyhow::
         }
     }
     let work = std::env::temp_dir().join(format!("explore-build-{}", std::process::id()));
-    // Images is beside the app, in the same `apps/`, its code where the app's is.
-    let apps = if folder.ends_with("v8") { folder.join("../..") } else { folder.join("..") };
-    let images = runtime::apps::code(&apps.join("images"));
+    // Images is beside the app, in the same `apps/`.
+    let images = runtime::apps::code(&folder.join("../images"));
     let built = bundle(&tools, folder, images.as_deref(), "explore", app, &work);
     let _ = std::fs::remove_dir_all(&work);
     std::fs::write(archive, built?.archive()?)?;
