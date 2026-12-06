@@ -113,6 +113,20 @@ fn main() -> Result<()> {
     if let Some(daemon) = &daemon {
         daemon.read(rt.handle().clone());
     }
+    let bind = || rt.block_on(tokio::net::TcpListener::bind(&listen)).with_context(|| format!("listening at {listen}"));
+    // The network's Cloudflare server joins the network's tunnel before its apps load, where a server joins once it's
+    // ready: its Durable Object starts it only where no other server is ready (`core/edge/server/decide.ts`), so no
+    // call it takes from the tunnel is one another could have, and a call that reaches it waits in its listener's queue
+    // until it serves. Joining at READY took cloudflared 1.5 to 2 s to register after (6 Dec, personal). A build
+    // starting beside another, for an update, joins as it takes over.
+    let early = if daemon.as_ref().is_some_and(|daemon| !daemon.standby()) && runtime::serve::presence::on_cloudflare() {
+        let http = bind()?;
+        let tunnel = Tunnel::new(config.address.as_deref().unwrap_or_default(), http.local_addr()?.port(), &work);
+        tunnel.takes(true);
+        Some((http, tunnel))
+    } else {
+        None
+    };
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, code, rt.handle().clone()))?;
     eprintln!("loaded {} apps in {:?}", server.apps.read().unwrap().len(), started.elapsed());
@@ -120,14 +134,19 @@ fn main() -> Result<()> {
         rt.block_on(daemon.take_over());
     }
     server.reopen();
-    let http = rt.block_on(tokio::net::TcpListener::bind(&listen)).with_context(|| format!("listening at {listen}"))?;
+    let (http, joined) = match early {
+        Some((http, tunnel)) => (http, Some(tunnel)),
+        None => (bind()?, None),
+    };
     let address = rt.block_on(server.listen(flag("iroh").map(|p| p.parse()).transpose()?.unwrap_or(0)))?;
     if let Some(servers) = flag("servers") {
         std::fs::write(servers, serde_json::to_vec(&[address])?)?;
     }
     let Some(daemon) = daemon else { return rt.block_on(server.serve(http, std::future::pending())) };
-    let origin = http.local_addr()?.port();
-    let tunnel = Tunnel::new(server.config.address.as_deref().unwrap_or_default(), origin, &work);
+    let tunnel = match joined {
+        Some(tunnel) => tunnel,
+        None => Tunnel::new(server.config.address.as_deref().unwrap_or_default(), http.local_addr()?.port(), &work),
+    };
     let lifecycle = Lifecycle::new(server.clone(), daemon.clone(), tunnel)?;
     #[cfg(target_os = "linux")]
     runtime::serve::watchdog::start(server.clone());
