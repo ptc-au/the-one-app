@@ -29,7 +29,6 @@ export const app = defineApp({
   // whoever Git Repos is deployed for's, and it runs on their servers.
   own: "network",
   database: Repos,
-  requires: { "software-update": "to know what the network's own program is called, which owns its repos" },
   // A repo kept in step with another host, as GitHub Sync keeps one with GitHub, has its say on each change before it's
   // kept, as a git server's pre-receive hook has: there, the change goes to the host first.
   hooks: [
@@ -47,8 +46,8 @@ const REPO = /^(users\/[^/]+|groups\/[^/]+|network)\/made\/git-repos\/[a-z0-9][a
 const SHOWN = 1_048_576;
 const PAGE = 25;
 
-type Names = Env<"BLOBS" | "APPS">;
-type Run = Env<"BLOBS" | "APPS" | "PROGRAM" | "DB">;
+type Names = Env<"BLOBS" | "APPS" | "NETWORK">;
+type Run = Env<"BLOBS" | "APPS" | "NETWORK" | "PROGRAM" | "DB">;
 
 // What a mirror's work needs: git, and the lock of the repo's turn.
 const mirrors = (env: Env<"PROGRAM" | "DB">): Mirrors => ({ run: env.PROGRAM, locks: env.DB as Database<Repos> });
@@ -77,16 +76,6 @@ const commitOf = (line: string) => {
 };
 
 // ---- Names, and who may
-
-/** What the network's own program is run as, which its installers are named for (`<command>.exe`, `<command>-linux.run`): `one` where it has none of its own. */
-async function command(env: Names): Promise<string> {
-  const { installers } = await env.APPS.call<{ installers: { platform: string; name: string }[] }>("software-update", "installers", {});
-  for (const i of installers) {
-    if (i.platform === "windows-program") return i.name.replace(/\.[^.]*$/, "");
-    if (i.platform === "linux") return i.name.replace(/-linux\.run$/, "");
-  }
-  return "one";
-}
 
 // A person is their user name, a group its name, and the network what its own program is run as, as GitHub shows an organisation by its name.
 const ownerOf = (who: string, program: string) => (who === "network" ? program : who.replace(/^(users|groups)\//, ""));
@@ -119,7 +108,7 @@ async function named(env: Names, repo: string): Promise<string> {
   const parts = repo.split("/");
   if (parts.length !== 2) return repo;
   const [owner, name] = parts as [string, string];
-  const candidates = [...((await command(env)) === owner ? ["network"] : []), `users/${owner}`, `groups/${owner}`];
+  const candidates = [...((await env.NETWORK.program()) === owner ? ["network"] : []), `users/${owner}`, `groups/${owner}`];
   for (const who of candidates) {
     const full = `${who}/made/git-repos/${name}`;
     if ((await env.BLOBS.head(`index/${full}`)) && (await reaches(env, full))) return full;
@@ -260,7 +249,7 @@ export const list = query({
     },
   },
   async handler(_args, env: Names) {
-    const program = await command(env);
+    const program = await env.NETWORK.program();
     const { groups } = await env.APPS.call<{ groups: { group: string; called: string }[] }>("permissions", "groups", {});
     const called = new Map(groups.map((g) => [g.group, g.called]));
     const names: string[] = [];
@@ -342,7 +331,7 @@ export const branches = query({
       repo: name,
       head: state.head,
       whose: whose(name),
-      owner: ownerOf(whose(name), await command(env)),
+      owner: ownerOf(whose(name), await env.NETWORK.program()),
       clone: address(name),
       pushes: await reaches(env, name, "editor"),
       owns: await reaches(env, name, "owner"),
@@ -902,7 +891,7 @@ const indexed = async (env: Names, name: string, to: string, as: string) => {
 
 export const softDeleteMoved = onHook({
   hook: "soft-delete.moved",
-  async handler(about: JsonObject, env: Env<"BLOBS" | "APPS">) {
+  async handler(about: JsonObject, env: Names) {
     const { artifact, to, as } = about as { artifact: string; to: string; as?: string };
     if (REPO.test(artifact)) await indexed(env, artifact, to, as ?? artifact);
   },

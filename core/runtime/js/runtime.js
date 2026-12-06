@@ -572,6 +572,7 @@ function bindingsFor(ns, app, subject, reading = false) {
     NETWORK: Object.freeze({
       address: NETWORK.address,
       self: NETWORK.self,
+      program: () => platform("network.program"),
       servers: () => platform("network.servers"),
       active: () => platform("network.active"),
       firstOwner: () => platform("network.firstOwner"),

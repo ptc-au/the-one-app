@@ -100,6 +100,7 @@ A mutation sets the alarm with `await env.DB.setAlarm(at)`, and reaches the clas
 | `AI` | Workers AI's `run(model, { messages })`, through the network's AI Gateway. Servers only. |
 | `NOTIFY`, `EVENTS`, `HOOKS` | Notifications, the app's events, and the hooks it offers. Servers only. |
 | `PROGRAM`, `DEVICES`, `WEBHOOKS` | Programs on the server, the subject's devices, and addresses outside services post to. Servers only. |
+| `NETWORK` | The network's address, servers, program name (`one` / `ptc`), and first owner. Servers only. |
 
 A tool runs where its bindings are, so there's nothing to set. If the runtime that's calling it has all of them, it runs
 there. Else if one device has all of them, it runs on that device. Else it runs on the active server. A device has

@@ -537,6 +537,8 @@ export interface Network {
   servers(): Promise<readonly { readonly key: string; readonly device?: string | null; readonly name?: string | null }[]>;
   /** This server's key. */
   readonly self: string;
+  /** What the network's own program is run as (`one`, or e.g. `ptc` for a network's own build). */
+  program(): Promise<string>;
   /** The server the network's edge names as active, in the edge's epoch (which only rises), or `null` before it says. */
   active(): Promise<{ readonly key: string; readonly epoch: number } | null>;
   /** The network's first owner, as the bucket's `network/owner` says now (uncached), or `null` while it has none. */

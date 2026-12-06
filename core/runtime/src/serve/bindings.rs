@@ -44,7 +44,7 @@ impl Held {
 pub fn answers(what: &str) -> bool {
     ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit", "events.subscribed"].contains(&what)
-        || ["network.active", "network.firstOwner", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
+        || ["network.active", "network.firstOwner", "network.program", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
 }
 
 /// The network's own housekeeping, which a moment no person asked for is hooked as.
@@ -78,6 +78,7 @@ impl Server {
             }
             "runtime.app" => self.runtime_app(text("name")),
             "network.firstOwner" => self.network_owner().await?,
+            "network.program" => self.network_program().await?,
             "network.setOwner" => {
                 self.set_owner(text("change"), text("owner"), who).await?;
                 Value::Null
@@ -503,6 +504,27 @@ impl Server {
             .map(|(who, _)| String::from_utf8_lossy(&who).to_string())
             .filter(|w| w.starts_with("users/"))
             .map_or(Value::Null, Value::String))
+    }
+
+    /// `env.NETWORK.program()`: what the network's own program is run as (`one`, or e.g. `ptc`), from Software Update's
+    /// installers (`<command>.exe` or `<command>-linux.run`), or `one` where it has none of its own.
+    async fn network_program(&self) -> Result<Value, String> {
+        let Some(app) = self.served("software-update") else { return Ok(json!("one")) };
+        let Ok(answer) = self.call(&app, "installers", json!({}), &housekeeping(), true).await else {
+            return Ok(json!("one"));
+        };
+        for installer in answer["installers"].as_array().into_iter().flatten() {
+            let (Some(platform), Some(name)) = (installer["platform"].as_str(), installer["name"].as_str()) else {
+                continue;
+            };
+            if platform == "windows-program" {
+                return Ok(json!(name.rsplit_once('.').map_or(name, |(stem, _)| stem)));
+            }
+            if platform == "linux" {
+                return Ok(json!(name.strip_suffix("-linux.run").unwrap_or(name)));
+            }
+        }
+        Ok(json!("one"))
     }
 
     /// `env.NETWORK.setOwner`: tells the network's edge `owner` is added or removed, as the call's caller asked, with
