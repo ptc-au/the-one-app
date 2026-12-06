@@ -2,7 +2,7 @@
 //! built from a folder of the app with a `Dockerfile`, started on the first
 //! `start`, its `EXPOSE` port published on this machine's loopback only, and stopped once nobody has started it for its
 //! idle time. Each is named and labelled for the server that runs it (`one.server`), since another server on the same
-//! machine shares its Podman, and one a server before this one left is removed as this one starts.
+//! machine shares its Podman, and one a server before this one left is removed as this one starts, beside it.
 //!
 //! On the network's Cloudflare server, which has no Podman, it's a Cloudflare Container of its own instead, asked of
 //! `http://10.0.0.9` (`core/edge/server/apps.ts`), from the image the folder's `published.json` names, as the
@@ -118,9 +118,18 @@ impl Containers {
         }
         let label = format!("label=one.server={server}");
         let left = std::process::Command::new("podman").args(["ps", "--all", "--quiet", "--filter", &label]).output();
-        for id in left.map(|o| String::from_utf8_lossy(&o.stdout).to_string()).unwrap_or_default().split_whitespace() {
-            let _ = std::process::Command::new("podman").args(["rm", "--force", "--time", "60", id]).output();
-        }
+        let left: Vec<String> = left
+            .map(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().map(Into::into).collect())
+            .unwrap_or_default();
+        // Each may take its whole 60 s to stop, as one whose Podman helper was killed with the server's unit does, so
+        // the server starts beside them: the 60 s a start has to say it's running (`one serve run`) was spent on one,
+        // twice, as personal's main server started again (6 Dec). An app's own container is removed by name as it
+        // starts (`start`), which waits for it, so it never runs beside the one it replaces.
+        std::thread::spawn(move || {
+            for id in left {
+                let _ = std::process::Command::new("podman").args(["rm", "--force", "--time", "60", &id]).output();
+            }
+        });
         let up: Arc<Mutex<HashMap<String, Up>>> = Arc::default();
         let watched = Arc::downgrade(&up);
         if let Ok(rt) = tokio::runtime::Handle::try_current() {
