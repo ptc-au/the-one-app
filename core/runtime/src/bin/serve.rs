@@ -122,6 +122,8 @@ fn main() -> Result<()> {
     let early = if daemon.as_ref().is_some_and(|daemon| !daemon.standby()) && runtime::serve::presence::on_cloudflare() {
         let http = bind()?;
         let tunnel = Tunnel::new(config.address.as_deref().unwrap_or_default(), http.local_addr()?.port(), &work);
+        // `takes` spawns cloudflared, which needs the runtime this thread is in only inside `block_on`.
+        let _in = rt.enter();
         tunnel.takes(true);
         Some((http, tunnel))
     } else {
