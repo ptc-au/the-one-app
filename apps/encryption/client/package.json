@@ -1,5 +1,0 @@
-{
-  "exports": {
-    "./device": "./device.tsx"
-  }
-}

@@ -22,8 +22,6 @@ export const app = defineApp({
   // Nothing looks into it as it runs (`server-debug`): what it's given and keeps are keys, and what they decrypt.
   sensitive: true,
   requires: { "sign-in": "to tell a device that can hold your key, an app's, from a browser or an assistant, which can't" },
-  // Whether a device of the app holds your key is a group on its page in Settings.
-  settings: [{ in: "device", component: "device", kinds: ["app"] }],
   hooks: [
     {
       name: "artifacts",

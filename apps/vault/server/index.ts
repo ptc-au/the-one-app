@@ -80,7 +80,7 @@ export const app = defineApp({
   subtitle: "Passwords and keys, kept safe",
   about: "Keeps your passwords, keys and sign-ins, and lets your apps and your AI use them without ever seeing them. You choose who may use each one.",
   category: "Privacy & Security",
-  icon: "client/icon.svg",
+  icon: "icon.svg",
   // Nothing looks into it as it runs (`server-debug`): what it's given and keeps are people's keys and sign-ins.
   sensitive: true,
   encrypted: "made/vault/items",
@@ -132,7 +132,6 @@ export const app = defineApp({
         'is added: `{tool: "create", name: true}` asks its person for a name first.',
     },
   ],
-  settings: [{ in: "settings", name: "Vault", component: "accounts", icon: "client/icon.svg", group: "network", order: 3, badge: "badge" }],
 });
 
 const item = { type: "string", description: "The item's name" } as const;
@@ -665,7 +664,7 @@ export const request = mutation({
     const who = await asker(env, installed?.name ?? null, agent);
     await notify(env, ctx, `${who} asks for ${args.title}`, args.why ?? "Open Vault to allow it or not.", `accounts#request=${id}&owner=${encodeURIComponent(subject)}`);
     // Whose Vault it waits in, so the link opens it there: the person's, a group's or the network's.
-    const link = env.NETWORK.address ? `${env.NETWORK.address}/settings/vault/accounts?request=${id}&owner=${encodeURIComponent(subject)}` : null;
+    const link = env.NETWORK.address ? `${env.NETWORK.address}/settings/settings/accounts?request=${id}&owner=${encodeURIComponent(subject)}` : null;
     const where = link ? `Give them this link: ${link}. It` : "Ask them to open Vault on a device of theirs: it";
     return { id, link, message: `${where} shows the request, to answer on their own device. You never see what they type.` };
   },

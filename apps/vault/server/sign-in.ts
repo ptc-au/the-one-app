@@ -21,7 +21,7 @@ const WAITS = 600;
 const KEPT = 86_400;
 const ELSEWHERE = "Finish signing in in the browser you began in, or start it again.";
 const WAITED = "This sign-in waited too long. Start it again.";
-const SCREEN = { screen: "settings#section&app=vault&section=accounts" };
+const SCREEN = { screen: "settings#section&app=settings&section=accounts" };
 
 export interface Service {
   readonly name: string;

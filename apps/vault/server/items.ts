@@ -449,9 +449,9 @@ export function status(db: Db, item: Item, app: string, state: string, message?:
 }
 
 /** Tells a user's own Vault's person, opening the Vault where `section` says when it's tapped. A group's or the network's has owners, whom this doesn't know. */
-export async function notify(env: Env<"APPS">, ctx: CallContext, title: string, text: string, section: string, app?: string) {
+export async function notify(env: Env<"APPS">, ctx: CallContext, title: string, text: string, section: string, app = "settings") {
   if (!whose(ctx).startsWith("users/")) return;
-  await env.APPS.call("notifications", "send", { title: title.slice(0, 120), text, section, ...(app ? { app } : {}) });
+  await env.APPS.call("notifications", "send", { title: title.slice(0, 120), text, section, app });
 }
 
 export const accounts = (ctx: CallContext, item: string) =>

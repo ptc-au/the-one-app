@@ -120,7 +120,7 @@ function Groups(props: { in: Added["in"]; device?: string; kind?: string; server
   return (
     <For each={here()} keyed={(one) => one.id}>
       {(one) => (
-        <Section heading={<View style={look.heading}><Tile icon={one().app_icon} small /><Text>{one().title}</Text></View>}>
+        <Section heading={<View style={look.heading}><Tile icon={one().icon ?? one().app_icon} small /><Text>{one().name ?? one().title}</Text></View>}>
           <Group added={one()} device={props.device} server={props.server} inputs={props.inputs} show={props.show} />
         </Section>
       )}
@@ -133,7 +133,7 @@ function Group(props: { added: Added; device?: string; server?: string; inputs?:
   const comp = createMemo(() => props.added.component);
   const drawn = createMemo(() => component(app(), comp()).then((m) => m.default));
   return (
-    <Errored heading={`Can't show ${props.added.title}`}>
+    <Errored heading={`Can't show ${props.added.name ?? props.added.title}`}>
       <Loading fallback={<Spinner delay />}>
         <Show when={drawn()} keyed>
           {(Drawn) => <Drawn device={props.device} server={props.server} inputs={props.inputs} show={props.show} />}

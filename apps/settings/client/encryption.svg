@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="100" height="100"><defs>
+<linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#b39aff"></stop><stop offset="0.55" stop-color="#7d57ff"></stop><stop offset="1" stop-color="#5631dc"></stop></linearGradient>
+<radialGradient id="hl" cx=".5" cy="-.05" r=".85"><stop offset="0" stop-color="#fff" stop-opacity=".38"></stop><stop offset=".55" stop-color="#fff" stop-opacity=".06"></stop><stop offset="1" stop-color="#fff" stop-opacity="0"></stop></radialGradient>
+<linearGradient id="lo" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#000" stop-opacity="0"></stop><stop offset="0.6" stop-color="#000" stop-opacity="0"></stop><stop offset="1" stop-color="#000" stop-opacity="0.14"></stop></linearGradient>
+
+<linearGradient id="w" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"></stop><stop offset="1" stop-color="#eae4ff"></stop></linearGradient>
+<filter id="sh" x="-30%" y="-30%" width="160%" height="170%" color-interpolation-filters="sRGB"><feDropShadow dx="0" dy="2.6" stdDeviation="2.6" flood-color="#38208f" flood-opacity=".55"></feDropShadow><feDropShadow dx="0" dy=".7" stdDeviation=".5" flood-color="#38208f" flood-opacity=".35"></feDropShadow></filter>
+<linearGradient id="sh2" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffffff"></stop><stop offset="1" stop-color="#cfc4f5"></stop></linearGradient><linearGradient id="kh" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a55ff"></stop><stop offset="1" stop-color="#4a25c9"></stop></linearGradient></defs>
+<path d="M0 0H100V100H0Z" fill="url(#bg)"></path><g><path d="M0 0H100V100H0Z" fill="url(#hl)"></path><path d="M0 0H100V100H0Z" fill="url(#lo)"></path>
+<g filter="url(#sh)"><g transform="translate(50 50) scale(0.9087) translate(-50 -51.44)"><g transform="translate(50 50) scale(1.15) translate(-50 -50)"><path d="M37 46V36.5a13 13 0 0 1 26 0V46" fill="none" stroke="url(#sh2)" stroke-width="7"></path><rect x="27" y="43" width="46" height="36" rx="8" fill="url(#w)"></rect><circle cx="50" cy="57.5" r="5" fill="url(#kh)"></circle><rect x="47.8" y="58" width="4.4" height="11" rx="2.2" fill="url(#kh)"></rect></g></g></g>
+</g></svg>

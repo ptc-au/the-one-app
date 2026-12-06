@@ -181,7 +181,7 @@ export const sections = query({
 
 export const section = query({
   description:
-    "One section of Settings' sidebar, as `sections` lists it, by the app that adds it and its component: Settings' screen of it, /settings/vault/accounts. Without `section`, the app's first. Its other inputs are the section's own, which its component reads for its screens: a device or a group open in it, a form (`/settings/sign-in/devices?device=mac`).",
+    "One section of Settings' sidebar, as `sections` lists it, by the app that adds it and its component: Settings' screen of it, /settings/settings/accounts. Without `section`, the app's first. Its other inputs are the section's own, which its component reads for its screens: a device or a group open in it, a form (`/settings/sign-in/devices?device=mac`).",
   args: {
     type: "object",
     required: ["app"],
@@ -284,6 +284,16 @@ export const switch_wake_ups = mutation({
   },
 });
 
+export const vault_badge = query({
+  internal: true,
+  description: "The red count on Vault in Settings: how many Vault requests are waiting.",
+  args: { type: "object" },
+  returns: { type: "object", required: ["count"], properties: { count: { type: "integer" } } },
+  handler(_args, env: Env<"APPS">) {
+    return env.APPS.call<{ count: number }>("vault", "badge", {});
+  },
+});
+
 export const app = defineApp({
   name: "settings",
   title: "Settings",
@@ -292,5 +302,9 @@ export const app = defineApp({
   category: "Utilities",
   icon: "client/icon.svg",
   badge,
-  settings: [{ in: "device", component: "wake-ups", kinds: ["app", "server"] }],
+  settings: [
+    { in: "settings", name: "Vault", component: "accounts", icon: "client/vault.svg", group: "network", order: 3, badge: "vault_badge" },
+    { in: "device", name: "Encryption", icon: "client/encryption.svg", component: "encryption", kinds: ["app"] },
+    { in: "device", component: "wake-ups", kinds: ["app", "server"] },
+  ],
 });

@@ -21,7 +21,7 @@ Each of its screens is a tool that only reads and its arguments, which a link na
 `section` (`one:settings#section&app=sign-in&section=devices`, /settings/sign-in/devices), or `app`, an app's page
 (`one:settings#app&name=<name>&for=<who it's for>`, /settings/apps/<name>).
 A link's other arguments are the section's own, which its component reads from `link()`: Vault's `request`
-(`one:settings#section&app=vault&section=accounts&request=<id>`).
+(`one:settings#section&app=settings&section=accounts&request=<id>`).
 
 ## Sections
 

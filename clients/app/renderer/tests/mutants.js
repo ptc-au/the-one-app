@@ -53,7 +53,7 @@ const MUTANTS = {
   "stale-rect": { bug: "a stale inspector rect", plays: [animation("clients/app/renderer/tests/gallery", "Text/Flying")] },
   "wrong-node": { bug: "a selector matching the wrong node", plays: [checks("clients/app/renderer/tests/gallery", "Buttons/Alike")] },
   "spring-rest": { bug: "spring rest at 0.1 pt", plays: [animation("clients/app/renderer/tests/gallery", "Card dragged along")] },
-  "safe-area": { bug: "safe area ignored in a frame", plays: [screenshot("apps/vault", "in its own frame")] },
+  "safe-area": { bug: "safe area ignored in a frame", plays: [screenshot("apps/settings", "in its own frame")] },
   // From the reports and look-issues.
   "jumped-forgotten": { bug: "a style changed while it had no transition forgotten, so a transition named later moves from before it (a row let go snapped into its place)", plays: [animation("clients/app/renderer/tests/gallery", "Reordered by hand on a computer")] },
   "held-redraw": { bug: "what the finger holds still drawn again each third frame (L86)", plays: [animation("clients/app/renderer/tests/gallery", "Card dragged along")] },

@@ -1,5 +1,7 @@
 {
   "exports": {
+    "./accounts": "./accounts.tsx",
+    "./encryption": "./encryption.tsx",
     "./wake-ups": "./wake-ups.tsx"
   }
 }
