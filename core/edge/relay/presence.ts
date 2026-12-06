@@ -388,7 +388,7 @@ export class Presence extends DurableObject<Env> {
    * A server says the values of its environment that the network's apps read, as it
    * starts and as they change: the network's Cloudflare server is given them as its own when it starts
    * (`server/worker.ts`), so a key changed in the servers' environment reaches it as they restart onto it. They're kept
-   * sealed to the edge's own key, as the Vault's secrets are (`apps/vault/edge/secrets.ts`), so a read of this object's
+   * sealed to the edge's own key, as the Vault's secrets are (`core/edge/vault/secrets.ts`), so a read of this object's
    * storage shows none.
    */
   async hold(environment: Record<string, string>) {

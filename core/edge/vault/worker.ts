@@ -1,27 +1,10 @@
-// The Vault's edge function. An outside service sends whoever signed in to it back here
-// (`/vault/callback`), with a code and the `state` their sign-in began with, and this passes both through the relay
-// to a server acting for whoever's sign-in it is, which the state starts with. That server swaps the code for
-// tokens and keeps them in their Vault: this part holds nothing, and a code alone redeems nothing, since only the
-// server holds what proves who asked for it (PKCE), and only the browser its link was opened in (`/vault/start`)
-// finishes it.
-import { env } from "cloudflare:workers";
-import { vaultFetch } from "./fetch.ts";
+// The Vault's edge piece: where an outside service sends whoever signed in to it back (`/vault/callback`), where a
+// sign-in link starts (`/vault/start`), where a server asks for secret operations (`/vault/secrets/*`), and where
+// `env.FETCH(url, { vault })` sends requests (`/vault/fetch`).
+import { networkOf } from "../presigner/presigner.ts";
+import { vaultFetch, type VaultFetchDeps } from "./fetch.ts";
 import { secrets } from "./secrets.ts";
-
-declare global {
-  namespace Cloudflare {
-    /** Its bindings: its page's files, and what the edge gives every app's part (`core/edge/edge.js`). */
-    interface Env {
-      ASSETS: Fetcher;
-      NETWORK: {
-        servers(): Promise<string[]>;
-        forward(message: string): Promise<{ answer: string } | null>;
-        verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;
-        unsigned(url: string, headers: Record<string, string>): Promise<Response>;
-      };
-    }
-  }
-}
+import callbackPage from "./page/index.html";
 
 /** Whose something is: a user, a group or the network, as relation tuples name them. */
 const OWNER = /^(?:(?:users|groups)\/[a-z0-9][a-z0-9.-]*|network)$/;
@@ -59,7 +42,7 @@ function kept(request: Request, name: string) {
  * has a server acting for whoever's it is take what the service sent back. Gives what the page then shows: how it
  * ended and where it began, or only a `problem` where it can't say.
  */
-async function callback(params: URLSearchParams, asked: { again?: boolean; open?: string; browser?: string }) {
+async function callback(env: Env, params: URLSearchParams, asked: { again?: boolean; open?: string; browser?: string }) {
   const state = params.get("state") ?? "";
   const owner = whose(state);
   if (!owner) return { problem: "This sign-in isn't one this network began." };
@@ -75,7 +58,7 @@ async function callback(params: URLSearchParams, asked: { again?: boolean; open?
   // a link, and the Vault's tool checks it's the one it gave.
   const call = { name: "vault_oauth_callback", arguments: inputs, _meta: { link: `${owner}/${state}` } };
   const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: call });
-  const reached = await env.NETWORK.forward(message);
+  const reached = await networkOf(env).forward(message);
   if (!reached) return { problem: "None of this network's servers answered. Start the sign-in again once one is on." };
   type Result = { isError?: boolean; content?: { text?: string }[]; structuredContent?: Record<string, unknown> };
   const { result, error }: { result?: Result; error?: { message?: string } } = JSON.parse(reached.answer);
@@ -84,18 +67,25 @@ async function callback(params: URLSearchParams, asked: { again?: boolean; open?
 }
 
 export default {
-  async fetch(request: Request) {
+  async fetch(request: Request, env: Env) {
     const url = new URL(request.url);
     // What a server asks done with a secret, which only this edge opens (`secrets.ts`).
-    if (url.pathname.startsWith("/vault/secrets/") && request.method === "POST") return secrets(request, url.pathname.slice("/vault/secrets/".length));
-    // The V8 runtime's `env.FETCH(url, { vault })` edge path (`fetch.ts`): expand-only beside `/vault/secrets/*`.
-    if (url.pathname === "/vault/fetch" && request.method === "POST") return vaultFetch(request, env);
-    // The page asks for what it shows once it's open, so the answer is words in the page, never a page of its own.
+    if (url.pathname.startsWith("/vault/secrets/") && request.method === "POST") return secrets(request, url.pathname.slice("/vault/secrets/".length), env);
+    // The V8 runtime's `env.FETCH(url, { vault })` edge path (`fetch.ts`).
+    if (url.pathname === "/vault/fetch" && request.method === "POST") {
+      if (!env.WHO) return Response.json({ error: "Sign-In isn't on this network's edge" }, { status: 503 });
+      const deps: VaultFetchDeps = {
+        BUILDING: env.BUILDING,
+        NETWORK: networkOf(env),
+        WHO: env.WHO as unknown as VaultFetchDeps["WHO"],
+      };
+      return vaultFetch(request, deps);
+    }
     // A sign-in's link: this browser is the one it finishes in, and it goes on to the service's page.
     if (url.pathname === "/vault/start") {
       const state = url.searchParams.get("state") ?? "";
       const open = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/[+/=]/g, "");
-      const { url: to, status, problem } = (await callback(url.searchParams, { open })) as { url?: string; status?: string; problem?: string };
+      const { url: to, status, problem } = (await callback(env, url.searchParams, { open })) as { url?: string; status?: string; problem?: string };
       // One that can't be opened (it waited too long, or was opened in another browser) says so on its page, with Try Again.
       if (!to && status) return Response.redirect(new URL(`/vault/callback?state=${encodeURIComponent(state)}`, url).href, 302);
       if (!to) return new Response(problem ?? "This sign-in couldn't be opened.", { status: 400 });
@@ -106,9 +96,11 @@ export default {
     if (url.pathname === "/vault/callback" && request.method === "POST") {
       const { again } = (await request.json().catch(() => ({}))) as { again?: unknown };
       const browser = kept(request, await cookie(url.searchParams.get("state") ?? ""));
-      return Response.json(await callback(url.searchParams, { again: again === true, browser }));
+      return Response.json(await callback(env, url.searchParams, { again: again === true, browser }));
     }
-    if (url.pathname === "/vault/callback") return env.ASSETS.fetch(new URL("/vault/", url));
-    return env.ASSETS.fetch(request);
+    if (url.pathname === "/vault/callback") {
+      return new Response(callbackPage, { headers: { "content-type": "text/html; charset=utf-8" } });
+    }
+    return new Response("Not found", { status: 404 });
   },
-} satisfies ExportedHandler;
+} satisfies ExportedHandler<Env>;

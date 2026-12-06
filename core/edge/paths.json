@@ -8,5 +8,7 @@
   "skills": "mcp",
   "apps": "mcp",
   "link": "mcp",
-  "webhooks": "mcp"
+  "webhooks": "mcp",
+  "vault": "vault",
+  "encryption": "encryption"
 }

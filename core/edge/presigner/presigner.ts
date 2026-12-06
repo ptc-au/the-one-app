@@ -113,6 +113,29 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
+/** What an internal piece of the edge (`vault`, `encryption`) asks of the network: the same operations `Network` exposes to app parts. */
+export function networkOf(env: Env) {
+  return {
+    servers: () => servers(reader(env)),
+    forward: (message: string) => forwardTraced(env, message),
+    verifiedKey: (url: string, headers: HeadersInit, body: string) => verifiedKey(new Request(url, { headers }), body),
+    unsigned: (url: string, headers: HeadersInit) => Promise.resolve(unsigned(new Request(url, { headers }))),
+  };
+}
+
+async function forwardTraced(env: Env, message: string) {
+  const start = Date.now();
+  const call = JSON.parse(message);
+  const parent: string | undefined = call.params?._meta?.traceparent;
+  const traceparent = `00-${TRACE.exec(parent ?? "")?.[1] ?? hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
+  try {
+    const forwarded = await forward(env, JSON.stringify({ ...call, params: { ...call.params, _meta: { ...call.params?._meta, traceparent } } }));
+    return "answer" in forwarded ? forwarded : null;
+  } finally {
+    console.log(JSON.stringify({ telemetry: { traceparent, parent, start, end: Date.now() } }));
+  }
+}
+
 /** The network's servers, for an app's part: who they are, a call passed to one, what's told them, and who's here. */
 export class Network extends WorkerEntrypoint<Env> {
   /** The keys of the network's servers. */
@@ -152,17 +175,8 @@ export class Network extends WorkerEntrypoint<Env> {
    * its own, under the part's, which the server's is under in turn (W3C's Trace Context), from here to the answer: the
    * call lives on past it while its connections close, which isn't the call's.
    */
-  async forward(message: string) {
-    const start = Date.now();
-    const call = JSON.parse(message);
-    const parent: string | undefined = call.params?._meta?.traceparent;
-    const traceparent = `00-${TRACE.exec(parent ?? "")?.[1] ?? hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
-    try {
-      const forwarded = await forward(this.env, JSON.stringify({ ...call, params: { ...call.params, _meta: { ...call.params?._meta, traceparent } } }));
-      return "answer" in forwarded ? forwarded : null;
-    } finally {
-      console.log(JSON.stringify({ telemetry: { traceparent, parent, start, end: Date.now() } }));
-    }
+  forward(message: string) {
+    return forwardTraced(this.env, message);
   }
 
   /** Tells the network's servers `message`, a JSON-RPC notification (`origin.ts`). */

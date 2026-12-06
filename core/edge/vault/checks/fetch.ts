@@ -1,10 +1,10 @@
-// Model check for the Vault's `/vault/fetch` edge route (`apps/vault/edge/fetch.ts`).
+// Model check for the Vault's `/vault/fetch` edge route (`core/edge/vault/fetch.ts`).
 // Runs the real production `vaultFetch` against an adversarial outside world (unregistered devices, forged/borrowed
 // signatures, concurrent grant revocation, disallowed hosts, redirects, OAuth 401/invalid_grant, and chunk-split secret
 // echoes, a server replaying a person's bound call for another use, a network replaying a request, someone leaving a
 // group while their device uses its item, a member signing for another) across every interleaving `tooling/explore` explores.
 //
-//   bun tooling/explore/explore.ts apps/vault/edge/checks/fetch.ts
+//   bun tooling/explore/explore.ts core/edge/vault/checks/fetch.ts
 
 import { step, type Scenario } from "../../../../tooling/explore/explore.ts";
 import { vaultFetch, type OpenedResult, type VaultFetchDeps, type VaultFetchRequest } from "../fetch.ts";

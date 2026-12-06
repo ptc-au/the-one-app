@@ -45,6 +45,15 @@ declare global {
       environmentOpened?(name: string, sealed: string): Promise<string | null>;
       /** How long the network's Cloudflare server stays on with no call, in minutes, as its owner chose, or `null` (`server/decide.ts`). */
       sleepAfter?(): Promise<number | null>;
+      /** Encryption & Vault operations on Sign-In's edge keys (`apps/sign-in/edge/worker.ts`). */
+      machine?(): Promise<{ edge: string; x_wing: string }>;
+      keysOpened?(keyed: string, slot: string, server: string, published: string, signed: unknown): Promise<{ sealed: string; unproven?: string; signer?: import("../vault/fetch.ts").Signer } | { error: string }>;
+      secretOpened?(sealed: string, server: string, published: string, signed: unknown, owner: string): Promise<{ sealed: string; unproven?: string; signer?: import("../vault/fetch.ts").Signer } | { error: string }>;
+      vaultOpened?(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<import("../vault/fetch.ts").OpenedResult>;
+      vaultSealed?(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
+      typedOpened?(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
+      sealedTo?(device: string, xWing: string, about: string, data: string): Promise<string>;
+      spent?(key: string): Promise<boolean>;
     };
     /** What each assistant let in over HTTP has seen of each app's data (`mcp/seen.ts`). */
     SEEN: DurableObjectNamespace<import("./seen.ts").Seen>;

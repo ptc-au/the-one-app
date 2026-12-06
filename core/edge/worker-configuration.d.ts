@@ -29,6 +29,10 @@ declare module "*.md" {
 	const value: string;
 	export default value;
 }
+declare module "*.html" {
+	const value: string;
+	export default value;
+}
 declare module "*.bin" {
 	const value: ArrayBuffer;
 	export default value;

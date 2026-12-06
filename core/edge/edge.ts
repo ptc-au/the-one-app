@@ -8,6 +8,8 @@ import PATHS from "./paths.json";
 import mcp from "./mcp/mcp.ts";
 import presigner from "./presigner/presigner.ts";
 import relay from "./relay/relay.ts";
+import vault from "./vault/worker.ts";
+import encryption from "./encryption/worker.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
 import { followCore } from "./updater/core.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
@@ -21,6 +23,8 @@ export { Seen } from "./mcp/seen.ts";
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {
   interface Env {
+    /** Set only on a local dev network (`edge.js dev`), so Vault's edge can route emulated URLs. */
+    BUILDING?: boolean;
     /** The edge's build, as `tooling/version` names the commit it was deployed from. */
     VERSION: string;
     /** Which app's part answers each path's first part, by its binding. */
@@ -42,7 +46,7 @@ declare global {
   }
 }
 
-const PIECES = { mcp, presigner, relay };
+const PIECES = { mcp, presigner, relay, vault, encryption };
 
 /** A page a browser goes to that the piece or part its path names doesn't answer is the web client's, as an app's
  * place is there (`/notifications` is Notifications', whose part answers `/notifications/send`). */

@@ -254,7 +254,7 @@ const own = {
   ...edge,
   main: relative(built, `${here}/${edge.main}`),
   assets: { directory: "web", binding: "ASSETS", run_worker_first: [...Object.keys(paths).flatMap((path) => [`/${path}`, `/${path}/*`]), "/renderer/*", "/", "/unsupported"] },
-  vars: { VERSION: version, PARTS: parts },
+  vars: { VERSION: version, PARTS: parts, ...(what === "dev" ? { BUILDING: true } : {}) },
 };
 const full = logged({
   ...own,
