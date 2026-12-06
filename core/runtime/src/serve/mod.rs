@@ -32,6 +32,7 @@ pub mod tasks;
 pub mod timer;
 pub mod tools;
 pub mod tunnel;
+pub mod writes;
 
 use crate::apps::{Built, Route};
 use crate::mcp;
@@ -226,6 +227,8 @@ pub struct Server {
     pub told: tokio::sync::broadcast::Sender<String>,
     /// Held while the core's apps are taken to this build, so a second run decides on what the first listed.
     pub updating: tokio::sync::Mutex<()>,
+    /// When it last removed the idempotency keys past their day under each subject's `writes/` (`writes`).
+    swept: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl Server {
@@ -262,6 +265,7 @@ impl Server {
             held,
             listed: Default::default(),
             etags: Default::default(),
+            swept: Default::default(),
             known: Default::default(),
             owners: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,
@@ -616,28 +620,10 @@ impl Server {
                 let seen = self.seen(who.subject.as_deref()).await;
                 mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str(), &seen) }))
             }
-            "tools/call" => {
-                let name = params["name"].as_str().unwrap_or_default();
-                // A person's client that takes tasks is answered one for a tool its app made a task; one that doesn't is
-                // answered as always, unless the tool needs one.
-                match self.task_support(name) {
-                    Some(support)
-                        if who.actor.as_deref().is_some_and(|a| !is_link(a)) && who.caller["app"].is_null() =>
-                    {
-                        if tasks::capable(params) {
-                            match self.task_start(params, &who).await {
-                                Ok(task) => mcp::reply(&id, task),
-                                Err(why) => mcp::error(&id, -32603, &why),
-                            }
-                        } else if support == "required" {
-                            tasks::required(&id)
-                        } else {
-                            mcp::reply(&id, self.tools_call(params, &who).await)
-                        }
-                    }
-                    _ => mcp::reply(&id, self.tools_call(params, &who).await),
-                }
-            }
+            "tools/call" => match self.write(params, &who) {
+                Some(write) => self.keyed(&id, write, self.answer_call(&id, params, &who)).await,
+                None => self.answer_call(&id, params, &who).await,
+            },
             "events/list" | "events/poll" | "events/subscribe" | "events/unsubscribe" => {
                 let done = match method {
                     "events/list" => self.events_list(params, &self.seen(who.subject.as_deref()).await),
@@ -665,6 +651,30 @@ impl Server {
             },
             _ => mcp::error(&id, -32601, &format!("This server has no method {method}")),
         })
+    }
+
+    /// The answer to a `tools/call` request `id`.
+    async fn answer_call(self: &Arc<Self>, id: &Value, params: &Value, who: &Principal) -> Value {
+        let name = params["name"].as_str().unwrap_or_default();
+        // A person's client that takes tasks is answered one for a tool its app made a task; one that doesn't is
+        // answered as always, unless the tool needs one.
+        match self.task_support(name) {
+            Some(support)
+                if who.actor.as_deref().is_some_and(|a| !is_link(a)) && who.caller["app"].is_null() =>
+            {
+                if tasks::capable(params) {
+                    match self.task_start(params, who).await {
+                        Ok(task) => mcp::reply(id, task),
+                        Err(why) => mcp::error(id, -32603, &why),
+                    }
+                } else if support == "required" {
+                    tasks::required(id)
+                } else {
+                    mcp::reply(id, self.tools_call(params, who).await)
+                }
+            }
+            _ => mcp::reply(id, self.tools_call(params, who).await),
+        }
     }
 
     /// The build this server is, which a screen's page is named under.

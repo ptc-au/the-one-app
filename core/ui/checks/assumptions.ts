@@ -10,8 +10,8 @@ export const assumptions = [
   },
   {
     id: "writes-keyed",
-    says: "A server runs a write once per idempotency key, answers one asked again what it answered when done, says ABORTED (WRITE_NOT_RUN) while another runs it, and keeps nothing of one that never began (UNAVAILABLE: no server answered).",
-    doc: "core/server/lib/one_core/writes.ex",
+    says: "A server runs a write once per idempotency key, answers one asked again what it answered when done (a secret's only to the device that asked, which opens it), says ABORTED (WRITE_NOT_RUN) while another runs it, and keeps nothing of one that never began (UNAVAILABLE: no server answered).",
+    doc: "core/runtime/src/serve/writes.rs",
     rulesOut: "a write retried with its key running twice (`checks/request.ts`'s server)",
   },
   {

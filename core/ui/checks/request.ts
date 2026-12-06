@@ -5,8 +5,8 @@
 // and the jitter is its least or its most. The environment, keeping to its assumptions (`assumptions.ts`), stops and
 // restarts the server, freezes it (the client's connection then errors, as `SILENT` in core/client's transport has
 // it), loses a request on its way or an answer after the server ran it, sends an answer twice, crashes the server as it
-// runs a write (its claim stays, as `OneCore.Writes`' does), and takes the device offline and back. The server keeps
-// writes by their keys as `OneCore.Writes` guarantees: one run per key, done ones answered again, a running one
+// runs a write (its claim stays, as `core/runtime/src/serve/writes.rs`' does), and takes the device offline and back. The server keeps
+// writes by their keys as `core/runtime/src/serve/writes.rs` does (checked in `core/runtime/checks/writes.rs`): one run per key, done ones answered again, a running one
 // answered `ABORTED` (`WRITE_NOT_RUN`), and one that never began kept nowhere.
 // After each step:
 // - each key's write runs at most once;
@@ -46,7 +46,7 @@ type World = {
   calls: Call[]
   server: "up" | "down" | "frozen"
   online: boolean
-  /** What the server keeps of each key: a write it's running or has done (`OneCore.Writes`). */
+  /** What the server keeps of each key: a write it's running or has done (`core/runtime/src/serve/writes.rs`). */
   claims: Record<string, "running" | "done">
   /** How many times each key's write ran. */
   ran: Record<string, number>
@@ -124,7 +124,7 @@ function machine(name: string, options: Options, breaks = false): Machine<World>
   }
   init.push(world)
 
-  // An attempt of `index` reaching the server: what it does and answers (`OneCore.Writes`), as a message.
+  // An attempt of `index` reaching the server: what it does and answers (`core/runtime/src/serve/writes.rs`), as a message.
   const reached = (world: World, index: number): [World, Message] => {
     const key = world.calls[index].key
     if (world.denies) return [world, { type: "errored", status: DENIED, offline: false }]

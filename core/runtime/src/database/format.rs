@@ -176,7 +176,7 @@ pub fn version_code_hash(files: &serde_json::Value) -> String {
     hex::encode(sha256_jcs(files))
 }
 
-/// Runtime-neutral `Writes.asked` hash (`writes.ex:368-369`): URL-safe base64 (no pad) SHA-256 of JCS([name, inputs]).
+/// What a write asks, as `serve/writes.rs` keeps it by its key: URL-safe base64 (no pad) SHA-256 of JCS([name, inputs]).
 pub fn writes_asked_hash(name: &str, inputs: &serde_json::Value) -> String {
     let pair = serde_json::json!([name, inputs]);
     URL_SAFE_NO_PAD.encode(sha256_jcs(&pair))

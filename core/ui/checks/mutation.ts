@@ -2,7 +2,7 @@
 //
 // A person clicks a tick three times quickly (on, off, on), each click a write of what it showed (`mutation` in
 // `src/mutation.ts`): its scope's real queue (`queued`, `settled`) and each write's real request machine
-// (`src/request.ts`), with the server keeping writes by their keys (`OneCore.Writes`, `assumptions.ts`), while the
+// (`src/request.ts`), with the server keeping writes by their keys (`core/runtime/src/serve/writes.rs`, `assumptions.ts`), while the
 // environment loses answers, loses requests, and stops the server until it's back. Each click shows at once (the guess);
 // the screen shows the guesses until every write has settled, then what the server holds.
 // After each step:

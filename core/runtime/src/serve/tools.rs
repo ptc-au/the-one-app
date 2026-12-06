@@ -425,6 +425,11 @@ impl Server {
     }
 }
 
+/// Whether One Core's own tool `name` only reads, as its listing says (`readOnlyHint`).
+pub fn read_only(name: &str) -> bool {
+    TOOLS.iter().any(|t| t["name"] == name && t["annotations"]["readOnlyHint"] == true)
+}
+
 /// Whether `name` is a tool of One Core's own that this server answers.
 pub fn has(name: &str) -> bool {
     TOOLS.iter().any(|t| t["name"] == name)
