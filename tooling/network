@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Starts a whole network on this machine, to build or test with, and says how to use it:
 #
-#     tooling/network <folder> [--standby] [--owner <name>] [--live-edge]
+#     tooling/network <folder> [--standby] [--owner <name>] [--live-edge] [--like one|ptc]
 #     tooling/network start <folder> [the same flags]
 #     tooling/network stop <folder>
 #     tooling/network restart <folder> [the same flags]
@@ -68,23 +68,29 @@
 # --live-edge runs the edge's Workers from their source, which `wrangler dev` builds again as each is saved, to work on
 #   the edge (`core/edge/`, an app's `edge/`) without starting again.
 #
+# --like <one|ptc> also deploys, for the network, every app that live network runs from another repo than this one
+# (`one apps`, `ptc apps`: each app's `from`), at the commit it runs there, fetched with git as whoever runs this is
+# signed in to those repos, and as trusted as there, with none of its data. Then it lists what doesn't run (`NOT
+# RUNNING`) and what couldn't be fetched (`NOT DEPLOYED`): what a change to the platform breaks for apps not in this repo.
+#
 # Where there's no desktop, as under `xvfb-run`, start the app inside `dbus-run-session`: GTK otherwise waits half a
 # minute for a desktop that isn't there.
 set -euo pipefail
 set -m # What's started is a job with a process group of its own, so all of it is stopped at once.
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-usage="tooling/network [start|stop|restart|pages|google|allow|device|freeze|unfreeze|gap] <folder> [<server> | <seconds>] [--standby | --standby-from <checkout>] [--owner <name>] [--live-edge]"
+usage="tooling/network [start|stop|restart|pages|google|allow|device|freeze|unfreeze|gap] <folder> [<server> | <seconds>] [--standby | --standby-from <checkout>] [--owner <name>] [--live-edge] [--like one|ptc]"
 action=
 case ${1-} in start | stop | restart | pages | google | allow | device | freeze | unfreeze | gap) action=$1 && shift ;; esac
 original=("$@")
-positional=() standby= standby_from= owner= live=()
+positional=() standby= standby_from= owner= live=() like=
 while (($#)); do
   case $1 in
     --standby) standby=yes ;;
     --standby-from) standby=yes standby_from=$(cd "${2-}" && pwd) && shift ;;
     --owner) owner=${2-} && shift ;;
     --live-edge) live=(--live) ;;
+    --like) like=${2-} && shift ;;
     -*) echo "$usage" >&2 && exit 1 ;;
     *) positional+=("$1") ;;
   esac
@@ -515,6 +521,34 @@ if [[ -z $owner ]]; then
 fi
 
 [[ -z $standby_from ]] || start standby
+
+# The apps a live network runs from other repos, at their commits: a repo's commit is fetched by its hash, as `git fetch`
+# does from any remote, into a folder of this network's, which the server reads the app from.
+if [[ -n $like ]]; then
+  say "deploys the apps $like runs from other repos"
+  command -v "$like" >/dev/null || { echo "FAILED: there is no \`$like\` here to list the apps it runs." >&2 && exit 1; }
+  live_apps=$(env -u ONE_HOME -u ONE_AS -u ONE_SUBJECT -u ONE_SERVER "$like" apps | jq -c '.apps[] | select(.for == "network") | {name, from}')
+  mkdir -p "$folder/like"
+  deploying=() failed=()
+  while read -r app <&3; do
+    name=$(jq -r .name <<<"$app")
+    [[ ! -d $root/apps/$name ]] || continue
+    source=$(jq -r .from.source <<<"$app") commit=$(jq -r .from.commit <<<"$app") path=$(jq -r .from.path <<<"$app")
+    repo=$folder/like/$name
+    rm -rf "$repo" && git init -q "$repo" &&
+      git -C "$repo" fetch -q --depth 1 "$source" "$commit" >>"$folder/setup.log" 2>&1 &&
+      git -C "$repo" checkout -q --detach FETCH_HEAD >>"$folder/setup.log" 2>&1 || { failed+=("$name: couldn't fetch ${commit:0:8} of $source, see setup.log") && continue; }
+    ONE_AS=owner ONE_HOME=$folder/only-server ONE_SUBJECT=network "$one" deploy --name "$name" \
+      --from "$(jq -nc --arg source "$repo" --arg commit "$commit" --arg path "$path" '{$source, $commit, $path}')" >/dev/null 2>"$folder/like/$name.log" &
+    deploying+=("$name:$!")
+  done 3<<<"$live_apps"
+  for job in "${deploying[@]}"; do
+    wait "${job#*:}" || failed+=("${job%%:*}: its deploy was refused, see like/${job%%:*}.log")
+  done
+  for line in "${failed[@]}"; do echo "NOT DEPLOYED $line" >&2; done
+  ONE_AS=owner ONE_HOME=$folder/only-server ONE_SUBJECT=network "$one" apps |
+    jq -r '.apps[] | select(.platform.state != "runs") | "NOT RUNNING \(.name): \(.platform.state), \(.platform.why)"' >&2
+fi
 # The emulators begin empty at each start, so a network that had Google set up has it set up again.
 [[ ! -e $folder/google ]] || step "sets its emulated Google up again" "$root/tooling/emulate" bun setup.ts "$folder" "$one"
 say "ready"
