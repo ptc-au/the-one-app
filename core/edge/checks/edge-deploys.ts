@@ -12,7 +12,8 @@
 // reach the updater (`relay/relay.ts`). The environment also lists a published build's release (the server runtime its image is of) a while after it's published (20 s, 6 Dec),
 // publishes newer builds as a deploy runs (PTC's every few
 // minutes, 3 Dec), fails a deploy's check, fails a step after the edge is live (the Cloudflare server, the Logpush job,
-// the deployer: 5 Dec), ends the deployer's Workflow in an error the deploy didn't say (a new version of
+// the deployer: 5 Dec), keeps an app's container image in the bucket as a server deploys it (`images`) and has the server say so
+// (`{ images }`) at any time after, ends the deployer's Workflow in an error the deploy didn't say (a new version of
 // the deployer, which the deploy deploys last, or Cloudflare failing a step), and lets time pass to the updater's alarm or a deploy's end of time, which stops it.
 // After each step:
 // - no two deploys run at once, nor does the next stop one under way, so none rolls back over another's (both
@@ -20,9 +21,11 @@
 // - the edge is only ever a build the core published, and never goes back to one older than it was;
 // - a deploy takes the Cloudflare server's image of its own build's runtime, and fails, to be tried again, while that's not listed yet;
 // - no time passes while the update waits on a deploy that has ended;
+// - a deploy takes every image kept before it began copying them, and an image kept after is taken by another deploy, which
+//   the update starts once the one under way ends;
 // - a deploy that failed is started again when its time comes, though the edge is on its build already, and one whose
 //   step after the edge was live failed is said to have failed (5 Dec: it showed as success);
-// and once nothing more can happen, the edge is the newest build: a deploy that failed is tried again by the update's
+// and once nothing more can happen, the edge is the newest build with every kept image: a deploy that failed is tried again by the update's
 // own alarm, with no person, however many times the environment fails one.
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { alarmAt, expire, initial, update, type Input, type Presence, type Reported, type State } from "../updater/rules.ts";
@@ -40,7 +43,7 @@ const HACKED = "b";
 const count = (build: string) => Number(build.split("+")[1].split(".")[0]);
 
 /** A deploy in the deployer's Workflow: its build, what was live as it began, how far it is, and its end of time. */
-type Deploy = { build: string; before?: string; step: "begun" | "deployed"; until: number };
+type Deploy = { build: string; before?: string; step: "begun" | "deployed"; until: number; /** The images the Worker has live as the deploy began. */ wasImaged?: number };
 
 type World = {
   updater: State;
@@ -56,6 +59,12 @@ type World = {
   image: string;
   /** The edge's build, as Cloudflare has it live. */
   live: string;
+  /** How many app images are kept in the bucket, how many of those a server has said so of, and how many the live Worker has. */
+  kept: number;
+  told: number;
+  imaged: number;
+  /** How many more times a hacked server says it kept one. */
+  says: number;
   now: number;
   published: number;
   fails: number;
@@ -66,7 +75,7 @@ type World = {
   alarms: number;
 };
 
-type Setup = { name: string; builds: number; edgeOnly?: boolean; fails: number; late?: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean; clearsLate?: boolean; takesLatest?: boolean };
+type Setup = { name: string; builds: number; edgeOnly?: boolean; fails: number; late?: number; images?: number; says?: number; crashes: number; lies: number; alarms: number; clearsOnNewer?: boolean; outlives?: boolean; clearsLate?: boolean; takesLatest?: boolean; ignoresImages?: boolean };
 
 function machine(setup: Setup): Machine<World> {
   const presence = (world: World): Record<string, Presence> =>
@@ -74,6 +83,8 @@ function machine(setup: Setup): Machine<World> {
 
   /** The updater given `input`, and the deploy it gives started, as the deployer does: one still running is stopped first. */
   function tell(world: World, input: Input): World {
+    // The rule before 6 Dec: nothing is said of a kept image, so the edge deploys again only for a newer build.
+    if (setup.ignoresImages && "images" in input) input = { status: true };
     const decided = update(world.updater, world.reported, input, presence(world), undefined, world.live, world.now);
     const next: World = { ...world, updater: decided.state, reported: decided.reported };
     if (!decided.deploy) return next;
@@ -99,6 +110,10 @@ function machine(setup: Setup): Machine<World> {
         ? { published: BUILDS[0], latest: { "server-code": BUILDS[0], edge: build }, serving: { "server-code": BUILDS[0] } }
         : { published: build, latest: { "server-code": build, edge: build }, serving: { "server-code": build } })]);
     }
+    // A server keeps an app's image in the bucket as it deploys the app, and then says so; the deployer lists the bucket whenever it deploys.
+    if (world.kept < (setup.images ?? 0)) out.push(["an app's image is kept", { ...world, kept: world.kept + 1 }]);
+    if (world.told < world.kept) out.push(["a server says it kept an image", tell({ ...world, told: world.told + 1 }, { images: true })]);
+    if (world.says > 0) out.push([`${HACKED} says it kept an image`, tell({ ...world, says: world.says - 1 }, { images: true })]);
     // The release of a published build is listed, as the latest's list names its runtime.
     if (world.listed < world.published) out.push([`the release of ${BUILDS[world.listed + 1]} is listed`, { ...world, listed: world.listed + 1 }]);
     // The servers take the network's build, as `update.ts` checks they do.
@@ -125,7 +140,7 @@ function machine(setup: Setup): Machine<World> {
         else if (count(deploy.build) < count(world.live)) out.push([`the deploy of ${deploy.build} refuses, ${world.live} is live`, ended(world, "newer is live")]);
         else if (!setup.takesLatest && world.listed < BUILDS.indexOf(deploy.build)) out.push([`the deploy of ${deploy.build} fails, as its release isn't listed yet`, ended(world, "its release isn't listed")]);
         // The rule before 6 Dec: the image of the latest list's runtime, which is the earlier build's until its release is listed.
-        else out.push([`the deployer deploys ${deploy.build}`, { ...world, live: deploy.build, image: setup.takesLatest ? BUILDS[world.listed] : deploy.build, deploy: { ...deploy, step: "deployed", before: world.live } }]);
+        else out.push([`the deployer deploys ${deploy.build}`, { ...world, live: deploy.build, image: setup.takesLatest ? BUILDS[world.listed] : deploy.build, imaged: world.kept, deploy: { ...deploy, step: "deployed", before: world.live, wasImaged: world.imaged } }]);
       } else {
         out.push([`the deploy of ${deploy.build} is live`, ended(world, null)]);
         // The edge is live as the build, and a step after it fails: the deploy ends saying so, without rolling back.
@@ -135,7 +150,7 @@ function machine(setup: Setup): Machine<World> {
           out.push([`the deploy of ${deploy.build} is live, and a step after it fails`, setup.clearsLate ? { ...late, updater: { ...late.updater, edge_update: null } } : late]);
         }
         if (world.fails > 0)
-          out.push([`the deploy of ${deploy.build} fails its check and rolls back to ${deploy.before}`, ended({ ...world, fails: world.fails - 1, live: deploy.before! }, "its check failed")]);
+          out.push([`the deploy of ${deploy.build} fails its check and rolls back to ${deploy.before}`, ended({ ...world, fails: world.fails - 1, live: deploy.before!, imaged: deploy.wasImaged! }, "its check failed")]);
       }
       // Its Workflow ends in an error it didn't say: the deployer finds it ended.
       if (world.crashes > 0) out.push([`the deployer's Workflow errs`, ended({ ...world, crashes: world.crashes - 1 }, "its Workflow erred")]);
@@ -160,7 +175,7 @@ function machine(setup: Setup): Machine<World> {
 
   return {
     name: setup.name,
-    breaks: setup.outlives || setup.clearsOnNewer || setup.clearsLate || setup.takesLatest,
+    breaks: setup.outlives || setup.clearsOnNewer || setup.clearsLate || setup.takesLatest || setup.ignoresImages,
     init: [
       {
         updater: { ...initial(), build: BUILDS[0], serving: { "server-code": BUILDS[0] }, latest: { "server-code": BUILDS[0], edge: BUILDS[0] }, edge: BUILDS[0] },
@@ -168,6 +183,10 @@ function machine(setup: Setup): Machine<World> {
         builds: Object.fromEntries(KEYS.map((key) => [key, BUILDS[0]])),
         deploy: null,
         live: BUILDS[0],
+        kept: 0,
+        told: 0,
+        imaged: 0,
+        says: setup.says ?? 0,
         listed: 0,
         image: BUILDS[0],
         now: START,
@@ -198,7 +217,8 @@ function machine(setup: Setup): Machine<World> {
       const retried = after.updater.edge_update;
       if (label.endsWith(" s pass") && failed?.status === "failed" && failed.retry_at! <= after.now && retried?.status === "failed" && retried.build === after.updater.latest?.edge && after.updater.network_update_status === "up_to_date")
         return `time passed to ${failed.build}'s retry, and no deploy started`;
-      if (label.endsWith("a step after it fails") && !(after.updater.edge_update?.status === "failed" && after.updater.edge_update.build === after.live))
+      // A newer edge published meanwhile takes its place, as it does any deploy's state (`updateEdge`), after its failure was said.
+      if (label.endsWith("a step after it fails") && after.updater.latest?.edge === after.live && !(after.updater.edge_update?.status === "failed" && after.updater.edge_update.build === after.live))
         return `${after.live} is live, a step after it failed, and the update says ${after.updater.edge_update?.status ?? "nothing"}`;
       return null;
     },
@@ -206,7 +226,8 @@ function machine(setup: Setup): Machine<World> {
       // An end the environment's own limits made, with the alarm still due, isn't the update's.
       if (world.alarms === 0 && alarmAt(world.updater) !== null) return null;
       const newest = BUILDS[world.published];
-      return world.live === newest ? null : `it ends with the edge on ${world.live}, not ${newest}`;
+      if (world.live !== newest) return `it ends with the edge on ${world.live}, not ${newest}`;
+      return world.imaged === world.kept ? null : `it ends with ${world.kept} images kept and ${world.imaged} in the live Worker`;
     },
   };
 }
@@ -225,6 +246,13 @@ export const machines: Machine<World>[] = [
   machine({ name: "the rule before: the edge on the build clears a deploy that failed", builds: 2, fails: 0, late: 1, crashes: 0, lies: 0, alarms: 4, clearsLate: true }),
   // What it was before 6 Dec: a deploy took the latest list's runtime, which is the earlier build's until its release is listed.
   machine({ name: "the rule before: a deploy takes the latest's runtime", builds: 2, fails: 0, crashes: 0, lies: 0, alarms: 4, takesLatest: true }),
+  // An app's image kept, as the edge deploys and builds come.
+  machine({ name: "an app's image kept, with no newer build", builds: 1, fails: 0, images: 2, crashes: 0, lies: 0, alarms: 4 }),
+  machine({ name: "an app's image kept as a newer build deploys", builds: 2, fails: 0, images: 2, crashes: 0, lies: 0, alarms: 4 }),
+  machine({ name: "an app's image kept, a failed check, a failed step after it's live and an erring Workflow", builds: 2, fails: 1, late: 1, images: 2, crashes: 1, lies: 0, alarms: 6 }),
+  machine({ name: "an app's image kept, and a hacked server saying so again and again", builds: 2, fails: 0, images: 1, says: 3, crashes: 0, lies: 1, alarms: 6 }),
+  // What it was before: nothing said of a kept image, so only a newer build deployed the edge again.
+  machine({ name: "the rule before: nothing is said of a kept image", builds: 1, fails: 0, images: 1, crashes: 0, lies: 0, alarms: 4, ignoresImages: true }),
   // What it was before 4 Dec: a newer build dropped the deploy under way.
   machine({ name: "the rule before: a newer build drops the deploy under way", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 3, clearsOnNewer: true }),
   machine({ name: "a deploy that doesn't stop at its end of time", builds: 3, fails: 0, crashes: 0, lies: 0, alarms: 4, outlives: true }),

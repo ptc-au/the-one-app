@@ -32,6 +32,8 @@
 // release: a release of only the edge moves no server), the edge deploys that edge itself (`deploy`, which the updater hands
 // the network's deployer, `core/edge/deployer/`), from the core's release, as the release key signed it, never from a
 // server: no server holds a token that can change the edge. It's tried once for each edge build, and Update Now tries again.
+// An app's container image a server kept in the bucket (`images`) has the edge deploy again, of the same build, once the
+// servers are up to date: the Cloudflare server takes an image only as a deploy puts it in the Worker.
 // One deploys at a time, whatever build each is of: a deploy rolls back to what was live as it began, so two at once
 // undid each other (both networks, 3 Dec, a newer build's deploy starting while the one before still ran). So a deploy
 // is under way until the deployer says it ended (`edge_deploy`), or its time is up (`until`), by which `../deployer/deploy.ts` has
@@ -92,6 +94,8 @@ export interface Presence {
 export type Input =
   | { published: string; latest: Record<string, string>; serving: Record<string, string> }
   | { now: true }
+  /** A server kept an app's container image in the bucket (`core/runtime/src/serve/images.rs`), which the Cloudflare server takes by a deploy of the edge. */
+  | { images: true }
   | { reported: { key: string } & Reported }
   | { seen: string }
   | { status: true }
@@ -157,6 +161,8 @@ export interface State {
   tries?: Record<string, number>;
   /** The edge's own update, while the edge is older than the servers' build: how its deploy went. */
   edge_update?: EdgeUpdate | null;
+  /** An app's container image was kept since the edge's last deploy began, so the edge deploys again to take it (`updateEdge`). */
+  images?: boolean;
   /** When each step of the whole was reached, in ms after the build was published. */
   timings: Record<string, number>;
   /**
@@ -271,6 +277,8 @@ export function update(
     // the build or not, and keeps count of its tries.
     if (state.edge_update?.status === "failed") state.edge_update.retry_at = now;
     else if (state.edge_update?.status !== "deploying") state.edge_update = null;
+  } else if ("images" in input) {
+    state.images = true;
   } else if ("seen" in input) {
     if (presence[input.seen]?.connected) state.skipped = state.skipped.filter((key) => key !== input.seen);
   } else if ("reported" in input) {
@@ -547,16 +555,20 @@ function updateEdge(state: State, { now, said }: Heard, ended: { build: string; 
   // retry of the whole makes whole. Cleared as the edge is on the build, it showed as success (personal and PTC, 5 Dec:
   // the Logpush job's step, for a token that couldn't make it).
   const unfinished = state.edge_update?.status === "failed" && state.edge_update.build === build;
-  if (!build || !state.edge || (!newer(build, state.edge) && !unfinished)) {
+  // An image kept since a deploy began is one that deploy may not have copied: the edge deploys again, of the same build, for the Cloudflare server to take it.
+  const imaged = !!state.images;
+  if (!build || !state.edge || (!newer(build, state.edge) && !unfinished && !imaged)) {
     if (state.edge_update?.status === "deployed") state.timings.edge = now - (state.published ?? now);
     state.edge_update = null;
     return undefined;
   }
-  // A newer build starts it afresh, once the servers are on it, and so does a deploy that failed once it's due to try again.
-  if (state.edge_update && state.edge_update.build !== build) state.edge_update = null;
+  // A newer build starts it afresh, once the servers are on it, and so does a deploy that failed once it's due to try again,
+  // and an image once the deploy before it ended (one that failed is tried again as it is, which takes the image too).
+  if (state.edge_update && (state.edge_update.build !== build || (imaged && state.edge_update.status !== "failed"))) state.edge_update = null;
   const retry = state.edge_update?.status === "failed" && (state.edge_update.retry_at ?? Infinity) <= now;
   if ((state.edge_update && !retry) || state.network_update_status !== "up_to_date") return undefined;
   state.edge_update = { build, status: "deploying", until: now + DEPLOYING_EDGE, ...(state.edge_update?.tries && { tries: state.edge_update.tries }) };
+  delete state.images;
   return { build, until: state.edge_update.until! };
 }
 

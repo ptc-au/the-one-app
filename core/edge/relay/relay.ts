@@ -149,7 +149,7 @@ async function handleEnvironment(env: Env, request: Request) {
 const OWN = /^(ONE_|TUNNEL_TOKEN$|RELAY_TOKEN$|PORT$)/;
 
 /**
- * A server asks for Update Now, `{"now": true}`, with a POST, and the network's updater's status is given; a GET,
+ * A server asks for Update Now, `{"now": true}`, or says it kept an app's container image in the bucket, `{"images": true}`, with a POST, and the network's updater's status is given; a GET,
  * from any of the network's own, gives it. What the core released the edge tells the updater itself
  * (`../updater/core.ts`).
  */
@@ -159,8 +159,8 @@ async function handleUpdate(env: Env, request: Request) {
   let input: Input = { status: true };
   if (request.method === "POST") {
     if (admitted.admitted.until !== undefined) return refuse(403, "Only a server asks for Update Now");
-    if (admitted.said.now !== true) return refuse(400, 'A server asks {"now": true}');
-    input = { now: true };
+    if (admitted.said.now !== true && admitted.said.images !== true) return refuse(400, 'A server asks {"now": true}, or says {"images": true}');
+    input = admitted.said.now === true ? { now: true } : { images: true };
   }
   return Response.json(await relay(env, (relay) => relay.updated(input)), { headers: { "one-version": env.VERSION } });
 }

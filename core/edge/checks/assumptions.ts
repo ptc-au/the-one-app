@@ -81,6 +81,12 @@ export const assumptions = [
     rulesOut: "a Cloudflare server that was started never answering (`checks/server.ts`: a container that's started answers by its next look)",
   },
   {
+    id: "container-images",
+    says: "A Cloudflare Container started by a Durable Object (`durable_object` scheduling policy) runs only an image in the account's own registry (`registry.cloudflare.com`) named by its digest in the Worker's configuration, and a new image reaches a running Worker only as a deploy of it: no registry of another (GitHub's, Docker Hub's) is pulled from at start. So an app's image kept in the bucket (`core/runtime/src/serve/images.rs`) is copied into the registry by a deploy of the edge, which the network's update asks for (`images`).",
+    doc: "https://developers.cloudflare.com/containers/guides/image-management/",
+    rulesOut: "a kept image the Cloudflare server never has, because no deploy followed it (`checks/edge-deploys.ts`: it ends with every kept image in the live Worker)",
+  },
+  {
     id: "presence-notices",
     says: "A server that says nothing for 45 s is gone at `Presence`, which looks every 15 s (`relay/presence.ts`, `SILENT`), so one that went without a word is ready there for 60 s at most.",
     doc: "core/edge/relay/presence.ts",
