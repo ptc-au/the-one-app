@@ -31,12 +31,12 @@
 // And, with the same fallback, the alert the edge raises where calls find no server (`relay/outage.ts`), as `Presence`
 // looks each time a call finds none, and every so often (here, as time passes), with a person's app that reconnects
 // to the relay every 250 ms until the person closes it, and calls again every `HOLD` until a server answers or they
-// stop trying, and a fallback that may be unable to start (a network with none, or one that fails): it fires once requests
+// stop trying, and a fallback that may be unable to start (a network with none, or one that fails): it fires once calls
 // have found no server, each within `ASK` of the last, for `NO_SERVER`, whatever a server's ready flag says, once, and
 // resolves once after it fired, when no call has found none for `ASK`.
 import type { Machine } from "../../../tooling/explore/states.ts";
 import { decide, HOLD, IDLE, LOOK, REQUESTS, SAFETY, unserved as missed, WAKE, type Kept, type Tunnel } from "../fallback/decide.ts";
-import { ASK, NO_SERVER, outage as alerted, refusing, type Outage } from "../relay/outage.ts";
+import { ASK, NO_SERVER, outage as alerted, type Outage } from "../relay/outage.ts";
 
 /** `gone`: it went without a word, so it takes no call, but `Presence` has it as ready still. */
 type Server = "ready" | "restarting" | "gone" | "off";
@@ -51,8 +51,6 @@ type State = {
   kept: Kept;
   /** When a call last found no server, as `Presence` keeps it. */
   unserved: number | null;
-  /** When any request last found no server, as `Presence` keeps it for the alert (`refusing`). */
-  refused: number | null;
   /** When a call last found no server: the invariants' own. */
   asked: number | null;
   /** When a look last found the tunnel answered by the server, and when the tunnel last lost it after that. */
@@ -124,9 +122,9 @@ const RETRY = HOLD;
 function machine(name: string, step: typeof decide, probe: typeof probed = probed, unserved: typeof missed = missed, breaks = false, learns = true, outage: typeof alerted = alerted, forgets = false): Machine<State> {
   /** `Presence` looks whether there's a server, and sends what that says. */
   const alert = (state: State): State => {
-    const { kept, send } = outage(state.outage, { now: state.now, refused: state.refused });
+    const { kept, send } = outage(state.outage, { now: state.now, unserved: state.unserved });
     const firing = send === "no_server" ? true : send === "no_server_resolved" ? false : state.firing;
-    const asking = state.refused !== null && state.now - state.refused < ASK;
+    const asking = state.unserved !== null && state.now - state.unserved < ASK;
     return { ...state, outage: kept, sent: send, firing, spell: !asking ? null : (state.spell ?? state.now) };
   };
   /** Its Durable Object looks, as it does every `LOOK`, and `Presence` with it. */
@@ -172,10 +170,10 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     // The fallback looks whether to step aside within `ASIDE`.
     const aside = by >= ASIDE ? state.running && said({ ...state, server }) : state.aside;
     // The app's reconnects meanwhile, the last of which `Presence` has as it looks.
-    const tried = state.reconnecting && none(state, "relay") ? { unserved: unserved(state.unserved, now - (by % AGAIN), "relay"), refused: refusing(state.refused, now - (by % AGAIN), "relay") } : {};
+    const tried = state.reconnecting && none(state, "relay") ? { unserved: unserved(state.unserved, now - (by % AGAIN), "relay") } : {};
     // And the person's calls, the last of which `Presence` has as it looks.
     const last = now - (by % RETRY);
-    const again = state.calling && none({ ...state, ...tried }, "call") ? { unserved: unserved(tried.unserved ?? state.unserved, last, "call"), refused: refusing(tried.refused ?? state.refused, last, "call"), asked: last } : {};
+    const again = state.calling && none({ ...state, ...tried }, "call") ? { unserved: unserved(tried.unserved ?? state.unserved, last, "call"), asked: last } : {};
     // And the fallback, once it has stepped back, takes them, as it takes any call.
     const taken = state.calling && state.running && !aside && server !== "ready" ? { called: last, forgot: false } : {};
     const after = { ...state, ...tried, ...again, ...taken, calling: "asked" in again, now, server, aside, went: noticed ? null : state.went, replica: noticed ? false : state.replica, did: false };
@@ -187,8 +185,8 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     breaks,
     most: 40_000_000,
     init: [
-      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null, starting: null }, unserved: null, refused: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
-      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null, starting: null }, unserved: null, refused: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "ready", replica: false, running: false, aside: false, kept: { started: null, slept: null, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
+      { now: WAKE, server: "off", replica: false, running: false, aside: false, kept: { started: null, slept: 0, served: null, starting: null }, unserved: null, asked: null, answered: null, lost: null, relay: true, called: null, forgot: false, alarm: null, went: null, outage: null, firing: false, sent: null, broken: false, reconnecting: false, calling: false, spell: null, wake: null, looked: WAKE, did: false, owed: null, left: 4, ticks: 5 },
     ],
     moves: (state) => {
       const moves: [string, State][] = [];
@@ -210,11 +208,11 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
       for (const request of REQUESTS) {
         if (!none(state, request)) continue;
         // `Presence` looks as it's told, but for its own notification.
-        env(`a ${request} finds no server`, { unserved: unserved(state.unserved, state.now, request), refused: refusing(state.refused, state.now, request), ...(request === "call" && { asked: state.now }) }, request !== "notification", request === "call");
+        env(`a ${request} finds no server`, { unserved: unserved(state.unserved, state.now, request), ...(request === "call" && { asked: state.now }) }, request !== "notification", request === "call");
       }
-      if (!state.reconnecting && none(state, "relay")) env(`the app reconnects to the relay every ${AGAIN} ms till a server answers`, { reconnecting: true, unserved: unserved(state.unserved, state.now, "relay"), refused: refusing(state.refused, state.now, "relay") }, true);
+      if (!state.reconnecting && none(state, "relay")) env(`the app reconnects to the relay every ${AGAIN} ms till a server answers`, { reconnecting: true, unserved: unserved(state.unserved, state.now, "relay") }, true);
       if (state.calling) env("the person stops trying", { calling: false }, false);
-      if (!state.calling && none(state, "call")) env(`the person's app calls again every ${RETRY / 1000} s till a server answers`, { calling: true, unserved: unserved(state.unserved, state.now, "call"), refused: refusing(state.refused, state.now, "call"), asked: state.now }, true, true);
+      if (!state.calling && none(state, "call")) env(`the person's app calls again every ${RETRY / 1000} s till a server answers`, { calling: true, unserved: unserved(state.unserved, state.now, "call"), asked: state.now }, true, true);
       if (state.reconnecting) env("the person closes the app", { reconnecting: false });
       if (!state.broken && !state.running) env("the fallback can't start, as on a network with none", { broken: true });
       if (serving(state) && state.relay) env("the relay moves to another server", { relay: false });
@@ -248,15 +246,15 @@ function machine(name: string, step: typeof decide, probe: typeof probed = probe
     key: (state) => {
       const ago = (at: number | null) => (at === null ? null : Math.min(state.now - at, WAKE + 1));
       const kept = { started: ago(state.kept.started), slept: ago(state.kept.slept), served: ago(state.kept.served), starting: ago(state.kept.starting) };
-      return { ...state, now: 0, kept, outage: state.outage && { ...state.outage, since: ago(state.outage.since)! }, spell: ago(state.spell), looked: ago(state.looked), wake: state.wake === null ? null : state.wake - state.now, owed: state.owed === null ? null : state.owed - state.now, unserved: ago(state.unserved), refused: ago(state.refused), asked: ago(state.asked), answered: ago(state.answered), lost: ago(state.lost), went: ago(state.went), called: ago(state.called), alarm: state.alarm === null ? null : Math.max(state.alarm - state.now, -WAKE - 1) };
+      return { ...state, now: 0, kept, outage: state.outage && { ...state.outage, since: ago(state.outage.since)! }, spell: ago(state.spell), looked: ago(state.looked), wake: state.wake === null ? null : state.wake - state.now, owed: state.owed === null ? null : state.owed - state.now, unserved: ago(state.unserved), asked: ago(state.asked), answered: ago(state.answered), lost: ago(state.lost), went: ago(state.went), called: ago(state.called), alarm: state.alarm === null ? null : Math.max(state.alarm - state.now, -WAKE - 1) };
     },
     always: (before, label, after) => {
       const looked = after.now > before.now;
       if (after.sent === "no_server" && before.firing) return `${label}: it fired again, with no server since ${after.outage?.since}, having fired already`;
       if (after.sent === "no_server" && (after.spell === null || after.now - after.spell < NO_SERVER)) return `${label}: it fired at ${after.now}, with calls finding no server only since ${after.spell}, short of ${NO_SERVER}`;
       if (after.sent === "no_server_resolved" && !before.firing) return `${label}: it resolved what never fired`;
-      if (looked && after.firing && (after.refused === null || after.now - after.refused >= ASK)) return `${label}: it still fires at ${after.now}, with no request finding no server since ${after.refused}`;
-      if (looked && !after.firing && after.spell !== null && after.now - after.spell >= NO_SERVER) return `${label}: requests found no server from ${after.spell} to ${after.refused}, and it hasn't fired at ${after.now}`;
+      if (looked && after.firing && (after.unserved === null || after.now - after.unserved >= ASK)) return `${label}: it still fires at ${after.now}, with no call finding no server since ${after.unserved}`;
+      if (looked && !after.firing && after.spell !== null && after.now - after.spell >= NO_SERVER) return `${label}: requests found no server from ${after.spell} to ${after.unserved}, and it hasn't fired at ${after.now}`;
       const slept = before.kept.slept ?? 0;
       if (!before.running && after.running) {
         // As its look saw the server, once it had asked the tunnel.
@@ -292,7 +290,7 @@ export const machines: Machine<State>[] = [
   machine("the network's fallback server, run while it's used", decide),
   // Mutants: each must break an invariant.
   machine("mutant: the alert fires as soon as a request finds no server", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, since: was.since - NO_SERVER }, seen)),
-  machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, true, (was, seen) => alerted(was && seen.refused !== null && seen.now - seen.refused >= ASK ? null : was, seen)),
+  machine("mutant: the alert forgets it fired once nobody asks", decide, probed, missed, true, true, (was, seen) => alerted(was && seen.unserved !== null && seen.now - seen.unserved >= ASK ? null : was, seen)),
   machine("mutant: the alert fires again each time requests come back", decide, probed, missed, true, true, (was, seen) => alerted(was && { ...was, fired: false }, seen)),
   machine("mutant: it starts whenever no server is ready, as one restarting onto an update isn't", (seen, kept) => decide({ ...seen, restarting: false }, kept), probed, missed, true),
   machine("mutant: it stops once it has run for 5 min, whatever it was asked", (seen, kept) => decide({ ...seen, called: null }, kept), probed, missed, true),

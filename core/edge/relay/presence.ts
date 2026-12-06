@@ -24,7 +24,7 @@ import type { Input, Reported } from "../updater/rules.ts";
 import { active, holder, type Active } from "./holder.ts";
 import type { Presence as Here, Protocol, ServerReadyReason, ServerStatus } from "./common.ts";
 import { unserved, type Request, type Tunnel } from "../fallback/decide.ts";
-import { failing, outage, refusing, type Outage } from "./outage.ts";
+import { failing, outage, type Outage } from "./outage.ts";
 
 declare global {
   interface Env {
@@ -292,10 +292,6 @@ export class Presence extends DurableObject<Env> {
     if (now !== was) await this.ctx.storage.put("unserved at", now);
     // Only a call wakes the fallback (`unserved`), and one looking for a server again every 250 ms tells it once per `TELL`.
     if (now !== was && (was === null || now! - was >= TELL)) this.tell();
-    // Any request that finds none is what people feel (`outage.ts`), as often as `TELL` allows: a retry every 250 ms is one.
-    const refused = (await this.ctx.storage.get<number>("refused at")) ?? null;
-    const asked = refusing(refused, Date.now(), request);
-    if (asked !== refused && (refused === null || asked! - refused >= TELL)) await this.ctx.storage.put("refused at", asked);
     if (request !== "notification") await this.look();
   }
 
@@ -343,7 +339,7 @@ export class Presence extends DurableObject<Env> {
     const { storage } = this.ctx;
     const now = Date.now();
     const was = (await storage.get<Outage>("outage")) ?? null;
-    const { kept, send } = outage(was, { now, refused: (await storage.get<number>("refused at")) ?? null });
+    const { kept, send } = outage(was, { now, unserved: await this.lastUnserved() });
     if (kept) await storage.put("outage", kept);
     else if (was) await storage.delete("outage");
     if (send) await this.alerted(send, (kept ?? was)!.since, now);
