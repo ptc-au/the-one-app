@@ -404,12 +404,18 @@ export class Presence extends DurableObject<Env> {
     if (plain) await this.hold(plain);
   }
 
-  /** What servers last said of their environment (`hold`), opened. */
+  /**
+   * What the network's Cloudflare server is started with (`server/worker.ts`): what servers last said of their
+   * environment (`hold`), opened, and the bucket's keys, the edge's own. A server serves only with those
+   * (`container-keys` in `checks/assumptions.ts`), and the edge always has them, where a secret of the Cloudflare server's
+   * Worker is gone with the Worker (6 Dec: PTC's, kept by Infisical, stayed with `network-fallback` as it was renamed).
+   */
   async environment(): Promise<Record<string, string>> {
     const who = this.env.WHO;
     const sealed = (await this.ctx.storage.get<Record<string, string>>("environment sealed")) ?? {};
     const opened = await Promise.all(Object.entries(sealed).map(async ([name, value]) => [name, await who?.environmentOpened?.(name, value)] as const));
-    return Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string"));
+    const { BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY } = this.env;
+    return { ...Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string")), BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY };
   }
 
   /** The network's servers say who's subscribed to its alerts, and its address, which the edge's own alert says. */

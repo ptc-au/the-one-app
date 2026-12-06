@@ -40,8 +40,8 @@ declare global {
     ADDRESS: string;
     /**
      * What a server machine's env file has, as its secrets: the tunnels' tokens, which `../deployer/deploy.ts` gives it. The apps'
-     * keys it's given as the network's servers say them, and the bucket's, which the
-     * network's secrets manager puts here where it's to use it directly (PTC's Infisical syncs them).
+     * keys it's given as the network's servers say them, and the bucket's as the edge has them (`Presence.environment`),
+     * over what a network's secrets manager puts here (PTC's Infisical syncs the apps' keys).
      */
     TUNNEL_TOKEN: string;
     RELAY_TOKEN: string;
@@ -210,8 +210,8 @@ export class Server extends DurableObject<ServerEnv> {
 
   async start(why: string) {
     const identity = await this.ctx.storage.get<string>("identity");
-    // What the network's servers say of their environment, as they last started, over
-    // what its Worker's secrets give (`/relay/environment`).
+    // What the network's servers say of their environment, as they last started (`/relay/environment`), and the
+    // bucket's keys, as the edge gives them, over what its Worker's secrets give.
     const environment = await durable(this.env.PRESENCE, "network", async (presence) => ({ ...(await presence.environment()) }));
     this.container.start({
       image: this.container.images.server,
