@@ -554,7 +554,7 @@ function serverBindings(app) {
         return Object.freeze({
           async fetch(at, init = {}) {
             const { url } = await platform("container.start", { path, ...options, used: true });
-            // Its address may have a path of its own, as on the network's Cloudflare fallback (`/c/<name>`), which
+            // Its address may have a path of its own, as on the network's Cloudflare server (`/c/<name>`), which
             // `at` goes under.
             return fetch(`${url}${at.startsWith("/") ? "" : "/"}${at}`, init);
           },
