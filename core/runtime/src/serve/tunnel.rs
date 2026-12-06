@@ -154,6 +154,15 @@ async fn connect(home: PathBuf, token: String, port: u16, mut stopped: tokio::sy
             Ok(mut connector) => tokio::select! {
                 ended = connector.wait() => eprintln!("cloudflared ended ({ended:?}), so it's started again in {} s", AGAIN.as_secs()),
                 _ = &mut stopped => {
+                    // Stopped as cloudflared is, by SIGTERM: it leaves the tunnel, which Cloudflare then answers 530 for
+                    // at once, and ends once what it passed on is done, within its grace period. A kill left the
+                    // connections to be found dead, and the edge's calls went to the replica for seconds, then got 502
+                    // (6 Dec, personal: 3.7 s) before the Cloudflare server heard no server was here.
+                    #[cfg(unix)]
+                    if let Some(pid) = connector.id() {
+                        unsafe { libc::kill(pid as i32, libc::SIGTERM) };
+                        let _ = connector.wait().await;
+                    }
                     let _ = connector.kill().await;
                     return;
                 }
