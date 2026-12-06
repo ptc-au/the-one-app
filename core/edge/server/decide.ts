@@ -105,6 +105,15 @@ export function asleep(seen: { here: boolean; restarting: boolean; running: bool
 }
 
 /**
+ * Whether a server of the network is on its way, as what answers a request that found none says (`Presence.waking`): none is
+ * here (`here`), and one is restarting onto an update, or its Cloudflare server is starting, which is what a call wakes.
+ * Not asleep, and not an outage.
+ */
+export function waking(seen: { here: boolean; restarting: boolean; running: boolean }): boolean {
+  return !seen.here && !asleep(seen);
+}
+
+/**
  * What it keeps between looks: when it started, when it last stopped, when the network's tunnel last answered as it
  * looked while it wasn't running, which another of the network's servers did, and when a look while it ran last found
  * its own server still starting.

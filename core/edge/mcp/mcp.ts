@@ -582,12 +582,13 @@ async function forward(
   const streams = "id" in call && (typeof token === "string" || typeof token === "number") && headers?.get("accept")?.includes("text/event-stream");
   if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(forwarded, call.id, token);
   const reached = await forwarded;
-  // None answering a request nobody waits on is the network asleep, which the next thing a person does wakes: not an
-  // outage, as a device the edge answered isn't offline (`Client::request` in core/client). Only where none of its
-  // servers is on or on its way: while one restarts, or the Cloudflare server starts, it's asked again.
+  // None answering is the network asleep, for a request nobody waits on, which the next thing a person does wakes: not an
+  // outage, as a device the edge answered isn't offline (`Client::request` in core/client). Or a server on its way, for any
+  // request, while one restarts or the Cloudflare server starts, which the device says is waking up and asks again.
   if (!("answer" in reached)) {
-    const asleep = background && (await durable(env.PRESENCE, "network", (presence) => presence.asleep()).catch(() => false));
-    return refuse(503, reached.why, Code.UNAVAILABLE, asleep ? "NETWORK_ASLEEP" : "NO_SERVER_ANSWERED");
+    const seen = await durable(env.PRESENCE, "network", (presence) => presence.sleeping()).catch(() => null);
+    const reason = seen === "waking" ? "NETWORK_WAKING" : seen === "asleep" && background ? "NETWORK_ASLEEP" : "NO_SERVER_ANSWERED";
+    return refuse(503, reached.why, Code.UNAVAILABLE, reason);
   }
   // A notification has no answer.
   if (reached.answer === "") return new Response(null, { status: 202 });

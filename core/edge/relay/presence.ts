@@ -24,7 +24,7 @@ import { firstOwn, servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
-import { asleep, unserved, type Request, type Tunnel } from "../server/decide.ts";
+import { asleep, unserved, waking, type Request, type Tunnel } from "../server/decide.ts";
 import { ASK, FAILING, FAILING_HOLD, failing, NO_SERVER, outage, recipients, taken, type Hook, type Outage } from "./outage.ts";
 
 declare global {
@@ -355,15 +355,17 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Whether the network is asleep: none of its servers is here, none is restarting onto an update, and its Cloudflare
-   * server isn't running, which a call wakes. A request in the background that finds no server is told so only then
-   * (`mcp/mcp.ts`), as it holds its requests back until its person asks something: a server that restarts for a release,
-   * or one that steps aside for another, or a Cloudflare server that is starting, is on its way.
+   * What a request that found no server is told of the network (`mcp/mcp.ts`): that it's asleep, which is none of its servers
+   * here, none restarting onto an update, and its Cloudflare server not running, which a call wakes, or that a server is
+   * on its way, which is a server that restarts for a release, or steps aside for another, or a Cloudflare server that is
+   * starting (`asleep` and `waking` in `server/decide.ts`). Only a request in the background is told it's asleep, as it
+   * holds its requests back until its person asks something.
    */
-  async asleep(): Promise<boolean> {
+  async sleeping(): Promise<"asleep" | "waking" | null> {
     const here = (await listed(reader(this.env))).some((key) => this.on(key));
     const running = this.cloudflare && !!this.env.SERVER && (await durable(this.env.SERVER, "server", (server) => server.running()));
-    return asleep({ here, restarting: (await this.restarting()) !== null, running });
+    const seen = { here, restarting: (await this.restarting()) !== null, running };
+    return asleep(seen) ? "asleep" : waking(seen) ? "waking" : null;
   }
 
   /**
