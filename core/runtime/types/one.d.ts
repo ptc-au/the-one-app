@@ -324,7 +324,7 @@ export interface Notify {
 /** `env.EVENTS`: emits one of the app's declared events (`<app>.<event>`), kept for subscribers and MCP. */
 export interface Events {
   emit(event: string, payload: JsonObject, options?: { readonly subject?: Subject; readonly idempotencyKey?: string }): Promise<void>;
-  /** Tells the network's edge who's subscribed to `alert_firing` (GreptimeDB's alone), each webhook and its secret, once they change: what its own alert, where no server answers, is sent to. */
+  /** Tells the network's edge who's subscribed to `alert_firing` and `alert_resolved` (GreptimeDB's alone), each webhook with its secret, event, arguments and end, once they change: what its own alerts are sent to. A subscription also tells it as it's made or ended. */
   subscribed(event: "alert_firing"): Promise<void>;
 }
 

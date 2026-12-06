@@ -366,23 +366,35 @@ impl Server {
         Ok(())
     }
 
-    /// `env.EVENTS.subscribed`: tells the network's edge who's subscribed to `app`'s alerts (`greptimedb.alert_firing`),
-    /// each webhook and its secret, which the edge sends its own alert to where no server answers
-    /// (`core/edge/relay/outage.ts`): what a network with no server can't send itself. Told again only once they
-    /// change, or this server starts. Nothing without an address. The edge keeps one list, for that event alone.
+    /// `env.EVENTS.subscribed`: tells the network's edge who's subscribed to `app`'s alerts (`greptimedb.alert_firing` and
+    /// `greptimedb.alert_resolved`), each webhook with its secret, event, arguments and end, which the edge sends its own
+    /// alert to (`core/edge/relay/outage.ts`, `recipients`): what a network with no server can't send itself. Told as one
+    /// subscribes or stops (`events_subscribe`), and again each minute and as this server starts, as the edge may not have
+    /// been there. Nothing without an address. The edge keeps one list, for those two events alone.
     pub(super) async fn subscribed(self: &Arc<Self>, app: &str, event: &str, who: &Principal) -> Result<(), String> {
         let name = format!("{app}.{event}");
         if name != "greptimedb.alert_firing" {
             return Err(super::bindings::refused(format!("The edge is told who's subscribed to greptimedb.alert_firing alone, not {name}")));
         }
+        self.tell_edge(app, who).await
+    }
+
+    async fn tell_edge(self: &Arc<Self>, app: &str, who: &Principal) -> Result<(), String> {
         let Some(address) = self.config.address.clone() else { return Ok(()) };
         let at = now();
-        let kept = name.clone();
-        let subscriptions = self
+        let (firing, resolved) = (format!("{app}.alert_firing"), format!("{app}.alert_resolved"));
+        let rows = self
             .events_db(app, "network", who.actor.as_deref(), move |tx| {
-                tx.exec("select id, url, secret from events_subscriptions where name = ? and active = 1 and (expires_at is null or expires_at > ?)", &[json!(kept), json!(at)], true)
+                tx.exec("select id, url, secret, name, arguments, expires_at from events_subscriptions where name in (?, ?) and active = 1 and (expires_at is null or expires_at > ?)", &[json!(firing), json!(resolved), json!(at)], true)
             })
             .await?;
+        let subscriptions: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                let arguments: Value = serde_json::from_str(row["arguments"].as_str().unwrap_or("{}")).unwrap_or_default();
+                json!({ "id": row["id"], "url": row["url"], "secret": row["secret"], "name": row["name"], "arguments": arguments, "expires": row["expires_at"] })
+            })
+            .collect();
         let body = json!({ "subscriptions": subscriptions, "network": address }).to_string();
         if self.held.told.lock().unwrap().as_deref() == Some(body.as_str()) {
             return Ok(());
@@ -393,6 +405,18 @@ impl Server {
         }
         *self.held.told.lock().unwrap() = Some(body);
         Ok(())
+    }
+
+    /// Tells the edge who's subscribed once someone subscribes to or leaves the network's alerts, so it holds them when it
+    /// raises one with no server here. One it couldn't be told is told at the next minute's evaluation (`subscribed`).
+    async fn alerts_changed(self: &Arc<Self>, name: &str, subject: &str, who: &Principal) {
+        let Some((app, _)) = name.split_once('.') else { return };
+        if app != "greptimedb" || !name.starts_with("greptimedb.alert_") || subject != "network" {
+            return;
+        }
+        if let Err(why) = self.tell_edge(app, who).await {
+            eprintln!("runtime: the edge wasn't told who's subscribed to alerts: {why}");
+        }
     }
 
     /// The apps here that hook into the event `name` with `onEvent`, and the export of each.
@@ -744,6 +768,7 @@ impl Server {
             })
             .await
             .map_err(|why| (-32603, why))?;
+        self.alerts_changed(&name, &subject, who).await;
         Ok(json!({
             "resultType": "complete",
             "id": sub,
@@ -774,6 +799,7 @@ impl Server {
         })
         .await
         .map_err(|why| (-32603, why))?;
+        self.alerts_changed(&name, &subject, who).await;
         Ok(json!({ "resultType": "complete" }))
     }
 

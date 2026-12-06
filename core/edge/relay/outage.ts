@@ -98,3 +98,17 @@ export function taken(was: Outage | null, seen: Taking): { kept: Outage | null; 
   if (!was?.fired && now - since >= CATCHING_UP) return { kept: { since, fired: true }, send: "telemetry_untaken" };
   return { kept: { since, fired: was?.fired ?? false }, send: null };
 }
+
+/**
+ * A webhook subscribed to an alert, as the network's servers keep it (`core/runtime/src/serve/events.rs`): to the event
+ * `name` (`greptimedb.alert_firing` or `greptimedb.alert_resolved`; none is both), only where each of `arguments` is what
+ * the alert's data says, until `expires` (milliseconds, or `null` for no end).
+ */
+export type Hook = { name?: string; arguments?: Record<string, unknown>; expires?: number | null };
+
+/** Which of `subscriptions` an alert `event` with `data` goes to at `now`: those subscribed to it, matching and not ended, as a server's own are. */
+export function recipients<T extends Hook>(subscriptions: T[], event: string, data: Record<string, unknown>, now: number): T[] {
+  return subscriptions.filter(
+    (one) => (one.name === undefined || one.name === event) && (one.expires == null || one.expires > now) && Object.entries(one.arguments ?? {}).every(([key, value]) => data[key] === value),
+  );
+}

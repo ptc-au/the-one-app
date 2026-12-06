@@ -103,9 +103,10 @@ async function handleAdmits(env: Env, request: Request) {
 }
 
 /**
- * A server says who's subscribed to the network's alerts, `{"subscriptions": [{id, url, secret}], "network": <its
- * address>}`, with a POST, each minute (`GreptimeDB.Rules`): the edge sends them its own, where there's no server
- * (`presence.ts`). A webhook is https, or http at this machine while a network is being built.
+ * A server says who's subscribed to the network's alerts, `{"subscriptions": [{id, url, secret, name, arguments,
+ * expires}], "network": <its address>}`, with a POST, as one subscribes or stops and each minute (`GreptimeDB.Rules`):
+ * the edge sends them its own alerts, which a server's list has to hold at the time, as it's the edge alone while no
+ * server is there (`presence.ts`). A webhook is https, or http at this machine while a network is being built.
  */
 async function handleSubscriptions(env: Env, request: Request) {
   const admitted = await admit(env, request, await request.text());
@@ -113,8 +114,8 @@ async function handleSubscriptions(env: Env, request: Request) {
   if (request.method !== "POST" || admitted.admitted.until !== undefined) return refuse(403, "Only a server says who's subscribed");
   const { subscriptions, network } = admitted.said as { subscriptions?: unknown; network?: unknown };
   const webhook = (url: unknown) => typeof url === "string" && URL.canParse(url) && (new URL(url).protocol === "https:" || ["localhost", "127.0.0.1"].includes(new URL(url).hostname));
-  const valid = Array.isArray(subscriptions) && subscriptions.every((one) => typeof one?.id === "string" && webhook(one?.url) && typeof one?.secret === "string" && one.secret.startsWith("whsec_"));
-  if (!valid || typeof network !== "string") return refuse(400, "A server says {subscriptions: [{id, url, secret}], network}: each a webhook and its whsec_ secret");
+  const valid = Array.isArray(subscriptions) && subscriptions.every((one) => typeof one?.id === "string" && webhook(one?.url) && typeof one?.secret === "string" && one.secret.startsWith("whsec_") && (one.name === undefined || typeof one.name === "string") && (one.expires == null || typeof one.expires === "number"));
+  if (!valid || typeof network !== "string") return refuse(400, "A server says {subscriptions: [{id, url, secret, name, arguments, expires}], network}: each a webhook and its whsec_ secret");
   await relay(env, (presence) => presence.subscribed(subscriptions as Subscription[], network));
   return new Response(null, { status: 204 });
 }

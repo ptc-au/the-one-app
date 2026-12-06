@@ -25,7 +25,7 @@ import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
 import { asleep, unserved, type Request, type Tunnel } from "../server/decide.ts";
-import { ASK, FAILING, FAILING_HOLD, failing, NO_SERVER, outage, taken, type Outage } from "./outage.ts";
+import { ASK, FAILING, FAILING_HOLD, failing, NO_SERVER, outage, recipients, taken, type Hook, type Outage } from "./outage.ts";
 
 declare global {
   interface Env {
@@ -39,9 +39,10 @@ declare global {
 
 /**
  * A subscription to the network's alerts, as its servers keep it (`GreptimeDB.Rules`), which the edge sends its own
- * alert to where there's no server (`outage.ts`): a webhook, and its Standard Webhooks secret (`whsec_…`).
+ * alert to where there's no server (`outage.ts`): a webhook, and its Standard Webhooks secret (`whsec_…`), for the alert
+ * it's subscribed to (`Hook`).
  */
-export type Subscription = { id: string; url: string; secret: string };
+export type Subscription = { id: string; url: string; secret: string } & Hook;
 /** One delivery of an alert to a subscription: tried at `at`, `tries` times so far. */
 type Delivery = { id: string; subscription: Subscription; body: string; tries: number; at: number };
 /**
@@ -494,7 +495,7 @@ export class Presence extends DurableObject<Env> {
     const body = JSON.stringify({ eventId: occurrence.eventId, name: event, timestamp: occurrence.timestamp, data });
     await this.raised(occurrence, now);
     told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule, "one.cause": cause });
-    const queued = (subscriptions ?? []).map((subscription) => ({ id: `msg_${random()}`, subscription, body, tries: 0, at: now }));
+    const queued = recipients(subscriptions ?? [], event, data, now).map((subscription) => ({ id: `msg_${random()}`, subscription, body, tries: 0, at: now }));
     await storage.put("outbox", [...(outbox ?? []), ...queued]);
   }
 
