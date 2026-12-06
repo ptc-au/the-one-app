@@ -77,7 +77,7 @@ export const ice_servers = query({
   },
 });
 
-// As published (`server/checksums.json`, which the NIF publisher writes), each build named by its path.
+// As published (`server/checksums.json`, which its publisher writes), each build named by its path.
 export const sender = query({
   internal: true,
   description: `For an app's code that streams to a person's app over WebRTC: the program that sends a screen, \`stream <file>\`, built for each kind of machine (linux-x86_64, linux-aarch64, macos-aarch64, windows-x86_64), as its \`url\` and \`sha256\`. The app's code on that machine downloads it once, checks it, and runs it with the viewer's offer, the ICE servers and its screen's source. ${forApps}`,
