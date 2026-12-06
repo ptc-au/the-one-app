@@ -40,7 +40,7 @@ export type Step = <T extends Rpc.Serializable<T>>(name: string, run: () => Prom
 /** A Worker of the build, as `edge.js` lists it in `workers.json`: a Worker after the ones it's bound to. */
 interface Built {
   name: string;
-  kind: "logpush" | "part" | "edge" | "server" | "deployer";
+  kind: "logpush" | "part" | "edge" | "fallback" | "deployer";
   tag: string;
   d1: string[];
 }
@@ -121,7 +121,7 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   try {
     for (const worker of workers) {
       if (worker.kind === "deployer") continue;
-      if (worker.kind === "server") await upload(worker).catch(unfinishedBy(unfinished, "The Cloudflare server isn't deployed"));
+      if (worker.kind === "fallback") await upload(worker).catch(unfinishedBy(unfinished, "The Cloudflare server isn't deployed"));
       else await upload(worker);
     }
     const why = await step("check", () => checked(api, plan, at, deployed));
@@ -291,13 +291,13 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     // The network's deployer, which its update deploys the edge from, and the Cloudflare server, which it tells when a
     // server comes or goes (`relay/presence.ts`), each where it's deployed.
     const deployer = plan.workers.find(({ kind }) => kind === "deployer");
-    const server = plan.workers.find(({ kind }) => kind === "server");
+    const server = plan.workers.find(({ kind }) => kind === "fallback");
     bindings.durable_objects = [
       ...(deployer ? [{ name: "DEPLOYER", class_name: "EdgeDeploy", script_name: deployer.name }] : []),
       ...(server ? [{ name: "FALLBACK", class_name: "Fallback", script_name: server.name }] : []),
     ];
   }
-  if (kind === "server") {
+  if (kind === "fallback") {
     const images = await serverImages(deploy, api, plan, name);
     containers = images.containers;
     exports = images.exports;
@@ -311,13 +311,13 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   const files = await deploy.files(folder);
   const config = JSON.parse(decoded(files.get(`${folder}wrangler.jsonc`))!);
   exports ??= config.exports;
-  if (kind === "edge" || kind === "server") {
+  if (kind === "edge" || kind === "fallback") {
     // The edge reaches the network's servers at its tunnel's address (`origin.ts`), and the Cloudflare server's container
     // runs its connectors, with the tunnels' tokens, the same until a tunnel's made again.
     const [servers, relay] = await Promise.all(["servers", "relay"].map((kind) => tunnel(api, { ...plan.zone, account }, at, kind)));
     Object.assign(secrets, { TUNNEL_TOKEN: servers.token, RELAY_TOKEN: relay.token });
     if (kind === "edge") Object.assign(vars, { ORIGIN: `https://${servers.host}`, RELAY_ORIGIN: `https://${relay.host}` });
-    if (kind === "server") vars.ADDRESS = at.origin;
+    if (kind === "fallback") vars.ADDRESS = at.origin;
   }
   if (kind === "deployer") {
     vars.ADDRESS = at.origin;
@@ -530,7 +530,7 @@ async function checked(api: Cloudflare, plan: Plan, at: URL, deployed: string[])
     if (!deployed.includes(name)) continue;
     const now = await api.live(account, name);
     const was = plan.before[name];
-    const right = kind === "edge" ? now?.build === plan.version : kind === "server" || now?.tag === tag;
+    const right = kind === "edge" ? now?.build === plan.version : kind === "fallback" || now?.tag === tag;
     if (!now || now.percentage !== 100 || now.version === was?.version || !right) return `Cloudflare says ${name} runs ${now ? `${now.version} at ${now.percentage}%` : "nothing"}, not the build deployed`;
   }
   const edge = plan.workers.find(({ kind }) => kind === "edge")!;
