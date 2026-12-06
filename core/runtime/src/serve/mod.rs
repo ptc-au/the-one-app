@@ -590,7 +590,7 @@ impl Server {
         // A sharing link's holder runs for whoever the link leads to, so it asks for nothing of theirs but the tools that
         // say it may: not their events or tasks.
         if who.actor.as_deref().is_some_and(is_link)
-            && !matches!(method, "initialize" | "tools/list" | "tools/call" | "resources/list" | "resources/read")
+            && !matches!(method, "initialize" | "server/discover" | "tools/list" | "tools/call" | "resources/list" | "resources/read")
         {
             return Some(mcp::error(&id, -32001, &format!("A sharing link's holder doesn't ask for {method}")));
         }
@@ -598,9 +598,19 @@ impl Server {
             "initialize" => mcp::reply(
                 &id,
                 json!({
-                    "protocolVersion": params["protocolVersion"].as_str().unwrap_or("2025-06-18"),
-                    "capabilities": { "tools": {}, "resources": {}, "extensions": { tasks::EXTENSION: {}, events::EXTENSION: {} } },
-                    "serverInfo": { "name": "one-runtime", "version": env!("CARGO_PKG_VERSION") },
+                    "protocolVersion": params["protocolVersion"].as_str().unwrap_or(PROTOCOL_VERSION),
+                    "capabilities": capabilities(),
+                    "serverInfo": server_info(),
+                }),
+            ),
+            // The spec's draft says a server MUST answer it: what it speaks and has, before any other request.
+            "server/discover" => mcp::reply(
+                &id,
+                json!({
+                    "resultType": "complete",
+                    "supportedVersions": [PROTOCOL_VERSION],
+                    "capabilities": capabilities(),
+                    "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
                 }),
             ),
             "one/token" => match self.token_for(&who, meta, &params["build"]).await {
@@ -1058,4 +1068,15 @@ impl Drop for KillOnDrop<'_> {
             node.kill(task);
         }
     }
+}
+
+/// The MCP version this server speaks: what `initialize` answers a client that names none.
+const PROTOCOL_VERSION: &str = "2025-06-18";
+
+fn capabilities() -> Value {
+    json!({ "tools": {}, "resources": {}, "extensions": { tasks::EXTENSION: {}, events::EXTENSION: {} } })
+}
+
+fn server_info() -> Value {
+    json!({ "name": "one-runtime", "version": env!("CARGO_PKG_VERSION") })
 }
