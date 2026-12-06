@@ -3,7 +3,8 @@
 // Durable Object (`Server`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
 // or the network's timed jobs are due, and not while another server is ready. It's a replica of the network's tunnel
 // as any network server is (`core/runtime/src/serve/tunnel.rs`), so the edge's calls reach it once it's on, and the
-// edge holds calls meanwhile (`origin.ts`).
+// edge holds calls meanwhile (`origin.ts`). It joins the tunnel as it starts, before its apps load, as it only
+// starts where no other server is ready (`core/runtime/src/bin/serve.rs`).
 //
 // It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one given the network's
 // keys, its Worker's secrets, and puts itself on the network's list. Its disk is its image's
