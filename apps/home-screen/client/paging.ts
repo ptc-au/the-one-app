@@ -148,7 +148,6 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
       const owner = home.getSnapshot().context.at.owner
       const from = Math.round(sideways(owner).value / pitch())
       const screen = settle(from, from - offset.x / pitch(), -velocity.x, stops(owner), pitch())
-      quietFor(350)
       // The host springs them there from where the hand left them, or with less motion cross-dissolves them there.
       jump(sideways(owner), screen * pitch())
       home.send({ type: "settled", at: { owner, screen } })
@@ -225,7 +224,6 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
       if (carrying() && done.id !== finger.carrier && !cancelled) stack(event.clientX, event.clientY)
       return
     }
-    quietFor(350)
     // In points a second, as the pages' spring takes it.
     const velocity = cancelled ? 0 : done.moves.velocity(event.timeStamp) * 1000
     const { at } = home.getSnapshot().context

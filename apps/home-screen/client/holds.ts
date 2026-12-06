@@ -57,7 +57,8 @@ export function holds(held: () => Held | undefined, arranges: () => boolean, men
       rect = event.currentTarget.getBoundingClientRect()
       // Editing, a press that moves lifts at once, wherever the pointer goes first; otherwise a press held still is a
       // hold.
-      if (!home.getSnapshot().matches("editing")) timer = setTimeout(() => start && hold(start), HOLD)
+      // A finger's hold is the renderer's `contextmenu`, a long press as a phone's, which lifts no tap; a mouse's is ours.
+      if (!home.getSnapshot().matches("editing") && event.pointerType !== "touch") timer = setTimeout(() => start && hold(start), HOLD)
     },
     onPointerMove: (event) => {
       if (finger.carry && event.pointerId === finger.carrier) return finger.carry.move(event)
@@ -70,15 +71,18 @@ export function holds(held: () => Held | undefined, arranges: () => boolean, men
     onPointerUp: (event) => {
       if (finger.carry && event.pointerId === finger.carrier) return finger.carry.drop(event)
       if (event.pointerId !== start?.pointerId) return
-      if (fired) quietFor(300)
+      if (fired && event.pointerType !== "touch") quietFor(300)
       clear()
     },
     onPointerCancel: (event) => {
       if (finger.carry && event.pointerId === finger.carrier) return finger.carry.drop(event)
       if (event.pointerId === start?.pointerId) clear()
     },
+    // A right-click, or a finger held still: the finger's press goes on, to lift what's held if it moves.
     onContextMenu: (event) => {
+      const touching = start
       clear()
+      start = touching
       hold(event)
     },
   }
