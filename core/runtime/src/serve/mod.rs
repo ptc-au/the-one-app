@@ -227,8 +227,8 @@ pub struct Server {
     pub told: tokio::sync::broadcast::Sender<String>,
     /// Held while the core's apps are taken to this build, so a second run decides on what the first listed.
     pub updating: tokio::sync::Mutex<()>,
-    /// When it last removed the idempotency keys past their day under each subject's `writes/` (`writes`).
-    swept: std::sync::Mutex<std::collections::HashMap<String, u64>>,
+    /// The write keys it holds, and whether it may run writes (`writes`).
+    pub writes: writes::Store,
 }
 
 impl Server {
@@ -248,6 +248,8 @@ impl Server {
             ..Default::default()
         };
         let node = Node::start(config.threads, 2, options);
+        // A server the edge reaches through the network's tunnel may be replaced, so it writes only while it's active.
+        let writes = writes::Store::open(&config.work.join("writes.sqlite"), config.origin_token.is_some())?;
         let server = Arc::new(Server {
             node,
             apps: RwLock::default(),
@@ -265,7 +267,7 @@ impl Server {
             held,
             listed: Default::default(),
             etags: Default::default(),
-            swept: Default::default(),
+            writes,
             known: Default::default(),
             owners: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,

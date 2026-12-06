@@ -103,6 +103,7 @@ impl Lifecycle {
                 }
             }
             if stopped {
+                self.server.writes.active(None);
                 return;
             }
             say = true;
@@ -165,11 +166,12 @@ impl Lifecycle {
         for (name, value) in self.network.signed(&self.key, path, &said)? {
             request = request.header(name, value);
         }
+        let sent = std::time::Instant::now();
         let response = request.timeout(Duration::from_secs(10)).send().await?;
         anyhow::ensure!(response.status().is_success(), "the edge didn't take it: {}", response.status());
         let heard: Value = response.json().await?;
         self.write_build().await?;
-        self.heard(heard).await;
+        self.heard(heard, sent).await;
         self.daemon.say(&Said::Reported { build: self.server.build_name() });
         Ok(())
     }
@@ -198,9 +200,13 @@ impl Lifecycle {
         Ok(())
     }
 
-    /// What the edge answered: which server runs the network's relay, which is active, and the network's update.
-    async fn heard(self: &Arc<Self>, heard: Value) {
+    /// What the edge answered a report `sent` then: which server runs the network's relay, which is active, and the
+    /// network's update.
+    async fn heard(self: &Arc<Self>, heard: Value, sent: std::time::Instant) {
         let me = &self.server.config.key;
+        // It runs writes while the edge says it's the active one and it's ready (`writes`).
+        let active = heard["active"]["key"].as_str() == Some(me.as_str()) && self.daemon.ready();
+        self.server.writes.active(active.then_some(sent));
         self.tunnel.relay(heard["relay"].as_str() == Some(me), Some(&self.daemon), &self.network, &self.key).await;
         if let (Some(epoch), key) = (heard["active"]["epoch"].as_i64(), heard["active"]["key"].as_str()) {
             let mut active = self.server.active.lock().unwrap();

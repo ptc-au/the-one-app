@@ -1,14 +1,19 @@
 //! A write asked more than once is done once, by its idempotency key, as Stripe's API and the IETF's
 //! `Idempotency-Key` header have one. A client says a key in the `_meta` of a `tools/call` (`idempotencyKey`), and the
-//! same key each time it asks that call again, of this server or another: a page asks again after an error, and a
-//! device asks another server too where the first hasn't answered within 3 s (`HEDGE` in `core/client/src/rpc.rs`).
+//! same key each time it asks that call again: a page asks again after an error.
 //!
-//! The server that runs it claims the key first, in the network's bucket, `<subject>/writes/<key>`, with a write made
-//! only where there's nothing (If-None-Match), just before it runs, so a call that never began holds nothing. Once it's
-//! answered, it keeps what it answered there for a day. Another server, or this one, asked it again answers what was
-//! kept, or, while it runs, `ABORTED` (`WRITE_NOT_RUN`), which a page asks again after and a device's hedge waits on
-//! the first for. A server that crashed as it ran one holds its claim: the write may have been done, so it isn't
-//! done again, as Stripe's isn't.
+//! A network has one server at a time, the active one, which the edge names in each epoch (`core/edge/relay/holder.ts`):
+//! the Cloudflare server takes over only once the main one is gone. So the key lives on that server, with the write: in
+//! its own SQLite file (`Store`), claimed just before the write runs, so a call that never began holds nothing, and
+//! what it answered kept there before the answer goes out, for a day. Asked again, it answers what was kept, or, while
+//! it runs, `ABORTED` (`WRITE_NOT_RUN`), which a page asks again after. A server that crashed as it ran one holds its
+//! claim as it starts again: the write may have been done, so it isn't done again, as Stripe's isn't.
+//!
+//! A server runs a write only while the edge said it's the active one, within `LEASE` of sending the report it said
+//! so in answer to (`presence.rs`). The edge moves the active server only once that one said it isn't ready, or said
+//! nothing for `SILENT` (45 s, `core/edge/relay/presence.ts`), so a server that's cut off from the edge stops writing
+//! before its replacement can start. A write it began meanwhile, and asked again of the replacement, is the one gap:
+//! the replacement has no record of it, so a failover in the middle of a write may do it twice.
 //!
 //! What a tool that says `noStore` answers (an encrypted item) is kept only encrypted to the device that asked
 //! (`client::sealed`), which its client opens (`opened` in `core/client/src/rpc.rs`); one from a browser keeps only
@@ -16,12 +21,85 @@
 //!
 //! A key is `<milliseconds since 1970 when it was made>-<random>`, so what's past its day goes by its name alone.
 use super::{Principal, Server};
-use crate::database::bucket::{BucketStore, List, WriteStatus};
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// How long what a write answered is kept, in milliseconds.
 pub const KEPT: u64 = 24 * 60 * 60 * 1000;
+
+/// How long after sending the report the edge answered it's active in a server still runs writes: well within the
+/// `SILENT` (45 s) after which the edge takes a server that said nothing as gone, and two reports' time (every 15 s).
+pub const LEASE: Duration = Duration::from_secs(30);
+
+/// Whether this server may run writes now.
+#[derive(Debug)]
+pub enum Lease {
+    /// A server the edge doesn't reach through the network's tunnel, one alone in a network being built: there's no
+    /// other.
+    Always,
+    /// One of a network's, which may be replaced: until when the edge's word that it's active lasts.
+    Until(Option<Instant>),
+}
+
+/// The write keys this server holds, in its own SQLite file, and whether it may run writes.
+pub struct Store {
+    db: Mutex<rusqlite::Connection>,
+    lease: Mutex<Lease>,
+}
+
+impl Store {
+    /// The keys kept at `path`, for a server that may be replaced (`replaced`) or not.
+    pub fn open(path: &std::path::Path, replaced: bool) -> anyhow::Result<Store> {
+        let db = rusqlite::Connection::open(path)?;
+        // What's committed survives the process stopping however it does, as the server's restart onto each build does.
+        db.execute_batch(
+            "pragma journal_mode = wal; pragma synchronous = normal;
+             create table if not exists writes (key text primary key, record text not null);",
+        )?;
+        let lease = if replaced { Lease::Until(None) } else { Lease::Always };
+        Ok(Store { db: Mutex::new(db), lease: Mutex::new(lease) })
+    }
+
+    /// Whether this server may run a write now.
+    pub fn writing(&self) -> bool {
+        match *self.lease.lock().unwrap() {
+            Lease::Always => true,
+            Lease::Until(until) => until.is_some_and(|until| Instant::now() < until),
+        }
+    }
+
+    /// The edge said this server is active (`Some`, in answer to a report sent then) or isn't (`None`).
+    pub fn active(&self, sent: Option<Instant>) {
+        if let Lease::Until(until) = &mut *self.lease.lock().unwrap() {
+            *until = sent.map(|sent| sent + LEASE);
+        }
+    }
+
+    /// Claims `key` for `actor`'s call `asked`, made `now` (in milliseconds since 1970): what the server does with it.
+    fn claim(&self, key: &str, actor: &str, asked: &str, now: u64) -> rusqlite::Result<Claim> {
+        let mut db = self.db.lock().unwrap();
+        let tx = db.transaction()?;
+        tx.execute("delete from writes where key < ?1", [format!("{:013}", now.saturating_sub(KEPT))])?;
+        let found: Option<String> =
+            tx.query_row("select record from writes where key = ?1", [key], |row| row.get(0)).ok();
+        let claim = match found.and_then(|record| serde_json::from_str::<Value>(&record).ok()) {
+            Some(record) => claimed(Some(&record), actor, asked),
+            None => {
+                tx.execute("insert or replace into writes (key, record) values (?1, ?2)", [key, &running(actor, asked).to_string()])?;
+                Claim::Run
+            }
+        };
+        tx.commit()?;
+        Ok(claim)
+    }
+
+    /// Keeps `record`, what a write answered, by its key.
+    fn keep(&self, key: &str, record: &Value) -> rusqlite::Result<()> {
+        self.db.lock().unwrap().execute("update writes set record = ?2 where key = ?1", [key, &record.to_string()])?;
+        Ok(())
+    }
+}
 
 /// What a server does with a write whose key it tried to claim.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -87,7 +165,6 @@ pub fn made(key: &str) -> Option<u64> {
 
 /// A write a `tools/call` is, where its request says a key.
 pub struct Write {
-    path: String,
     key: String,
     actor: String,
     asked: String,
@@ -117,7 +194,6 @@ impl Server {
         }
         let device = who.caller["device"].as_str().filter(|_| who.caller["client"]["web"] != true);
         Some(Write {
-            path: format!("{}/writes/{key}", who.subject.as_deref().unwrap_or("network")),
             key: key.into(),
             actor: who.actor.clone().unwrap_or_default(),
             // What it asks, hashed: a key said again for another call isn't its own.
@@ -142,25 +218,14 @@ impl Server {
             let why = "An idempotency key is when it was made, in milliseconds since 1970 (13 digits), a -, and 16 to 64 random letters, digits, - or _.";
             return not_run(3, "INVALID_PARAMS", why);
         }
-        let bucket = self.config.bucket.clone();
-        let (path, record) = (write.path.clone(), running(&write.actor, &write.asked).to_string());
-        // `None` where the claim was made; else what's there, `None` where it isn't JSON or went, as one being made.
-        let found = tokio::task::spawn_blocking(move || match bucket.write_if_absent(&path, record.as_bytes())? {
-            WriteStatus::Ok => Ok(None),
-            WriteStatus::Exists => {
-                Ok(Some(bucket.read(&path)?.and_then(|(data, _)| serde_json::from_slice::<Value>(&data).ok())))
-            }
-        })
-        .await
-        .map_err(anyhow::Error::from)
-        .and_then(|found| found);
-        let claim = match found {
-            Ok(None) => Claim::Run,
-            Ok(Some(record)) => claimed(Some(&record.unwrap_or_else(|| json!({ "actor": write.actor, "asked": write.asked }))), &write.actor, &write.asked),
-            Err(why) => {
-                let why = format!("This wasn't done, as its idempotency key couldn't be kept: {why:#}");
-                return not_run(14, "WRITE_NOT_RUN", &why);
-            }
+        if !self.writes.writing() {
+            let why = "This server isn't the network's active one now, so it runs no write. Ask again in a moment.";
+            return not_run(14, "WRITE_NOT_RUN", why);
+        }
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
+        let claim = match self.writes.claim(&write.key, &write.actor, &write.asked, now) {
+            Ok(claim) => claim,
+            Err(why) => return not_run(14, "WRITE_NOT_RUN", &format!("This wasn't done, as its idempotency key couldn't be kept: {why}")),
         };
         match claim {
             Claim::Run => {}
@@ -176,7 +241,6 @@ impl Server {
             }
             Claim::NotRun(code, reason, why) => return not_run(code, reason, &why),
         }
-        self.sweep(&write);
         let response = answer.await;
         let mut answered = serde_json::Map::new();
         for part in ["result", "error"] {
@@ -192,40 +256,11 @@ impl Server {
             use base64::Engine;
             Some(base64::engine::general_purpose::STANDARD.encode(sealed))
         });
-        let record = done(&write.actor, &write.asked, (!write.secret).then_some(answered), sealed).to_string();
-        // Kept after it's answered, which nothing waits on: asked again meanwhile, it's still running.
-        let bucket = self.config.bucket.clone();
-        self.rt.spawn_blocking(move || {
-            if let Err(why) = bucket.write(&write.path, record.as_bytes()) {
-                eprintln!("runtime: what a write answered wasn't kept, so asked again it says it's still running: {why:#}");
-            }
-        });
-        response
-    }
-
-    /// Removes the keys under `write`'s subject that are past their day, at most once an hour on each server, in the
-    /// background: listed in order, oldest first.
-    fn sweep(&self, write: &Write) {
-        let prefix = write.path[..write.path.len() - write.key.len()].to_string();
-        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis() as u64;
-        {
-            let mut swept = self.swept.lock().unwrap();
-            if swept.get(&prefix).is_some_and(|at| now.saturating_sub(*at) < 60 * 60 * 1000) {
-                return;
-            }
-            swept.insert(prefix.clone(), now);
+        let record = done(&write.actor, &write.asked, (!write.secret).then_some(answered), sealed);
+        // Kept before it's answered, so asked again it's answered this.
+        if let Err(why) = self.writes.keep(&write.key, &record) {
+            eprintln!("runtime: what a write answered wasn't kept, so asked again it says it's still running: {why}");
         }
-        let bucket = self.config.bucket.clone();
-        self.rt.spawn_blocking(move || {
-            let list = List { prefix: prefix.clone(), limit: Some(1000), ..List::default() };
-            let Ok(page) = bucket.page(&list) else { return };
-            for object in page.objects {
-                let key = &object.key[object.key.len().min(prefix.len())..];
-                if made(key).is_none_or(|made| made + KEPT > now) {
-                    break;
-                }
-                let _ = bucket.remove(&object.key);
-            }
-        });
+        response
     }
 }
