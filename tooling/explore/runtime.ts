@@ -1,6 +1,6 @@
 // An app run on the real runtime for the model checker, as Miniflare runs workerd: `core/runtime`'s `explore` binary,
 // its engine, scheduler, bindings and SQLite, where every answer from outside is a step the model checker controls.
-// Each binding the server would do (`env.APPS`, `env.BLOBS`, `env.SECRETS`, `fetch`, …) is an `ask` (a timer is a
+// Each binding the server would do (`env.APPS`, `env.BLOBS`, `fetch`, …) is an `ask` (a timer is a
 // `step`), labelled with what it is (`apps.call`, `blobs.put`, `fetch`, `sleep`) and answered by the run's `answers`;
 // one only reading (`blobs.get`, `apps.list`) is only ever answered or not. `Date.now()` is the model checker's clock
 // and randomness is seeded by the run, so every run of the same choices is the same.

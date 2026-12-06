@@ -793,90 +793,6 @@ export interface McpBuild {
 export interface Mcp {
   call<T = JsonValue>(server: McpBuild, tool: string, args?: JsonObject): Promise<T>;
 }
-/** A Vault item's secret field as it's kept: sealed, so only what may use it opens it, and what tells its value from another. */
-export interface SealedSecret {
-  readonly sealed: string;
-  readonly length: number;
-  /** The first 8 hex of the value's SHA-256. */
-  readonly sha256: string;
-}
-
-/** A Vault item's secret field to use, by the item's artifact (`<owner>/made/vault/<id>`), its name and what's kept of it. */
-export interface KeptSecret {
-  readonly item: string;
-  readonly field: string;
-  readonly sealed: string;
-}
-
-/**
- * `env.SECRETS` (the Vault's): seals Vault items' secret fields and uses them, so no app's code holds one. A person's
- * item is sealed to their own devices, which alone open it; a group's or the network's to the network's edge, for the
- * sites `hosts` it may go to. A use happens where the secret opens: on one of its person's devices, or at the edge for
- * a call its person's device signed or a job they allowed while they're away (Sign In & Security's `vault_use`), and is
- * otherwise a `StatusError` `permission_denied` with reason `VAULT_AWAY`. Each answers what it made, never a secret.
- */
-export interface Secrets {
-  /**
-   * A value its person's device sealed to the edge (an input of `format: "edge"`) that it signed as not secret
-   * (`secret: false` beside it in the call), given back as it is, to keep where it's shown. One it didn't is refused.
-   */
-  seal(item: string, fields: Readonly<Record<string, { readonly typed: string; readonly secret: false }>>, hosts: readonly string[]): Promise<Readonly<Record<string, { readonly value: string }>>>;
-  /**
-   * Seals `fields` for the item `item` and its sites: a value given, one its person's device sealed to the edge as they
-   * typed it (`typed`, an input of `format: "edge"`, which no server opens), one sealed already (for another of its
-   * sites, or for the item `from`, as a sign-in's tokens move), or `{ random: 32 }`, an AES-256 key made where it's sealed.
-   */
-  seal(
-    item: string,
-    fields: Readonly<Record<string, string | { readonly typed: string } | { readonly sealed: string; readonly from?: string } | { readonly random: 32 }>>,
-    hosts: readonly string[],
-  ): Promise<Readonly<Record<string, SealedSecret>>>;
-  /** A secret, kept or given as its value, sealed to the device `to` for `handle`, which alone opens it (`env.DEVICE.open`): base64. */
-  handOver(secret: KeptSecret | { readonly value: string }, to: { readonly device: string; readonly xWing: string; readonly handle: string }): Promise<string>;
-  /** A JSON Web Token with `claims`, signed with RS256 by the private key `key`. */
-  jwt(key: KeptSecret, claims: JsonObject): Promise<string>;
-  /** `data` encrypted with AES-256-GCM by the key `key`, bound to `aad` (its 12-byte IV, its 16-byte tag, then it), or opened. */
-  crypt(what: "encrypt" | "decrypt", key: KeptSecret, data: ArrayBuffer, aad: string): Promise<ArrayBuffer>;
-  /**
-   * An OAuth token request (RFC 6749 4.1.3) to `url` with `form`, and `secret` (a client secret) filled in, sent from
-   * where it opens. Gives the service's answer: its tokens sealed for the item `item` and `hosts`, how long they last
-   * and the claims of its ID token, or its `error`.
-   */
-  token(
-    item: string,
-    request: {
-      readonly url: string;
-      readonly form: Readonly<Record<string, string>>;
-      readonly secret?: Readonly<Record<string, KeptSecret>>;
-      readonly hosts: readonly string[];
-    },
-  ): Promise<{
-    readonly status: number;
-    readonly error?: string;
-    readonly sealed?: Readonly<Record<string, SealedSecret>>;
-    readonly expiresIn?: number;
-    readonly claims?: JsonObject;
-    readonly unproven?: string;
-  }>;
-  /**
-   * A web request with the item `item`'s `fields` (each sealed, or a value that isn't secret) filled in where it says
-   * `{{field}}`: in the URL, a header or a text body (as JSON string text in a JSON body), made where they open, only to
-   * the sites each secret was sealed for. Gives what the site said, any secret it said back blotted out, and `unproven`:
-   * why a secret was opened for nobody's asking, where one was.
-   */
-  fetch(
-    item: string,
-    fields: Readonly<Record<string, { readonly sealed: string } | { readonly value: string }>>,
-    request: {
-      readonly url: string;
-      readonly method?: string;
-      readonly headers?: Readonly<Record<string, string>>;
-      readonly body?: string;
-      readonly body_base64?: string;
-      readonly timeout?: number;
-    },
-  ): Promise<{ readonly response: Response; readonly unproven: string | null }>;
-}
 
 /** `env.DEVICE` (device only): the device this runs on. */
 export interface ThisDevice {
@@ -1063,7 +979,6 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly IMAGES: Images;
   readonly APPS: Apps;
   readonly ASSETS: Assets;
-  readonly SECRETS: Secrets;
   // Servers only.
   readonly AI: Ai;
   readonly NOTIFY: Notify;
@@ -1324,6 +1239,8 @@ export interface AppManifest {
   readonly environment?: Readonly<Record<string, string>>;
   /** The apps it needs, and what for. */
   readonly requires?: Readonly<Record<string, string>>;
+  /** Whether this app uses One Core's Vault, so Vault lists it under Access. */
+  readonly vault?: boolean;
   readonly events?: readonly EventDeclaration[];
   readonly hooks?: readonly HookDeclaration[];
   readonly widgets?: readonly { readonly name: string; readonly query: QueryHandle<any, any>; readonly sizes: readonly ("2x2" | "4x2" | "4x4")[] }[];

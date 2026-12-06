@@ -116,13 +116,19 @@ impl Server {
                 Ok(link) => mcp::answered(link),
                 Err(why) => refused(why),
             },
-            _ => match name.strip_prefix("encryption_") {
-                Some(tool) => match self.encryption_tool(tool, args, who).await? {
+            _ => {
+                let res = if let Some(tool) = name.strip_prefix("encryption_") {
+                    self.encryption_tool(tool, args, who).await?
+                } else if let Some(tool) = name.strip_prefix("vault_") {
+                    self.vault_tool(tool, args, who).await?
+                } else {
+                    return None;
+                };
+                match res {
                     Ok(answer) => mcp::answered(answer),
                     Err(why) => mcp::failure(&why),
-                },
-                None => return None,
-            },
+                }
+            }
         })
     }
 
@@ -137,6 +143,7 @@ impl Server {
     ) -> Option<Result<Value, String>> {
         match app {
             "encryption" => self.encryption_tool(tool, &args, who).await,
+            "vault" => self.vault_tool(tool, &args, who).await,
             _ => None,
         }
     }
@@ -490,6 +497,15 @@ pub fn listed_by_link() -> Vec<Value> {
 
 /// Whether `(app, tool)` is a mutating tool of One Core's own (for `env.APPS.call` inside a query).
 pub fn is_mutation(app: &str, tool: &str) -> bool {
+    if matches!(
+        (app, tool),
+        (
+            "vault",
+            "jwt" | "encrypt" | "decrypt" | "keep" | "remove" | "rename" | "contents_write" | "contents_keep" | "contents_read"
+        )
+    ) {
+        return true;
+    }
     let full = format!("{app}_{tool}");
     TOOLS.iter().any(|t| t["name"] == full && t["annotations"]["readOnlyHint"] != true)
 }

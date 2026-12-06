@@ -196,7 +196,7 @@ impl Platform for Forward {
             let b64 = base64::engine::general_purpose::STANDARD;
             let client = runtime.client.get().cloned().ok_or("the device's client isn't open yet")?;
             // What its person's device signed for the call this runs in goes with what it asks, as a server passes it
-            // on, so the edge opens their secrets for it (`env.SECRETS`, `apps/sign-in/edge/signed.ts`).
+            // on, so the edge opens their secrets for it (`core/edge/vault/secrets.ts`, `apps/sign-in/edge/signed.ts`).
             let caller: Value = call.caller.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
             let params = json!({
                 "app": call.app, "what": call.what, "args": call.args,

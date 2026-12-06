@@ -35,6 +35,7 @@ pub mod tasks;
 pub mod timer;
 pub mod tools;
 pub mod tunnel;
+pub mod vault;
 pub mod writes;
 
 use crate::apps::{Built, Route};
@@ -244,6 +245,8 @@ pub struct Server {
     pub updating: tokio::sync::Mutex<()>,
     /// Each owner's App Library as last read (`library`), by owner.
     pub libraries: std::sync::Mutex<BTreeMap<String, library::Added>>,
+    /// Weak self-reference so `&self` methods (notifications, core hooks) can spawn tasks holding `Arc<Server>`.
+    pub(super) me: Arc<OnceLock<Weak<Server>>>,
 }
 
 impl Server {
@@ -289,6 +292,7 @@ impl Server {
             told: tokio::sync::broadcast::channel(listen::TOLD).0,
             updating: Default::default(),
             libraries: Default::default(),
+            me: me.clone(),
         });
         server.tell_updates();
         let _ = me.set(Arc::downgrade(&server));

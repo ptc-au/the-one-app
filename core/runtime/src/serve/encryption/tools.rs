@@ -197,7 +197,7 @@ impl Server {
 
     async fn encryption_artifacts(&self, owner: &str, who: &Principal) -> Result<Vec<String>, String> {
         let parts = self.hook("collect", "encryption.artifacts", json!({}), who).await?;
-        let mut out = vec![];
+        let mut out = vec![format!("{owner}/made/vault/items")];
         for val in parts.as_object().into_iter().flatten().map(|(_, v)| v) {
             match val {
                 Value::String(name) if owner_of(name) == Some(owner) => out.push(name.clone()),

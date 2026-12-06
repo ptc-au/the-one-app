@@ -21,9 +21,10 @@ impl Server {
     /// Tells every client watching this server that it concerns `notifications/one/<what>`, with `params`: a change
     /// to `whose` data, a user's, or with `None`, everyone's, to `app`'s tools or only the `tools` it names, or with
     /// neither, anything.
-    pub fn tell(self: &Arc<Self>, what: &str, params: Value, whose: Option<&str>) {
+    pub fn tell(&self, what: &str, params: Value, whose: Option<&str>) {
         let message = json!({ "jsonrpc": "2.0", "method": format!("notifications/one/{what}"), "params": params }).to_string();
         let _ = self.told.send(message.clone());
+        let Some(me) = self.me.get().and_then(Weak::upgrade) else { return };
         let tools: Option<Vec<String>> = params["tools"]
             .as_array()
             .map(|tools| tools.iter().filter_map(|t| t.as_str().map(String::from)).collect());
@@ -31,7 +32,7 @@ impl Server {
         for (key, watcher) in watching.into_iter().filter(|(_, w)| {
             client::watched::tells(Some(&w.user), w.reads.as_ref(), whose, params["app"].as_str(), tools.as_deref())
         }) {
-            let (server, message) = (self.clone(), message.clone());
+            let (server, message) = (me.clone(), message.clone());
             self.rt.spawn(async move {
                 if let Ok(reached) = server.reach(&key, &watcher.address).await {
                     client::notify(reached.connection(), message.as_bytes()).await;
@@ -43,7 +44,7 @@ impl Server {
     /// After a call that isn't `internal`, the clients it concerns are told something changed, as One Core's `Mcp`
     /// does after a tool that doesn't only read: the tool's app, or only the reads its tool says it changes
     /// (`changes`, none tells nobody), and for an app that keeps each person's data apart, only whoever it was for.
-    pub fn changed_by(self: &Arc<Self>, app: &str, def: &Value, who: &Principal) {
+    pub fn changed_by(&self, app: &str, def: &Value, who: &Principal) {
         if def["kind"] != "mutation" {
             return;
         }
@@ -73,7 +74,7 @@ impl Server {
 
     /// Tells the clients watching that the apps moved: the version each
     /// app runs at, by who it's for, so a client asks again for its files and loads the open pages that are stale.
-    pub fn told_apps(self: &Arc<Self>) {
+    pub fn told_apps(&self) {
         let mut apps = serde_json::Map::new();
         for app in self.apps.read().unwrap().values() {
             apps.entry(app.owner.clone()).or_insert_with(|| json!({}))[&app.name] = json!(app.code);

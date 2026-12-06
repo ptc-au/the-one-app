@@ -33,7 +33,7 @@ export const app = defineApp({
   about: "Signs your Google accounts in to Gmail, Google Chat, Google Calendar, Google Drive, Google Docs, Google Sheets and Google Slides, and out again. Each account you add is yours alone.",
   category: "Connectors",
   icon: "icon.png",
-  requires: { vault: "to keep your Google sign-ins" },
+  vault: true,
   // The network's own Google client (a Desktop client of the network's Google Cloud project), which its owners put in every
   // server's environment. Its secret goes only to the Vault's code (`oauth_client`), whose edge sends it to Google's token
   // address with a sign-in's code or refresh token, and nowhere else.

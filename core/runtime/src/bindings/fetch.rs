@@ -719,7 +719,7 @@ impl FetchBinding {
         append_query(&mut url, &req.query);
 
         // On its person's own device, the runtime signs what it asks for this request alone, as a bound call
-        // (`apps/vault/edge/fetch.ts`'s `Use`), so nobody who sees it can use it for anything else.
+        // (`core/edge/vault/fetch.ts`'s `Use`), so nobody who sees it can use it for anything else.
         let signed = match &self.location {
             RuntimeLocation::Device { .. } if !ctx.background => {
                 Some(bound_call(&signer.signing_key, ctx, &item.artifact, &url, method, &request_body(req, method)?)?)
@@ -809,7 +809,7 @@ fn request_body(req: &FetchRequest, method: &str) -> Result<Vec<u8>, String> {
     }
 }
 
-/// A site as the edge names it (`site` in `apps/vault/edge/fetch.ts`): its host, with its port if that isn't https's.
+/// A site as the edge names it (`site` in `core/edge/vault/fetch.ts`): its host, with its port if that isn't https's.
 fn site(url: &Url) -> String {
     let host = url.host_str().unwrap_or_default();
     match url.port() {

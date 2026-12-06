@@ -61,7 +61,9 @@ export const sections = query({
   },
   async handler(_args, env: Env<"HOOKS">) {
     const parts = await env.HOOKS.collect("sections", {});
-    const list: Section[] = [];
+    const list: Section[] = [
+      { app: "vault", heading: "What's kept, and where", order: 3, text: "Accounts and passwords someone adds are kept in their Vault." },
+    ];
     for (const [appName, part] of Object.entries(parts)) {
       const entries = Array.isArray(part) ? part : part != null ? [part] : [];
       for (const entry of entries) {

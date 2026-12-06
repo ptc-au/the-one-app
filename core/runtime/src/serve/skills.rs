@@ -11,11 +11,13 @@ use std::path::Path;
 const BUILDING_APPS: &str = include_str!("../../SKILL.md");
 const ADDING_APPS: &str = include_str!("../../skills/adding-apps/SKILL.md");
 const ENCRYPTION: &str = include_str!("../../skills/encryption/SKILL.md");
+const VAULT: &str = include_str!("../../skills/vault/SKILL.md");
 
 /// One Core's own subsystem skills, keyed by tool namespace (`_meta.app`).
 pub fn core_skill(name: &str) -> Option<(String, String)> {
     let text = match name {
         "encryption" => ENCRYPTION,
+        "vault" => VAULT,
         _ => return None,
     };
     let frontmatter = read(name, text).ok()?;
@@ -189,6 +191,7 @@ impl Server {
             own("building-apps", BUILDING_APPS),
             own("adding-apps", ADDING_APPS),
             own("encryption", ENCRYPTION),
+            own("vault", VAULT),
         ];
         for skill in in_folder(&self.code().library().folder, "ui", "ui", None) {
             found.push(skill);

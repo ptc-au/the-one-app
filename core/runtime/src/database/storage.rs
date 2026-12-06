@@ -78,7 +78,12 @@ pub struct SqlTx<'a> {
     pub alarm_set: bool,
 }
 
-impl SqlTx<'_> {
+impl<'a> SqlTx<'a> {
+    /// Wraps an already-open SQLite connection directly (used by unit and model-check tests).
+    pub fn on(conn: &'a rusqlite::Connection) -> Self {
+        Self { conn, alarm_set: false }
+    }
+
     /// How many rows the last statement wrote.
     pub fn written(&self) -> u64 {
         self.conn.changes()

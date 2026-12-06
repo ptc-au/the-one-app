@@ -18,7 +18,8 @@ export const app = defineApp({
   icon: "icon.svg",
   // Its data is everyone's together: each person's names for their containers.
   own: "network",
-  requires: { vault: "to give a command a secret", webrtc: "to show a container's screen live" },
+  requires: { webrtc: "to show a container's screen live" },
+  vault: true,
   migrations: ["create table names (whose text not null, name text not null, machine text not null, primary key (whose, name))"],
 });
 

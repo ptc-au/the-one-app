@@ -36,9 +36,9 @@ export const app = defineApp({
     "CREATE TABLE notes (session TEXT PRIMARY KEY, profile TEXT NOT NULL, save INTEGER NOT NULL, until INTEGER, state TEXT NOT NULL, stage TEXT, why TEXT, window TEXT, at INTEGER NOT NULL)",
   ],
   requires: {
-    vault: "to keep your profiles",
     chrome: "to open a browser with a profile",
   },
+  vault: true,
 });
 
 const ITEM = "Chrome profile: ";

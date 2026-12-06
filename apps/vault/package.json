@@ -1,7 +1,0 @@
-{
-  "name": "vault",
-  "private": true,
-  "dependencies": {
-    "tldts": "^7.0.19"
-  }
-}

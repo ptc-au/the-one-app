@@ -69,6 +69,8 @@ mime_guess = "2"
 # Native image and PDF rasterizer for `env.IMAGES` (`src/bindings/images.rs`).
 hayro = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# ICANN Public Suffix List for Vault OAuth host validation (`src/serve/vault/sign_in.rs`).
+psl = "2"
 
 # Stopping a command's whole process group once it runs out of time (`env.SHELL`).
 [target.'cfg(unix)'.dependencies]
@@ -149,3 +151,9 @@ path = "checks/code_swap.rs"
 [[test]]
 name = "code_mode"
 path = "checks/code_mode.rs"
+
+# Vault's away-use prompts, OAuth callbacks, expirations, replacements and legacy contents upgrade (`checks/vault.rs`):
+# `cargo test -p runtime --test vault`.
+[[test]]
+name = "vault"
+path = "checks/vault.rs"

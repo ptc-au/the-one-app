@@ -1,6 +1,0 @@
-# Environment assumptions for apps/vault (its checks keep to these and nothing more)
-# - Its database is a Durable Object's SQLite storage, held by one runtime at a time, whose calls run one turn at a time; what a call writes before it awaits I/O is kept together, and another call goes only at an await: https://developers.cloudflare.com/durable-objects/api/storage-api/ and https://blog.cloudflare.com/durable-objects-easy-fast-correct-choose-three/
-# - `setAlarm` in the turn that writes what it's for is kept with those writes, and the alarm runs `alarm()` at or after its time, retried until it finishes: https://developers.cloudflare.com/durable-objects/api/alarms/
-# - An OAuth service gives tokens for a code once (RFC 6749 4.1.2): https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2
-# - `env.SECRETS` refuses a use with `StatusError` reason `VAULT_AWAY` where no call its person's device signed and no `vault_use` grant covers it (`core/runtime/types/one.d.ts`); `env.FETCH` does the same.
-# - Each binding's answer may be lost, its request never made, or its call stopped before it's heard: the environment's choice.

@@ -2272,5 +2272,1716 @@
     "artifacts"
    ]
   }
+ },
+ {
+  "name": "vault_access",
+  "description": "Gives an app or your agents access to an item, or with `on` false takes it away. An app with access uses the\nitem through the Vault's tools without seeing it, or, one with a service, is handed the secret itself, which\ntrusts its code with it. Giving access is its person's alone, in the Vault on their device: an agent asks with\n`request`, which they allow there, and is refused here. Taking it away is anyone's. Called by an app's code, it\ntakes the app's own access away, as signing out does, and only that.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "who": {
+     "type": "string",
+     "description": "An app, by its name, like gmail; or agents"
+    },
+    "on": {
+     "type": "boolean",
+     "description": "False takes it away"
+    }
+   },
+   "required": [
+    "item",
+    "who"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "who": {
+     "type": "string"
+    },
+    "on": {
+     "type": "boolean"
+    }
+   },
+   "required": [
+    "item",
+    "who",
+    "on"
+   ]
+  }
+ },
+ {
+  "name": "vault_answer",
+  "description": "Answers a request, as its person does on their own device: with one of their items, with new values, or by\ndeclining. Allowing it switches the item on for whoever asked, and lets its secrets go to `hosts` too. Only\nits person answers, in the Vault on their device, never an agent.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "The request's id"
+    },
+    "item": {
+     "type": "string",
+     "description": "One of their items to use for it"
+    },
+    "values": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     },
+     "description": "New values of the fields that aren't secret, by field name"
+    },
+    "secrets": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string",
+      "format": "edge"
+     },
+     "description": "New values of the secret fields, by field name. The device encrypts them"
+    },
+    "decline": {
+     "type": "boolean",
+     "description": "True declines it"
+    }
+   },
+   "required": [
+    "id"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "state": {
+     "type": "string",
+     "enum": [
+      "allowed",
+      "declined"
+     ]
+    },
+    "item": {
+     "type": "string",
+     "description": "The item it was allowed with"
+    }
+   },
+   "required": [
+    "state"
+   ]
+  }
+ },
+ {
+  "name": "vault_badge",
+  "description": "How many requests wait for their person, the red count on Vault in Settings",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "count": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "count"
+   ]
+  }
+ },
+ {
+  "name": "vault_expire",
+  "description": "Marks requests that waited a week as expired, and lets go of those that ended a month ago, of what a browser sent for a handle once its time is over, and of handles a month old. The Vault's timer calls it when the next one does",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "expired": {
+     "type": "integer"
+    }
+   },
+   "required": [
+    "expired"
+   ]
+  }
+ },
+ {
+  "name": "vault_fetch",
+  "description": "Makes a web request with an item's fields filled in, without seeing them: write {{<field>}} where a value\ngoes, in the url, a header or the body. Only to one of the item's sites, and only an item its person lets\nagents use, or, called by an app, one switched on for that app. Answers status, headers and body, with\nany secret the site echoed blotted out: body_base64 where it isn't text.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "url": {
+     "type": "string",
+     "description": "The URL, with {{<field>}} where a value goes"
+    },
+    "method": {
+     "type": "string",
+     "description": "GET if left out"
+    },
+    "headers": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     },
+     "description": "Like {\"authorization\": \"Bearer {{token}}\"}"
+    },
+    "body": {
+     "type": "string",
+     "description": "The request's body, with {{<field>}} where a value goes"
+    },
+    "body_base64": {
+     "type": "string",
+     "description": "Or a body that isn't text, in base64, as it's sent"
+    },
+    "timeout": {
+     "type": "integer",
+     "minimum": 1,
+     "maximum": 120,
+     "description": "How many seconds it may take to answer, up to 120. 15 if left out"
+    },
+    "account": {
+     "type": "string",
+     "description": "Called by an app, with `item` naming the app whose sign-ins it uses: which account, whole or by a part only it has. The first if left out"
+    }
+   },
+   "required": [
+    "item",
+    "url"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "status": {
+     "type": "integer"
+    },
+    "headers": {
+     "type": "object",
+     "additionalProperties": {
+      "type": "string"
+     }
+    },
+    "body": {
+     "type": "string",
+     "description": "The body, where it's text"
+    },
+    "body_base64": {
+     "type": "string",
+     "description": "Or the body in base64, where it isn't"
+    },
+    "cut": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "How much an agent's answer was cut short by, if it was"
+    }
+   },
+   "required": [
+    "status",
+    "headers",
+    "cut"
+   ]
+  }
+ },
+ {
+  "name": "vault_handle",
+  "description": "Makes a handle to one secret, for a command to be handed once without you seeing it: a field of an item whose\nperson switched on Commands for it (`item`, `field`), or what a browser of yours shows, as `save_from_browser`\ntakes it (`session`, with `target`, or `download` and `json`). Use it once, within 5 minutes: `one vault run\n--handle <it> -- <command>` on a device of yours, Remote Shell's `run` or Containers' `exec` (`secrets`).\nAnswers the handle, and for a browser's, its site, length and the first 8 hex of its SHA-256.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item it's of, with `field`"
+    },
+    "field": {
+     "type": "string",
+     "description": "The item's field, like client_secret"
+    },
+    "session": {
+     "type": "string",
+     "description": "Or a browser, by the session it was opened with"
+    },
+    "target": {
+     "type": "string",
+     "description": "With `session`, the element that holds it: its ref from the snapshot, like e12, or a unique selector"
+    },
+    "download": {
+     "type": "string",
+     "description": "With `session`, a file the browser downloaded, by its name as Chrome saved it"
+    },
+    "json": {
+     "type": "string",
+     "description": "With `download`, where it is in the file's JSON, like web.client_secret. The whole file if left out"
+    },
+    "by": {
+     "type": "string",
+     "format": "device-name",
+     "description": "Your device fills this in"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "handle": {
+     "type": "string",
+     "description": "What a command is run with, once"
+    },
+    "expires": {
+     "type": "integer",
+     "description": "When it can't be used any more, in seconds since 1970"
+    },
+    "site": {
+     "type": "string",
+     "description": "The site a browser's was on"
+    },
+    "length": {
+     "type": "integer",
+     "description": "How many characters a browser's is"
+    },
+    "sha256": {
+     "type": "string",
+     "description": "The first 8 hex of a browser's SHA-256, to check it against"
+    }
+   },
+   "required": [
+    "handle",
+    "expires"
+   ]
+  }
+ },
+ {
+  "name": "vault_items",
+  "description": "For an app's code: the items switched on for the app that calls this, each with the service whose\nsign-in made it, if one did, and the sites its secrets are sent to: [{\"name\": \"Google a@example.com\", \"sign_in\": \"Google\", \"hosts\": [\"gmail.googleapis.com\"]}].\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault",
+   "noStore": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "sign_in": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The service whose sign-in made it, if one did"
+       },
+       "hosts": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "The sites its secrets are sent to"
+       },
+       "artifact": {
+        "type": "string",
+        "description": "The artifact it is, as soft delete knows it"
+       },
+       "state": {
+        "anyOf": [
+         {
+          "type": "object"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "Null when it's ready, else what `state` last said of it: busy or needs_action"
+       },
+       "contents": {
+        "type": "object",
+        "description": "Each of its contents (`contents_keep`) by name: when it was kept (seconds since 1970) and its size in bytes",
+        "additionalProperties": {
+         "type": "object",
+         "properties": {
+          "at": {
+           "type": "integer"
+          },
+          "size": {
+           "type": "integer"
+          }
+         },
+         "required": [
+          "at",
+          "size"
+         ]
+        }
+       }
+      },
+      "required": [
+       "name",
+       "sign_in",
+       "hosts",
+       "artifact",
+       "state",
+       "contents"
+      ]
+     }
+    }
+   },
+   "required": [
+    "items"
+   ]
+  }
+ },
+ {
+  "name": "vault_list",
+  "description": "Lists the Vault's items: each one's fields (a secret one never with its value), the sites its secrets are\nsent to, the apps switched on for it and whether agents may use it. With them, the requests still\nwaiting for their person, and the apps that use the Vault.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault",
+   "noStore": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "items": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "artifact": {
+        "type": "string",
+        "description": "The artifact it is, which soft delete deletes and restores it by"
+       },
+       "kind": {
+        "type": "string",
+        "enum": [
+         "password",
+         "account",
+         "app_item"
+        ],
+        "description": "password, account (a sign-in, or what an app keeps for itself) or app_item (of an app's type)"
+       },
+       "type": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "Its type's id, as `types` lists them, if it's an app_item"
+       },
+       "status": {
+        "anyOf": [
+         {
+          "type": "object"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "Null when it's ready; else busy with a message, or needs_action with why and an action, as its app says"
+       },
+       "fields": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "secret": {
+           "type": "boolean"
+          },
+          "value": {
+           "type": [
+            "string",
+            "null"
+           ],
+           "description": "Only a field that isn't secret's"
+          }
+         },
+         "required": [
+          "name",
+          "secret"
+         ]
+        }
+       },
+       "hosts": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "The sites its secrets are sent to"
+       },
+       "access": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        },
+        "description": "Who may use it: agents (with fetch), commands (with a handle), and the apps switched on for it"
+       },
+       "sign_in": {
+        "type": "boolean",
+        "description": "Whether a sign-in made it"
+       },
+       "added": {
+        "anyOf": [
+         {
+          "type": "object"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "If a save from a browser made it: `by`, the device of the agent that saved it, `from`, the site, and `at`, when"
+       },
+       "changed": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "description": "When it last changed, in seconds since 1970"
+       }
+      },
+      "required": [
+       "name",
+       "artifact",
+       "kind",
+       "type",
+       "status",
+       "fields",
+       "hosts",
+       "access",
+       "sign_in"
+      ]
+     }
+    },
+    "requests": {
+     "type": "array",
+     "description": "The requests kept: those waiting for their person, and those that ended in the last month",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "waiting",
+         "allowed",
+         "declined",
+         "expired"
+        ]
+       },
+       "fields": {
+        "type": "array",
+        "items": {
+         "type": "object"
+        }
+       },
+       "hosts": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "app": {
+        "anyOf": [
+         {
+          "type": "object",
+          "properties": {
+           "name": {
+            "type": "string"
+           },
+           "title": {
+            "type": "string"
+           }
+          }
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "The app it's for, `name` and `title`, or null for agents"
+       },
+       "by": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The agent that asked, by its name, where one did"
+       },
+       "why": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "item": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The item it was allowed with, once it is: the one its person chose, or the one their new values made, named as the request is, or with a number after it where that name was taken"
+       }
+      },
+      "required": [
+       "id",
+       "title",
+       "state",
+       "fields",
+       "hosts",
+       "app",
+       "by",
+       "why",
+       "item"
+      ]
+     }
+    },
+    "handles": {
+     "type": "array",
+     "description": "What's been handed to commands in the last month, newest first, never a value",
+     "items": {
+      "type": "object",
+      "properties": {
+       "handle": {
+        "type": "string"
+       },
+       "item": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The item it was of, with its `field`"
+       },
+       "field": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "site": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "Or the site a browser showed it on"
+       },
+       "by": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The device of the agent that made it"
+       },
+       "at": {
+        "type": "integer",
+        "description": "When it was made, in seconds since 1970"
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "made",
+         "used",
+         "expired"
+        ]
+       },
+       "used": {
+        "type": [
+         "integer",
+         "null"
+        ],
+        "description": "When it was used"
+       },
+       "where": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "Where: the device, or the app that ran the command"
+       }
+      },
+      "required": [
+       "handle",
+       "item",
+       "field",
+       "site",
+       "by",
+       "at",
+       "state",
+       "used",
+       "where"
+      ]
+     }
+    },
+    "apps": {
+     "type": "array",
+     "description": "The apps that use the Vault: `name`, which its tools start with, `title`, as a person reads it, and `icon`",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "icon": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "ui://icons/<sha256>/icon.<ext>"
+       }
+      },
+      "required": [
+       "name",
+       "title"
+      ]
+     }
+    },
+    "types": {
+     "type": "array",
+     "description": "The kinds of item apps keep here (`vault.types`)",
+     "items": {
+      "type": "object",
+      "properties": {
+       "id": {
+        "type": "string"
+       },
+       "app": {
+        "type": "string",
+        "description": "The app's name, which its tools start with"
+       },
+       "title": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The app's name, as a person reads it"
+       },
+       "icon": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "The app's icon, a data: address"
+       },
+       "trusted": {
+        "type": "boolean",
+        "description": "Whether its component is drawn in the Vault's page, or in a frame of its own"
+       },
+       "name": {
+        "type": "string",
+        "description": "One item of it, as a person reads it"
+       },
+       "prefix": {
+        "type": "string",
+        "description": "What its items' names start with"
+       },
+       "section": {
+        "type": "string",
+        "description": "The heading it's listed under"
+       },
+       "component": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "What the app's client exports that draws one"
+       },
+       "create": {
+        "anyOf": [
+         {
+          "type": "object"
+         },
+         {
+          "type": "null"
+         }
+        ],
+        "description": "How one is added: a tool of the app's, or a page of its"
+       }
+      },
+      "required": [
+       "id",
+       "app",
+       "title",
+       "icon",
+       "trusted",
+       "name",
+       "prefix",
+       "section",
+       "component",
+       "create"
+      ]
+     }
+    }
+   },
+   "required": [
+    "items",
+    "requests",
+    "handles",
+    "apps",
+    "types"
+   ]
+  }
+ },
+ {
+  "name": "vault_names",
+  "description": "What items are called, by their artifacts, deleted ones too: an item's artifact is named by an id, as its name is encrypted. Recently Deleted asks it",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "artifacts": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Items' artifacts, as `list` gives them"
+    }
+   },
+   "required": [
+    "artifacts"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault",
+   "noStore": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "names": {
+     "type": "array",
+     "description": "Each of them that's an item of this Vault",
+     "items": {
+      "type": "object",
+      "properties": {
+       "artifact": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       },
+       "kind": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "What its app calls it, as a person reads it: Chrome profile"
+       }
+      },
+      "required": [
+       "artifact",
+       "name"
+      ]
+     }
+    }
+   },
+   "required": [
+    "names"
+   ]
+  }
+ },
+ {
+  "name": "vault_oauth_callback",
+  "description": "Finishes a sign-in to an outside service, or with `again`, starts it again. The network's edge calls this when the service sends its person back, and their page answers how it ended, and where it began.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "state": {
+     "type": "string"
+    },
+    "code": {
+     "type": "string"
+    },
+    "error": {
+     "type": "string"
+    },
+    "again": {
+     "type": "boolean",
+     "description": "Starts it again, once it ended without signing in, waited too long or was opened in another browser"
+    },
+    "open": {
+     "type": "string",
+     "description": "Its link opened, in the browser this random value is kept in"
+    },
+    "browser": {
+     "type": "string",
+     "description": "The random value the browser it was opened in keeps"
+    }
+   },
+   "required": [
+    "state"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault",
+   "byLink": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "service": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "started",
+      "ok",
+      "cancelled",
+      "failed"
+     ]
+    },
+    "began": {
+     "type": "object",
+     "description": "Where: `{screen: <app>}`, `{agent: <its name>}` or `{cli: true}`",
+     "properties": {
+      "screen": {
+       "type": "string"
+      },
+      "agent": {
+       "type": "string"
+      },
+      "cli": {
+       "type": "boolean"
+      }
+     }
+    },
+    "apps": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "What it's for"
+    },
+    "item": {
+     "type": "string",
+     "description": "What it's kept as in the Vault, once it's ok"
+    },
+    "account": {
+     "type": "string",
+     "description": "Who signed in, where the service says their email"
+    },
+    "problem": {
+     "type": "string",
+     "description": "Why it failed"
+    },
+    "url": {
+     "type": "string",
+     "description": "Where it's started again, with `again`, or where its link goes, with `open`"
+    }
+   },
+   "required": [
+    "service",
+    "status",
+    "began",
+    "apps"
+   ]
+  }
+ },
+ {
+  "name": "vault_redeem",
+  "description": "Spends a handle and gives its secret to what runs the command: sealed to the device that asks, which alone\nopens it, as `one vault run` does, or to the device a trusted app runs a command on (Remote Shell, Containers).\nOver the web it's refused. You don't call it: those do.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "handle": {
+     "type": "string"
+    },
+    "by": {
+     "type": "string",
+     "format": "device-name",
+     "description": "Your device fills this in"
+    },
+    "to": {
+     "type": "object",
+     "description": "The device that runs the command, sealed to which it's handed: its id and its X-Wing key (`env.DEVICE.sealingKey`)",
+     "properties": {
+      "device": {
+       "type": "string"
+      },
+      "x_wing": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "device",
+      "x_wing"
+     ]
+    }
+   },
+   "required": [
+    "handle",
+    "to"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "sealed": {
+     "type": "string",
+     "contentEncoding": "base64",
+     "description": "The secret, encrypted to the device's key"
+    }
+   },
+   "required": [
+    "sealed"
+   ]
+  }
+ },
+ {
+  "name": "vault_remove_field",
+  "description": "Removes a field from an item, which its person is told. Deleting a whole item is soft delete's, as for anything an app made: `soft-delete_delete` with the item's artifact, as `list` gives it, so it can be restored for 30 days.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "field": {
+     "type": "string",
+     "description": "The field to remove"
+    }
+   },
+   "required": [
+    "item",
+    "field"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "field": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "item",
+    "field"
+   ]
+  }
+ },
+ {
+  "name": "vault_request",
+  "description": "Asks the person for a key, token, password or sign-in, for an app or for you to use, instead of handling\nits value yourself. Answers with a link to give them: they pick one of their items or type a new one on\ntheir own device, and you never see it. Tell them; `list` says how it went once they say they've answered.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "title": {
+     "type": "string",
+     "description": "The item's name, like GitHub token"
+    },
+    "fields": {
+     "type": "object",
+     "description": "The fields it needs, by name: {\"token\": {\"secret\": true}}. A field that isn't secret may carry a `value` you know, shown filled in for the person to change: {\"account\": {\"secret\": false, \"value\": \"ptcsigning\"}}. A secret one never has a value",
+     "additionalProperties": {
+      "type": "object",
+      "properties": {
+       "secret": {
+        "type": "boolean"
+       },
+       "value": {
+        "type": "string"
+       }
+      }
+     }
+    },
+    "hosts": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The sites its secrets are sent to, like api.example.com"
+    },
+    "app": {
+     "type": "string",
+     "description": "The app that will use it. Left out, it's for you, with `fetch`"
+    },
+    "why": {
+     "type": "string",
+     "description": "One line the person sees: what it's for, and where they find it"
+    }
+   },
+   "required": [
+    "title",
+    "fields"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "id": {
+     "type": "string",
+     "description": "The request's id, which `list` gives its state by"
+    },
+    "link": {
+     "type": [
+      "string",
+      "null"
+     ],
+     "description": "The link to give the person, where the network has an address"
+    },
+    "message": {
+     "type": "string",
+     "description": "What to tell them"
+    }
+   },
+   "required": [
+    "id",
+    "link",
+    "message"
+   ]
+  }
+ },
+ {
+  "name": "vault_save_from_browser",
+  "description": "Saves a secret from a browser of yours (Chrome's or Chrome Profiles' `session`) into the Vault without you\nseeing it, as a password manager's Save does: what elements on the page hold, or what's in a file the browser\ndownloaded, the whole of it or a value in its JSON. Into a new item, or one a save from a browser made, in the\nVault of whoever the call is for: yours, or a group's or the network's (`ONE_SUBJECT=groups/<name>`). The\nperson is notified, and sees who added it from where, with Undo. Answers each field's length and the first 8\nhex of its SHA-256, never its value. The download is deleted from the browser.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "session": {
+     "type": "string",
+     "description": "The browser, by the session it was opened with"
+    },
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "fields": {
+     "type": "object",
+     "minProperties": 1,
+     "description": "What each field is taken from, by its name: {\"client_secret\": {\"target\": \"e12\"}}, or with `download`, {\"client_id\": {\"json\": \"web.client_id\", \"secret\": false}, \"client_secret\": {\"json\": \"web.client_secret\"}}",
+     "additionalProperties": {
+      "type": "object",
+      "properties": {
+       "target": {
+        "type": "string",
+        "description": "The element that holds it: its ref from the snapshot, like e12, or a unique selector"
+       },
+       "json": {
+        "type": "string",
+        "description": "With `download`, where it is in the file's JSON, like web.client_secret. The whole file if left out"
+       },
+       "secret": {
+        "type": "boolean",
+        "description": "Never shown again. True if left out: say false for a client_id"
+       }
+      }
+     }
+    },
+    "download": {
+     "type": "string",
+     "description": "A file the browser downloaded, by its name as Chrome saved it, to take the fields from"
+    },
+    "hosts": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The sites its secrets are sent to, like api.example.com"
+    },
+    "by": {
+     "type": "string",
+     "format": "device-name",
+     "description": "Your device fills this in"
+    }
+   },
+   "required": [
+    "session",
+    "item",
+    "fields"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "site": {
+     "type": "string",
+     "description": "The site it was saved from"
+    },
+    "fields": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "secret": {
+        "type": "boolean"
+       },
+       "length": {
+        "type": "integer",
+        "description": "How many characters it is"
+       },
+       "sha256": {
+        "type": "string",
+        "description": "The first 8 hex of its SHA-256, to check it against"
+       }
+      },
+      "required": [
+       "name",
+       "secret",
+       "length",
+       "sha256"
+      ]
+     }
+    }
+   },
+   "required": [
+    "item",
+    "site",
+    "fields"
+   ]
+  }
+ },
+ {
+  "name": "vault_security",
+  "description": "Says everything about the key that keeps your Vault, in one answer: how ready it is, the devices that hold\nthe key and those asking to, and which servers open the Vault and which may be chosen to. `readiness` is\nnot_set_up (there's no key yet), no_server (no server opens it, so it keeps nothing), device_lacks_key (it\nworks, but this device doesn't hold the key) or ready.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "device": {
+     "type": "string",
+     "format": "device",
+     "description": "Your device fills this in"
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault",
+   "noStore": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "readiness": {
+     "type": "string",
+     "enum": [
+      "not_set_up",
+      "no_server",
+      "device_lacks_key",
+      "ready"
+     ]
+    },
+    "owner": {
+     "type": "string",
+     "description": "Whose Vault: a user, a group or the network"
+    },
+    "holds": {
+     "type": "boolean",
+     "description": "Whether this device holds the key"
+    },
+    "device": {
+     "type": [
+      "string",
+      "null"
+     ]
+    },
+    "devices": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "device": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "device",
+       "name"
+      ]
+     },
+     "description": "The devices that hold the key"
+    },
+    "asking": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "properties": {
+       "device": {
+        "type": "string"
+       },
+       "name": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "device",
+       "name"
+      ]
+     },
+     "description": "The devices asking to"
+    },
+    "artifact": {
+     "type": "string"
+    },
+    "epoch": {
+     "type": "integer"
+    },
+    "servers": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The servers that open it"
+    },
+    "signature": {
+     "type": "string",
+     "description": "Its owner's signature of which servers open it, by the key `signer`"
+    },
+    "signer": {
+     "type": "string",
+     "description": "The public key its owner signs with, which their devices derive from their key"
+    },
+    "may": {
+     "type": "array",
+     "description": "The servers that may be chosen to",
+     "items": {
+      "type": "object",
+      "properties": {
+       "key": {
+        "type": "string"
+       },
+       "name": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      },
+      "required": [
+       "key",
+       "name"
+      ]
+     }
+    }
+   },
+   "required": [
+    "readiness",
+    "owner",
+    "holds",
+    "device",
+    "devices",
+    "asking",
+    "artifact",
+    "epoch",
+    "servers",
+    "may"
+   ]
+  }
+ },
+ {
+  "name": "vault_set",
+  "description": "Keeps a key, token or password someone pasted (or any field) in an item, making the item if there's none by\nthat name. Nobody reads a secret back, not you either. When the person has the value, use `request`\ninstead: never ask them to paste it into the chat. A secret is kept only as a plain tool on a device, which\nencrypts it: in code mode, or over the web, use `request` for one they pasted too. `hosts` are added to a\nnew item's; adding sites to one that's there is its person's, in the Vault, or by allowing a `request`.\nGiving the value it has already changes nothing. Replacing one it has keeps the earlier value for 30 days,\nwhich its person is told, and brings back from the Vault.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "field": {
+     "type": "string",
+     "description": "The field's name, like token or password"
+    },
+    "value": {
+     "type": "string",
+     "format": "edge",
+     "description": "The field's value. Your device encrypts it before it's sent"
+    },
+    "secret": {
+     "type": "boolean",
+     "description": "Never shown again. True if left out: say false for a username"
+    },
+    "hosts": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "The sites its secrets are sent to, like api.example.com"
+    },
+    "if_unmodified_since": {
+     "type": "integer",
+     "description": "Seconds since 1970: refuses, as HTTP's If-Unmodified-Since does, where the item changed after it and the field holds another value"
+    }
+   },
+   "required": [
+    "item",
+    "field",
+    "value"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "field": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "item",
+    "field"
+   ]
+  }
+ },
+ {
+  "name": "vault_sign_in",
+  "description": "For an app's code: starts an OAuth sign-in to an outside service for the app that calls this, and\nanswers the link its person opens in their browser. The tokens become the item `item`, switched on for the\napp. `client` is the item holding the client_id the service gave, and its client_secret, which goes only\nto its sites, so the service's token address is one of them. `hosts` are the token address's site, names\nunder it, or the client's sites, and `item` a new one or one this sign-in made before.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "service": {
+     "type": "object",
+     "properties": {
+      "name": {
+       "type": "string",
+       "description": "The service's name, like Google"
+      },
+      "authorize": {
+       "type": "string",
+       "description": "Where it signs people in"
+      },
+      "token": {
+       "type": "string",
+       "description": "Where it gives tokens"
+      },
+      "scopes": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      },
+      "hosts": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       },
+       "description": "The sites its tokens are sent to"
+      },
+      "client": {
+       "type": "string",
+       "description": "The item holding the client_id it gave"
+      },
+      "params": {
+       "type": "object",
+       "additionalProperties": {
+        "type": "string"
+       },
+       "description": "More to ask its sign-in page with"
+      }
+     },
+     "required": [
+      "name",
+      "authorize",
+      "token",
+      "scopes",
+      "hosts",
+      "client"
+     ]
+    },
+    "item": {
+     "type": "string",
+     "description": "The item its tokens become, the service's name if left out. {{<claim>}} is filled in from who signed in, as its OpenID Connect ID token says: Google {{email}}"
+    },
+    "apps": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "What it's for, as people know them, which the page they come back to names: Gmail, Google Calendar"
+    }
+   },
+   "required": [
+    "service"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "url": {
+     "type": "string",
+     "description": "The link its person opens in their browser"
+    }
+   },
+   "required": [
+    "url"
+   ]
+  }
+ },
+ {
+  "name": "vault_sign_in_state",
+  "description": "How a sign-in `sign_in` started is going: the `state` of the link it gave (`/vault/start?state=`). `started`\nuntil its person has signed in at the service, then `ok` with the `account` that signed in, `cancelled` if they\nsaid no there, or `failed` with the `problem`. The page that shows a sign-in's link reads it.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "state": {
+     "type": "string",
+     "description": "The link's state"
+    }
+   },
+   "required": [
+    "state"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "service": {
+     "type": "string"
+    },
+    "status": {
+     "type": "string",
+     "enum": [
+      "started",
+      "ok",
+      "cancelled",
+      "failed"
+     ]
+    },
+    "account": {
+     "type": "string",
+     "description": "Who signed in, where the service says"
+    },
+    "problem": {
+     "type": "string",
+     "description": "What went wrong, when it failed"
+    }
+   },
+   "required": [
+    "service",
+    "status"
+   ]
+  }
+ },
+ {
+  "name": "vault_state",
+  "description": "For an app's code: says which of three states an item switched on for the app that calls this is in, for\nits person to see in the Vault: ready, which shows nothing; busy, with a `message` (Saving…); or\nneeds_action, with `message`, why, and `action`, the one thing that fixes it: a tool of the app's with its\ninputs, which opens its screen if it has one, else is called as its person.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "ready",
+      "busy",
+      "needs_action"
+     ]
+    },
+    "message": {
+     "type": "string",
+     "description": "What's under way, or why its person has to act"
+    },
+    "action": {
+     "type": "object",
+     "description": "For needs_action: {label, tool, inputs}",
+     "properties": {
+      "label": {
+       "type": "string",
+       "description": "The button's words, like Sign In"
+      },
+      "tool": {
+       "type": "string",
+       "description": "A tool of the app's, like sign_in"
+      },
+      "inputs": {
+       "type": "object"
+      }
+     },
+     "required": [
+      "label",
+      "tool"
+     ]
+    }
+   },
+   "required": [
+    "item",
+    "state"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  },
+  "outputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item's name"
+    },
+    "state": {
+     "type": "string"
+    }
+   },
+   "required": [
+    "item",
+    "state"
+   ]
+  }
  }
 ]

@@ -208,7 +208,7 @@ impl Server {
             }
             return self.call(&served, tool, args, who, true).await;
         }
-        if let Some(result) = self.core_internal(app, tool, args.clone(), who).await {
+        if let Some(result) = Box::pin(self.core_internal(app, tool, args.clone(), who)).await {
             return result;
         }
         Err(json!({ "name": "RefusedError", "message": format!("There's no tool {app}_{tool}.") }).to_string())
@@ -276,6 +276,19 @@ impl Server {
                     "mutate" if answer.is_object() => about = answer,
                     _ => {}
                 }
+            }
+        }
+        if hook == "soft-delete.moved" {
+            match Box::pin(self.vault_on_moved(&about, who)).await {
+                Ok(()) if kind == "collect" => {
+                    collected.insert("vault".into(), Value::Null);
+                }
+                Ok(()) => {}
+                Err(why) if kind == "collect" => {
+                    let why: Value = serde_json::from_str(&why).unwrap_or_else(|_| json!({ "message": why }));
+                    unheard.push(("vault".into(), why["message"].as_str().unwrap_or("it failed").to_string()));
+                }
+                Err(why) => return Err(why),
             }
         }
         Ok((
@@ -450,7 +463,7 @@ impl Server {
         let mut on_behalf = who.clone();
         on_behalf.caller["app"] = json!(call.app);
         on_behalf.subject = Some(self.owner_of(&call.app, who.subject.as_deref()));
-        let answer = self.apps_call("vault", "fetch", request, &on_behalf).await?;
+        let answer = self.vault_fetch_tool(&request, &on_behalf).await?;
         let bytes = match (answer["body_base64"].as_str(), answer["body"].as_str()) {
             (Some(b64), _) => {
                 use base64::Engine;
@@ -487,7 +500,9 @@ impl Server {
         } else {
             parts[2..].iter().take(2).copied().collect()
         };
-        let app = format!("network/apps/{}", call.app);
+        let app = self
+            .served(&call.app)
+            .map_or_else(|| format!("network/apps/{}", call.app), |a| format!("{}/apps/{}", a.owner, call.app));
         let about: Vec<&str> = if name == format!("{}/own/{}", self.owner_of(&call.app, Some(subject)), call.app) {
             vec![asking]
         } else if kind.first() == Some(&"own") {

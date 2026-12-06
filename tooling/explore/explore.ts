@@ -494,7 +494,7 @@ if (!isMainThread) {
   parentPort!.postMessage({ ready: true });
 } else if (import.meta.main) {
   let failed = false;
-  // An argument is a checks file or a folder of them (`apps/vault/checks`). A file exports `scenarios`, or `machines`
+  // An argument is a checks file or a folder of them (`core/edge/vault/checks`). A file exports `scenarios`, or `machines`
   // (`states.ts` runs those); one that exports neither is a helper. `trace-validation.ts` reads the live network, so it's run by name only.
   const given = process.argv.slice(2).flatMap((arg) =>
     statSync(arg).isDirectory()

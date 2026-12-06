@@ -17,6 +17,7 @@ export const app = defineApp({
   icon: "icon.svg",
   // It keeps nothing of anyone's and uses the network's keys: it runs for the network, whoever asks.
   own: "network",
+  vault: true,
 });
 
 // How long a stream's credentials last. A stream that outlives them loses its relay, and its app connects again.

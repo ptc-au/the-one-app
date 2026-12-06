@@ -93,9 +93,8 @@ with `request`; only as a plain tool on a device (`one mcp`, `one vault set`) ke
 - Deleting an item is a person's decision. Do it when asked to, and say what you did.
   Giving access, adding an item's sites and answering a request are theirs to do on their device, never yours.
 
-An app uses an account through this app's tools, which act for the app that calls them (its `caller`),
-and never sees a secret, so an untrusted app can use one too. It requires this app
-(`requires: { vault: "to sign you in to GitHub" }`):
+An app uses an account through the Vault's tools, which act for the app that calls them (its `caller`),
+and never sees a secret, so an untrusted app can use one too. It sets `vault: true` in `defineApp`:
 
     const GITHUB = {
       name: "GitHub",
@@ -144,7 +143,7 @@ and never sees a secret, so an untrusted app can use one too. It requires this a
 - An app that does something for other apps, as `google-account` does for the Google apps, makes its web requests
   with `env.FETCH` and `{ vault: "<app>", account }`, so the edge adds the item's secret.
 
-An app trusted with a secret itself, whose service hands it to a program, requires this app and calls the tools only
+An app trusted with a secret itself, whose service hands it to a program, sets `vault: true` and calls the tools only
 an app's own code calls:
 
 - `jwt` (`item`, `field`, `claims`) gives a JSON Web Token with `claims`, signed with RS256 by a private key the item

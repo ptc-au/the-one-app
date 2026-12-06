@@ -34,8 +34,8 @@ export const app = defineApp({
   database: Repos,
   requires: {
     "git-repos": "to keep each GitHub repo in your network",
-    vault: "to keep its GitHub App's key",
   },
+  vault: true,
   settings: [{ in: "app", component: "repos" }],
   migrations: [
     "create table app (id integer primary key check (id = 1), github_id integer not null, slug text not null, org text not null, hooked integer not null default 0)",

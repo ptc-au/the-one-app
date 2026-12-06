@@ -428,6 +428,9 @@ impl Server {
     /// The artifact whose keys encrypt what `app` keeps for an owner, relative to them (its manifest's `encrypted`,
     /// which an app that names another's doesn't load with: `DatabaseOf::of`).
     fn encrypted_with(&self, app: &str) -> Option<String> {
+        if app == "vault" {
+            return Some("made/vault/items".to_string());
+        }
         self.served(app).and_then(|s| crate::bindings::DatabaseOf::of(&s.described["app"]).ok()?.encrypted)
     }
 
@@ -454,7 +457,10 @@ impl Server {
         let owner = owner_of(artifact).unwrap_or_default().to_string();
         // What an app keeps for its owner is encrypted with these keys where it names this artifact (`blob_codec`):
         // its own artifact, what it made and its database. Otherwise, just this artifact's blobs.
-        let apps: Vec<String> = self.apps.read().unwrap().keys().cloned().collect();
+        let mut apps: Vec<String> = self.apps.read().unwrap().keys().cloned().collect();
+        if !apps.iter().any(|a| a == "vault") {
+            apps.push("vault".to_string());
+        }
         let mut prefixes: Vec<String> = apps
             .iter()
             .filter(|app| self.encrypted_with(app).is_some_and(|rel| format!("{owner}/{rel}") == artifact))

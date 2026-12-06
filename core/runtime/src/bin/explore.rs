@@ -1,6 +1,6 @@
 //! The runtime for the model checker (`tooling/explore/runtime.ts`), as workerd is for Miniflare: the real engine,
 //! scheduler, bindings and SQLite, run by JSON lines on stdin and stdout, where every answer from outside it is the
-//! model checker's. A binding the server would do (`env.APPS`, `env.BLOBS`, `env.SECRETS`, `fetch`, a timer) goes out
+//! model checker's. A binding the server would do (`env.APPS`, `env.BLOBS`, `fetch`, a timer) goes out
 //! as `{"binding": …}` and waits for its `got`; the time is the one each command carries, and randomness comes from
 //! the seed its run was reset with; databases, actors and Workers run for real. It reads one command at a time, and
 //! once it has nothing left to do but wait on the model checker it says `{"idle": <the command's seq>}`. WebCrypto's

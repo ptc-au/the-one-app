@@ -208,13 +208,13 @@ workerd): its code, database and actors are real, and every binding the server w
 checker chooses, answered by the scenario.
 
 ```sh
-bun tooling/explore/explore.ts apps/vault/checks/expire.ts
+bun tooling/explore/explore.ts core/edge/vault/checks/fetch.ts
 ```
 
-`apps/vault/checks/` is the example: `world.ts` answers the bindings, each scenario's requests call tools
+`apps/chrome-profiles/checks/` and `core/edge/vault/checks/` are examples: each scenario's requests call tools
 (`rt.call`), and `after` rings an alarm (`rt.alarm`) and reads the database (`rt.sql`).
 
-A binding's answer is named by what it is (`apps.call`, `blobs.put`, `secrets.seal`, `fetch`; a timer is `sleep`) and
+A binding's answer is named by what it is (`apps.call`, `blobs.put`, `fetch`; a timer is `sleep`) and
 handed its arguments and who asked; what it throws, the code hears. An answer may say what it reads and writes
 (`touches`), so two steps that touch nothing of each other's are run in one order only; one that doesn't touches
 everything. `tooling/explore/bucket.ts` answers `env.ARTIFACTS` so. The environment's assumptions the checks keep to

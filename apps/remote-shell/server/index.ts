@@ -13,7 +13,7 @@ export const app = defineApp({
   about: "Lets your AI run commands and copy files across your own devices, from anywhere. Every command and transfer is logged on the device it ran on.",
   category: "Devices",
   icon: "icon.svg",
-  requires: { vault: "to give a command a secret" },
+  vault: true,
 });
 
 // ---- On the device ----
