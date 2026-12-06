@@ -197,7 +197,12 @@ impl Model for Signed {
 
 #[test]
 fn every_interleaving_a_hacked_server_gives() {
-    let checked = Signed.checker().spawn_bfs().join();
+    let checked = Signed.checker().threads(cores()).spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
     checked.assert_properties();
+}
+
+/// The cores this machine gives a model check, which goes breadth first on all of them.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }

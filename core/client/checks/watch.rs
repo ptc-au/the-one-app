@@ -278,7 +278,7 @@ impl Model for Watch {
 }
 
 fn checked(mutant: Mutant) -> impl Checker<Watch> {
-    Watch { mutant }.checker().spawn_bfs().join()
+    Watch { mutant }.checker().threads(cores()).spawn_bfs().join()
 }
 
 #[test]
@@ -310,4 +310,9 @@ fn whom_a_server_tells() {
     assert!(!tells(Some(USER), Some(&reads), None, Some("note"), None));
     assert!(tells(Some(USER), Some(&reads), None, None, None));
     assert!(!tells(Some(USER), Some(&reads), None, Some(APP), Some(&["notes_count".to_owned()])));
+}
+
+/// The cores this machine gives a model check, which goes breadth first on all of them.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }

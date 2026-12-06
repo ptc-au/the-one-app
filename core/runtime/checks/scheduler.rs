@@ -421,7 +421,7 @@ impl Model for Tasks {
 
 #[test]
 fn every_interleaving_the_engine_gives() {
-    let checked = Tasks.checker().spawn_bfs().join();
+    let checked = Tasks.checker().threads(cores()).spawn_bfs().join();
     println!("{} states", checked.unique_state_count());
     checked.assert_properties();
 }
@@ -528,4 +528,9 @@ export const go = query({
         assert_eq!(calls[2].0, "trusted-app");
         assert_eq!(calls[2].2["vault"], json!("gmail"));
     });
+}
+
+/// The cores this machine gives a model check, which goes breadth first on all of them.
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
 }
