@@ -1,5 +1,42 @@
 [
  {
+  "name": "agent_files",
+  "description": "The files and skill folders each device writes where its agent tools read them: this network's own skills (every app's SKILL.md plus One Core's own, and a root index skill) and whatever apps visible to you offer via the `agent_files` hook.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "files",
+    "skillSets",
+    "errors"
+   ],
+   "properties": {
+    "files": {
+     "type": "array",
+     "description": "Files to write in the user's home folder, with optional symlinks and revision history"
+    },
+    "skillSets": {
+     "type": "array",
+     "description": "Skill folder sets to write into agent tool skill roots, each with its mark file and skills map"
+    },
+    "errors": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Per-app errors from apps that hooked `agent_files` and failed"
+    }
+   }
+  }
+ },
+ {
   "name": "skills",
   "description": "Lists the skills you have and reads one. A skill says when and how to use an app's tools, and One Core's own say how to make an app (building-apps), add someone else's (adding-apps) and write its screens (ui). {} lists every skill, each with its app, name, what it's for and its other files; { app: \"gmail\" } lists one app's; { app: \"gmail\", name: \"gmail\" } reads that skill, and { name: \"building-apps\" } one of One Core's own; add file to read one of its other files.",
   "inputSchema": {

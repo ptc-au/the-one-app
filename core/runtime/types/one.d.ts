@@ -1252,7 +1252,7 @@ export declare function onEvent<Payload extends JsonObject = JsonObject, const B
   },
 ): Trigger;
 
-/** Answers a platform or app hook (`"renamed"`, `"google-account.scopes"`). */
+/** Answers a platform or app hook (`"renamed"`, `"agent_files"`, `"google-account.scopes"`). */
 export declare function onHook<About extends JsonObject = JsonObject, Result = unknown, const B extends BindingName = never, D extends Actor<any> = Actor>(
   definition: TriggerOptions & {
     readonly hook: string;

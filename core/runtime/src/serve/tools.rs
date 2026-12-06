@@ -107,6 +107,7 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),
             },
+            "agent_files" => mcp::answered(self.agent_files(who).await),
             "events_read" => match self.events_read(args["id"].as_str().unwrap_or_default(), who).await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => refused(why),

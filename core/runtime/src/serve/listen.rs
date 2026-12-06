@@ -59,6 +59,16 @@ impl Server {
             None => (!is_link(s) && s.starts_with("users/")).then_some(s),
         });
         self.tell("changed", params, whose);
+        if let Some(served) = self.served(app)
+            && served.described["triggers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|t| t["kind"] == "hook" && t["hook"] == "agent_files")
+        {
+            let target = (served.described["app"]["own"] == "network").then_some(()).map_or(whose, |()| None);
+            self.tell("changed", json!({ "library": self.code().library().code, "apps": {}, "tools": ["agent_files"] }), target);
+        }
     }
 
     /// Tells the clients watching that the apps moved: the version each

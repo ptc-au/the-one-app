@@ -2,9 +2,10 @@
 //! (https://agentskills.io/specification), at `skill://<path>/<file>`. Whoever asks sees One Core's own (`building-apps`,
 //! `adding-apps`, the UI library's `ui`, and Solid's and `design` beneath it) and each app's: its `SKILL.md`, and a folder
 //! of `skills/` each. An app's path is `<name it runs by>/<its own name>/…`, and a skill's name is its folder's.
-use super::Server;
+use super::{Principal, Server};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 const BUILDING_APPS: &str = include_str!("../../SKILL.md");
@@ -221,4 +222,166 @@ impl Server {
             )),
         }
     }
+
+    /// `agent_files`: the files and skill folders each device writes where its agent tools read them — this network's
+    /// own skills (every app's `SKILL.md` plus One Core's own, and the network's root index skill) and whatever apps
+    /// visible to `who` offer via the `agent_files` hook.
+    pub async fn agent_files(&self, who: &Principal) -> Value {
+        let seen = self.seen(who.subject.as_deref()).await;
+        let mut files: Vec<Value> = Vec::new();
+        let mut skill_sets: Vec<Value> = Vec::new();
+        if let Some(network) = self.network_skills(&seen) {
+            skill_sets.push(network);
+        }
+        let mut errors: Vec<String> = Vec::new();
+        match self.heard("collect", "agent_files", json!({}), who).await {
+            Ok((Value::Object(answers), unheard)) => {
+                for (_app, answer) in answers {
+                    if let Some(list) = answer["files"].as_array() {
+                        files.extend(list.iter().filter(|v| v.is_object()).cloned());
+                    }
+                    if answer["skills"].is_object() {
+                        skill_sets.push(answer["skills"].clone());
+                    }
+                    if let Some(list) = answer["skillSets"].as_array() {
+                        skill_sets.extend(list.iter().filter(|v| v.is_object()).cloned());
+                    }
+                }
+                for (app, why) in unheard {
+                    errors.push(format!("{app}: {why}"));
+                }
+            }
+            Ok((_, unheard)) => {
+                for (app, why) in unheard {
+                    errors.push(format!("{app}: {why}"));
+                }
+            }
+            Err(why) => errors.push(why),
+        }
+        json!({ "files": files, "skillSets": skill_sets, "errors": errors })
+    }
+
+    /// This network's skills as a skill set for devices: each app's skill and One Core's own, named `<network>-<app>`,
+    /// plus a root index skill named `<network>`.
+    fn network_skills(&self, seen: &super::visible::Seen) -> Option<Value> {
+        let address = self.config.address.as_deref()?;
+        let host = url::Url::parse(address).ok().and_then(|u| u.host_str().map(String::from))?;
+        let net_name = kebab(&host);
+        if net_name.is_empty() {
+            return None;
+        }
+        let mut folders: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+        let mut descriptions: BTreeMap<String, String> = BTreeMap::new();
+        for skill in self.skills_found(seen) {
+            let top = skill.app.as_deref().unwrap_or_else(|| skill.path.split('/').next().unwrap_or(&skill.name));
+            let folder = format!("{net_name}-{}", kebab(top));
+            if let Some(text) = skill.file("SKILL.md") {
+                let rel = if skill.at.is_empty() { "SKILL.md".to_string() } else { format!("{}SKILL.md", skill.at) };
+                folders.entry(folder.clone()).or_default().insert(rel, text);
+                if skill.at.is_empty() {
+                    descriptions.insert(folder.clone(), skill.frontmatter["description"].as_str().unwrap_or("").to_string());
+                }
+            }
+            for (file, ..) in &skill.files {
+                if let Some(text) = skill.file(file) {
+                    folders.entry(folder.clone()).or_default().insert(format!("{}{file}", skill.at), text);
+                }
+            }
+        }
+        for (folder, files) in &mut folders {
+            if let Some(text) = files.get_mut("SKILL.md") {
+                *text = rename_frontmatter(text, folder);
+            }
+        }
+        let root = root_skill(&host, &net_name, &folders, &descriptions);
+        folders.insert(net_name, root);
+        Some(json!({
+            "mark": ".agent-skills",
+            "marker": format!("Agent Skills writes this skill for {host}, from what its app says, and keeps it current. Delete this file to take the folder over.\n"),
+            "match": "exact",
+            "roots": ["claude", "agents"],
+            "skills": folders,
+        }))
+    }
+}
+
+fn kebab(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if dash && !out.is_empty() {
+                out.push('-');
+            }
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else {
+            dash = true;
+        }
+    }
+    out
+}
+
+fn rename_frontmatter(text: &str, folder: &str) -> String {
+    let Some(rest) = text.strip_prefix("---\n").or_else(|| text.strip_prefix("---\r\n")) else {
+        return text.to_string();
+    };
+    let prefix_len = text.len() - rest.len();
+    let mut out = String::with_capacity(text.len() + folder.len());
+    out.push_str(&text[..prefix_len]);
+    let mut replaced = false;
+    let mut pos = 0;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if !replaced && trimmed == "---" {
+            out.push_str(&rest[pos..]);
+            return out;
+        }
+        if !replaced && trimmed.starts_with("name:") {
+            let ending = &line[trimmed.len()..];
+            out.push_str("name: ");
+            out.push_str(folder);
+            out.push_str(ending);
+            replaced = true;
+        } else {
+            out.push_str(line);
+        }
+        pos += line.len();
+    }
+    out
+}
+
+fn root_skill(
+    host: &str,
+    name: &str,
+    skills: &BTreeMap<String, BTreeMap<String, String>>,
+    descriptions: &BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    let desc = serde_json::to_string(&format!(
+        "Read before using the network of the One App at {host}, by its MCP tools (<app>_<tool>) or the `one` command, and whenever the user mentions the One App or wants something done with what they keep there: their email, messages, calendar, files, devices, keys and more. It lists a skill for each of its apps."
+    ))
+    .unwrap_or_default();
+    let mut lines = vec![
+        "---".to_string(),
+        format!("name: {name}"),
+        format!("description: {desc}"),
+        "---".to_string(),
+        String::new(),
+        format!("# {host}"),
+        String::new(),
+        "This is a network of the One App: what one user, family or workplace keeps and makes, which you use as whoever you".to_string(),
+        "act for. Its tools are its apps', each the MCP tool `<app>_<tool>` and the command `one <app> <tool>`".to_string(),
+        "(`--help` says what it takes), and One Core's own, which add and remove apps, servers and services.".to_string(),
+        String::new(),
+        "Read an app's skill before using its tools. Each is a skill here:".to_string(),
+        String::new(),
+    ];
+    for (folder, files) in skills {
+        if files.contains_key("SKILL.md") {
+            let description = descriptions.get(folder).map(String::as_str).unwrap_or("");
+            lines.push(format!("- `{folder}`: {description}"));
+        }
+    }
+    lines.push(String::new());
+    BTreeMap::from([("SKILL.md".to_string(), lines.join("\n"))])
 }
