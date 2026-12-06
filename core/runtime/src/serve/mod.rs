@@ -551,16 +551,12 @@ impl Server {
     }
 
     /// The device a function runs on, or none where it runs on this server: one that uses a device's bindings, on one of
-    /// the person's; one that `portable`, on the device that called where that's online.
+    /// the person's. (A `portable` one stays here until every client attaches its runtime to its client.)
     async fn runs_on(&self, app: &Served, def: &Value, who: &Principal, name: &str, args: &Value) -> Result<Option<String>, String> {
         if app.on_device(def) {
             return self.device_for(who, name, args).await.map(Some);
         }
-        if !app.portable(def) {
-            return Ok(None);
-        }
-        let Some(caller) = who.caller["device"].as_str() else { return Ok(None) };
-        Ok(self.reachable(who).await.into_iter().any(|(d, _)| d == caller).then(|| caller.to_string()))
+        Ok(None)
     }
 
     /// The device a function that uses a device's bindings runs on for `who`, among theirs that are online: the device that asked,
