@@ -23,6 +23,11 @@ use crate::serve::presence::on_cloudflare;
 const IDLE: Duration = Duration::from_secs(600);
 /// How long one may take to answer on its port after it starts.
 const READY: Duration = Duration::from_secs(120);
+/// How long one Podman command may take, which stopping a container (`--time 60`) is most of, and building an image
+/// all of its own: a command that takes longer is killed and fails, so a start that can't finish says why, where one
+/// that hung kept the app's alarm waiting on it for as long as the server ran (personal's GreptimeDB, 6 Dec).
+const STEP: Duration = Duration::from_secs(120);
+const BUILD: Duration = Duration::from_secs(20 * 60);
 
 struct Up {
     url: String,
@@ -57,14 +62,14 @@ async fn cloudflare(path: &str, body: serde_json::Value) -> Result<String, Strin
 }
 
 async fn podman(args: &[&str], env: &BTreeMap<String, String>) -> Result<String, String> {
-    let out = Command::new("podman")
-        .args(args)
-        .envs(env)
-        .env_remove("NOTIFY_SOCKET")
-        .kill_on_drop(true)
-        .output()
-        .await
-        .map_err(|e| match e.kind() {
+    let limit = if args[0] == "build" { BUILD } else { STEP };
+    let out = tokio::time::timeout(
+        limit,
+        Command::new("podman").args(args).envs(env).env_remove("NOTIFY_SOCKET").kill_on_drop(true).output(),
+    )
+    .await
+    .map_err(|_| format!("podman {} didn't finish within {limit:?}", args[0]))?
+    .map_err(|e| match e.kind() {
             std::io::ErrorKind::NotFound => {
                 "This server can't run the app's container: Podman isn't installed, which is all a server needs for one"
                     .to_string()
