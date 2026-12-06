@@ -2,8 +2,8 @@
 // `bun tooling/explore/explore.ts apps/google-chat-app/checks/events.ts`.
 //
 // Port of `apps/google-chat-app/server/checks/events.exs`, running Google Chat App on the runtime, its Actor real.
-import { type Scenario } from "../../../../tooling/explore/explore.ts";
-import { runtime, type Asker } from "../../../../tooling/explore/runtime.ts";
+import { type Scenario } from "../../../tooling/explore/explore.ts";
+import { runtime, type Asker } from "../../../tooling/explore/runtime.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);
 

@@ -2,8 +2,8 @@
 //
 // Port of `apps/google-chat-app/server/checks/watch.exs`, running Google Chat App on the runtime, its Actor real, with
 // Google Workspace Events, Google Chat and Pub/Sub as the scenario answers its requests.
-import { ask, clock, type Scenario } from "../../../../tooling/explore/explore.ts";
-import { runtime, type Asker } from "../../../../tooling/explore/runtime.ts";
+import { ask, clock, type Scenario } from "../../../tooling/explore/explore.ts";
+import { runtime, type Asker } from "../../../tooling/explore/runtime.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);
 
