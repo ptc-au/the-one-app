@@ -6,6 +6,7 @@
 //! it's ready, and leaves it first as it stops.
 use super::Server;
 use super::daemon::{self, Daemon};
+use super::liveness::Liveness;
 use super::tunnel::Tunnel;
 use crate::database::bucket::BucketStore;
 use client::serve::{Said, ServerUpdateStatus, Status};
@@ -55,6 +56,8 @@ pub struct Lifecycle {
     aside: AtomicBool,
     /// The status and build it last wrote in `servers/<key>/build`.
     written: Mutex<Option<(Status, String)>>,
+    /// Whether it does real work, which it says it's here only while.
+    liveness: Arc<Liveness>,
 }
 
 impl Lifecycle {
@@ -64,7 +67,6 @@ impl Lifecycle {
         let network = client::Network { address, token: token("network") };
         let installed = !server.config.development;
         Ok(Arc::new(Lifecycle {
-            server,
             daemon,
             tunnel,
             key,
@@ -75,6 +77,8 @@ impl Lifecycle {
             update: Mutex::default(),
             aside: AtomicBool::new(false),
             written: Mutex::default(),
+            liveness: Liveness::start(server.clone()),
+            server,
         }))
     }
 
@@ -91,8 +95,10 @@ impl Lifecycle {
             let stopped = *stopping.borrow();
             if say || stopped {
                 self.look_others().await;
-                self.tunnel.takes(self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
-                if let Err(why) = self.report().await {
+                let live = self.liveness.passes();
+                self.tunnel.takes(live && self.daemon.ready() && !stopped && !self.aside.load(Ordering::SeqCst));
+                // One that fails its liveness check says nothing, so the edge takes it as gone (`liveness`).
+                if (live || stopped) && let Err(why) = self.report().await {
                     eprintln!("Couldn't say this server's status at the edge, so it's said again: {why:#}");
                 }
             }

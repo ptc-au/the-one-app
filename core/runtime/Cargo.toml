@@ -89,6 +89,11 @@ stateright = "0.31"
 name = "scheduler"
 path = "checks/scheduler.rs"
 
+# A server's liveness check (`checks/liveness.rs`): `cargo test -p runtime --test liveness`.
+[[test]]
+name = "liveness"
+path = "checks/liveness.rs"
+
 [[test]]
 name = "database_lease"
 path = "checks/database_lease.rs"

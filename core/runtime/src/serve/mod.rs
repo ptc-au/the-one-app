@@ -15,6 +15,7 @@ pub mod execute;
 pub mod iroh;
 pub mod listen;
 pub mod listed;
+pub mod liveness;
 pub mod visible;
 pub mod network;
 pub mod platform;

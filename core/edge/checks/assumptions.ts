@@ -34,8 +34,8 @@ export const assumptions = [
   },
   {
     id: "server-heartbeat-works",
-    says: "A server says what it is at the edge, which is how it's here, only as its liveness check passes, which signs, reads servers' presence through the cache calls share, and asks its apps' process, each within 10 s, every 15 s; one that fails it for 5 minutes restarts (`OneCore.Liveness`).",
-    doc: "core/server/lib/one_core/liveness.ex",
+    says: "A server says what it is at the edge, which is how it's here, and takes calls through the tunnel, only as its liveness check passes, which asks each of its isolates' threads through its async runtime, from a thread of its own, within 10 s, every 15 s; one that fails it for 5 minutes exits, so its `one serve run` ends, which the system starts again (`core/runtime/src/serve/liveness.rs`, checked in `core/runtime/checks/liveness.rs`).",
+    doc: "core/runtime/src/serve/liveness.rs",
     rulesOut: "a server that hung staying here and ready at the edge, and cover in the update, for good (`keepsHung` in `checks/update.ts` shows what breaks without it)",
   },
   {
