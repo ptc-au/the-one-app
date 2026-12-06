@@ -9,6 +9,9 @@
 //
 // A pull request is a push to `refs/pull/<name>` by anyone who may read the repo. The repo's editors merge it into the
 // branch it's for, or close it.
+//
+// Why self-hosted Git: non-technical family/staff and their AIs can version, share and fork apps inside the network
+// with zero GitHub accounts or GitHub org setup, with everything kept in R2 and covered by Backups (`VISION.md`).
 import { defineApp, mutation, onHook, query, RefusedError, type Artifact, type CallContext, type Database, type Env, type JsonObject } from "one";
 import { Repos } from "./locks.ts";
 import * as Mirror from "./mirror.ts";

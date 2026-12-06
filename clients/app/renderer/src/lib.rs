@@ -3,6 +3,8 @@
 //! Taffy and paints it with the UI library's design tokens (`tokens`) as a scene our renderer draws (`render`, copied
 //! from GPUI's), with text laid out by Parley (`text`), sending what the person does back as events.
 //! An agent or a test reads and drives it with the inspector (`inspect`).
+//! Why one custom GPU renderer across desktop, mobile and WASM on the web: keeps a single rendering target while
+//! iterating with no DOM-vs-wgpu drift, and Rune is off the table.
 
 #[cfg(not(target_arch = "wasm32"))]
 mod clone;

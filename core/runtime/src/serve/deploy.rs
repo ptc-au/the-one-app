@@ -4,6 +4,8 @@
 //! already running stays. Then its source and its build are kept in the bucket, where every server loads it from
 //! (`<owner>/apps/<name>/commits/<commit>/<generation>/`: `source.zip` and `build.zip`), and its listing is written
 //! over the one this read, which is what makes it live for the network's other servers (`listed`).
+//! Why Bun + Vite builds stay on the server: enables 0.4–1.3 s `git push` deploys and pasting any GitHub URL from a
+//! phone in the App Store with zero CI setup.
 use super::listed::Seen;
 use super::{Principal, Server, core_apps};
 use crate::database::bucket::{BucketStore, WriteStatus};

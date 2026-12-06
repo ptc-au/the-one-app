@@ -6,6 +6,8 @@
 //! network's address, which the edge passes `/relay` of on to that tunnel (`core/edge/relay/relay.ts`): it helps two
 //! of them connect directly, and carries their traffic where no direct path exists. It's plain HTTP here, Cloudflare
 //! holding the TLS, and has no QUIC address discovery, which needs UDP that a tunnel doesn't carry.
+//! Why self-hosted: n0's free public relays are rate-limited with no SLA (dev only), and managed Pro ($19/mo) breaks
+//! the $5–10/mo self-hosted budget (`VISION.md`).
 //!
 //! It admits only the network's own, as the edge says of each key and the token it shows (`/relay/admits`), and keeps
 //! which devices are connected, by which runs of their clients, which the server says at the edge as it says what it is
