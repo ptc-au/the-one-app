@@ -290,27 +290,24 @@ const FORM: &str = "application/x-www-form-urlencoded";
 
 /// Asks the network's edge at `url`, with `body` signed by `key`. Gives whether it agreed, and what it said.
 async fn ask_edge(url: &str, key: &SecretKey, content_type: &str, body: String) -> Result<(bool, Value)> {
-    ask_edge_within(url, key, content_type, body, CONNECT * 3).await
+    ask_edge_within(url, key, content_type, body, Some(CONNECT * 3)).await
 }
 
-/// Asks as `ask_edge` does, waiting up to `wait` for the answer.
-async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: String, wait: Duration) -> Result<(bool, Value)> {
+/// Asks as `ask_edge` does, waiting up to `wait` for the answer, or for as long as it takes.
+async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: String, wait: Option<Duration>) -> Result<(bool, Value)> {
     let parsed: reqwest::Url = url.parse().with_context(|| format!("{url} isn't an address"))?;
     let network = Network { address: parsed.origin().ascii_serialization(), token: String::new() };
-    let request = || Ok(web()?.post(url).timeout(wait).header("content-type", content_type).body(body.clone()));
+    let request = || {
+        let asked = web()?.post(url).header("content-type", content_type).body(body.clone());
+        Ok(match wait {
+            Some(wait) => asked.timeout(wait),
+            None => asked,
+        })
+    };
     let (status, response) = ask(&network, key, parsed.path(), &body, request).await?;
     Ok((status.is_success(), response))
 }
 
-/// How long a request asked of the edge (`Client::held`) is waited for: past the 28 s the edge holds one for a server.
-const HELD: Duration = Duration::from_secs(35);
-
-/**
- * How long a request that isn't in the background is asked of the edge again, each time it says no server took it, for
- * the network's Cloudflare server it woke to start (`Client::held`): a cold wake takes longer than the edge's hold, and PTC's
- * took over a minute on 6 Dec. The edge says it only where no server took the request, so asking again is safe.
- */
-const WAKE: Duration = Duration::from_secs(300);
 
 /// How far this device's clock is from the edge's, in milliseconds, as the edge last said (`ask`).
 static SKEW: AtomicI64 = AtomicI64::new(0);
@@ -598,32 +595,21 @@ impl Client {
 
     /// Asks its network's edge `message`, signed by this device's key, as it would ask a server, for when none answers
     /// over iroh, as when the machine every server ran on is off or its network dropped: the edge holds it until a
-    /// server takes it (`HOLD` in `core/edge/origin.ts`), and wakes the network's Cloudflare server for it, which then
-    /// answers it. Unanswered (`unanswered`) where the edge found none within its hold or couldn't be asked, or this
-    /// network has no edge.
+    /// server takes it, for as long as this waits (`forward` in `core/edge/origin.ts`), which is till the request's own
+    /// timeout ends it (`rpc`), and wakes the network's Cloudflare server for it, which then answers it. Unanswered
+    /// (`unanswered`) where the edge couldn't be asked, as a device that's offline is, or this network has no edge.
     pub(crate) async fn held(&self, message: &[u8], background: bool) -> Result<Vec<u8>> {
         let Some(address) = self.address.as_deref() else { return Err(crate::rpc::unanswered().into()) };
         let url = format!("{}/mcp", address.trim_end_matches('/'));
-        // Longer than the edge holds it, as the request's own timeout ends it first (`rpc`).
-        // Not asked at all, it's unanswered as it was over iroh, as a device that's offline is.
-        let began = std::time::Instant::now();
-        let response = loop {
-            let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, HELD)
-                .await
-                .map_err(|_| crate::rpc::unanswered())?;
-            let none = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NO_SERVER_ANSWERED"));
-            // The edge reached and no server on: for a request in the background, which it neither holds nor wakes one
-            // for, that's the network asleep.
-            let asleep = response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"));
-            // One that woke the Cloudflare server waits for it: the edge held it for a server and none took it yet.
-            if none && !background && began.elapsed() < WAKE {
-                continue;
-            }
-            if none || asleep {
-                return Err(if background { crate::rpc::asleep() } else { crate::rpc::unanswered() }.into());
-            }
-            break response;
-        };
+        let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None)
+            .await
+            .map_err(|_| crate::rpc::unanswered())?;
+        let says = |reason: &str| response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == reason));
+        // The edge reached and no server on: for a request in the background, which it neither holds nor wakes one
+        // for, that's the network asleep.
+        if says("NO_SERVER_ANSWERED") || says("NETWORK_ASLEEP") {
+            return Err(if background { crate::rpc::asleep() } else { crate::rpc::unanswered() }.into());
+        }
         Ok(serde_json::to_vec(&response)?)
     }
 

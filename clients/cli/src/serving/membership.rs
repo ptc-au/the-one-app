@@ -108,7 +108,8 @@ pub(super) fn keyed(here: &Here) -> bool {
 }
 
 /// How long the index of the core's builds may take to read, a small file: the network may stall with the connection open,
-/// which nothing else ends, and a server's start waits on it (the Cloudflare server's calls are held 28 s, `core/edge/server/decide.ts`).
+/// which nothing else ends, and a server's start waits on it, as do the calls the edge holds for it: a small file comes in
+/// a second or two, so one not read in 10 s is taken as stalled and read again on the next start.
 const RELEASED_WITHIN: Duration = Duration::from_secs(10);
 
 /// The core's latest release for this kind of machine (`RELEASES`), which a server takes where no server gives it its
