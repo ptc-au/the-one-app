@@ -130,10 +130,10 @@ impl Lifecycle {
     /// them all. Where the edge can't say, it stays as it was.
     async fn look_others(&self) {
         let listed = self.server.server_keys().await.unwrap_or_default();
-        match super::switch::others(&self.network, &self.key, &listed, &self.server.config.key).await {
+        match others(&self.network, &self.key, &listed, &self.server.config.key).await {
             Ok(others) => {
                 self.server.actors.gone(others.gone);
-                if super::switch::on_cloudflare() && self.aside.swap(others.ready, Ordering::SeqCst) != others.ready {
+                if on_cloudflare() && self.aside.swap(others.ready, Ordering::SeqCst) != others.ready {
                     eprintln!("{}", if others.ready { "This Cloudflare server steps aside while another of the network's servers is ready" } else { "This Cloudflare server is back: no other of the network's servers is ready" });
                 }
             }
@@ -386,4 +386,46 @@ async fn listed(status: &Status, from: &Pair) -> bool {
             false
         }
     }
+}
+
+/// Whether this is the network's Cloudflare server (`core/edge/server`), which its Durable Object starts with `ONE_CLOUDFLARE`.
+pub fn on_cloudflare() -> bool {
+    std::env::var("ONE_CLOUDFLARE").is_ok_and(|value| value == "1")
+}
+
+/// How recently a server that isn't connected was seen, in milliseconds, for it to be coming back (`OneCore.Servers`'s `@left`).
+const LEFT: i64 = 60_000;
+
+/// What the edge says of the network's servers other than this one: whether one is ready, and which are gone: not here
+/// as ready, starting or stopping, connected, or seen within `LEFT`, which one restarting onto an update is.
+pub struct Others {
+    pub ready: bool,
+    /// The servers that aren't here, or are aside (a Cloudflare server takes no calls): a database whose lease one holds is taken over.
+    pub gone: Vec<String>,
+}
+
+/// What the edge says of the servers `listed`, but for `me`, as the server whose key is `key` asks (`core/edge/relay/presence.ts`).
+pub async fn others(network: &client::Network, key: &::iroh::SecretKey, listed: &[String], me: &str) -> anyhow::Result<Others> {
+    let keys: Vec<&str> = listed.iter().map(String::as_str).filter(|listed| *listed != me).collect();
+    if keys.is_empty() {
+        return Ok(Others { ready: false, gone: vec![] });
+    }
+    let path = "/presence";
+    let mut request = client::web()?.get(format!("{}{path}", network.address.trim_end_matches('/'))).query(&[("keys", keys.join(","))]);
+    for (name, value) in network.signed(key, path, "")? {
+        request = request.header(name, value);
+    }
+    let presence: Value = request.timeout(Duration::from_secs(10)).send().await?.error_for_status()?.json().await?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis() as i64;
+    let at = |key: &&str| presence["presence"][*key].clone();
+    let here = |at: &Value| {
+        at["server_ready"] == true
+            || matches!(at["server_daemon_status"].as_str(), Some("starting" | "stopping"))
+            || at["connected"] == true
+            || at["last_seen"].as_i64().is_some_and(|seen| now - seen < LEFT)
+    };
+    Ok(Others {
+        ready: keys.iter().any(|key| at(key)["server_ready"] == true),
+        gone: keys.iter().filter(|key| !here(&at(key)) || at(key)["server_ready_reason"] == "aside").map(|key| key.to_string()).collect(),
+    })
 }

@@ -144,36 +144,10 @@ pub fn parse_numbered_key(key: &str) -> Option<u64> {
     key.rsplit('/').next()?.parse::<u64>().ok()
 }
 
-/// Folder bucket link token (replaces `Base.url_encode64(:erlang.term_to_binary({folder, key, mode, until}))`).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FolderToken {
-    pub folder: String,
-    pub key: String,
-    pub mode: String,
-    pub until: i64,
-}
-
-impl FolderToken {
-    pub fn encode(&self) -> Result<String> {
-        let json = serde_json::to_vec(self).context("encode folder token")?;
-        Ok(URL_SAFE_NO_PAD.encode(json))
-    }
-
-    pub fn decode(token: &str) -> Result<Self> {
-        let bytes = URL_SAFE_NO_PAD.decode(token).context("decode folder token base64")?;
-        serde_json::from_slice(&bytes).context("decode folder token JSON")
-    }
-}
-
 fn sha256_jcs(value: &serde_json::Value) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(serde_json_canonicalizer::to_vec(value).expect("JSON values canonicalize"));
     hasher.finalize().into()
-}
-
-/// Runtime-neutral version code hash (`apps/version.ex:72-74`): lowercase hex SHA-256 of JCS(files).
-pub fn version_code_hash(files: &serde_json::Value) -> String {
-    hex::encode(sha256_jcs(files))
 }
 
 /// What a write asks, as `serve/writes.rs` keeps it by its key: URL-safe base64 (no pad) SHA-256 of JCS([name, inputs]).
@@ -182,12 +156,3 @@ pub fn writes_asked_hash(name: &str, inputs: &serde_json::Value) -> String {
     URL_SAFE_NO_PAD.encode(sha256_jcs(&pair))
 }
 
-/// Runtime-neutral tools list ETag (`mcp.ex:589`): URL-safe base64 (no pad) SHA-256 of JCS(tools).
-pub fn tools_etag_hash(tools: &serde_json::Value) -> String {
-    URL_SAFE_NO_PAD.encode(sha256_jcs(tools))
-}
-
-/// Runtime-neutral agent-skills fingerprint (`apps/agent-skills/server/agent_skills.ex:74`): lowercase hex SHA-256 of JCS(skills).
-pub fn skills_fingerprint_hash(skills: &serde_json::Value) -> String {
-    hex::encode(sha256_jcs(skills))
-}

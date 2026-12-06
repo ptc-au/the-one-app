@@ -121,31 +121,6 @@ impl SqlTx<'_> {
         Ok(out)
     }
 
-    /// Copies every row of every table of the SQLite file at `from`, whose schema is this database's, into it: how
-    /// many. A network's data comes in this way as it moves to the runtime (`src/bin/convert.rs`).
-    pub fn copy_from(&mut self, from: &Path) -> Result<u64> {
-        let source = rusqlite::Connection::open_with_flags(from, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let tables: Vec<String> = source
-            .prepare("select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' order by name")?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        let mut copied = 0;
-        for table in tables {
-            let mut read = source.prepare(&format!("select * from \"{table}\""))?;
-            let width = read.column_count();
-            let marks = vec!["?"; width].join(", ");
-            // In place of a row a migration put there.
-            let mut write = self.conn.prepare(&format!("insert or replace into \"{table}\" values ({marks})"))?;
-            let mut rows = read.query([])?;
-            while let Some(row) = rows.next()? {
-                let values: Vec<SqlVal> = (0..width).map(|i| row.get(i)).collect::<rusqlite::Result<_>>()?;
-                write.execute(rusqlite::params_from_iter(values))?;
-                copied += 1;
-            }
-        }
-        Ok(copied)
-    }
-
     /// `ctx.storage.setAlarm(scheduledTime)`, or `deleteAlarm()` with `None`.
     pub fn set_alarm(&mut self, at: Option<i64>) -> Result<()> {
         self.conn.execute_batch(ALARM_DDL)?;

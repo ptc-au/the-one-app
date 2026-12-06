@@ -19,7 +19,7 @@ use client::serve::Said;
 use runtime::serve::daemon::Daemon;
 use runtime::serve::presence::Lifecycle;
 use runtime::serve::tunnel::Tunnel;
-use runtime::serve::{Config, Server, code, switch};
+use runtime::serve::{Config, Server, code};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -58,9 +58,7 @@ fn main() -> Result<()> {
     if flags.contains_key("check") {
         let exe = std::env::current_exe()?;
         runtime::apps::Tools::given(&exe, flag("runtime").map(Into::into), flag("ui").map(Into::into)).install()?;
-        for program in ["isolate", "convert"] {
-            anyhow::ensure!(exe.with_file_name(program).is_file(), "{program} isn't beside serve");
-        }
+        anyhow::ensure!(exe.with_file_name("isolate").is_file(), "isolate isn't beside serve");
         let build = std::env::var("ONE_BUILD").context("ONE_BUILD says which build this is")?;
         println!("{}", Said::Checked { build });
         return Ok(());
@@ -114,20 +112,6 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     if let Some(daemon) = &daemon {
         daemon.read(rt.handle().clone());
-        let convert = std::env::current_exe()?.with_file_name("convert");
-        // It builds the apps it converts as this server does, with the tools this server has.
-        let mut args = vec![];
-        for tool in ["runtime", "ui"] {
-            args.extend(flag(tool).map(|path| (if tool == "ui" { "--ui" } else { "--runtime" }, path)));
-        }
-        // The edge and this server's key read the people's encrypted databases (`convert network`).
-        if let Some(address) = &config.address {
-            args.extend([("--address", address.clone()), ("--key", work.join("key").display().to_string())]);
-        }
-        let network = client::Network { address: config.address.clone().unwrap_or_default(), token: runtime::serve::presence::token("network") };
-        let key = client::key(&work.join("key"))?;
-        let edge = switch::Edge { network: &network, key: &key, name: &config.name, build: &code.build, installed: !config.development };
-        rt.block_on(switch::converted(&bucket, daemon, &config.key, &convert, &work.join("convert"), &args, &edge))?;
     }
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, code, rt.handle().clone()))?;

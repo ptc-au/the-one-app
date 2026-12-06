@@ -32,7 +32,6 @@ ciborium = "0.2"
 # RFC 8785 canonical JSON, which the runtime-neutral hashes are of.
 serde_json_canonicalizer = "0.3"
 zstd = "0.13"
-eetf = "0.10"
 swc_common = "28"
 swc_ts_fast_strip = "61"
 ureq = "3"

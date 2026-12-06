@@ -24,7 +24,6 @@ pub mod reach;
 pub mod renames;
 pub mod resources;
 pub mod search;
-pub mod switch;
 pub mod security;
 pub mod servers;
 pub mod skills;

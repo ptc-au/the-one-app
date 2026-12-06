@@ -38,7 +38,7 @@ pub struct ActorHost {
     /// The databases with a transaction open, a turn of JavaScript's, and whether it set the alarm: another waits.
     open: Mutex<HashMap<ActorId, bool>>,
     closed: Condvar,
-    /// The network's servers that aren't here (`serve::switch::others`): a database whose lease one holds is taken over.
+    /// The network's servers that aren't here (`serve::presence::others`): a database whose lease one holds is taken over.
     gone: Mutex<HashSet<String>>,
 }
 

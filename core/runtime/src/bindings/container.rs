@@ -17,7 +17,7 @@ use tokio::process::Command;
 use tokio::sync::Mutex;
 
 use crate::database::bucket::{BucketStore, S3Bucket};
-use crate::serve::switch::on_cloudflare;
+use crate::serve::presence::on_cloudflare;
 
 /// How long a container nobody starts stays up, unless `start` says.
 const IDLE: Duration = Duration::from_secs(600);
