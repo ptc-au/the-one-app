@@ -66,6 +66,9 @@ prost = "0.14"
 hmac = "0.12"
 md5 = { package = "md-5", version = "0.11" }
 mime_guess = "2"
+# Native image and PDF rasterizer for `env.IMAGES` (`src/bindings/images.rs`).
+hayro = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 
 # Stopping a command's whole process group once it runs out of time (`env.SHELL`).
 [target.'cfg(unix)'.dependencies]

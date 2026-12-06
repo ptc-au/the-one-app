@@ -960,11 +960,107 @@ export interface Runtime {
   wall(server?: string): Promise<{ readonly server: string; readonly lacks: string | null }>;
 }
 
+/** Bytes accepted by `env.IMAGES`: a host stream from `BLOBS`/`FETCH`/`ASSETS`, or in-memory bytes. */
+export type ImageSource = ReadableStream<Uint8Array> | Uint8Array | ArrayBuffer;
+
+export type ImageFormat = "image/jpeg" | "image/png" | "image/webp";
+
+/** Metadata from `env.IMAGES.info(source)`: dimensions for a photo, or per-page text detection for a PDF. */
+export type ImageInfoResponse =
+  | {
+      readonly format: ImageFormat;
+      readonly width: number;
+      readonly height: number;
+      readonly fileSize: number;
+    }
+  | {
+      readonly format: "application/pdf";
+      readonly fileSize: number;
+      readonly pages: readonly { readonly typed: boolean }[];
+    };
+
+export interface ImageInputOptions {
+  /** PDF page to rasterize, 0-based (default 0). */
+  readonly page?: number;
+  /** Long side in pixels to rasterize a PDF page at, before transforms (default 1600). */
+  readonly render?: number;
+}
+
+export interface ImageTransform {
+  /** Target width in pixels. */
+  readonly width?: number;
+  /** Target height in pixels. */
+  readonly height?: number;
+  /** How to fit within width/height: `"scale-down"` (default, never enlarges), `"contain"` (scales up or down preserving aspect ratio), `"cover"`, `"crop"`, or `"pad"`. */
+  readonly fit?: "scale-down" | "contain" | "cover" | "crop" | "pad";
+  /** Fractional crop region `[0..1]` from the top-left. */
+  readonly crop?: { readonly left: number; readonly top: number; readonly right: number; readonly bottom: number };
+  /** Clockwise rotation in degrees. */
+  readonly rotate?: 0 | 90 | 180 | 270;
+}
+
+export interface ImageDrawOptions {
+  readonly top?: number;
+  readonly left?: number;
+  readonly bottom?: number;
+  readonly right?: number;
+  /** Overlay opacity from 0 to 1 (default 1). */
+  readonly opacity?: number;
+}
+
+export interface ImageDrawRect {
+  /** Fractional rectangle `[0..1]` from top-left to fill. */
+  readonly left: number;
+  readonly top: number;
+  readonly right: number;
+  readonly bottom: number;
+  /** Hex fill color (default `"#373737"`). */
+  readonly fill?: string;
+}
+
+export interface ImageOutputOptions {
+  /** Output MIME type (default `"image/jpeg"`). */
+  readonly format?: ImageFormat;
+  /** JPEG quality 1-100 (default 85). */
+  readonly quality?: number;
+}
+
+export interface ImageTransformationResult {
+  /** The encoded output as a host stream (never enters V8 unless read). */
+  image(): ReadableStream<Uint8Array>;
+  /** A `Response` whose body streams the output from the host, with its `content-type`. */
+  response(): Response;
+  /** Output MIME type (`"image/jpeg"`, `"image/png"`, `"image/webp"`, or `"application/pdf"`). */
+  contentType(): string;
+  /** Output width in pixels (0 for PDFs). */
+  readonly width: number;
+  /** Output height in pixels (0 for PDFs). */
+  readonly height: number;
+}
+
+export interface ImageTransformer {
+  transform(options: ImageTransform): ImageTransformer;
+  draw(overlay: ImageSource | ImageTransformer, options?: ImageDrawOptions): ImageTransformer;
+  draw(rect: ImageDrawRect): ImageTransformer;
+  output(options?: ImageOutputOptions): Promise<ImageTransformationResult>;
+}
+
+/** `env.IMAGES`: native image and PDF rasterizer, following Cloudflare Workers' Images binding. */
+export interface Images {
+  /** Inspects a photo's dimensions and format, or a PDF's pages (whether each has text or is only a scan). */
+  info(source: ImageSource): Promise<ImageInfoResponse>;
+  /** Opens a photo (JPEG, PNG or WebP, auto-oriented from EXIF) or a PDF page for chained transforms and output. */
+  input(source: ImageSource, options?: ImageInputOptions): ImageTransformer;
+  /** Joins JPEG photos into one PDF, one A4-wide page per photo. */
+  pdf(pages: readonly ImageSource[]): Promise<ImageTransformationResult>;
+}
+
 export interface Bindings<D extends Actor<any> = Actor> {
   // Anywhere.
   readonly DB: Database<D>;
   readonly BLOBS: Blobs;
   readonly FETCH: Fetch;
+  readonly IMAGES: Images;
   readonly APPS: Apps;
   readonly ASSETS: Assets;
   readonly SECRETS: Secrets;
@@ -1003,7 +1099,7 @@ export type DeviceBinding = "INSPECTOR" | "CHROME" | "DESKTOP" | "ACCESSIBILITY"
  * (a device with the device's own, called directly), else on the active server. A device has these and a device's own
  * (and `BLOBS`, which it asks its server for); a server has all the rest.
  */
-export type PortableBinding = "FETCH" | "APPS" | "ASSETS";
+export type PortableBinding = "FETCH" | "IMAGES" | "APPS" | "ASSETS";
 
 /** The bindings a function uses, by name: `Env<"DB" | "AI">`, or `Env<"DB", Board>` for the app's own `Actor`. */
 export type Env<K extends BindingName = never, D extends Actor<any> = Actor> = { readonly [P in K]: Bindings<D>[P] };

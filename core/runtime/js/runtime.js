@@ -441,12 +441,97 @@ function deviceBindings(app) {
   };
 }
 
+const IMAGE_PIPELINE = Symbol("imagePipeline");
+
+function imageResult(r) {
+  const host = new HostBlob(r.blob);
+  return Object.freeze({
+    width: r.width,
+    height: r.height,
+    contentType: () => r.contentType,
+    image: () => host.stream(),
+    response: () => new Response(host, { headers: { "content-type": r.contentType } }),
+  });
+}
+
+async function resolveImageSteps(steps) {
+  const out = [];
+  for (const step of steps) {
+    if (step.kind === "drawImage") {
+      const over = step.overlay;
+      if (over && typeof over === "object" && IMAGE_PIPELINE in over) {
+        const p = over[IMAGE_PIPELINE];
+        out.push({
+          kind: "drawImage",
+          blob: (await blob(p.source)).id,
+          input: p.input,
+          steps: await resolveImageSteps(p.steps),
+          ...step.options,
+        });
+      } else {
+        out.push({
+          kind: "drawImage",
+          blob: (await blob(over)).id,
+          input: {},
+          steps: [],
+          ...step.options,
+        });
+      }
+    } else {
+      out.push(step);
+    }
+  }
+  return out;
+}
+
+function imageTransformer(source, input = {}, steps = []) {
+  return Object.freeze({
+    [IMAGE_PIPELINE]: { source, input, steps },
+    transform(options) {
+      return imageTransformer(source, input, [...steps, { kind: "transform", ...options }]);
+    },
+    draw(overlayOrRect, options) {
+      if (
+        overlayOrRect &&
+        typeof overlayOrRect === "object" &&
+        !(overlayOrRect instanceof HostBlob) &&
+        !(overlayOrRect instanceof Uint8Array) &&
+        !(overlayOrRect instanceof ArrayBuffer) &&
+        typeof overlayOrRect.getReader !== "function" &&
+        !(IMAGE_PIPELINE in overlayOrRect)
+      ) {
+        return imageTransformer(source, input, [...steps, { kind: "drawRect", ...overlayOrRect }]);
+      }
+      return imageTransformer(source, input, [...steps, { kind: "drawImage", overlay: overlayOrRect, options: options ?? {} }]);
+    },
+    async output(options = {}) {
+      const id = (await blob(source)).id;
+      const resolved = await resolveImageSteps(steps);
+      return imageResult(await binding("images", { op: "transform", blob: id, input, steps: resolved, output: options }));
+    },
+  });
+}
+
+const IMAGES = Object.freeze({
+  async info(source) {
+    return binding("images", { op: "info", blob: (await blob(source)).id });
+  },
+  input(source, options = {}) {
+    return imageTransformer(source, options);
+  },
+  async pdf(pages) {
+    const blobs = await Promise.all(Array.from(pages, async (p) => (await blob(p)).id));
+    return imageResult(await binding("images", { op: "pdf", blobs }));
+  },
+});
+
 /** The bindings in `env` for a version of an app, a call's subject, and whether its function is a query, which only reads: its database's, and the queries it calls. */
 function bindingsFor(ns, app, subject, reading = false) {
   const cls = databaseClass(ns);
   const db = storage(reading);
   const env = {
     FETCH: fetch,
+    IMAGES,
     ASSETS: Object.freeze({
       // The files deployed with the app, by their paths in its code's folder, as Workers' static assets.
       async fetch(input) {

@@ -94,6 +94,7 @@ A mutation sets the alarm with `await env.DB.setAlarm(at)`, and reaches the clas
 | `DB` | The database (above). |
 | `BLOBS` | The subject's artifact of this app, with an R2 bucket's API (`get`, `put`, `head`, `list`, `delete`); `create` and `open` reach other artifacts. |
 | `FETCH` | `fetch`. With `{ vault: "<item>" }` the edge adds that Vault item's secret or OAuth token, so code never sees it. |
+| `IMAGES` | Native image and PDF rasterizer, following Workers' Images binding: `info(source)` (dimensions or PDF pages' `typed`), `input(source, { page?, render? }).transform(...).draw(...).output({ format, quality })`, and `pdf(pages)` to join JPEGs into one PDF. |
 | `APPS` | `call(app, tool, args)` another app's query or mutation, as the same subject. |
 | `ASSETS` | The files deployed with the app, as Workers' static assets: `fetch(path)`. |
 | `AI` | Workers AI's `run(model, { messages })`, through the network's AI Gateway. Servers only. |
@@ -110,8 +111,7 @@ query cache and optimistic mutations.
 
 ## Bytes
 
-Big bytes stay in the host. A blob's `body`, a `fetch` response's body and an asset's are host streams: pass them on
-(to `put`, to `FETCH`, or in a `Response`) and they never enter V8. A tool that answers a file returns a `Response`:
+Big bytes stay in the host. A blob's `body`, a `fetch` response's body, an `IMAGES` output's `image()`/`response()`, and an asset's are host streams: pass them on (to `put`, to `FETCH`, to `IMAGES`, or in a `Response`) and they never enter V8. A tool that answers a file returns a `Response`:
 
 ```ts
 const blob = await env.BLOBS.get(args.key);

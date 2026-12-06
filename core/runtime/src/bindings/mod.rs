@@ -6,6 +6,7 @@ pub mod container;
 pub mod duckdb;
 pub mod edge;
 pub mod fetch;
+pub mod images;
 pub mod program;
 pub mod push;
 pub mod runtime;
@@ -332,7 +333,7 @@ fn killed() -> JsErrorBox {
 pub fn check_permission(permissions: &[String], name: &str, args: &Value) -> Result<(), String> {
     let has = |needed: &str| permissions.iter().any(|p| p == needed);
     match name {
-        "sleep" => Ok(()),
+        "sleep" | "images" => Ok(()),
         "fetch" => {
             if let Some(vault) = args["vault"].as_str() {
                 let needed = format!("vault:{vault}");
@@ -470,7 +471,7 @@ pub fn op_binding(
     let work = async move {
         let (host, name, args) = (h, n, a);
         // An untrusted app's process asks its host, with its bytes over the pipe.
-        if let Some(forward) = forward.filter(|_| name != "sleep") {
+        if let Some(forward) = forward.filter(|_| name != "sleep" && name != "images") {
             let mut args = args.clone();
             if let Some(b) = args["blob"].as_u64().and_then(|b| host.borrow().blobs.get(b)) {
                 args["body"] = json!(crate::untrusted::hex(&b));
@@ -540,6 +541,26 @@ pub fn op_binding(
                         head["blob"] = json!(host.borrow().blobs.put(task, bytes));
                         Got::Value(head)
                     }
+                    Err(e) => Got::Failed(e),
+                }
+            }
+            "images" => {
+                let blobs = {
+                    let h = host.borrow();
+                    let mut map = std::collections::HashMap::new();
+                    for id in images::referenced_blobs(&args) {
+                        if let Some(b) = h.blobs.get(id) {
+                            map.insert(id, b);
+                        }
+                    }
+                    map
+                };
+                match images::run(args, blobs).await {
+                    Ok((mut head, Some(bytes))) => {
+                        head["blob"] = json!(host.borrow().blobs.put(task, bytes));
+                        Got::Value(head)
+                    }
+                    Ok((head, None)) => Got::Value(head),
                     Err(e) => Got::Failed(e),
                 }
             }

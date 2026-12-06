@@ -173,7 +173,7 @@ pub const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCES
 
 /// The bindings a device's runtime gives as well as a server's (`one.d.ts`'s `PortableBinding`). A function that also
 /// uses a device's, with `BLOBS` its device asks its server for (`one/platform`), runs on that device.
-pub const PORTABLE_BINDINGS: [&str; 3] = ["FETCH", "APPS", "ASSETS"];
+pub const PORTABLE_BINDINGS: [&str; 4] = ["FETCH", "IMAGES", "APPS", "ASSETS"];
 
 /// Refuses a version whose schedule's cron isn't one.
 pub fn crons(app: &str, described: &Value) -> Result<()> {
