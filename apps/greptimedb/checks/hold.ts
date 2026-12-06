@@ -13,7 +13,7 @@
 // it may run until 30 s past the last `until` its server wrote. The invariant: no GreptimeDB starts while another may
 // still run, as GreptimeDB has no fencing of what it writes to its bucket. `MUTANT=skew` takes a hold as soon as its
 // `until` passes, and `MUTANT=unfenced` has a container start whatever the hold says: each must fail.
-import { ask, clock, step, Unanswered, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { ask, clock, step, Unanswered, type Scenario } from "../../../tooling/explore/explore.ts";
 import { type HoldBlob, holds, LEASE, released, take as takeHold } from "../server/hold.ts";
 
 const take: typeof takeHold =

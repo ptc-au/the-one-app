@@ -2,9 +2,9 @@
 // It runs Permissions on the runtime over the network's bucket (`tooling/explore/bucket.ts`), with the server stopping at
 // any step of the move, or the bucket or an app losing a call, then asks again with nothing stopping, and checks the
 // artifact ends up moved whole.
-import { Bucket } from "../../../../tooling/explore/bucket.ts";
-import { Unanswered, type Run, type Scenario } from "../../../../tooling/explore/explore.ts";
-import { alone, runtime } from "../../../../tooling/explore/runtime.ts";
+import { Bucket } from "../../../tooling/explore/bucket.ts";
+import { Unanswered, type Run, type Scenario } from "../../../tooling/explore/explore.ts";
+import { alone, runtime } from "../../../tooling/explore/runtime.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);
 

@@ -1,6 +1,6 @@
 // The world outside the Vault, for its checks: what the edge and the other apps answer its bindings, each an `ask` of
 // the model checker's (`tooling/explore/runtime.ts`). The Vault itself runs on the real runtime.
-import { runtime } from "../../../../tooling/explore/runtime.ts";
+import { runtime } from "../../../tooling/explore/runtime.ts";
 
 export const rt = runtime(new URL("..", import.meta.url).pathname);
 

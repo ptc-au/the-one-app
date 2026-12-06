@@ -9,8 +9,8 @@
 // the alarm set no later than it; and once the alarm has run, and every event a cut request didn't finish is told
 // again, with Google answering, Chat holds what Agent Board says: each message once, with its latest text, and nothing of
 // a deleted one.
-import { clock, step, type Scenario } from "../../../../tooling/explore/explore.ts";
-import { runtime } from "../../../../tooling/explore/runtime.ts";
+import { clock, step, type Scenario } from "../../../tooling/explore/explore.ts";
+import { runtime } from "../../../tooling/explore/runtime.ts";
 import { split } from "../server/outbox.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);

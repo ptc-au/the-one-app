@@ -4,9 +4,9 @@
 // (`tooling/explore/bucket.ts`), where a call may stop at any step, or two of the clock's run at once.
 // After each interleaving, and the clock of three later days on a holder that didn't stop, the item's row is gone and
 // so is every blob of it, however the record reads: with a `since` or, as one an older build wrote, without.
-import { Bucket } from "../../../../tooling/explore/bucket.ts";
-import { clock, type Scenario } from "../../../../tooling/explore/explore.ts";
-import { runtime } from "../../../../tooling/explore/runtime.ts";
+import { Bucket } from "../../../tooling/explore/bucket.ts";
+import { clock, type Scenario } from "../../../tooling/explore/explore.ts";
+import { runtime } from "../../../tooling/explore/runtime.ts";
 import type { Item } from "../server/items.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);

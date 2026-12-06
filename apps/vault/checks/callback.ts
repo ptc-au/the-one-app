@@ -6,7 +6,7 @@
 // tokens for a code once (RFC 6749 4.1.2). After each interleaving: the code was sent once at most; a sign-in that
 // ended says how it did, never `failed` where its item was signed in with the code's tokens nor `ok` where it wasn't;
 // and its page, asked once the sign-in has waited too long, says `ok` wherever its item was signed in.
-import { clock, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { clock, type Scenario } from "../../../tooling/explore/explore.ts";
 import { ALICE, rt, world, type World } from "./world.ts";
 
 const STATE = `${btoa(ALICE).replaceAll("=", "")}.state`;

@@ -4,7 +4,7 @@
 // through the real `fetch`, on the runtime). Two jobs use it at once, and its person allows it and takes that back at any step. After
 // each interleaving: the item asks to be allowed exactly when the last use the code heard was refused, and its person
 // was notified once at most, however many times it asked.
-import { step, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { step, type Scenario } from "../../../tooling/explore/explore.ts";
 import { ALICE, rt, world, type World } from "./world.ts";
 
 const GMAIL = { subject: ALICE, caller: { kind: "person", user: ALICE, app: "gmail" } };

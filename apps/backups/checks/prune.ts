@@ -9,9 +9,9 @@
 // an hour old, and the next backup after that removes it. The same holds where the database never kept any of it, as
 // after a restore of the network, which a backup reads back from the storage's lists first. And two asked at once make
 // one backup, the other told it's under way.
-import { Bucket } from "../../../../tooling/explore/bucket.ts";
-import { clock, type Scenario } from "../../../../tooling/explore/explore.ts";
-import { runtime } from "../../../../tooling/explore/runtime.ts";
+import { Bucket } from "../../../tooling/explore/bucket.ts";
+import { clock, type Scenario } from "../../../tooling/explore/explore.ts";
+import { runtime } from "../../../tooling/explore/runtime.ts";
 import { ENVIRONMENT, Store } from "./storage.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);

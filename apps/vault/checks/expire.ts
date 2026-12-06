@@ -3,7 +3,7 @@
 // A handle is made to an item's field and a request is asked for (`handle`, `request`, on the runtime, `world.ts`),
 // each stopped at any step. After each interleaving: whatever is left to expire has the alarm set no later than it
 // goes, and once the alarm goes, what was due is gone and the alarm is set for what's left.
-import { clock, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { clock, type Scenario } from "../../../tooling/explore/explore.ts";
 import { ALICE, rt, world, type World } from "./world.ts";
 
 const DEVICE = { subject: ALICE, caller: { kind: "person", user: ALICE, device: "d1", client: { name: "one-cli", web: false } } };

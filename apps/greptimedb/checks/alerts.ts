@@ -12,7 +12,7 @@
 // interleave, stop or lose answers; and a judge that says no keeps it quiet, never firing. `MUTANT=any` takes a verdict
 // for whatever the alert is now, which must fail: a verdict that comes back after another server's fired the same
 // incident fires it again.
-import { ask, clock, Unanswered, type Scenario } from "../../../../tooling/explore/explore.ts";
+import { ask, clock, Unanswered, type Scenario } from "../../../tooling/explore/explore.ts";
 import { type Alert, evaluate, judged, JUDGING, type Row, type Verdict } from "../server/alerts.ts";
 
 type Event = { did: "fired" | "resolved"; key: string };

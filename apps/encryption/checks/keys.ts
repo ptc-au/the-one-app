@@ -5,9 +5,9 @@
 // is atomic (https://developers.cloudflare.com/r2/api/workers/workers-api-reference/#conditional-operations).
 //
 // A device's own slot of its person's key (`hold`) is one transaction of the app's database, so it has nothing to interleave.
-import { Bucket } from "../../../../tooling/explore/bucket.ts";
-import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
-import { runtime } from "../../../../tooling/explore/runtime.ts";
+import { Bucket } from "../../../tooling/explore/bucket.ts";
+import type { Run, Scenario } from "../../../tooling/explore/explore.ts";
+import { runtime } from "../../../tooling/explore/runtime.ts";
 import type { Choice } from "../server/chosen.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);

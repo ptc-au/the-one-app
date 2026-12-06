@@ -3,7 +3,7 @@
 //
 // Each reads the item, then awaits the seal and more while the other may write it (`set`, on the runtime). After each
 // interleaving: at most one replaced it, as the second sees the first's change (49d86afb8).
-import type { Scenario } from "../../../../tooling/explore/explore.ts";
+import type { Scenario } from "../../../tooling/explore/explore.ts";
 import { ALICE, rt, world, type World } from "./world.ts";
 const ME = { subject: ALICE, caller: { kind: "person", user: ALICE, device: "d1", client: { name: "one-cli", web: false } } };
 const set = (value: string) => () =>

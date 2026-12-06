@@ -6,13 +6,13 @@
 // backup asking Recently Deleted what it may be changing as the server's `env.HOOKS` would. Then it restores what the
 // backup holds of alice into the bucket emptied: each artifact of the item comes back whole or not at all. And a check
 // cut short at any step is carried on by the next, which reads the backup whole.
-import { Bucket } from "../../../../tooling/explore/bucket.ts";
-import { clock, type Scenario } from "../../../../tooling/explore/explore.ts";
-import { alone, database, runtime } from "../../../../tooling/explore/runtime.ts";
+import { Bucket } from "../../../tooling/explore/bucket.ts";
+import { clock, type Scenario } from "../../../tooling/explore/explore.ts";
+import { alone, database, runtime } from "../../../tooling/explore/runtime.ts";
 import { ENVIRONMENT, Store } from "./storage.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);
-const recently = runtime(new URL("../../../soft-delete/v8", import.meta.url).pathname);
+const recently = runtime(new URL("../../soft-delete", import.meta.url).pathname);
 recently.watched = true;
 const ALICE = { caller: { kind: "person", user: "users/alice" } };
 

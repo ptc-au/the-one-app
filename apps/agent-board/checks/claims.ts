@@ -1,8 +1,8 @@
 // Agent Board's task claims, leases, schedules, and deleted attachment cleanup in every interleaving:
 //   bun tooling/explore/explore.ts apps/agent-board/checks/claims.ts
-import { Bucket } from "../../../../tooling/explore/bucket.ts";
-import { clock, step, type Scenario } from "../../../../tooling/explore/explore.ts";
-import { alone, Failed, runtime } from "../../../../tooling/explore/runtime.ts";
+import { Bucket } from "../../../tooling/explore/bucket.ts";
+import { clock, step, type Scenario } from "../../../tooling/explore/explore.ts";
+import { alone, Failed, runtime } from "../../../tooling/explore/runtime.ts";
 
 // It runs Agent Board on the runtime, its `AgentBoard` Actor's database real, its own blobs the network's bucket
 // (`tooling/explore/bucket.ts`), and each event it emits a step.

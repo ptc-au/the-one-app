@@ -1,6 +1,6 @@
 // The network's own S3-compatible storage, for Backups' checks: what it answers the requests `server/storage.ts` sends
 // through `env.FETCH`, each one step that lands whole or not at all, an object written at the model checker's time.
-import type { Answers } from "../../../../tooling/explore/runtime.ts";
+import type { Answers } from "../../../tooling/explore/runtime.ts";
 
 export const ENVIRONMENT = { BACKUPS_BUCKET: "https://storage.example/backups", BACKUPS_ACCESS_KEY_ID: "id", BACKUPS_SECRET_ACCESS_KEY: "secret" };
 
