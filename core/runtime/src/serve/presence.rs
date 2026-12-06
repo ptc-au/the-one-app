@@ -372,7 +372,9 @@ impl Lifecycle {
     async fn told(self: &Arc<Self>, heard: &Value) -> bool {
         let me = &self.server.config.key;
         let active = heard["active"]["key"].as_str() == Some(me.as_str()) && self.daemon.ready();
-        self.tunnel.relay(heard["relay"].as_str() == Some(me), Some(&self.daemon), &self.network, &self.key).await;
+        if self.tunnel.relay(heard["relay"].as_str() == Some(me), Some(&self.daemon), &self.network, &self.key).await {
+            self.server.relay_started(&self.network.address);
+        }
         if let (Some(epoch), key) = (heard["active"]["epoch"].as_i64(), heard["active"]["key"].as_str()) {
             let mut active = self.server.active.lock().unwrap();
             if active.as_ref().is_none_or(|(_, was)| *was < epoch) {

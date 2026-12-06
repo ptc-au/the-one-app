@@ -80,9 +80,10 @@ impl Tunnel {
     }
 
     /// Runs the network's relay, where the edge names this server to, or stops it, as the edge names another: told by
-    /// the program where it runs it, or here.
-    pub async fn relay(&self, run: bool, daemon: Option<&Daemon>, network: &client::Network, key: &iroh::SecretKey) {
+    /// the program where it runs it, or here. Gives whether it started it just now.
+    pub async fn relay(&self, run: bool, daemon: Option<&Daemon>, network: &client::Network, key: &iroh::SecretKey) -> bool {
         let mut relay = self.relay.lock().await;
+        let was = std::mem::discriminant(&*relay);
         match (&*relay, run) {
             (Relay::None, true) => match daemon.filter(|d| d.relays && !self.local) {
                 Some(daemon) => match program(&self.home).await {
@@ -122,6 +123,7 @@ impl Tunnel {
             }
             _ => {}
         }
+        run && was != std::mem::discriminant(&*relay)
     }
 
     /// The runs of clients connected to the relay where it runs in this process.

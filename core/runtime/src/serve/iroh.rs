@@ -102,6 +102,24 @@ impl Server {
         Ok(address)
     }
 
+    /// This server's endpoint finds its home relay by timing the relay at the network's address (`net_report`), and with
+    /// none running then, as when this server was just started because the one running it stopped, has none and looks
+    /// again only 20 to 26 s later (`new_re_stun_timer`): a client's first request waited all that. So once the relay
+    /// this server was just named to run answers there (cloudflared gives its process no other word that the tunnel
+    /// is up), the endpoint is told its network may have changed, which makes it look at once.
+    pub(super) fn relay_started(self: &Arc<Self>, address: &str) {
+        let (me, ping) = (self.clone(), format!("{}/ping", address.trim_end_matches('/')));
+        tokio::spawn(async move {
+            let Ok(web) = client::web() else { return };
+            while !web.get(&ping).send().await.is_ok_and(|answer| answer.status().is_success()) {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if let Some(endpoint) = me.endpoint.get() {
+                endpoint.network_change().await;
+            }
+        });
+    }
+
     /// The answer to a message from the run whose key is `from`: what `handle` answers, with what's only asked over
     /// iroh first: a device saying it's watching and what it is.
     async fn over_iroh(self: &Arc<Self>, from: &iroh::PublicKey, mut message: Value) -> Option<Value> {
