@@ -3983,5 +3983,1050 @@
     "state"
    ]
   }
+ },
+ {
+  "name": "permissions_share",
+  "description": "Writes a relation tuple: who has which relation to an artifact",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "relation",
+    "who"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor",
+      "owner",
+      "deployer",
+      "member",
+      "parent"
+     ],
+     "description": "The relation"
+    },
+    "who": {
+     "type": "string",
+     "description": "Who: users/<name>, groups/<name>, everyone, an app's artifact's name, or a link's holder"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "relation",
+    "who"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor",
+      "owner",
+      "deployer",
+      "member",
+      "parent"
+     ],
+     "description": "The relation"
+    },
+    "who": {
+     "type": "string",
+     "description": "Who: users/<name>, groups/<name>, everyone, an app's artifact's name, or a link's holder"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_unshare",
+  "description": "Removes a relation tuple, if it's there",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "relation",
+    "who"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor",
+      "owner",
+      "deployer",
+      "member",
+      "parent"
+     ],
+     "description": "The relation"
+    },
+    "who": {
+     "type": "string",
+     "description": "Who: users/<name>, groups/<name>, everyone, an app's artifact's name, or a link's holder"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "relation",
+    "who"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor",
+      "owner",
+      "deployer",
+      "member",
+      "parent"
+     ],
+     "description": "The relation"
+    },
+    "who": {
+     "type": "string",
+     "description": "Who: users/<name>, groups/<name>, everyone, an app's artifact's name, or a link's holder"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_shared",
+  "description": "Lists an artifact's relation tuples: who it's shared with, and as what",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "tuples"
+   ],
+   "properties": {
+    "tuples": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "relation",
+       "who"
+      ],
+      "properties": {
+       "relation": {
+        "type": "string",
+        "enum": [
+         "viewer",
+         "editor",
+         "owner",
+         "deployer",
+         "member",
+         "parent"
+        ],
+        "description": "The relation"
+       },
+       "who": {
+        "type": "string",
+        "description": "Who: users/<name>, groups/<name>, everyone, an app's artifact's name, or a link's holder"
+       }
+      }
+     }
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_check",
+  "description": "Says whether someone may reach an artifact",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor",
+      "owner"
+     ],
+     "description": "The relation. viewer if left out"
+    },
+    "who": {
+     "type": "string",
+     "description": "Who. You, if left out"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "who",
+    "relation",
+    "artifact",
+    "may"
+   ],
+   "properties": {
+    "who": {
+     "type": "string"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor",
+      "owner"
+     ]
+    },
+    "artifact": {
+     "type": "string"
+    },
+    "may": {
+     "type": "boolean",
+     "description": "Whether they may"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_users",
+  "description": "Lists the users who have a relation to an artifact, through the groups they're in: who owns the network, or may deploy apps for it",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "relation"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor",
+      "owner",
+      "deployer"
+     ],
+     "description": "The relation"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "users"
+   ],
+   "properties": {
+    "users": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "users/<name>, or everyone"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_members",
+  "description": "Lists the users in a group, through the groups in it, or every user the network's tuples name",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "of"
+   ],
+   "properties": {
+    "of": {
+     "type": "string",
+     "description": "groups/<name>, or network"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "members"
+   ],
+   "properties": {
+    "members": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "users/<name>, or everyone"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_forget",
+  "description": "Removes every tuple naming someone removed from the network as subject: the groups they were in, and what was shared with them. Taking someone out calls it",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "who"
+   ],
+   "properties": {
+    "who": {
+     "type": "string",
+     "pattern": "^users/[a-z0-9][a-z0-9.-]*$",
+     "description": "Who: users/<name>"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "who",
+    "tuples"
+   ],
+   "properties": {
+    "who": {
+     "type": "string"
+    },
+    "tuples": {
+     "type": "integer",
+     "description": "How many tuples named them"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_group",
+  "description": "Makes a group, with you as its owner and its first member",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string",
+     "description": "What it's called, as people write it: The Smiths"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "group",
+    "called"
+   ],
+   "properties": {
+    "group": {
+     "type": "string",
+     "description": "groups/<name>"
+    },
+    "called": {
+     "type": "string",
+     "description": "What it's called, as people write it"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_groups",
+  "description": "Lists the groups you're in, each with what it's called, its members and its owners",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "groups"
+   ],
+   "properties": {
+    "groups": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "group",
+       "called",
+       "members",
+       "owners"
+      ],
+      "properties": {
+       "group": {
+        "type": "string",
+        "description": "groups/<name>"
+       },
+       "called": {
+        "type": "string",
+        "description": "What it's called, as people write it"
+       },
+       "members": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "owners": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_transfer",
+  "description": "Moves something an app made to another owner, a person, a group or the network, who it's then `<owner>/made/<app>/<name>` of: its history, its other shares and its links go with it, and its old name says where it went. Its owner moves it, and the network's owner moves anything, to anyone at once. Anyone else's waits for whoever it's to be moved to to `accept` it. Whatever is encrypted for its owner isn't moved: the key stays theirs",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "to"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "What an app made, as its app names it: users/alice/made/notes/7"
+    },
+    "to": {
+     "type": "string",
+     "description": "Whose it is to be: users/<name>, groups/<name> or network"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "to",
+    "now",
+    "state"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string"
+    },
+    "to": {
+     "type": "string",
+     "description": "Whose it is to be"
+    },
+    "now": {
+     "type": "string",
+     "description": "What it's named once it's moved"
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "moved",
+      "waiting"
+     ],
+     "description": "waiting for them to accept, or moved"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_transfers",
+  "description": "Lists the transfers waiting to be accepted that you asked for, or that are to you or a group you own",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "transfers"
+   ],
+   "properties": {
+    "transfers": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "artifact",
+       "to",
+       "now",
+       "state"
+      ],
+      "properties": {
+       "artifact": {
+        "type": "string"
+       },
+       "to": {
+        "type": "string"
+       },
+       "now": {
+        "type": "string"
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "moved",
+         "waiting"
+        ]
+       },
+       "by": {
+        "type": "string",
+        "description": "Who asked for it"
+       }
+      }
+     }
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_accept",
+  "description": "Accepts a transfer waiting for you, or a group you own: it's moved to them now",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "artifact",
+    "to",
+    "now",
+    "state"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string"
+    },
+    "to": {
+     "type": "string"
+    },
+    "now": {
+     "type": "string"
+    },
+    "state": {
+     "type": "string",
+     "enum": [
+      "moved",
+      "waiting"
+     ]
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_decline",
+  "description": "Declines a transfer waiting for you or a group you own, or takes back one you asked for",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "artifact"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "permissions_link",
+  "description": "Makes a sharing link to an artifact. Whoever holds it reaches the artifact without signing in",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "The artifact's name, such as users/alice/made/notes/7"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor"
+     ],
+     "description": "What its holder is. viewer if left out"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "link",
+    "who",
+    "relation",
+    "artifact"
+   ],
+   "properties": {
+    "link": {
+     "type": "string",
+     "description": "The link, which its holder shows: keep it as a secret"
+    },
+    "who": {
+     "type": "string",
+     "description": "Its holder, as tuples name them"
+    },
+    "relation": {
+     "type": "string",
+     "enum": [
+      "viewer",
+      "editor"
+     ]
+    },
+    "artifact": {
+     "type": "string"
+    }
+   }
+  },
+  "_meta": {
+   "app": "permissions"
+  }
+ },
+ {
+  "name": "soft-delete_delete",
+  "description": "Deletes something you own that an app made, such as a repo, or an app you deployed: it's gone from everywhere, until `restore` brings it back as it was. After 30 days it's purged for good",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "artifact"
+   ],
+   "properties": {
+    "artifact": {
+     "type": "string",
+     "description": "An artifact, by its name: users/alice/made/git-repos/notes, or an app: users/alice/apps/notes"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "item",
+    "artifact"
+   ],
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "A deleted item, by the id `list` gives it"
+    },
+    "artifact": {
+     "type": "string"
+    }
+   }
+  },
+  "_meta": {
+   "app": "soft-delete"
+  }
+ },
+ {
+  "name": "soft-delete_list",
+  "description": "What you own that was deleted in the last 30 days, the latest first: each item's artifacts, who deleted it and when, and when it's purged",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "deleted"
+   ],
+   "properties": {
+    "deleted": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "item",
+       "state",
+       "artifacts",
+       "app",
+       "title",
+       "icon",
+       "opens",
+       "owner",
+       "names",
+       "by",
+       "at",
+       "purges",
+       "why"
+      ],
+      "properties": {
+       "item": {
+        "type": "string"
+       },
+       "state": {
+        "type": "string",
+        "enum": [
+         "deleted",
+         "purging"
+        ]
+       },
+       "artifacts": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "app": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "title": {
+        "type": "string"
+       },
+       "icon": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "opens": {
+        "type": "boolean"
+       },
+       "owner": {
+        "type": "string"
+       },
+       "names": {
+        "type": [
+         "string",
+         "null"
+        ]
+       },
+       "by": {
+        "type": "string"
+       },
+       "at": {
+        "type": "integer"
+       },
+       "purges": {
+        "type": "integer"
+       },
+       "why": {
+        "type": [
+         "string",
+         "null"
+        ]
+       }
+      }
+     }
+    }
+   }
+  },
+  "_meta": {
+   "app": "soft-delete"
+  }
+ },
+ {
+  "name": "soft-delete_restore",
+  "description": "Restores a deleted item as it was: each artifact at its name, or beside it as notes-2 where something new is there since. One whose app doesn't run for its owner opens once it does",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "item"
+   ],
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "A deleted item, by the id `list` gives it"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "restored",
+    "opens",
+    "title"
+   ],
+   "properties": {
+    "restored": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "artifact",
+       "as"
+      ],
+      "properties": {
+       "artifact": {
+        "type": "string"
+       },
+       "as": {
+        "type": "string",
+        "description": "Where it is now: its name, or beside it, as notes-2"
+       }
+      }
+     }
+    },
+    "opens": {
+     "type": "boolean"
+    },
+    "title": {
+     "type": "string"
+    }
+   }
+  },
+  "_meta": {
+   "app": "soft-delete"
+  }
+ },
+ {
+  "name": "soft-delete_purge",
+  "description": "Deletes a deleted item for good now, rather than after 30 days. It can't be restored after",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "item"
+   ],
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "A deleted item, by the id `list` gives it"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "purged"
+   ],
+   "properties": {
+    "purged": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "_meta": {
+   "app": "soft-delete"
+  }
+ },
+ {
+  "name": "soft-delete_purge_all",
+  "description": "Deletes everything you own in Recently Deleted for good now. None of it can be restored after",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "purged"
+   ],
+   "properties": {
+    "purged": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "_meta": {
+   "app": "soft-delete"
+  }
+ },
+ {
+  "name": "soft-delete_expire",
+  "description": "Purges what was deleted more than 30 days ago, and finishes any move that was cut short. The clock calls it each day",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": false,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "purged"
+   ],
+   "properties": {
+    "purged": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  },
+  "_meta": {
+   "app": "soft-delete"
+  }
  }
 ]

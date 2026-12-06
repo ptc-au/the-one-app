@@ -68,7 +68,7 @@ export const app = defineApp({
   own: "network",
   // Nothing looks into it as it runs (`server-debug`): what it's given and keeps are what people sign in with.
   sensitive: true,
-  requires: { permissions: "to say who owns the network and who's in it", notifications: "to tell the network's owners" },
+  requires: { notifications: "to tell the network's owners" },
   events: [
     {
       name: "device_removed",

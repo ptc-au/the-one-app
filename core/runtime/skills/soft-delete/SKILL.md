@@ -9,7 +9,7 @@ metadata:
 ---
 
 Soft delete keeps what's deleted for 30 days, as it was, and then purges it for good. People see it as Recently
-Deleted. Anything an app made for someone is named by where it is, like `users/alice/made/git-repos/notes`, and its
+Deleted in Settings. Anything an app made for someone is named by where it is, like `users/alice/made/git-repos/notes`, and its
 owner deletes and restores it.
 
 Its words: an item is **deleted** for 30 days, **purging** while it's being deleted for good, then **purged**. A
@@ -29,5 +29,4 @@ restored one is **active** again.
 - `expire` is the clock's, each day: don't call it yourself.
 
 An app deletes what someone asked it to delete with `env.APPS.call("soft-delete", "delete", { artifact: name })`, never blob by blob, so it can be restored. One that keeps a list of what it made hooks into
-`soft-delete.moved`, the hook this app offers, which says each time one moved to another state, and keeps its
-list true from it.
+`soft-delete.moved`, which says each time one moved to another state, and keeps its list true from it.

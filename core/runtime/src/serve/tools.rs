@@ -121,6 +121,10 @@ impl Server {
                     self.encryption_tool(tool, args, who).await?
                 } else if let Some(tool) = name.strip_prefix("vault_") {
                     self.vault_tool(tool, args, who).await?
+                } else if let Some(tool) = name.strip_prefix("permissions_") {
+                    self.permissions_tool(tool, args, who).await
+                } else if let Some(tool) = name.strip_prefix("soft-delete_") {
+                    self.soft_delete_tool(tool, args, who).await
                 } else {
                     return None;
                 };
@@ -141,9 +145,28 @@ impl Server {
         args: Value,
         who: &Principal,
     ) -> Option<Result<Value, String>> {
+        let args = if args.is_null() { json!({}) } else { args };
         match app {
             "encryption" => self.encryption_tool(tool, &args, who).await,
             "vault" => self.vault_tool(tool, &args, who).await,
+            "permissions" => {
+                let full = format!("permissions_{tool}");
+                if let Some(def) = TOOLS.iter().find(|t| t["name"] == full)
+                    && let Err(why) = mcp::check(&def["inputSchema"], &args)
+                {
+                    return Some(Err(json!({ "name": "InvalidInput", "message": why }).to_string()));
+                }
+                Some(self.permissions_tool(tool, &args, who).await)
+            }
+            "soft-delete" => {
+                let full = format!("soft-delete_{tool}");
+                if let Some(def) = TOOLS.iter().find(|t| t["name"] == full)
+                    && let Err(why) = mcp::check(&def["inputSchema"], &args)
+                {
+                    return Some(Err(json!({ "name": "InvalidInput", "message": why }).to_string()));
+                }
+                Some(self.soft_delete_tool(tool, &args, who).await)
+            }
             _ => None,
         }
     }

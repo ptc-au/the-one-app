@@ -21,6 +21,7 @@ pub mod listed;
 pub mod watchdog;
 pub mod visible;
 pub mod network;
+pub mod permissions;
 pub mod platform;
 pub mod presence;
 pub mod reach;
@@ -30,6 +31,7 @@ pub mod search;
 pub mod security;
 pub mod servers;
 pub mod skills;
+pub mod soft_delete;
 pub mod sweep;
 pub mod tasks;
 pub mod timer;
@@ -538,7 +540,6 @@ impl Server {
             running.0 = None;
             answer?
         };
-        self.changed(app, def);
         if def["returns"].is_object() && answer.get("$file").is_none() {
             let structured = match (&answer, answer.get("$result")) {
                 (_, Some(result)) => result["structuredContent"].clone(),

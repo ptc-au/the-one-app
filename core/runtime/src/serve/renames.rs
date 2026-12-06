@@ -140,6 +140,12 @@ impl Server {
             .into_iter()
             .chain(listed.iter().filter(|o| o.starts_with("groups/")).map(|g| g.trim_end_matches('/').to_string()));
         let mut unheard = vec![];
+        if let Err(why) = self.permissions_renamed(old, new).await {
+            unheard.push(json!({ "app": "permissions", "why": why }));
+        }
+        if let Err(why) = self.soft_delete_renamed(old, new).await {
+            unheard.push(json!({ "app": "soft-delete", "why": why }));
+        }
         for scope in scopes {
             if let Err(why) = self.encryption_on_renamed(&scope, old, new).await {
                 if !unheard.iter().any(|u: &Value| u["app"] == "encryption") {

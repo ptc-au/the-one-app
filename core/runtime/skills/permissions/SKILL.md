@@ -9,8 +9,7 @@ metadata:
 ---
 
 Permissions says who may do what, as relation tuples: an artifact, a relation, and who. An app reaches an
-artifact only if a tuple says so, both for whoever it runs for and for the app. Without it, or another
-app deciding, nobody but the network's first owner does anything.
+artifact only if a tuple says so, both for whoever it runs for and for the app.
 
 Its words:
 
@@ -25,7 +24,7 @@ Its words:
   An app is whoever's deployed it, `users/alice/apps/<name>`, and its own artifact is whoever's it runs for,
   `users/alice/own/<name>`, even where it's deployed for the network, unless it says its data is the network's:
   the network's are `network/apps/<name>` and `network/own/<name>`.
-- Who is a user (`users/alice`), a group, meaning its members (`groups/family`), `everyone` in the network, a
+- Who is a user (`users/alice`), a group, meaning its members (`groups/family`), `everyone` in the network, an
   app by its artifact's name, or a sharing link's holder (`users/alice/links/...`).
 - `owner`, `editor` and `viewer` are what someone may do: an owner is an editor, and an editor is a viewer.
   Whoever a user's artifact's name starts with owns it. What was made for a group (`groups/family/made/...`) or

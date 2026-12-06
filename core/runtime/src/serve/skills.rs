@@ -12,12 +12,16 @@ const BUILDING_APPS: &str = include_str!("../../SKILL.md");
 const ADDING_APPS: &str = include_str!("../../skills/adding-apps/SKILL.md");
 const ENCRYPTION: &str = include_str!("../../skills/encryption/SKILL.md");
 const VAULT: &str = include_str!("../../skills/vault/SKILL.md");
+const PERMISSIONS: &str = include_str!("../../skills/permissions/SKILL.md");
+const SOFT_DELETE: &str = include_str!("../../skills/soft-delete/SKILL.md");
 
 /// One Core's own subsystem skills, keyed by tool namespace (`_meta.app`).
 pub fn core_skill(name: &str) -> Option<(String, String)> {
     let text = match name {
         "encryption" => ENCRYPTION,
         "vault" => VAULT,
+        "permissions" => PERMISSIONS,
+        "soft-delete" => SOFT_DELETE,
         _ => return None,
     };
     let frontmatter = read(name, text).ok()?;
@@ -192,6 +196,8 @@ impl Server {
             own("adding-apps", ADDING_APPS),
             own("encryption", ENCRYPTION),
             own("vault", VAULT),
+            own("permissions", PERMISSIONS),
+            own("soft-delete", SOFT_DELETE),
         ];
         for skill in in_folder(&self.code().library().folder, "ui", "ui", None) {
             found.push(skill);

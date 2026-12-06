@@ -543,18 +543,11 @@ export interface Network {
   active(): Promise<{ readonly key: string; readonly epoch: number } | null>;
   /** The network's first owner, as the bucket's `network/owner` says now (uncached), or `null` while it has none. */
   firstOwner(): Promise<`users/${string}` | null>;
-  /**
-   * Tells the network's edge, which keeps who owns the network too (only its owners add a server), that `owner` is added
-   * or removed, as the call's caller asks (an owner's device signed the call). Throws a `RefusedError` of why the edge
-   * refused. Does nothing on a network with no address.
-   */
-  setOwner(change: "add" | "remove", owner: `users/${string}`): Promise<void>;
 }
 
 /**
- * `env.ARTIFACTS`: every artifact's blobs by their paths in the bucket (`<artifact>/<key>`), for the apps that decide who
- * reaches what (Permissions) and that keep the whole network (Backups, Recently Deleted). Trusted apps only, which check
- * the caller first, as nothing else here does.
+ * `env.ARTIFACTS`: every artifact's blobs by their paths in the bucket (`<artifact>/<key>`), for trusted apps that
+ * keep the whole network (Backups). Trusted apps only, which check the caller first, as nothing else here does.
  */
 export interface Artifacts {
   /** The paths of the blobs whose path starts with `prefix`, such as `users/alice/made/notes/7/`. */

@@ -50,8 +50,11 @@ impl Server {
             tokio::task::spawn_blocking(move || bucket.write_if_absent("network/owner", owner.as_bytes())).await??;
         }
         let who = self.network_owner().await.map_err(anyhow::Error::msg)?;
-        if who.is_null() {
+        let Some(who_str) = who.as_str() else {
             return Ok(who);
+        };
+        if let Err(why) = self.permissions_ensure_owner(who_str).await {
+            eprintln!("Couldn't record the network's first owner in permissions, so it's tried at the next start: {why}");
         }
         let network = Principal {
             actor: None,

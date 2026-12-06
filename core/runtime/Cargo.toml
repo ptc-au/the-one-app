@@ -71,6 +71,7 @@ hayro = "0.9"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # ICANN Public Suffix List for Vault OAuth host validation (`src/serve/vault/sign_in.rs`).
 psl = "2"
+unicode-normalization = "0.1"
 
 # Stopping a command's whole process group once it runs out of time (`env.SHELL`).
 [target.'cfg(unix)'.dependencies]
@@ -157,3 +158,11 @@ path = "checks/code_mode.rs"
 [[test]]
 name = "vault"
 path = "checks/vault.rs"
+
+[[test]]
+name = "permissions_transfer"
+path = "checks/permissions_transfer.rs"
+
+[[test]]
+name = "soft_delete_purge"
+path = "checks/soft_delete_purge.rs"

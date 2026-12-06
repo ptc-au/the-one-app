@@ -9658,6 +9658,7 @@ dependencies = [
  "tar",
  "tokio",
  "tokio-tungstenite",
+ "unicode-normalization",
  "ureq",
  "url",
  "v8",

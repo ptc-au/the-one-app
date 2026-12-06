@@ -188,7 +188,7 @@ impl Server {
     }
 
     /// `ctx.owns(subject)`: whether whoever called is `subject`, or its owner: one of the network's owners for the
-    /// network, or whom the apps that validate `reach` say owns a group.
+    /// network, or whom One Core's permissions tuples say owns a group.
     pub(super) async fn owns(&self, who: &Principal, subject: &str) -> bool {
         let Some(actor) = who.actor.as_deref() else { return who.caller["kind"] == "housekeeping" };
         actor == subject
@@ -197,7 +197,7 @@ impl Server {
     }
 
     /// Another app's query or mutation, as the same subject: one this server runs, or one of One Core's own namespaces
-    /// (Encryption, Vault).
+    /// (Encryption, Vault, Permissions, Soft Delete).
     pub(super) async fn apps_call(&self, app: &str, tool: &str, args: Value, who: &Principal) -> Result<Value, String> {
         if let Some(served) = self.served(app) {
             // An app reaches only the apps that run for whoever its call is for, as a person does.
@@ -248,6 +248,14 @@ impl Server {
         let mut collected = serde_json::Map::new();
         let mut about = about;
         let mut unheard: Vec<(String, String)> = vec![];
+        if kind == "collect" && hook == "backups.changing" {
+            match self.soft_delete_changing().await {
+                Ok(prefixes) => {
+                    collected.insert("soft-delete".into(), json!(prefixes));
+                }
+                Err(why) => unheard.push(("soft-delete".into(), why)),
+            }
+        }
         for app in apps {
             let subscribed: Vec<String> = app.described["triggers"]
                 .as_array()
@@ -386,7 +394,7 @@ impl Server {
 
     /// `env.APPS.deployed()`: every app the network has, as an App Store lists it, and whether it was added to the App
     /// Store from outside the network (`store`).
-    fn deployed(&self) -> Vec<Value> {
+    pub(super) fn deployed(&self) -> Vec<Value> {
         self.apps
             .read()
             .unwrap()
@@ -435,7 +443,7 @@ impl Server {
     /// `env.FETCH(url, { vault, account })`: a request the Vault makes with its item `vault` (one of the app's, picked
     /// by `account`), on behalf of the app that asks: so whether the app may use it,
     /// renewing its sign-in and what a use while its person is away asks are the Vault's alone.
-    async fn vault_fetch(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+    async fn vault_fetch(self: &Arc<Self>, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
         let raw_url = args["url"].as_str().unwrap_or_default();
         url::Url::parse(raw_url).map_err(|e| refused(format!("That isn't a web address: {e}")))?;

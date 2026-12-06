@@ -11,8 +11,7 @@
 //! A request is for a subject (`users/<name>`, `groups/<name>` or `network`, or a sharing link's holder, which is for
 //! whoever the link leads to), and reaches only the apps that run for it. The network's apps are for everyone, so a
 //! call of one asks nothing.
-use super::{Principal, Served, Server, deploy::network_repo, tools::owner};
-use serde_json::json;
+use super::{Served, Server, deploy::network_repo, tools::owner};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -50,27 +49,9 @@ impl Server {
         seen
     }
 
-    /// The groups the user `who` is a member of, as the apps that run for the network and collect `groups` say, asked by
-    /// them. An app that couldn't answer adds none.
+    /// The groups the user `who` is a member of, answered directly by One Core's permissions tuples.
     async fn groups_of(&self, who: &str) -> Vec<String> {
-        let asked = Principal {
-            actor: Some(who.to_string()),
-            subject: Some("network".into()),
-            caller: json!({ "kind": "person", "user": who }),
-        };
-        let Ok((parts, _failed)) = self.heard("collect", "groups", json!({ "who": who }), &asked).await else {
-            return vec![];
-        };
-        let mut groups: Vec<String> = parts
-            .as_object()
-            .into_iter()
-            .flatten()
-            .flat_map(|(_, a)| a["groups"].as_array().into_iter().flatten())
-            .filter_map(|g| g.as_str().filter(|g| g.starts_with("groups/")).map(String::from))
-            .collect();
-        groups.sort();
-        groups.dedup();
-        groups
+        self.permissions_groups_of(who).await
     }
 }
 

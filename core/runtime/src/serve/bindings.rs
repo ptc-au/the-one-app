@@ -44,7 +44,7 @@ impl Held {
 pub fn answers(what: &str) -> bool {
     ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit", "events.subscribed"].contains(&what)
-        || ["network.active", "network.firstOwner", "network.program", "network.setOwner", "devices.owner", "apps.deploy"].contains(&what)
+        || ["network.active", "network.firstOwner", "network.program", "devices.owner", "apps.deploy"].contains(&what)
 }
 
 /// The network's own housekeeping, which a moment no person asked for is hooked as.
@@ -79,10 +79,6 @@ impl Server {
             "runtime.app" => self.runtime_app(text("name")),
             "network.firstOwner" => self.network_owner().await?,
             "network.program" => self.network_program().await?,
-            "network.setOwner" => {
-                self.set_owner(text("change"), text("owner"), who).await?;
-                Value::Null
-            }
             "runtime.wall" if self.here(&args["server"]) => {
                 json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() })
             }
@@ -527,9 +523,9 @@ impl Server {
         Ok(json!("one"))
     }
 
-    /// `env.NETWORK.setOwner`: tells the network's edge `owner` is added or removed, as the call's caller asked, with
+    /// Tells the network's edge `owner` is added or removed, as the call's caller asked, with
     /// what their device signed where it signed the call; nothing without an address.
-    async fn set_owner(&self, change: &str, owner: &str, who: &Principal) -> Result<(), String> {
+    pub(super) async fn set_owner(&self, change: &str, owner: &str, who: &Principal) -> Result<(), String> {
         let Some(address) = self.config.address.as_deref() else { return Ok(()) };
         if !["add", "remove"].contains(&change) {
             return Err(refused(format!("{change} isn't add or remove")));

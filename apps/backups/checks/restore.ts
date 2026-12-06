@@ -1,43 +1,43 @@
 // A restore never brings back part of something that was being erased: `bun tooling/explore/explore.ts
 // apps/backups/checks/restore.ts`, after `bun install` in `apps/backups`.
 //
-// It runs Backups backing up while Recently Deleted (`apps/soft-delete`) purges alice's deleted note, both on the
-// runtime over one bucket (`tooling/explore/bucket.ts`), in every interleaving the bucket could take their calls in, a
-// backup asking Recently Deleted what it may be changing as the server's `env.HOOKS` would. Then it restores what the
+// It runs Backups backing up while One Core's Soft Delete purges alice's deleted note, both over one bucket
+// (`tooling/explore/bucket.ts`), in every interleaving the bucket could take their calls in, a backup asking
+// `backups.changing` what Soft Delete may be changing as the server's `env.HOOKS` answers. Then it restores what the
 // backup holds of alice into the bucket emptied: each artifact of the item comes back whole or not at all. And a check
 // cut short at any step is carried on by the next, which reads the backup whole.
 import { Bucket } from "../../../tooling/explore/bucket.ts";
-import { clock, type Scenario } from "../../../tooling/explore/explore.ts";
-import { alone, database, runtime } from "../../../tooling/explore/runtime.ts";
+import { clock, step, type Scenario } from "../../../tooling/explore/explore.ts";
+import { alone, runtime } from "../../../tooling/explore/runtime.ts";
 import { ENVIRONMENT, Store } from "./storage.ts";
 
 const rt = runtime(new URL("..", import.meta.url).pathname);
-const recently = runtime(new URL("../../soft-delete", import.meta.url).pathname);
-recently.watched = true;
 const ALICE = { caller: { kind: "person", user: "users/alice" } };
 
 const note = "users/alice/made/notes/7/";
 const aside = "users/alice/made/soft-delete/i1/0/";
 const blobs = ["text", "title", "photo"];
 
-type World = { bucket: Bucket; store: Store; checked?: { backup: string | null; objects?: number } };
+type PurgeState = "deleted" | "purging" | "gone";
+type World = { bucket: Bucket; store: Store; purgeState: PurgeState; checked?: { backup: string | null; objects?: number } };
 
 /** Alice's note, deleted and aside, waiting to be purged, beside her other note. */
 async function deleted(): Promise<World> {
-  const world: World = { bucket: new Bucket(), store: new Store() };
+  const world: World = { bucket: new Bucket(), store: new Store(), purgeState: "deleted" };
   for (const blob of blobs) world.bucket.set(aside + blob, `${blob} of 7`);
   world.bucket.set("users/alice/made/notes/8/text", "Call Bob");
-  await recently.reset({ ...world.bucket.answers(), "hooks.validate": alone(() => ({ ok: true })), "hooks.collect": alone(() => ({})) });
-  const item = { state: "deleted", moved: true, artifacts: ["users/alice/made/notes/7"], owner: "users/alice", by: "users/alice", agent: false, at: 0, title: "7" };
-  await recently.sql("network", "insert into items (id, record) values ('i1', ?)", JSON.stringify(item));
   await rt.reset(
     {
       ...world.bucket.answers(),
       ...world.store.answers(),
-      // Recently Deleted is the one app that hooks `changing`.
+      // Core's Soft Delete answers `backups.changing` with its aside prefix while present, plus the artifact's prefix while not at rest.
       "hooks.collect": {
-        answer: async ({ hook }) => (hook === "changing" ? { "soft-delete": await recently.call("changing", {}) } : {}),
-        touches: ({ hook }) => (hook === "changing" ? { reads: [database("soft-delete")] } : {}),
+        answer: async ({ hook }) => {
+          if (hook !== "changing") return {};
+          if (world.purgeState === "gone") return { "soft-delete": [] };
+          return { "soft-delete": world.purgeState === "deleted" ? [aside] : [aside, note] };
+        },
+        touches: ({ hook }) => (hook === "changing" ? { reads: ["db/soft-delete"] } : {}),
       },
       owns: alone(() => true),
       "telemetry.record": alone(() => null),
@@ -46,6 +46,19 @@ async function deleted(): Promise<World> {
     ENVIRONMENT,
   );
   return world;
+}
+
+/** One Core's Soft Delete purging `i1`, step by step as `core/runtime/src/serve/soft_delete.rs` does. */
+async function purgeAside(world: World) {
+  await step("soft-delete: mark purging", { writes: ["db/soft-delete"] });
+  world.purgeState = "purging";
+  for (const blob of blobs) {
+    const key = aside + blob;
+    await step(`soft-delete: delete ${key}`, { writes: [`bucket/${key}`] });
+    world.bucket.blobs.delete(key);
+  }
+  await step("soft-delete: delete row", { writes: ["db/soft-delete"] });
+  world.purgeState = "gone";
 }
 
 /** What the newest backup holds of alice, restored into the bucket emptied. */
@@ -68,7 +81,7 @@ export const scenarios: Scenario<World>[] = [
   {
     name: "a backup is made while alice's deleted note is purged, then restored",
     world: deleted,
-    requests: { backup: () => rt.message("network", "backUp"), purge: () => recently.call("purge", { item: "i1" }, ALICE) },
+    requests: { backup: () => rt.message("network", "backUp"), purge: (w) => purgeAside(w) },
     after: restored,
     always: whole,
   },
