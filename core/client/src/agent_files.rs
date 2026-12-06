@@ -1,15 +1,15 @@
 //! The files its person's agent tools read in their home folder, kept as their network says, by the program that's
 //! this device: the desktop app on a computer, and `one serve run` on a headless server. It reads what the network
 //! keeps through a view (`Subscription`), so its servers tell it when that changes (`notifications/one/changed`) and it
-//! asks again only then, never on a timer: AGENTS.md (the app `agents-md`) and the skills of its apps (`agent-skills`).
-//! Every minute it writes again from what it holds, with no call, so a file deleted on the device is back within one.
+//! asks again only then, never on a timer: One Core's `agent_files` tool returns the network's own skills and whatever
+//! files or skill folders any app visible to the person offers through the `agent_files` hook. Every minute it writes
+//! again from what it holds, with no call, so a file deleted on the device is back within one.
 //!
-//! `~/.agents/AGENTS.md` is the one file on the device, and each agent tool's instructions path links to it. A tool
-//! that isn't on the device has no folder, and gets nothing. A skill's folder is written whole beside it and moved in,
-//! so an agent tool never reads half of one. A file is written, or replaced with a link, only if it's missing or what's
-//! under its comment is a text AGENTS.md has had, and a skill's folder only if it has the mark of the app that writes
-//! it, so what's edited on the device is never overwritten and says so once. A folder without the mark is left alone, so a
-//! person takes one over by deleting its mark file.
+//! A tool that isn't on the device has no folder, and gets nothing. A skill's folder is written whole beside it and
+//! moved in, so an agent tool never reads half of one. A file is written, or replaced with a link, only if it's missing
+//! or what's under its leading comment is a revision the app has written, and a skill's folder only if it has the mark
+//! of the owner that writes it, so what's edited on the device is never overwritten and says so once. A folder without
+//! the mark is left alone, so a person takes one over by deleting its mark file.
 
 use std::collections::{BTreeMap, HashSet};
 use std::os::unix::fs::symlink;
@@ -29,38 +29,77 @@ use crate::{Changed, Client, Subscription};
 /// again after a network that couldn't be reached.
 const EVERY: Duration = Duration::from_secs(60);
 
-/// The tools that say what to write: the instructions, and the skills.
-const INSTRUCTIONS: &str = "agents-md_files";
-const SKILLS: &str = "agent-skills_files";
-
-/// A skill's folder `agents-md` writes has this file in it. It's the name the app as it ran before marked its skills
-/// with, so a device that had them is taken over rather than left with two of each; `BUILT_IN` was the mark on that
-/// app's own skills, which are taken over too.
-const MARK: &str = ".synced-one-agents";
-const BUILT_IN: &str = ".synced-one";
-const MARK_TEXT: &str =
-    "This skill is kept the same on every device. Change it with agents-md_skill_set; delete this file to take the folder over.\n";
+/// One Core's tool that returns the network's skills and every app's `agent_files` hook output.
+const TOOL: &str = "agent_files";
 
 /// Each skill's files' text by their paths in it, by the skill's folder name.
 type Skills = BTreeMap<String, BTreeMap<String, String>>;
 
-/// AGENTS.md's text, its skills, and every text it has had.
+/// What `agent_files` returns: individual synced files and sets of skill folders.
 #[derive(Clone, Deserialize)]
-struct Instructions {
-    text: String,
-    skills: Skills,
+#[serde(rename_all = "camelCase")]
+struct Bundle {
+    #[serde(default)]
+    files: Vec<SyncedFile>,
+    #[serde(default)]
+    skill_sets: Vec<SkillSet>,
+    #[serde(default)]
+    errors: Vec<String>,
+}
+
+/// A file kept in the user's home folder, with optional symlinks pointing to it and prior revisions safe to overwrite.
+#[derive(Clone, Deserialize)]
+struct SyncedFile {
+    path: String,
+    content: String,
+    #[serde(default)]
     revisions: Vec<String>,
+    #[serde(default)]
+    links: Vec<String>,
 }
 
-/// The skills of the apps, with what each folder's mark says.
+/// How a skill set recognizes folders it owns.
+#[derive(Clone, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum MatchMode {
+    #[default]
+    Exact,
+    Exists,
+}
+
+fn default_roots() -> Vec<String> {
+    vec!["claude".into(), "agents".into()]
+}
+
+/// A set of skill folders owned by one source (the network or an app), identified by its mark file.
 #[derive(Clone, Deserialize)]
-struct Apps {
+struct SkillSet {
+    mark: String,
     marker: String,
+    #[serde(rename = "match", default)]
+    match_mode: MatchMode,
+    #[serde(default)]
+    takeover: Vec<String>,
+    #[serde(default = "default_roots")]
+    roots: Vec<String>,
+    #[serde(default)]
     skills: Skills,
 }
 
-/// What this device last had of each tool's answer.
-type Held<T> = Option<T>;
+impl SkillSet {
+    /// Whether `folder` is one this owner wrote.
+    fn wrote(&self, folder: &Path) -> bool {
+        match self.match_mode {
+            MatchMode::Exists => folder.join(&self.mark).is_file(),
+            MatchMode::Exact => fs::read_to_string(folder.join(&self.mark)).is_ok_and(|said| said == self.marker),
+        }
+    }
+
+    /// Whether `folder` has a legacy mark this owner is taking over.
+    fn before(&self, folder: &Path) -> bool {
+        self.takeover.iter().any(|mark| single_name(mark) && folder.join(mark).is_file())
+    }
+}
 
 /// Keeps the files for as long as the program runs, for a network that's somewhere: one on this machine, as a developer
 /// starts to try a change (`tooling/network`), isn't one agent tools elsewhere in the home folder should follow.
@@ -79,31 +118,38 @@ pub fn keep(client: Arc<Client>) {
             move || told.notify_one()
         });
         let mut notices = client.notifications();
-        let (mut instructions, mut apps): (Held<Instructions>, Held<Apps>) = (None, None);
+        let mut held: Option<Bundle> = None;
         let mut said = HashSet::new();
         let mut asking = true;
         loop {
             if asking {
-                let asked = (
-                    ask(&client, &view, INSTRUCTIONS, &mut instructions).await,
-                    ask(&client, &view, SKILLS, &mut apps).await,
-                );
-                // What couldn't be asked isn't read by the view yet, so no notice says when to ask it again.
-                asking = asked.0.is_err() || asked.1.is_err();
-                for why in [asked.0, asked.1].into_iter().filter_map(Result::err) {
-                    say(&client, &mut said, "one.agent_files.asking", None, &format!("{why:#}"), true);
-                }
-            }
-            let (now_instructions, now_apps) = (instructions.clone(), apps.clone());
-            let written = tokio::task::spawn_blocking(move || write(now_instructions.as_ref(), now_apps.as_ref())).await;
-            match written {
-                Ok(Ok(problems)) => {
-                    for problem in problems {
-                        say(&client, &mut said, "one.agent_files.left_alone", Some(&problem.file), &problem.why, false);
+                match ask(&client, &view, &mut held).await {
+                    Ok(()) => {
+                        asking = false;
+                        if let Some(bundle) = &held {
+                            for why in &bundle.errors {
+                                say(&client, &mut said, "one.agent_files.asking", None, why, true);
+                            }
+                        }
+                    }
+                    Err(why) => {
+                        // What couldn't be asked isn't read by the view yet, so no notice says when to ask it again.
+                        asking = true;
+                        say(&client, &mut said, "one.agent_files.asking", None, &format!("{why:#}"), true);
                     }
                 }
-                Ok(Err(why)) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
-                Err(why) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
+            }
+            if let Some(now) = held.clone() {
+                let written = tokio::task::spawn_blocking(move || write(&now)).await;
+                match written {
+                    Ok(Ok(problems)) => {
+                        for problem in problems {
+                            say(&client, &mut said, "one.agent_files.left_alone", Some(&problem.file), &problem.why, false);
+                        }
+                    }
+                    Ok(Err(why)) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
+                    Err(why) => say(&client, &mut said, "one.agent_files.writing", None, &why.to_string(), true),
+                }
             }
             tokio::select! {
                 // The view says when what it read changed, once the notice below has it asked again.
@@ -162,19 +208,18 @@ fn say(client: &Client, said: &mut HashSet<String>, name: &str, file: Option<&Pa
     }
 }
 
-/// Reads what `tool` keeps through the view, and keeps it in `held`. A network without the tool, as one without
-/// `agents-md` is, writes none of it. The view asks again as the network says it changed, in the background
-/// (`rpc::background`): what it reads changes only through calls that wake the network.
-async fn ask<T: for<'de> Deserialize<'de>>(client: &Client, view: &Arc<Subscription>, tool: &str, held: &mut Held<T>) -> Result<()> {
-    if !client.lists(tool).await {
+/// Reads `agent_files` through the view, and keeps it in `held`. The view asks again as the network says it changed, in
+/// the background (`rpc::background`): what it reads changes only through calls that wake the network.
+async fn ask(client: &Client, view: &Arc<Subscription>, held: &mut Option<Bundle>) -> Result<()> {
+    if !client.lists(TOOL).await {
         return Ok(());
     }
     // Boxed, as a view asking may ask again from within itself, which has no end to compute a size for.
-    let result = Box::pin(view.request("tools/call", json!({"name": tool, "arguments": {}, "_meta": {"background": true}}))).await?;
+    let result = Box::pin(view.request("tools/call", json!({"name": TOOL, "arguments": {}, "_meta": {"background": true}}))).await?;
     if result["isError"] == true {
-        bail!("{tool}: {}", result["content"][0]["text"].as_str().unwrap_or("it refused"));
+        bail!("{TOOL}: {}", result["content"][0]["text"].as_str().unwrap_or("it refused"));
     }
-    *held = Some(serde_json::from_value(result["structuredContent"].clone()).with_context(|| format!("{tool}'s answer"))?);
+    *held = Some(serde_json::from_value(result["structuredContent"].clone()).with_context(|| format!("{TOOL}'s answer"))?);
     Ok(())
 }
 
@@ -188,56 +233,78 @@ fn left(problems: &mut Vec<Problem>, file: &Path, why: &str) {
     problems.push(Problem { file: file.to_owned(), why: why.to_owned() });
 }
 
-fn write(instructions: Option<&Instructions>, apps: Option<&Apps>) -> io::Result<Vec<Problem>> {
+fn write(bundle: &Bundle) -> io::Result<Vec<Problem>> {
     let home = dirs::home_dir().ok_or_else(|| io::Error::other("this user has no home folder"))?;
     let claude = env::var_os("CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or_else(|| home.join(".claude"));
+    let codex = env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
+    write_at(&home, &claude, &codex, bundle)
+}
+
+fn write_at(home: &Path, claude: &Path, codex: &Path, bundle: &Bundle) -> io::Result<Vec<Problem>> {
     let mut problems = Vec::new();
-    if let Some(Instructions { text, skills, revisions }) = instructions {
-        if !text.is_empty() {
-            keep_instructions(&home, &claude, text, revisions, &mut problems)?;
-        }
-        let roots = [claude.join("skills"), home.join(".agents/skills"), home.join(".gemini/config/skills")];
-        keep_skills(&roots, skills, &Owner::Instructions, &mut problems)?;
+    for file in &bundle.files {
+        keep_file(home, claude, codex, file, &mut problems)?;
     }
-    if let Some(Apps { marker, skills }) = apps {
-        keep_skills(&[claude.join("skills"), home.join(".agents/skills")], skills, &Owner::Apps(marker), &mut problems)?;
+    for set in &bundle.skill_sets {
+        if !single_name(&set.mark) {
+            continue;
+        }
+        let roots: Vec<PathBuf> = set
+            .roots
+            .iter()
+            .filter_map(|root| match root.as_str() {
+                "claude" => Some(claude.join("skills")),
+                "agents" => Some(home.join(".agents/skills")),
+                "gemini" => Some(home.join(".gemini/config/skills")),
+                _ => None,
+            })
+            .collect();
+        keep_skills(&roots, set, &mut problems)?;
     }
     Ok(problems)
 }
 
-/// What a text says under the comment it starts with, if it starts with one, to its last line: the comment is
-/// AGENTS.md's, and has said different things as the app changed.
+/// Resolves a relative home path or one starting with `$CLAUDE_CONFIG_DIR/` or `$CODEX_HOME/`, rejecting traversal.
+fn resolve_path(home: &Path, claude: &Path, codex: &Path, raw: &str) -> Option<PathBuf> {
+    if let Some(rest) = raw.strip_prefix("$CLAUDE_CONFIG_DIR/") {
+        (!outside(rest)).then(|| claude.join(rest))
+    } else if let Some(rest) = raw.strip_prefix("$CODEX_HOME/") {
+        (!outside(rest)).then(|| codex.join(rest))
+    } else {
+        (!outside(raw)).then(|| home.join(raw))
+    }
+}
+
+/// What a text says under the comment it starts with, if it starts with one, to its last line.
 fn under_comment(text: &str) -> &str {
     let body = text.strip_prefix("<!--").and_then(|rest| rest.split_once("-->")).map_or(text, |(_, after)| after);
     body.trim_start().trim_end()
 }
 
-fn keep_instructions(home: &Path, claude: &Path, text: &str, revisions: &[String], problems: &mut Vec<Problem>) -> io::Result<()> {
-    let text = format!(
-        "<!-- AGENTS.md in the One App keeps this the same on every device: change it with agents-md_set (`one agents-md set`), and add a skill for every agent with agents-md_skill_set. Edited here, it stays on this device and stops updating for every tool linked to it. -->\n\n{}\n",
-        under_comment(text)
-    );
-    let written: HashSet<&str> = revisions.iter().map(|revision| under_comment(revision)).collect();
-    let canonical = home.join(".agents/AGENTS.md");
-    fs::create_dir_all(canonical.parent().expect("it has a folder"))?;
+fn keep_file(home: &Path, claude: &Path, codex: &Path, file: &SyncedFile, problems: &mut Vec<Problem>) -> io::Result<()> {
+    let Some(canonical) = resolve_path(home, claude, codex, &file.path) else {
+        left(problems, Path::new(&file.path), "it isn't a path inside the home folder");
+        return Ok(());
+    };
+    let written: HashSet<&str> = file.revisions.iter().map(|r| under_comment(r)).chain([under_comment(&file.content)]).collect();
+    if let Some(parent) = canonical.parent() {
+        fs::create_dir_all(parent)?;
+    }
     match fs::read_to_string(&canonical) {
-        Ok(now) if now == text => {}
-        Ok(now) if written.contains(under_comment(&now)) => fs::write(&canonical, &text)?,
+        Ok(now) if now == file.content => {}
+        Ok(now) if written.contains(under_comment(&now)) => fs::write(&canonical, &file.content)?,
         Ok(_) => left(problems, &canonical, "it was edited on this device"),
-        Err(why) if why.kind() == io::ErrorKind::NotFound => fs::write(&canonical, &text)?,
+        Err(why) if why.kind() == io::ErrorKind::NotFound => fs::write(&canonical, &file.content)?,
         Err(why) => return Err(why),
     }
-    let codex = env::var_os("CODEX_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".codex"));
-    let links = [
-        codex.join("AGENTS.md"),
-        home.join(".config/amp/AGENTS.md"),
-        home.join(".config/opencode/AGENTS.md"),
-        claude.join("CLAUDE.md"),
-        home.join(".fx/AGENTS.md"),
-        home.join(".gemini/AGENTS.md"),
-    ];
-    for link in links.iter().filter(|link| link.parent().is_some_and(Path::is_dir)) {
-        link_to(link, &canonical, &written, problems)?;
+    for raw in &file.links {
+        let Some(link) = resolve_path(home, claude, codex, raw) else {
+            left(problems, Path::new(raw), "it isn't a path inside the home folder");
+            continue;
+        };
+        if link.parent().is_some_and(Path::is_dir) {
+            link_to(&link, &canonical, &written, problems)?;
+        }
     }
     Ok(())
 }
@@ -250,7 +317,7 @@ fn link_to(link: &Path, target: &Path, written: &HashSet<&str>, problems: &mut V
             Ok(())
         }
         Err(why) if why.kind() == io::ErrorKind::NotFound => symlink(target, link),
-        // Not a link: a file, which is replaced if it's a text AGENTS.md has had.
+        // Not a link: a file, which is replaced if it's a revision the app has written.
         Err(why) if why.kind() == io::ErrorKind::InvalidInput => match fs::read_to_string(link) {
             Ok(now) if written.contains(under_comment(&now)) => {
                 let linking = link.with_extension("linking");
@@ -274,35 +341,9 @@ fn link_to(link: &Path, target: &Path, written: &HashSet<&str>, problems: &mut V
     }
 }
 
-/// Which app writes a skill, and so which folders are its to write and remove.
-enum Owner<'a> {
-    /// `agents-md`: a folder with its mark file in it.
-    Instructions,
-    /// `agent-skills`: a folder whose mark file says what the app says, which names its network.
-    Apps(&'a str),
-}
-
-impl Owner<'_> {
-    fn mark(&self) -> (&'static str, &str) {
-        match self {
-            Owner::Instructions => (MARK, MARK_TEXT),
-            Owner::Apps(text) => (".agent-skills", text),
-        }
-    }
-
-    /// Whether `folder` is one this owner wrote.
-    fn wrote(&self, folder: &Path) -> bool {
-        let (file, text) = self.mark();
-        match self {
-            Owner::Instructions => folder.join(file).is_file(),
-            Owner::Apps(_) => fs::read_to_string(folder.join(file)).is_ok_and(|said| said == text),
-        }
-    }
-
-    /// Whether `folder` is one the app wrote before its mark was this one, which is taken over.
-    fn before(&self, folder: &Path) -> bool {
-        matches!(self, Owner::Instructions) && folder.join(BUILT_IN).is_file()
-    }
+/// Whether `name` is a single safe path component (no slashes, backslashes, `.` or `..`).
+fn single_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains('/') && !name.contains('\\') && !matches!(name, "." | "..")
 }
 
 /// Whether a skill's file's path leads out of its folder.
@@ -310,16 +351,20 @@ fn outside(path: &str) -> bool {
     path.starts_with('/') || path.contains('\\') || path.split('/').any(|part| matches!(part, "" | "." | ".."))
 }
 
-fn keep_skills(roots: &[PathBuf], skills: &Skills, owner: &Owner, problems: &mut Vec<Problem>) -> io::Result<()> {
+fn keep_skills(roots: &[PathBuf], set: &SkillSet, problems: &mut Vec<Problem>) -> io::Result<()> {
     for root in roots.iter().filter(|root| root.parent().is_some_and(Path::is_dir)) {
         fs::create_dir_all(root)?;
-        for (name, files) in skills {
-            keep_skill(&root.join(name), files, owner, problems)?;
+        for (name, files) in &set.skills {
+            if !single_name(name) {
+                left(problems, &root.join(name), "it isn't a valid skill folder name");
+                continue;
+            }
+            keep_skill(&root.join(name), files, set, problems)?;
         }
         for entry in fs::read_dir(root)? {
             let folder = entry?.path();
-            let named = folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| skills.contains_key(name));
-            if !named && folder.is_dir() && owner.wrote(&folder) {
+            let named = folder.file_name().and_then(|name| name.to_str()).is_some_and(|name| set.skills.contains_key(name));
+            if !named && folder.is_dir() && set.wrote(&folder) {
                 fs::remove_dir_all(&folder)?;
             }
         }
@@ -327,10 +372,9 @@ fn keep_skills(roots: &[PathBuf], skills: &Skills, owner: &Owner, problems: &mut
     Ok(())
 }
 
-fn keep_skill(folder: &Path, files: &BTreeMap<String, String>, owner: &Owner, problems: &mut Vec<Problem>) -> io::Result<()> {
-    let (mark, said) = owner.mark();
-    let ours = owner.wrote(folder);
-    if folder.exists() && !ours && !owner.before(folder) {
+fn keep_skill(folder: &Path, files: &BTreeMap<String, String>, set: &SkillSet, problems: &mut Vec<Problem>) -> io::Result<()> {
+    let ours = set.wrote(folder);
+    if folder.exists() && !ours && !set.before(folder) {
         left(problems, folder, "it isn't a skill that's kept the same on every device");
         return Ok(());
     }
@@ -338,7 +382,7 @@ fn keep_skill(folder: &Path, files: &BTreeMap<String, String>, owner: &Owner, pr
         left(problems, folder, &format!("{path} isn't a path inside the skill"));
         return Ok(());
     }
-    if ours && same(folder, files, mark)? {
+    if ours && same(folder, files, &set.mark)? {
         return Ok(());
     }
     let writing = folder.with_extension("writing");
@@ -348,7 +392,7 @@ fn keep_skill(folder: &Path, files: &BTreeMap<String, String>, owner: &Owner, pr
         fs::create_dir_all(at.parent().expect("it has a folder"))?;
         fs::write(at, text)?;
     }
-    fs::write(writing.join(mark), said)?;
+    fs::write(writing.join(&set.mark), &set.marker)?;
     let _ = fs::remove_dir_all(folder);
     fs::rename(&writing, folder)
 }
