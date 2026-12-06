@@ -146,4 +146,10 @@ export const assumptions = [
     doc: "https://developers.cloudflare.com/containers/api/durable-object-container/#destroy",
     rulesOut: "an app's container, GreptimeDB's, stopped by its server with no time to flush its tables, losing what it held only in its write-ahead log (PTC, 5 Dec: 09:32 to 11:20Z)",
   },
+  {
+    id: "basin-pipelines-roll",
+    says: "A Cloudflare Basin Pipelines sink targeting Basin Catalog (R2 Data Catalog) enforces a 60-second minimum roll interval and commits Parquet + Iceberg metadata under `s3://<bucket>/__r2_data_catalog/<ns>/<tbl>/metadata/NNNNN-*.metadata.json` with UTC microsecond timestamps; measured end-to-end latency from `stream.send()` to DuckDB `iceberg_scan()` visibility is ~90–100 s.",
+    doc: "https://developers.cloudflare.com/pipelines/, https://developers.cloudflare.com/r2/data-catalog/, https://duckdb.org/docs/stable/core_extensions/iceberg",
+    rulesOut: "alert rules expecting sub-minute visibility or local-timezone `now()` comparisons against UTC Iceberg timestamps (`core/runtime/src/bindings/duckdb.rs` sets `TimeZone = 'UTC'`)",
+  },
 ];

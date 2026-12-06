@@ -8,84 +8,33 @@ metadata:
   category: Developer tools
 ---
 
-The network's telemetry is in GreptimeDB, which runs in a container beside the network's active server (`one builds`
-says which): with Podman on a server of the network's own, and on Cloudflare only where the Cloudflare server is the
-active one, sleeping with it. When the edge names another server, the one before stops its GreptimeDB before the next
-starts its own, so a query may say it's starting for a minute or two. The server running it writes what it and the
-devices that ask it export each minute; what other servers and the edge export is kept in the app's artifact and sent
-on by it each minute, so a query sees the last minute or two. While no server is up, it waits there. It keeps its
-metadata in its bucket beside its data, saved each minute and as it stops.
-Its data is in a bucket of its own, named in each server's environment (its env file, which its secrets manager
-writes): the bucket's S3 address, `GREPTIMEDB_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`), and
-`GREPTIMEDB_ACCESS_KEY_ID` and `GREPTIMEDB_SECRET_ACCESS_KEY`, keys for that bucket alone. Every server sends what its OpenTelemetry SDK gathered once a minute, each device what it gathered
-of itself (stamped `one.device` and `one.for`, as its request proved), and the edge a span for each request it handled,
-a minute at a time, even one that never reached a server, with what its Workers logged and threw. It's kept 14 days. It holds names, sizes, durations and
-outcomes, never what anyone wrote, was given or answered. Nothing of it is open outside that machine: it's read
-through the tool `sql`. The network's owners read all of it. Anyone else in the network reads how the apps they see
-are doing, and who did something only where it was them:
-
-- `opentelemetry_traces` and `opentelemetry_logs`, only the rows of those apps or about them, and the metric tables
-  that have `one_app`, by those names (not `public.<name>`). Any other table is refused.
-- In someone else's rows, what says who (`one.for`, a device, a machine's name, the logs' `log_attributes` and
-  `resource_attributes`) is empty (in their own, the logs' are JSON text, which `parse_json` reads), and `users/<name>` in text is `users/…`. The logs have `"log_attributes.one.app"`
-  for which app a row is of.
-- One `SELECT` (or `WITH`) at a time, besides `SHOW TABLES` and `DESC`.
-
-The server makes that so, not the caller: their query runs behind views of those tables, and GreptimeDB's own plan of it
-must read nothing else (`GreptimeDB.Scope`).
+The network's telemetry flows through Cloudflare Basin Pipelines (`one_traces`, `one_logs`, `one_metrics`) into
+Apache Iceberg tables in the network's R2 bucket (`__r2_data_catalog/`, indexed by `telemetry/tables.json`, 60 s roll,
+~90–100 s end-to-end visibility, 14-day snapshot expiration), and is queried with DuckDB (`env.TELEMETRY.query`) using
+the server's own R2 S3 credentials. During migration on a network whose pipelines aren't provisioned yet, queries fall
+back to GreptimeDB. The edge stamps client batches (`notifications/one/measured`) with the verified `one.for` and
+`one.device` and forwards them straight to the pipelines even while servers sleep; servers POST signed batches to
+`/telemetry/ingest`.
 
     one greptimedb sql --sql "SELECT count(*) FROM opentelemetry_traces"
 
 `ptc greptimedb sql` for PTC's network. The answer is `results`, one per statement, each `columns` and `rows`, and
-`took_ms`. It's GreptimeDB's SQL (DataFusion's, MySQL-like): `now() - INTERVAL '6 hours'`, `date_bin(INTERVAL '1 hour',
-timestamp)`, `approx_percentile_cont(x, 0.95)`, `json_get_string(json, 'path')`. `SHOW TABLES` and `DESC <table>` say
-what's there.
+`took_ms`. Queries run in DuckDB SQL with `TimeZone = 'UTC'`: `now() - INTERVAL '6 hours'`,
+`time_bucket(INTERVAL '1 hour', timestamp)`, `approx_quantile(x, 0.95)`, `json_extract_string(json, '$."key"')`,
+`epoch(timestamp)`. Non-owners read only `opentelemetry_traces`, `opentelemetry_logs`, and `opentelemetry_metrics`
+filtered to the apps they see or their own `one_for`, with `users/<name>` redacted to `users/…`.
 
 ## Tables
 
-- `opentelemetry_traces`: a span a row. `timestamp` (its start, nanoseconds), `duration_nano`, `trace_id`, `span_id`,
-  `parent_span_id`, `span_name`, `span_kind`, `span_status_code` (`STATUS_CODE_ERROR` where it failed),
-  `span_status_message`, `service_name` (`one-server`, `one-edge`, a client's), `span_events` (JSON: each `name`,
-  `time`, `attributes`), and a column for each attribute, quoted: `"span_attributes.one.app"`,
-  `"span_attributes.one.tool"`, `"span_attributes.one.outcome"` (`ok`, `error`, `refused`: a refused call is the
-  caller's mistake, not an error), `"resource_attributes.host.name"` (the server's machine, or `edge`),
-  `"resource_attributes.one.device"`.
-  A tool call is a span `<app> <tool>`; the edge's are `<method> <route>` (`POST /mcp`), and `network unreachable`
-  while no server answered it. A call one server passed to another is one trace. Under a call are the spans of what it
-  did, named for what they are:
-  - `hook <name>`: an app answering a hook, by `"span_attributes.one.app"` and `one.hook`; `timeout` when it didn't
-    answer in 10 seconds.
-  - `GET`, `PUT`, `POST` and the other methods, `span_kind` `SPAN_KIND_CLIENT`: a request a call, hook or other span
-    sent to another site, as OpenTelemetry names an HTTP client's: `"span_attributes.server.address"` (the host: the
-    network's edge, its bucket, or a site the Vault was asked to reach) and `"span_attributes.http.response.status_code"`,
-    never the path. A status of 500 or more is an error. A request a server sends on its own account, outside any span
-    (it looks at alarms and databases' logs hundreds of times a minute), has no span: it's counted in
-    `http_client_request_duration_seconds` instead.
-  - `database lease`, and `database catch up` (the database's `one.app` and `one.outcome`, `hold` or `follow`): how long a
-    server took reading a database's log from the bucket, which is how long a take-over took before it held it.
-  - `deploy <step>`, `chrome ensure chrome`, `chrome ensure node`, `chrome start`, `network update`, `server update`,
-    `one.server.start`: what a release, an app's deploy and a restart did, and how long each step took.
-- `opentelemetry_logs`: warnings, errors and crashes, and records (`record`), and what the edge's Workers logged and
-  threw (`service_name` `one-edge`, `log_attributes` `one.worker`): `timestamp`, `severity_number` (13 a
-  warning, 17 an error, as OpenTelemetry numbers them), `severity_text`, `body`,
-  `log_attributes` (JSON), `resource_attributes` (JSON, the same as a span's: `service.name`, `host.name`, the machine, or `edge`), `trace_id`. An
-  attribute's name has dots in it, so a path to one is quoted: `json_get_string(resource_attributes, '["host.name"]')`
-  (`'host.name'` reads `host`, then `name` in it, and is null).
-- A table per metric, as Prometheus names them: a histogram is `<name>_bucket` (with `le`), `_count` and `_sum`, its
-  attributes and every resource attribute label columns (`one_app`, `one_tool`, `host_name`), `greptime_timestamp`
-  and `greptime_value`, each a minute's change. `one_tool_duration_milliseconds` (how long each tool took),
-  `one_database_lease_moves_total`, `gen_ai_client_token_usage` (`gen_ai_token_type` `input` or `output`, by
-  `gen_ai_request_model`) and `gen_ai_client_cost` (US dollars, where the endpoint says, as OpenRouter does).
-  Every server also says how it is, each minute, with `host_name` for which: `process_runtime_beam_memory_usage_bytes`
-  (by `process_runtime_beam_memory_type`: `total`, `processes`, `system`, `binary`, `ets`, `code`, `atom`),
-  `process_runtime_beam_process_count`, `process_runtime_beam_run_queue_length` and
-  `process_runtime_beam_scheduler_utilization_ratio` (0 to 1, since the last minute); and, on a Linux machine,
-  `system_cpu_load_average_1m` (and `_5m`, `_15m`), `system_memory_usage_bytes` (by `system_memory_state`: `used`, `free`,
-  `cached`, `buffers`), `system_filesystem_usage_bytes` (the server's data disk, by `system_filesystem_state`: `used`,
-  `free`) and `system_network_io_bytes_total` (that minute's bytes by `network_io_direction`, `receive` or `transmit`).
-  A computer with the desktop app reports its own too, as `one_client_*` and `system_cpu_load_average_1m`, with
-  `one_device`. `SHOW TABLES` lists them: a metric's table is made the first time it's sent, so one nothing has
-  recorded yet (`gen_ai_client_*` until an app records what AI used) isn't there.
+- `opentelemetry_traces`: a span a row. `timestamp`, `timestamp_end`, `duration_nano`, `trace_id`, `span_id`,
+  `parent_span_id`, `span_kind`, `span_name`, `span_status_code`, `span_status_message`, `service_name`,
+  `host_name`, `service_version`, `os_type`, `one_app`, `one_tool`, `one_outcome`, `one_for`, `one_device`,
+  `one_server`, `http_status_code`, `span_attributes` (JSON), `resource_attributes` (JSON), `span_events` (JSON).
+- `opentelemetry_logs`: `timestamp`, `observed_timestamp`, `trace_id`, `span_id`, `severity_number`, `severity_text`,
+  `body`, `event_name`, `service_name`, `host_name`, `one_app`, `one_for`, `one_device`, `log_attributes` (JSON),
+  `resource_attributes` (JSON).
+- `opentelemetry_metrics`: `timestamp`, `metric_name`, `value`, `le`, `service_name`, `host_name`, `one_app`,
+  `one_tool`, `one_outcome`, `one_for`, `one_device`, `attributes` (JSON).
 
 ## Questions
 
