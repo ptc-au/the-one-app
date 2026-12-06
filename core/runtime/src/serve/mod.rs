@@ -223,6 +223,10 @@ pub struct Server {
     pub owners: std::sync::Mutex<BTreeMap<String, (String, std::time::Instant)>>,
     /// The network's update, as the edge last told this server (`notifications/one/update`, `presence`).
     pub network_update: tokio::sync::watch::Sender<Value>,
+    /// When it was last asked something by a person, not in the background (`_meta.background`), in ms since 1970, which
+    /// it tells the edge (`presence`): the network's Cloudflare server stops once nobody has asked it anything for a while
+    /// (`core/edge/server/decide.ts`).
+    pub last_call: std::sync::atomic::AtomicI64,
     /// The network's active server and its epoch, as the edge last said (`presence`): `env.NETWORK.active`.
     pub active: std::sync::Mutex<Option<(Option<String>, i64)>>,
     /// What it tells the clients watching, which the browsers listening through the edge hear (`listen`).
@@ -273,6 +277,7 @@ impl Server {
             known: Default::default(),
             owners: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,
+            last_call: std::sync::atomic::AtomicI64::new(0),
             active: Default::default(),
             told: tokio::sync::broadcast::channel(listen::TOLD).0,
             updating: Default::default(),
@@ -577,6 +582,10 @@ impl Server {
         let meta = &params["_meta"];
         if method == "ping" {
             return Some(mcp::reply(&id, json!({})));
+        }
+        if meta["background"] != true {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+            self.last_call.store(now, std::sync::atomic::Ordering::Relaxed);
         }
         let who = match self.principal(meta, trusted) {
             Ok(who) => who,

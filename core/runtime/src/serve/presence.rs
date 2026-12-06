@@ -43,6 +43,8 @@ struct Session {
     moved: Option<i64>,
     /// The devices it last said were connected.
     devices: Value,
+    /// When it last said it was asked something (`Server::last_call`).
+    called: i64,
 }
 
 /// A server build and the `one` that runs it, as a server says it's on, checked, or taken to: either may be unsaid.
@@ -136,6 +138,7 @@ impl Lifecycle {
             if say && let Some(open) = &mut session {
                 let said = self.said().await;
                 open.devices = said["devices"].clone();
+                open.called = said["last_call"].as_i64().unwrap_or_default();
                 if let Err(why) = open.socket.send(Message::text(said.to_string())).await {
                     eprintln!("Couldn't say this server's status at the edge, so it opens its WebSocket again: {why:#}");
                     session = None;
@@ -185,12 +188,13 @@ impl Lifecycle {
             }
             error => error.into(),
         })?;
-        Ok(Session { socket, pings: Default::default(), answered: began, active: false, moved: None, devices: Value::Null })
+        Ok(Session { socket, pings: Default::default(), answered: began, active: false, moved: None, devices: Value::Null, called: 0 })
     }
 
     /// Every third of `KEEPALIVE`: closes its WebSocket where no ping it sent within `KEEPALIVE` was answered, so it's
-    /// opened again, or pings. Gives whether the devices connected changed, which it says then: a run connects to the
-    /// relay and leaves for each terminal `one`, a few times a second at times (5 Dec).
+    /// opened again, or pings. Gives whether the devices connected changed, or it was asked something since it last said,
+    /// which it says then, at most this often: a run connects to the relay and leaves for each terminal `one`, a few times
+    /// a second at times (5 Dec), and a person asks as often.
     async fn pinged(&self, session: &mut Option<Session>) -> bool {
         let Some(open) = session else { return false };
         if open.answered.elapsed() >= KEEPALIVE {
@@ -204,7 +208,7 @@ impl Lifecycle {
             *session = None;
             return false;
         }
-        self.devices().await != open.devices
+        self.devices().await != open.devices || self.server.last_call.load(Ordering::Relaxed) != open.called
     }
 
     /// What it heard over its WebSocket: `pong`, by which its word that it's active lasts from the ping's sending, or
@@ -332,7 +336,7 @@ impl Lifecycle {
 
     /// What it says it is at the edge.
     async fn said(&self) -> Value {
-        let mut said = daemon::presence(&self.daemon, &self.server.build_name(), &self.server.config.name, self.installed, self.devices().await, None);
+        let mut said = daemon::presence(&self.daemon, &self.server.build_name(), &self.server.config.name, self.installed, self.devices().await, Some(self.server.last_call.load(Ordering::Relaxed)).filter(|at| *at > 0));
         said["aside"] = json!(self.aside.load(Ordering::SeqCst));
         said
     }
