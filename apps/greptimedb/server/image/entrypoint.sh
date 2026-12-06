@@ -27,7 +27,7 @@ mkdir -p "$data" "$snapshots"
 (umask 077 && printf 'one=%s\nreader:ro=%s\n' "$ONE_PASSWORD" "$READER_PASSWORD" >/users)
 
 # A request to the bucket with no body, signed with its keys (S3's Signature Version 4, as R2 takes it), saying its
-# HTTP status. The image's curl (7.81) signs the empty body's hash but doesn't send it, which R2 requires
+# HTTP status, `000` where it never got one (the bucket didn't answer), which `set -e` must not stop the script for. The image's curl (7.81) signs the empty body's hash but doesn't send it, which R2 requires
 # (`x-amz-content-sha256`), so it's sent here; and it signs that hash for a file it streams (`-T`) too, so a file goes
 # as a body read whole (`put`), with its own.
 empty=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
@@ -39,7 +39,7 @@ host=${host%%/*}
 host=${host%%:*}
 s3() {
   curl -s -o "${OUT:-/dev/null}" -w '%{http_code}' --aws-sigv4 "aws:amz:${GREPTIMEDB_REGION:-auto}:s3" \
-    --user "$GREPTIMEDB_ACCESS_KEY_ID:$GREPTIMEDB_SECRET_ACCESS_KEY" -H "Host: $host" -H "x-amz-content-sha256: ${HASH:-$empty}" "$@"
+    --user "$GREPTIMEDB_ACCESS_KEY_ID:$GREPTIMEDB_SECRET_ACCESS_KEY" -H "Host: $host" -H "x-amz-content-sha256: ${HASH:-$empty}" "$@" || true
 }
 
 # The file `$1` put in the bucket as `$2`, whole.
@@ -48,12 +48,19 @@ put() {
 }
 
 # Whether `HOLDER` holds the bucket's `hold.json` now: `{"by":<key>,"epoch":<n>,"until":<ms>}`, as the server writes it.
+# A hold is a lease, so one that couldn't be read (the bucket didn't answer) still holds until the `until` last read, which
+# the server renews each minute; one read as another's, or run out, doesn't.
+last=0
 holds() {
   local hold by until
-  hold=$(OUT=/dev/stdout s3 "$GREPTIMEDB_BUCKET/hold.json") || return 1
-  by=$(printf '%s' "$hold" | sed -n 's/.*"by":"\([^"]*\)".*/\1/p')
-  until=$(printf '%s' "$hold" | sed -n 's/.*"until":\([0-9]*\).*/\1/p')
-  [ "${hold: -3}" = 200 ] && [ "$by" = "$HOLDER" ] && [ -n "$until" ] && [ "$(date +%s%3N)" -lt "$until" ]
+  hold=$(OUT=/dev/stdout s3 "$GREPTIMEDB_BUCKET/hold.json")
+  if [ "${hold: -3}" = 200 ]; then
+    by=$(printf '%s' "$hold" | sed -n 's/.*"by":"\([^"]*\)".*/\1/p')
+    until=$(printf '%s' "$hold" | sed -n 's/.*"until":\([0-9]*\).*/\1/p')
+    [ "$by" = "$HOLDER" ] && [ -n "$until" ] || { last=0; return 1; }
+    last=$until
+  fi
+  [ "$(date +%s%3N)" -lt "$last" ]
 }
 
 if ! holds; then echo "This server doesn't hold GreptimeDB's bucket, so it doesn't start" >&2; exit 1; fi
