@@ -13,10 +13,6 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-/// How often the listings are looked at, in seconds, as well as when a server that deployed or renamed says so
-/// (`one/deployed`, `one/renamed`). Each look is one listing of the bucket, and a read of each blob whose etag changed.
-pub const EVERY: u64 = 600;
-
 /// How many apps are read from the bucket at once.
 const TOGETHER: usize = 16;
 

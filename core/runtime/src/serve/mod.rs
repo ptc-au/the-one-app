@@ -293,8 +293,8 @@ impl Server {
         server.tell_updates();
         let _ = me.set(Arc::downgrade(&server));
         std::fs::create_dir_all(server.config.work.join("builds"))?;
-        server.start_timer();
         server.listings().await.context("the apps deployed here before")?;
+        server.start_timer();
         Ok(server)
     }
 

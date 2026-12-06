@@ -537,7 +537,7 @@ impl Server {
     }
 
     /// `env.BLOBS`: an artifact's blobs, as an R2 bucket's, in the network's bucket; and `env.ARTIFACTS`, every one's.
-    async fn blobs(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+    async fn blobs(self: &Arc<Self>, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = call.args.clone();
         let artifact = args["artifact"].as_str().unwrap_or_default().to_string();
         let bucket = self.config.bucket.clone();
@@ -559,9 +559,14 @@ impl Server {
                     to_path(args["from"].as_str().unwrap_or_default()),
                     to_path(args["to"].as_str().unwrap_or_default()),
                 );
+                let deployed = call.what.starts_with("artifacts.")
+                    && (from.starts_with("network/deployed/") || to.starts_with("network/deployed/"));
                 tokio::task::spawn_blocking(move || super::bindings::moved(&*bucket, &from, &to))
                     .await
                     .map_err(|e| e.to_string())??;
+                if deployed && let Err(e) = self.listings().await {
+                    eprintln!("the listings of the apps deployed: {e:#}");
+                }
                 return Ok((Value::Null, None));
             }
             "list" => {
@@ -602,10 +607,15 @@ impl Server {
                     .filter_map(|k| k.as_str())
                     .map(|k| self.blob_key(call, &artifact, k))
                     .collect::<Result<_, _>>()?;
+                let deployed = call.what.starts_with("artifacts.")
+                    && keys.iter().any(|k| k.starts_with("network/deployed/"));
                 tokio::task::spawn_blocking(move || keys.iter().try_for_each(|k| bucket.remove(k)))
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| e.to_string())?;
+                if deployed && let Err(e) = self.listings().await {
+                    eprintln!("the listings of the apps deployed: {e:#}");
+                }
                 return Ok((Value::Null, None));
             }
             _ => {}
@@ -651,6 +661,7 @@ impl Server {
                     (_, Some(tag)) => Some(Some(format!("\"{}\"", tag.trim_matches('"')))),
                     _ => None,
                 };
+                let deployed = raw_artifacts && full.starts_with("network/deployed/");
                 let written = tokio::task::spawn_blocking(move || match condition {
                     None => bucket.write(&full, &stored).map(|_| true),
                     Some(tag) => {
@@ -663,6 +674,9 @@ impl Server {
                 // A put whose condition failed is `null`, as R2's.
                 if !written {
                     return Ok((Value::Null, None));
+                }
+                if deployed && let Err(e) = self.listings().await {
+                    eprintln!("the listings of the apps deployed: {e:#}");
                 }
                 Ok((json!({ "key": key, "size": size, "etag": etag, "httpMetadata": args["httpMetadata"] }), None))
             }

@@ -13,10 +13,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// How often the bucket's alarm markers are looked at, for the databases this server doesn't hold yet, by the
-/// network's active server alone. Each look is a listing, which a bucket bills.
-const MARKERS_EVERY: u64 = 60;
-
 /// How long after an `alarm()` that threw it's tried again, as a Durable Object's is
 /// (https://developers.cloudflare.com/durable-objects/api/alarms/#alarm).
 const AGAIN: i64 = 10_000;
@@ -28,46 +24,45 @@ fn now() -> i64 {
 }
 
 impl Server {
-    /// Whether this is the network's active server, which runs its work, or the edge hasn't said which is.
-    fn is_active(&self) -> bool {
-        self.active.lock().unwrap().as_ref().and_then(|(key, _)| key.as_ref()).is_none_or(|key| *key == self.config.key)
-    }
-
-    /// Starts the timer, each second until the server stops.
+    /// Starts the timer, each second until the server stops. Lists deployed apps and alarm markers from the bucket
+    /// once as this server becomes active (start or takeover), then tracks both in memory.
     pub fn start_timer(self: &Arc<Self>) {
         let me = Arc::downgrade(self);
+        // `Server::start` just listed `network/deployed/`, so a standalone server (activation 1) already has them;
+        // a server with edge presence starts at activation 0 and lists both once as it becomes active.
+        let mut synced_listings = self.actors.activation();
+        let mut synced_markers = 0u64;
         self.rt.spawn(async move {
             let mut tick = tokio::time::interval(Duration::from_secs(1));
-            let mut ticks = 0u64;
             // Each schedule's time this server last looked at, so the database is asked once for each.
             let mut looked: HashMap<(String, String), i64> = HashMap::new();
             loop {
                 tick.tick().await;
                 let Some(me) = me.upgrade() else { return };
+                if !me.actors.active() {
+                    continue;
+                }
+                let activation = me.actors.activation();
+                if synced_listings != activation {
+                    match me.listings().await {
+                        Ok(()) => synced_listings = activation,
+                        Err(e) => eprintln!("the listings of the apps deployed: {e:#}"),
+                    }
+                }
+                if synced_markers != activation {
+                    let actors = me.actors.clone();
+                    match tokio::task::spawn_blocking(move || actors.load_marked()).await {
+                        Ok(Ok(())) => synced_markers = activation,
+                        Ok(Err(e)) => eprintln!("the alarm markers in the bucket: {e:#}"),
+                        Err(e) => eprintln!("the alarm markers in the bucket: {e}"),
+                    }
+                }
                 let now = now();
                 for (id, at) in me.actors.alarms() {
                     if at <= now {
                         me.ring(id, now);
                     }
                 }
-                if ticks % MARKERS_EVERY == 0 && me.is_active() {
-                    let actors = me.actors.clone();
-                    if let Ok(Ok(marked)) = tokio::task::spawn_blocking(move || actors.marked(now)).await {
-                        for id in marked {
-                            me.ring(id, now);
-                        }
-                    }
-                }
-                // The server's start looked at them already.
-                if ticks > 0 && ticks % super::listed::EVERY == 0 {
-                    let me = me.clone();
-                    tokio::spawn(async move {
-                        if let Err(e) = me.listings().await {
-                            eprintln!("the listings of the apps deployed: {e:#}");
-                        }
-                    });
-                }
-                ticks += 1;
                 me.schedules(now, &mut looked);
                 me.core_schedules(now, &mut looked);
             }
@@ -90,6 +85,7 @@ impl Server {
                 Ok(codec) => codec,
                 Err(why) => {
                     eprintln!("{}'s alarm for {} couldn't open its keys: {why}", id.app, id.key);
+                    me.actors.defer_marked(&id, now + AGAIN);
                     me.ringing.lock().unwrap().remove(&id);
                     return;
                 }
@@ -109,7 +105,9 @@ impl Server {
                     None => tx.set_alarm(Some(now + AGAIN)),
                     Some(_) => Ok(()),
                 };
-                let _ = me.actors.call(&id, &codec, &[], Seen::Any, again);
+                if me.actors.call(&id, &codec, &[], Seen::Any, again).is_err() {
+                    me.actors.defer_marked(&id, now + AGAIN);
+                }
             }
             me.ringing.lock().unwrap().remove(&id);
         });

@@ -10,6 +10,7 @@ use anyhow::Result;
 use serde_json::{Map, Value};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
@@ -45,6 +46,10 @@ pub struct ActorHost {
     /// The databases it held as it was made active again, which another may have held meanwhile: each looks at its log
     /// once before its copy is used.
     stale: Mutex<HashSet<ActorId>>,
+    /// Alarm markers loaded from the bucket (`alarms/`) as this server became active, for databases not yet held here.
+    marked: Mutex<HashMap<ActorId, i64>>,
+    /// Incremented each time this server becomes active (start or takeover), so the timer lists deploys and alarms once.
+    activation: AtomicU64,
 }
 
 /// Whether this server is the network's active one.
@@ -69,6 +74,8 @@ impl ActorHost {
             closed: Condvar::new(),
             active: Mutex::new(if replaced { Active::Until(None) } else { Active::Always }),
             stale: Mutex::default(),
+            marked: Mutex::default(),
+            activation: AtomicU64::new(if replaced { 0 } else { 1 }),
         }
     }
 
@@ -80,12 +87,23 @@ impl ActorHost {
         }
     }
 
+    /// How many times this server has become active (1 at start when alone; 0 until the edge names it active otherwise).
+    pub fn activation(&self) -> u64 {
+        self.activation.load(Ordering::SeqCst)
+    }
+
+    /// Marks every held database as needing a log check and advances `activation` so the timer lists deploys and alarms once.
+    pub fn mark_activation(&self) {
+        self.stale.lock().unwrap().extend(self.slots.lock().unwrap().keys().cloned());
+        self.activation.fetch_add(1, Ordering::SeqCst);
+    }
+
     /// The edge said this server is active till `until` (`serve::presence`), or it isn't (`None`).
     pub fn active_until(&self, until: Option<Instant>) {
         if let Active::Until(was) = &mut *self.active.lock().unwrap() {
             let now = Instant::now();
             if !was.is_some_and(|was| now < was) && until.is_some_and(|until| now < until) {
-                self.stale.lock().unwrap().extend(self.slots.lock().unwrap().keys().cloned());
+                self.mark_activation();
             }
             *was = until;
         }
@@ -136,8 +154,15 @@ impl ActorHost {
             Held::Here(storage) => storage,
             Held::By { holder, .. } => return Err(StorageError::HeldBy(holder.clone())),
         };
+        self.marked.lock().unwrap().remove(id);
         let done = work(storage);
         if matches!(done, Err(StorageError::HeldBy(_) | StorageError::CodecChanged | StorageError::Ambiguous)) {
+            if matches!(done, Err(StorageError::CodecChanged | StorageError::Ambiguous))
+                && let Some(Held::Here(storage)) = slot.as_ref()
+                && let Some(at) = storage.alarm_at()
+            {
+                self.marked.lock().unwrap().entry(id.clone()).and_modify(|e| *e = (*e).min(at)).or_insert(at);
+            }
             *slot = None;
         }
         done
@@ -284,35 +309,46 @@ impl ActorHost {
         }
     }
 
-    /// The alarm of each database this server holds, as its copy here says.
+    /// The alarm of each database this server holds, plus any unheld alarm markers loaded from the bucket (`load_marked`).
     pub fn alarms(&self) -> Vec<(ActorId, i64)> {
+        let mut due: HashMap<ActorId, i64> = self.marked.lock().unwrap().clone();
+        let stale = self.stale.lock().unwrap().clone();
         let slots: Vec<_> = self.slots.lock().unwrap().iter().map(|(id, slot)| (id.clone(), slot.clone())).collect();
-        slots
-            .into_iter()
-            .filter_map(|(id, slot)| match &*slot.lock().unwrap() {
-                Some(Held::Here(storage)) => storage.alarm_at().map(|at| (id, at)),
-                _ => None,
-            })
-            .collect()
+        for (id, slot) in slots {
+            if stale.contains(&id) {
+                continue;
+            }
+            if let Some(Held::Here(storage)) = &*slot.lock().unwrap()
+                && let Some(at) = storage.alarm_at()
+            {
+                due.entry(id).and_modify(|e| *e = (*e).min(at)).or_insert(at);
+            }
+        }
+        due.into_iter().collect()
     }
 
-    /// The databases whose alarm a marker in the bucket says is due by `now`: those of a server that stopped, or of
-    /// a database this server hasn't opened since it started.
-    pub fn marked(&self, now: i64) -> Result<Vec<ActorId>> {
-        let mut due: Vec<ActorId> = self
-            .bucket
-            .list(ALARMS)?
-            .iter()
-            .filter_map(|k| {
-                let (app, rest) = k.strip_prefix(ALARMS)?.split_once('/')?;
-                let (key, marker) = rest.rsplit_once('/')?;
-                let at: i64 = marker.split('-').next()?.parse().ok()?;
-                (at <= now).then(|| ActorId::new(app, key))
-            })
-            .collect();
-        due.sort_by(|a, b| (&a.app, &a.key).cmp(&(&b.app, &b.key)));
-        due.dedup();
-        Ok(due)
+    /// Lists `alarms/` in the bucket once and keeps each database's earliest marker in memory until it is opened here.
+    pub fn load_marked(&self) -> Result<()> {
+        let mut found: HashMap<ActorId, i64> = HashMap::new();
+        for k in self.bucket.list(ALARMS)? {
+            let Some((app, rest)) = k.strip_prefix(ALARMS).and_then(|r| r.split_once('/')) else { continue };
+            let Some((key, marker)) = rest.rsplit_once('/') else { continue };
+            let Some(at) = marker.split('-').next().and_then(|s| s.parse::<i64>().ok()) else { continue };
+            let id = ActorId::new(app, key);
+            found.entry(id).and_modify(|e| *e = (*e).min(at)).or_insert(at);
+        }
+        let stale = self.stale.lock().unwrap().clone();
+        let fresh_held: HashSet<ActorId> = self.held().into_iter().filter(|id| !stale.contains(id)).collect();
+        found.retain(|id, _| !fresh_held.contains(id));
+        *self.marked.lock().unwrap() = found;
+        Ok(())
+    }
+
+    /// Pushes back an unheld marker's retry time when opening its database failed before it could be held.
+    pub fn defer_marked(&self, id: &ActorId, at: i64) {
+        if let Some(due) = self.marked.lock().unwrap().get_mut(id) {
+            *due = (*due).max(at);
+        }
     }
 
     /// Clears `id`'s alarm where it's due by `now` and runs `alarm` with its time: once, on this server, as the

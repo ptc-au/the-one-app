@@ -378,8 +378,12 @@ impl Lifecycle {
         if let (Some(epoch), key) = (heard["active"]["epoch"].as_i64(), heard["active"]["key"].as_str()) {
             let mut active = self.server.active.lock().unwrap();
             if active.as_ref().is_none_or(|(_, was)| *was < epoch) {
+                let was_me = active.as_ref().and_then(|(k, _)| k.as_deref()) == Some(me.as_str());
                 *active = Some((key.map(String::from), epoch));
                 self.daemon.say(&Said::Active(key == Some(me.as_str())));
+                if key == Some(me.as_str()) && was_me {
+                    self.server.actors.mark_activation();
+                }
                 // The network's active server takes its core apps to the build it runs, as it starts on one or is
                 // made active: once per network, and a server that runs its build takes them again only where
                 // they're still behind it (`Server::update_core_apps`).

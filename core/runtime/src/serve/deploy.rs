@@ -328,9 +328,12 @@ impl Server {
                 Ok(())
             }
             other => {
-                // What was loaded isn't what's listed: the next look at the listings loads what is.
+                // What was loaded isn't what's listed: unload or reload what's listed now.
+                drop(seen);
                 if was.is_none() {
                     self.unload(name);
+                } else if let Err(e) = self.listings().await {
+                    eprintln!("the listings of the apps deployed: {e:#}");
                 }
                 Err(refused(match other {
                     Ok(_) => format!("{name} was deployed by someone else while this was building. Deploy it again."),

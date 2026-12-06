@@ -5,6 +5,7 @@ use super::{Principal, Server};
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::sync::Arc;
 
 fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
@@ -62,7 +63,7 @@ fn user(who: &str) -> Result<(), String> {
 impl Server {
     /// `env.USERS.rename`: moves everything of `old`'s to `new`, then has the apps that hook `renamed` rename them, and
     /// says which didn't hear (`unheard`).
-    pub async fn rename(&self, old: &str, new: &str) -> Result<Value, String> {
+    pub async fn rename(self: &Arc<Self>, old: &str, new: &str) -> Result<Value, String> {
         user(old)?;
         user(new)?;
         let (bucket, databases) = (self.config.bucket.clone(), self.actors.bucket.clone());
@@ -127,6 +128,13 @@ impl Server {
         .await
         .map_err(|e| e.to_string())??;
         self.forget_reach();
+        let actors = self.actors.clone();
+        if let Ok(Err(e)) = tokio::task::spawn_blocking(move || actors.load_marked()).await {
+            eprintln!("the alarm markers in the bucket: {e:#}");
+        }
+        if let Err(e) = self.listings().await {
+            eprintln!("the listings of the apps deployed: {e:#}");
+        }
         // Asked for them, for the network and for each group, whose apps keep what they did there too.
         let scopes = [new.to_string(), "network".to_string()]
             .into_iter()

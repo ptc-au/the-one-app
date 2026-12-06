@@ -48,8 +48,10 @@ pub fn client(meta: &Value, iroh: bool, trusted: bool, device: Option<&str>) -> 
     (client, x_wing)
 }
 
+use std::sync::Arc;
+
 impl Server {
-    pub(super) async fn security(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
+    pub(super) async fn security(self: &Arc<Self>, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
         let answer = match call.what.as_str() {
             "network.servers" => self.servers().await?,
