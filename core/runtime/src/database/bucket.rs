@@ -151,7 +151,10 @@ impl BucketStore for S3Bucket {
     fn read(&self, key: &str) -> Result<Option<(Vec<u8>, String)>> {
         use rusty_s3::S3Action;
         let url = self.bucket.get_object(Some(&self.credentials), key).sign(Duration::from_secs(60));
-        let req = ureq::http::Request::get(url.as_str()).body(())?;
+        // Its ETag is the one a conditional write compares, which only the object as it's stored carries: Cloudflare
+        // compresses a type it compresses (JSON) for a client that accepts gzip, as ureq does, and makes its ETag weak,
+        // which no If-Match matches, so updating an object written as JSON tried again forever (PTC, 6 Dec).
+        let req = ureq::http::Request::get(url.as_str()).header("Accept-Encoding", "identity").body(())?;
         let mut res = self.agent.run(req)?;
         match res.status().as_u16() {
             200 => {
