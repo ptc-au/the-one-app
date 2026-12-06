@@ -64,6 +64,9 @@ pub struct Route {
     /// where that isn't its path's: the tool keeps its name and gets this page, as MCP Apps' `resourceUri` ties one.
     #[serde(rename = "tool")]
     pub named: Option<String>,
+    /// Whether it's an app entrypoint: a screen meant for the Home Screen (`export const entrypoint = true`).
+    #[serde(default)]
+    pub entrypoint: bool,
     /// An entrypoint's category on the Home Screen (`launcher`, `settings`, `app-store`), and its badge's query.
     pub category: Option<String>,
     pub badge: Option<String>,

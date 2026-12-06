@@ -291,7 +291,7 @@ impl Server {
         let title = &app.described["app"]["title"];
         app.routes
             .iter()
-            .filter(|r| r.route().is_empty() || r.category.is_some() || r.badge.is_some())
+            .filter(|r| r.entrypoint)
             .map(|r| {
                 let route = r.route();
                 let page = if route.is_empty() { "client/index.html".into() } else { format!("client/index.html?route=/{route}") };

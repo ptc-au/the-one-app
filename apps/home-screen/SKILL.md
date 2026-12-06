@@ -34,6 +34,11 @@ Its words:
 - Deploying an app puts its code on a server, so for the network only its owners and those they let (`deployer`,
   see `permissions`) do it, and for a group, its owners. Whoever can't asks one of them themselves.
 
+## Entrypoints
+
+A screen is an app entrypoint where it says so, `export const entrypoint = true`; an app with no such screen is a
+background app, whatever its other screens (Vault's accounts, a connector's sign-in page).
+
 ## Categories
 
 An App Library groups apps by the categories the App Store does, an app's `metadata.category` (the skill
