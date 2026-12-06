@@ -180,6 +180,12 @@ fn unreached(why: &anyhow::Error) -> bool {
     why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_UNREACHABLE"))
 }
 
+/// Whether `why` is that the network isn't reachable right now (asleep, waking, no server answered, or the server
+/// went away mid-call): a state of the connection, not a failure of what was asked.
+pub(crate) fn unavailable(why: &anyhow::Error) -> bool {
+    why.downcast_ref::<Status>().is_some_and(|status| status.code == code::UNAVAILABLE)
+}
+
 /// Whether `request` is asked in the background (`_meta.background`), as a device's own checks every so often and a page's
 /// refresh on a timer are: it neither wakes the network's sleeping Cloudflare server (`held`) nor keeps it awake
 /// as what it asks about changes only through calls that do.
@@ -292,17 +298,68 @@ impl Client {
     /// as MCP's progress notifications. A request is asked for them with a `progressToken` of its own where it
     /// carries none, since they're what keeps a long one from being taken for a server that went away.
     pub async fn ask_notified(&self, message: &[u8], notified: impl Fn(&[u8])) -> Result<Vec<u8>> {
-        // A call in the background that finds the network asleep is held, not failed: asleep is a state of the network,
-        // not an error, and what asked it, as an app starting, needn't ask again. It's asked once it wakes (`awake`: its
-        // person asked something, or the edge said it's up when a held call is let through every `PROBE`).
-        let held = serde_json::from_slice::<Value>(message).is_ok_and(|request| request["method"] == "tools/call" && background(&request));
+        // A call in the background that finds the network unreachable (asleep, waking, offline, or a server that went
+        // away mid-call) is held until the network answers again, not failed: reachability is a state of the
+        // connection, not an error per poll. The client's own `ping` and `one/token` probes aren't held, as they're
+        // what reconnects and renews.
+        let held = serde_json::from_slice::<Value>(message).is_ok_and(|request| {
+            request.get("id").is_some()
+                && (background(&request) || self.away.load(Ordering::Relaxed))
+                && !matches!(request["method"].as_str(), Some("ping" | "one/token"))
+        });
+        let mut state = self.state();
+        let mut stopped = false;
         loop {
             match self.ask_once(message, &notified).await {
-                Err(why) if held && is_asleep(&why) => {
-                    let _ = tokio::time::timeout(PROBE, self.woke.notified()).await;
+                Err(why) if held && unavailable(&why) => {
+                    if !self.background_offline.swap(true, Ordering::Relaxed) {
+                        self.report(json!({
+                            "name": "one.client.background",
+                            "attributes": {"state": "lost", "why": format!("{why:#}")},
+                        }));
+                    }
+                    self.wait_reachable(&why, &mut state, &mut stopped).await;
                 }
                 answered => return answered,
             }
+        }
+    }
+
+    /// Waits for the network to be reachable again after a background call hit `why` (`unavailable`): on the wake
+    /// signal while asleep (with a probe every `PROBE`), on the client's connection state while offline or waking
+    /// (driven by `reconnecting` when watching), or once immediately if a server stopped mid-call while online.
+    async fn wait_reachable(&self, why: &anyhow::Error, state: &mut tokio::sync::watch::Receiver<State>, stopped: &mut bool) {
+        if is_asleep(why) {
+            *stopped = false;
+            let woke = self.woke.notified();
+            tokio::pin!(woke);
+            woke.as_mut().enable();
+            if self.asleep.load(Ordering::Relaxed) {
+                let _ = tokio::time::timeout(PROBE, woke).await;
+            }
+            return;
+        }
+        if !state.borrow_and_update().connection().answers() {
+            *stopped = false;
+            let back = state.wait_for(|now| now.connection().answers());
+            if self.watching.load(Ordering::Relaxed) {
+                let _ = tokio::select! {
+                    _ = back => {}
+                    _ = self.woke.notified() => {}
+                };
+            } else {
+                let _ = tokio::select! {
+                    _ = back => {}
+                    _ = self.woke.notified() => {}
+                    _ = tokio::time::sleep(PROBE) => {}
+                };
+            }
+            return;
+        }
+        // `SERVER_STOPPED` while still `Online`: retry once right away in case another server is up; if it happens
+        // again, wait for `woke` or `PROBE` rather than spinning.
+        if std::mem::replace(stopped, true) {
+            let _ = tokio::time::timeout(PROBE, self.woke.notified()).await;
         }
     }
 
@@ -448,6 +505,9 @@ impl Client {
         } else if response.is_ok() {
             // Answered by a server: the network is awake, whoever asked.
             self.awake().await;
+            if self.background_offline.swap(false, Ordering::Relaxed) {
+                self.report(json!({"name": "one.client.background", "attributes": {"state": "back"}}));
+            }
         }
         self.moved(|now| match &response {
             // The edge answered that the network is asleep: the device reached it, so it's online.
@@ -488,8 +548,12 @@ impl Client {
                     span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "offline"));
                     measured.push(opentelemetry::KeyValue::new("error.type", "offline"));
                 }
-                // The network asleep is a state, not an error (`asleep`).
+                // Unreachability for a background call, or the network asleep/waking, is a state, not an error.
                 Some(_) if response.as_ref().is_err_and(is_asleep) => span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "asleep")),
+                Some(_) if response.as_ref().is_err_and(is_waking) => span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "waking")),
+                Some(_) if said.as_ref().is_some_and(background) && response.as_ref().is_err_and(unavailable) => {
+                    span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "offline"));
+                }
                 Some(refused) => {
                     span.set_status(Status::error(refused));
                     measured.push(opentelemetry::KeyValue::new("error.type", "refused"));

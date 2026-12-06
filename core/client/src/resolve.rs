@@ -51,7 +51,7 @@ pub(crate) struct Listed {
 }
 
 /// The methods that only read, besides a tool that says it does.
-pub(crate) const READS: [&str; 3] = ["tools/list", "resources/list", "resources/read"];
+pub(crate) const READS: [&str; 6] = ["tools/list", "resources/list", "resources/read", "events/poll", "events/list", "ping"];
 
 /// Whether an input is an object whose every value is encrypted to the network's edge, as a Vault request's secrets are.
 fn sealed_each(input: &Value) -> bool {

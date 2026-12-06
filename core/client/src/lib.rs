@@ -546,6 +546,9 @@ pub struct Client {
     probed: std::sync::Mutex<Option<Instant>>,
     /// Told when it wakes (`Client::awake`), which a call in the background held while asleep waits for.
     woke: tokio::sync::Notify,
+    /// Whether a call in the background last found the network unreachable (`rpc::unavailable`), so losing and
+    /// regaining reachability is reported once each at INFO rather than per call.
+    background_offline: AtomicBool,
     me: std::sync::Weak<Client>,
     /// The runtime the client was opened on, which telling a server runs on, since a record may come from a thread
     /// with none, as a window's commands do.
@@ -627,7 +630,7 @@ impl Client {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
             again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
             listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
-            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), asleep: AtomicBool::new(false), probed: std::sync::Mutex::new(None), woke: tokio::sync::Notify::new(), me: me.clone(), runtime: tokio::runtime::Handle::current(),
+            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), asleep: AtomicBool::new(false), probed: std::sync::Mutex::new(None), woke: tokio::sync::Notify::new(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
         accept(endpoint, client.me.clone());
         client.panics();
