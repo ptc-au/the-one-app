@@ -32,9 +32,11 @@ pub const EXTENSION: &str = "io.modelcontextprotocol/events";
 /// What's kept of what happened for each app and subject: the last of these, of those this long, in milliseconds.
 const MOST: i64 = 1_000;
 const KEPT: i64 = 7 * 24 * 3_600_000;
-/// How many events a poll gives at most where it doesn't say, and how long a client may wait before it polls again.
+/// How many events a poll gives at most where it doesn't say.
 const PAGE: usize = 100;
-const POLL: i64 = 1_000;
+/// How long a client waits before it polls again (`nextPollMs`), which devices do (`core/client/src/events.rs`): each
+/// poll wakes a server that may be asleep, and a wake-up 5 s late is soon enough for an agent tool.
+const POLL: i64 = 5_000;
 /// How long a subscription lasts where it doesn't say and at most, and how long a secret it had before is kept beside
 /// the new one, which each delivery in that time is signed with too, in milliseconds.
 const TTL: i64 = 3_600_000;
