@@ -97,6 +97,9 @@ done | sort -k2,2n -k1,1nr -k3,3nr | cut -d' ' -f4- | while read -r there; do
       time=$(stat -c %y "$output") && sed -i -e "s|$their_git/|$our_git/|g" -e "s|$there/|$here/|g" "$output" && touch -d "$time" "$output"
     done || true
     # Kept with the build, since what's copied may be what a later "found possibly newer version of crate" (E0460) comes of.
+    # The renderer's `include_bytes!` read the UI library's packages, so a first `cargo build` fails ("couldn't read
+    # .../core/ui/node_modules/@phosphor-icons") until they're installed, which takes a second from bun's cache.
+    mise exec -C "$here/core/ui" -- bun install --frozen-lockfile >/dev/null
     echo "Copied the build of $there (at $(git -C "$there" rev-parse --short HEAD))" | tee target/copied-from
     exit 0
   fi
