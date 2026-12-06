@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iroh::SecretKey;
 
-use crate::{Client, build, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code, is, nobody}, transport::{Reached, RequestError}};
+use crate::{Client, build, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code, is, nobody}, transport::RequestError};
 
 /// An error a server returned in its JSON-RPC answer: what a person reads of it, and all of it (its `code`, `message`
 /// and `data`, the `google.rpc.Status` it is), which a page is answered as it is. The server already recorded its own
@@ -206,12 +206,6 @@ const PROBE: Duration = Duration::from_secs(15);
 /// The largest call a device signs, in bytes (`Client::say`).
 const SIGNED_AT_MOST: usize = 1 << 20;
 
-/// How long a request waits for its server's answer before it's asked of another server too, the first answer of the
-/// two being its answer, as gRPC's hedging policy and "The Tail at Scale" hedge what's safe to ask twice: a read, and
-/// a write by its idempotency key (`idempotent`). Most are answered within a second, and a server that's connected but
-/// stuck says it's still running what it was asked however long, as a busy one does (`Client::elsewhere`).
-const HEDGE: Duration = Duration::from_secs(3);
-
 /// Has `request`, a write, say an idempotency key, as Stripe's API and the IETF's `Idempotency-Key` have one, unless it
 /// says one already: the time it's made, which says when it's past its day, and 128 random bits. Gives it, by which
 /// the same request is safe to ask again of another server.
@@ -268,12 +262,6 @@ fn opened_task(key: &SecretKey, idempotency: &str, response: Vec<u8>) -> Vec<u8>
         task["error"] = error.clone();
     }
     answer.to_string().into_bytes()
-}
-
-/// Whether `response` is a JSON-RPC error: what a server answers a write asked again that it didn't run, as one
-/// still running where it was first asked, or a server that speaks no protocol keeping to keys.
-fn error(response: &[u8]) -> bool {
-    serde_json::from_slice::<Value>(response).is_ok_and(|response| response["error"].is_object())
 }
 
 impl Client {
@@ -377,9 +365,7 @@ impl Client {
                 *reached.lock().expect("no ask panics") = open.path();
                 connected.lock().expect("no ask panics").get_or_insert_with(std::time::SystemTime::now);
                 let asked = match (&said, reads, &write) {
-                    (Some(request), true, _) => self.hedged(&open, request, false, &notified).await,
-                    (Some(request), false, Some(_key)) => self.hedged(&open, request, true, &notified).await,
-                    (Some(request), false, None) => open.ask(&open.said(request), &notified).await,
+                    (Some(request), ..) => open.ask(&open.said(request), &notified).await,
                     (None, ..) => open.ask(&message, &notified).await,
                 };
                 match asked {
@@ -514,35 +500,6 @@ impl Client {
             self.tasks.lock().expect("no ask panics").remove(task);
         }
         opened
-    }
-
-    /// What `open`'s server answers `request`, or if it hasn't within `HEDGE`, what another server answers it, if
-    /// first, which what's asked from then on is asked of. Each is asked it as said over its own connection
-    /// (`Reached::said`), which may be of a run made since. Either one's failing leaves the other's. A read is asked
-    /// the same of both, and a `write` too, by its idempotency key, where an error the other answers is it not running
-    /// it there, so the first is waited for.
-    async fn hedged(&self, open: &Arc<Reached>, request: &Value, write: bool, notified: &impl Fn(&[u8])) -> Result<Vec<u8>, RequestError> {
-        let said = open.said(request);
-        let first = open.ask(&said, notified);
-        tokio::pin!(first);
-        let other = tokio::select! {
-            answered = &mut first => return answered,
-            other = async { tokio::time::sleep(HEDGE).await; self.elsewhere(open).await } => other,
-        };
-        let Some(other) = other else { return first.await };
-        let said_there = other.said(request);
-        let second = other.ask(&said_there, notified);
-        tokio::pin!(second);
-        tokio::select! {
-            answered = &mut first => match answered { Ok(answer) => Ok(answer), Err(_) => second.await },
-            answered = &mut second => match answered {
-                Ok(answer) if !write || !error(&answer) => {
-                    self.instead(open, other.clone()).await;
-                    Ok(answer)
-                }
-                _ => first.await,
-            },
-        }
     }
 
     /// What a server answered, unless it says this device is nobody's: one that was taken out of its network since

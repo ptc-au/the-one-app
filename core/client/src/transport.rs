@@ -69,7 +69,7 @@ pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16) -> R
         // each of its paths, a path given up for another (the relay, where that's all there is) once nothing arrived
         // over it for 15 s, and the connection once nothing did for 30 s, QUIC's usual idle timeout. Ours were 1 s,
         // 2 s and 4 s, and a Mac too busy to read its sockets that often (2 Dec, load 27) dropped a server that
-        // answered in 227 ms. A call whose server stopped answering is asked of another meanwhile (`rpc::HEDGE`).
+        // answered in 227 ms.
         // The relay's WebSocket is pinged both ways every 15 to 20 s (iroh-relay's `PING_INTERVAL`), so neither is
         // idle long enough for a network that silently drops a flow idle for 25 s (Andre's home router over IPv6,
         // 4 Dec, which no doc says and none rules out) to drop it.
@@ -242,7 +242,7 @@ impl Reached {
     /// `request` as it's asked over this connection, saying the attestation of the run whose endpoint made it. A run
     /// made again (`relink`, as each run is as it starts and as it's back online) has another, which a server checks
     /// against the connection's key: a request said before then and asked over a connection of the new run, as one
-    /// hedged to another server is, had the server find the device nobody's (20 and 21 Nov, as servers restarted).
+    /// asked again over a new connection is, had the server find the device nobody's (20 and 21 Nov, as servers restarted).
     /// A server's connection has none. A tool called before its server has heard its client watching is kept, to read
     /// again once it has (`unwatched`).
     pub(crate) fn said(&self, request: &Value) -> Vec<u8> {
@@ -649,7 +649,7 @@ impl Client {
         };
         let result = match claim {
             None => called.await,
-            // A call asked again, as a request is hedged to another server (`rpc::HEDGE`), is answered what it was the
+            // A call asked again, as a server asks it again over a new connection, is answered what it was the
             // first time, while that's kept, and done once.
             Some(claim) => {
                 let doing = {
@@ -799,25 +799,9 @@ impl Client {
         return Err(unanswered().into())
     }
 
-    /// A server acting for this client's user other than `asked`'s, connected to as `reached` connects: for what
-    /// `asked` hasn't answered in time, as a hedged request is (`rpc::HEDGE`). A server that's connected but stuck
-    /// answers whether it's there and says it's still running what it was asked, so only another answering first
-    /// tells it apart from one that's busy, and then it's asked in its place (`instead`). Nothing if no other server
-    /// answers.
-    pub(crate) async fn elsewhere(&self, asked: &Reached) -> Option<Arc<Reached>> {
-        let stuck = asked.connection().remote_id();
-        for now in [false, true] {
-            let Ok(Some(servers)) = self.servers(now).await else { continue };
-            if let Some(open) = self.first(servers.into_iter().filter(|server| server.id != stuck).collect()).await {
-                return Some(self.opened(open));
-            }
-        }
-        None
-    }
-
     /// Connects to whichever of `servers` the relay says is ready (`Network::ready`) and finishes the handshake first.
     /// A server that's stuck, or isn't on, still finishes it, and was connected to first, then every request waited
-    /// for the hedge (`rpc::HEDGE`) before it went to one that's ready. So one that isn't ready is kept aside, only
+    /// on it. So one that isn't ready is kept aside, only
     /// for where no ready one connects, and nothing is waited for if the relay can't be asked. If it says none is
     /// ready, none is connected to: nothing is, as when the network's Cloudflare server is asleep and each connection waited
     /// out `CONNECT` for a server that wasn't there, so the request goes through the edge at once (`Client::held`),
@@ -882,15 +866,6 @@ impl Client {
                 self.report(json!({"name": "one.client.ready", "error": format!("{error:#}")}));
                 None
             }
-        }
-    }
-
-    /// Has what's asked from now on asked over `answered`, which answered before `was` did, unless something else
-    /// is asked over already.
-    pub(crate) async fn instead(&self, was: &Arc<Reached>, answered: Arc<Reached>) {
-        let mut reach = self.reach.lock().await;
-        if reach.open.as_ref().is_none_or(|open| Arc::ptr_eq(open, was)) {
-            reach.open = Some(answered);
         }
     }
 
