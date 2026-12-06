@@ -14,6 +14,7 @@ pub mod events;
 pub mod execute;
 pub mod images;
 pub mod iroh;
+pub mod library;
 pub mod listen;
 pub mod listed;
 #[cfg(target_os = "linux")]
@@ -236,6 +237,8 @@ pub struct Server {
     pub told: tokio::sync::broadcast::Sender<String>,
     /// Held while the core's apps are taken to this build, so a second run decides on what the first listed.
     pub updating: tokio::sync::Mutex<()>,
+    /// Each owner's App Library as last read (`library`), by owner.
+    pub libraries: std::sync::Mutex<BTreeMap<String, library::Added>>,
 }
 
 impl Server {
@@ -280,6 +283,7 @@ impl Server {
             active: Default::default(),
             told: tokio::sync::broadcast::channel(listen::TOLD).0,
             updating: Default::default(),
+            libraries: Default::default(),
         });
         server.tell_updates();
         let _ = me.set(Arc::downgrade(&server));

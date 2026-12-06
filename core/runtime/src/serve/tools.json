@@ -298,6 +298,10 @@
        }
       ]
      }
+    },
+    "store": {
+     "type": "boolean",
+     "description": "Whether to add it to the network's App Store from a git URL outside the network, which anyone may: it's built once, for the network, and runs untrusted, in a sandbox, only for whoever adds it to an App Library (`library_add`). An owner of the network trusts it by deploying it for everyone without this"
     }
    }
   },
@@ -569,6 +573,90 @@
        "description": "As a person reads it: gmail waits for the servers' update: it requires core >= 0.21.0, and this server is on 0.20.3"
       }
      }
+    }
+   }
+  }
+ },
+ {
+  "name": "library_add",
+  "description": "Adds an app from the App Store to your App Library, as an iPhone's Get does: at once, with nothing built. Asked for a group or for the network, to theirs, by one of their owners. An app is in the App Library of whoever it's deployed for already; one added to the App Store from outside the network (`deploy`'s `store`) runs only for whoever's App Library has it, theirs, a group's of theirs or everyone's. Home Screen's `add` then puts it on a page.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The app's artifact, as `app-store_marketplace` lists it: network/apps/notes"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "for",
+    "added"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The app's artifact"
+    },
+    "for": {
+     "type": "string",
+     "description": "Whose App Library"
+    },
+    "added": {
+     "type": "boolean",
+     "description": "Whether it's in it now"
+    }
+   }
+  }
+ },
+ {
+  "name": "library_remove",
+  "description": "Takes an app added to your App Library out of it, at once: it's still in the App Store, and what it kept for you stays, there when it's added again. Asked for a group or for the network, theirs. An app deployed for you leaves it only as it's deleted.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The app's artifact, as `app-store_marketplace` lists it: network/apps/notes"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "for",
+    "added"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The app's artifact"
+    },
+    "for": {
+     "type": "string",
+     "description": "Whose App Library"
+    },
+    "added": {
+     "type": "boolean",
+     "description": "Whether it's in it now"
     }
    }
   }

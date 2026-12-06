@@ -126,7 +126,9 @@ impl Server {
             "apps.list" => {
                 let subject = args["subject"].as_str().map(String::from).or(who.subject.clone());
                 let seen = self.seen(subject.as_deref()).await;
-                plain(Value::Array(self.installed(&seen)))
+                let owner = subject.as_deref().and_then(super::tools::owner).unwrap_or_else(|| "network".into());
+                let added = self.added(&owner).await?;
+                plain(Value::Array(self.installed(&seen, &owner, &added)))
             }
             "apps.deployed" => plain(Value::Array(self.deployed())),
             "apps.skills" => plain(Value::Array(self.skills(&self.seen(who.subject.as_deref()).await))),
@@ -320,8 +322,9 @@ impl Server {
             .collect()
     }
 
-    /// `env.APPS.list()`: the apps that run for a subject (`seen`), each for whoever it runs for.
-    fn installed(&self, seen: &super::visible::Seen) -> Vec<Value> {
+    /// `env.APPS.list()`: the apps that run for a subject (`seen`), each for whoever it runs for, and whether it's in
+    /// the App Library of the subject's `owner`, whose list is `added`.
+    fn installed(&self, seen: &super::visible::Seen, owner: &str, added: &super::library::Added) -> Vec<Value> {
         self.apps
             .read()
             .unwrap()
@@ -348,13 +351,14 @@ impl Server {
                     "title": m["title"], "subtitle": m["subtitle"], "category": m["category"],
                     "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": app.untrusted.is_none(),
                     "settings": settings, "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
-                    "hooks": answered_hooks(app),
+                    "hooks": answered_hooks(app), "library": app.in_library(owner, added), "store": app.stored(),
                 })
             })
             .collect()
     }
 
-    /// `env.APPS.deployed()`: every app the network has, as an App Store lists it.
+    /// `env.APPS.deployed()`: every app the network has, as an App Store lists it, and whether it was added to the App
+    /// Store from outside the network (`store`).
     fn deployed(&self) -> Vec<Value> {
         self.apps
             .read()
@@ -368,7 +372,7 @@ impl Server {
                     "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "tools": app.exposed().filter_map(|t| t["name"].as_str().or(t["export"].as_str())).collect::<Vec<_>>(),
                     "trusted": app.untrusted.is_none(), "requires": m["requires"].as_object().cloned().unwrap_or_default(),
-                    "runsFor": [app.owner], "from": app.from,
+                    "runsFor": [app.owner], "from": app.from, "store": app.stored(),
                 })
             })
             .collect()
@@ -493,7 +497,8 @@ impl Server {
     /// Whose `app`'s own things are, for a call for `subject`: the network's, whoever calls, for an app that keeps the
     /// network's (`own: "network"`), else the subject's.
     pub(super) fn owner_of(&self, app: &str, subject: Option<&str>) -> String {
-        let network = self.served(app).is_some_and(|app| app.described["app"]["own"] == "network");
+        // One from the App Store keeps each person's own, whatever it says: what it keeps for one is no one else's.
+        let network = self.served(app).is_some_and(|app| app.described["app"]["own"] == "network" && !app.stored());
         if network { "network" } else { subject.unwrap_or("network") }.to_string()
     }
 

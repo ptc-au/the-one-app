@@ -119,7 +119,9 @@ impl Server {
     fn schedules(self: &Arc<Self>, now: i64, looked: &mut HashMap<(String, String), i64>) {
         let Some(at) = Utc.timestamp_millis_opt(now).single() else { return };
         let apps: Vec<_> = self.apps.read().unwrap().values().cloned().collect();
-        for app in apps {
+        // One from the App Store has no one its schedules are for: it runs for whoever adds it, and the network's own
+        // are no stranger's code's to reach (`library`).
+        for app in apps.into_iter().filter(|app| !app.stored()) {
             for trigger in
                 app.described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule")
             {
@@ -130,8 +132,8 @@ impl Server {
                 if looked.insert((app.name.clone(), export.clone()), due) == Some(due) {
                     continue;
                 }
-                let (me, name, permissions, owner) =
-                    (self.clone(), app.name.clone(), trigger["permissions"].clone(), app.owner.clone());
+                let (me, name, permissions, owner, served) =
+                    (self.clone(), app.name.clone(), trigger["permissions"].clone(), app.owner.clone(), app.clone());
                 self.rt.spawn_blocking(move || {
                     let mark = |tx: &mut crate::database::storage::SqlTx<'_>| {
                         let rows = tx.exec("select at from scheduled where export = ?1", &[json!(export)], false)?;
@@ -157,8 +159,12 @@ impl Server {
                         (None, json!({ "kind": "housekeeping", "permissions": permissions }))
                     };
                     let args = Value::Object(Default::default());
-                    let (_task, answer) = me.node.call_as(&name, &export, &args, subject.as_deref(), Some(&caller));
-                    if let Err(why) = me.rt.block_on(answer) {
+                    // An untrusted app's code is in its own process, behind the wall, not the node's.
+                    let answer = match &served.untrusted {
+                        Some(process) => me.rt.block_on(process.call(&export, &args, subject.as_deref()).1),
+                        None => me.rt.block_on(me.node.call_as(&name, &export, &args, subject.as_deref(), Some(&caller)).1),
+                    };
+                    if let Err(why) = answer {
                         eprintln!("{name}'s schedule {export}{}: {why}", subject.map(|s| format!(" for {s}")).unwrap_or_default());
                     }
                 });

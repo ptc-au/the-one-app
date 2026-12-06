@@ -82,6 +82,8 @@ impl Server {
     pub async fn listings(self: &Arc<Self>) -> anyhow::Result<()> {
         // One look at a time: the server's start and its timer look at once, and the second finds the first's work done.
         let mut seen = self.listed.lock().await;
+        // An App Library another server changed is read again as it's next asked, as the listings are now.
+        self.forget_libraries();
         let (bucket, mut known) = (self.config.bucket.clone(), std::mem::take(&mut *self.etags.lock().unwrap()));
         let (read, known) = tokio::task::spawn_blocking(move || read(&*bucket, &mut known).map(|read| (read, known))).await??;
         *self.etags.lock().unwrap() = known;

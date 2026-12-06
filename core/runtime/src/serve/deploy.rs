@@ -107,18 +107,32 @@ impl Server {
             }
             None => None,
         };
+        // One added to the App Store from outside the network is built once, for the network, by anyone, and runs
+        // untrusted only for whoever adds it to an App Library (`library`): it's new, so no one's app is replaced by it.
+        let store = inputs["store"] == true;
+        if store && (repo.is_some() || from["source"].is_null()) {
+            return Err(refused(format!(
+                "{name} wasn't added: the App Store takes an app from a git URL outside the network. One from a repo here is in it already."
+            )));
+        }
         let asked = who.subject.clone().unwrap_or_else(|| "network".into());
         let subject = match &repo {
             Some(repo) => repo.split("/made/").next().unwrap_or_default().to_string(),
+            None if store => "network".into(),
             None if inputs["new"] == true => asked,
             None => self.found(&actor, &asked, name).await?.unwrap_or(asked),
         };
         let app = self.listed_app(&subject, name)?;
+        if store && (app.is_some() || self.served(name).is_some()) {
+            return Err(refused(format!("There's an app named {name} here already. Add it from the App Store, or give this one another name.")));
+        }
         let trusted = match from["source"].as_str() {
+            _ if store => false,
             Some(source) => self.trusted(source, &subject).await?,
             None => app.as_ref().is_none_or(|(_, _, listed)| listed["trusted"] != false),
         };
         match (&repo, &app) {
+            _ if store => {}
             (Some(repo), _) => self.reaches(&actor, "editor", repo).await.map_err(refused)?,
             (None, None) => self.reaches(&actor, "owner", &subject).await.map_err(refused)?,
             (None, Some(_)) => {

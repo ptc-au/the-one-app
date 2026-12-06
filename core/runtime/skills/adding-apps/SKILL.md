@@ -13,6 +13,11 @@ a git URL, or one of the network's own repos, is trusted. Say so when it can't r
 script, and add it only once they say yes: the sandbox limits where its data can go, not what it does with what
 it's given.
 
+Anyone may add one to the network's App Store instead (`one deploy <git url> --store true`): it's built once, for
+the network, untrusted, and runs only for whoever adds it to an App Library (`one library add`), so it's in front of no
+one who didn't. An owner of the network trusts it by deploying it for everyone (`one deploy` without `--store`), after
+checking it as this says.
+
 Adding one for the person themselves needs nothing more; for a group or the network, their owners do it. Someone
 who isn't asks one of them to, themselves: the network takes no requests. Once it's added, it runs for whoever it's
 for: the person, the group's members, or everyone.

@@ -4,7 +4,9 @@
 //! - everyone, where it's the network's;
 //! - its owner, a group's for its members (each for the group) and a person's own for them;
 //! - whoever else may see its repo, where it's from a repo of this network's Git Repos: someone else's app is theirs
-//!   as sharing the repo publishes it (the `reach` hook, asked of the apps that decide).
+//!   as sharing the repo publishes it (the `reach` hook, asked of the apps that decide);
+//! - whoever's App Library has it, where it was added to the App Store from outside the network (`library`), and
+//!   only them.
 //!
 //! A request is for a subject (`users/<name>`, `groups/<name>` or `network`, or a sharing link's holder, which is for
 //! whoever the link leads to), and reaches only the apps that run for it. The network's apps are for everyone, so a
@@ -75,6 +77,9 @@ impl Server {
 impl Viewer<'_> {
     /// Who `app` runs for here, or none where it doesn't run for them.
     pub async fn sees(&mut self, app: &Served) -> Option<String> {
+        if app.stored() {
+            return self.added(app).await;
+        }
         if app.owner == "network" {
             return Some("network".into());
         }
@@ -91,6 +96,30 @@ impl Viewer<'_> {
         // Someone else's app is seen where its repo is one of this network's that the network's apps say they may see.
         if app.owner.starts_with("users/") && own != "network" && self.repo_viewed(&own, app).await {
             return Some(own);
+        }
+        None
+    }
+
+    /// Who an app from the App Store (`Served::stored`) runs for here: whoever the request is for, where their App
+    /// Library has it, or a group's of theirs, or everyone's; for a group or the network, where its own does. A
+    /// sharing link's holder runs none, nor does a request no App Library could be read for.
+    async fn added(&mut self, app: &Served) -> Option<String> {
+        let own = self.own.clone().filter(|_| !self.link)?;
+        let artifact = format!("{}/apps/{}", app.owner, app.name);
+        let mut owners = vec![own.clone()];
+        if own.starts_with("users/") {
+            if self.groups.is_none() {
+                self.groups = Some(self.server.groups_of(&own).await);
+            }
+            owners.extend(self.groups.iter().flatten().cloned());
+        }
+        if own != "network" {
+            owners.push("network".into());
+        }
+        for owner in owners {
+            if self.server.added(&owner).await.ok()?.contains(&artifact) {
+                return Some(own);
+            }
         }
         None
     }

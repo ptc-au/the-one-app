@@ -379,6 +379,10 @@ export interface InstalledApp {
   readonly widgets?: readonly AppWidget[];
   /** The hooks it answers (`onHook`), as `<app>.<hook>` for another app's and bare for the platform's. */
   readonly hooks: readonly string[];
+  /** Whether it's in the App Library of whoever it's listed for: deployed for them, or added (`library_add`). */
+  readonly library: boolean;
+  /** Whether it was added to the App Store from outside the network: untrusted, and runs only for whoever's App Library has it. */
+  readonly store: boolean;
 }
 
 /** Where a deployed app's code came from: a repo's address (`one::users/alice/made/git-repos/notes`), the commit, and the app's folder and ref in it. */
@@ -405,6 +409,8 @@ export interface DeployedApp {
   readonly fork?: string | null;
   readonly from?: DeploySource | null;
   readonly runsFor: readonly Subject[];
+  /** Whether it was added to the App Store from outside the network: untrusted, and runs only for whoever's App Library has it. */
+  readonly store: boolean;
 }
 
 export interface AppSkill {
@@ -421,7 +427,7 @@ export interface Apps {
     options?: { readonly idempotencyKey?: string; readonly subject?: Subject },
   ): Promise<T>;
   list(options?: { readonly subject?: Subject }): Promise<readonly InstalledApp[]>;
-  /** Every deployed app visible to the caller across the network, with who each runs for. */
+  /** Every deployed app across the network, with who each runs for, and whether it was added to the App Store from outside it (`store`). */
   deployed(): Promise<readonly DeployedApp[]>;
   /** Deploys the app `name` from `from`, as the caller does with `one deploy`; a `RefusedError` says why it wasn't. */
   deploy(name: string, from: DeploySource): Promise<void>;
