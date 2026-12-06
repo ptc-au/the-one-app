@@ -473,6 +473,7 @@ function bindingsFor(ns, app, subject, placement, reading = false) {
         answered(await platform("apps.call", { app, tool, args, idempotencyKey: options.idempotencyKey, subject: options.subject, reading })),
       list: (options = {}) => platform("apps.list", options),
       deployed: () => platform("apps.deployed"),
+      deploy: (name, from) => platform("apps.deploy", { name, from }),
       skills: () => platform("apps.skills"),
       readSkill: (uri) => platform("apps.readSkill", { uri }),
     }),
