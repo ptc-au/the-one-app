@@ -398,12 +398,18 @@ export default {
       const key = await verifiedKey(request, body);
       const servers = key && env.NETWORK ? await env.NETWORK.servers().catch(() => []) : [];
       if (!key || !servers.includes(key)) return new Response("Only a server of this network may ingest telemetry", { status: 403 });
-      let batch: PipelineBatch;
+      let payload: PipelineBatch & { otlp?: { signal: string; otlp: string }[]; owner?: string; device?: string | null };
       try {
-        batch = JSON.parse(body) as PipelineBatch;
+        payload = JSON.parse(body) as typeof payload;
       } catch {
         return new Response("What was sent isn't JSON", { status: 400 });
       }
+      const decoded = payload.otlp?.length ? decodeOtlp(payload.otlp, payload.owner ?? "link", payload.device ?? null) : null;
+      const batch: PipelineBatch = {
+        traces: [...(payload.traces ?? []), ...(decoded?.traces ?? [])],
+        logs: [...(payload.logs ?? []), ...(decoded?.logs ?? [])],
+        metrics: [...(payload.metrics ?? []), ...(decoded?.metrics ?? [])],
+      };
       await sendToPipelines(batch);
       return new Response(null, { status: 204 });
     }

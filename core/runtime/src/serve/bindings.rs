@@ -265,6 +265,22 @@ impl Server {
         };
         about["device"] = json!(device);
         about["who"] = json!(by);
+        // Forward direct-iroh client OTLP batches to the edge's telemetry pipeline with verified owner + device.
+        if let (Some(address), Ok(secret), Some(otlp)) = (self.config.address.clone(), self.secret(), about.get("otlp").cloned()) {
+            let owner_prefix = by.split('/').take(2).collect::<Vec<_>>().join("/");
+            let owner = if owner_prefix.starts_with("users/") || owner_prefix.starts_with("groups/") {
+                owner_prefix
+            } else if by == "network" || by.starts_with("network/") {
+                "network".into()
+            } else {
+                "link".into()
+            };
+            let payload = json!({ "otlp": otlp, "owner": owner, "device": device }).to_string();
+            let first = self.first_owner().to_string();
+            tokio::spawn(async move {
+                let _ = edge::ask(&address, "/telemetry/ingest", payload, &secret, &first).await;
+            });
+        }
         // Lost where no app hears it, as telemetry about that would come here.
         let _ = self.hook("observe", "measured", about, &housekeeping()).await;
     }
