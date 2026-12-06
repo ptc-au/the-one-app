@@ -79,21 +79,10 @@ export class Telemetry extends Actor<Bindings> {
   async query(statement: string, reader: Reader | null) {
     if (reader === null) return this.#sql(statement);
     if (/^\s*(show\s+tables|desc(ribe)?\s+(table\s+)?[\w."]+)\s*;?\s*$/i.test(statement)) return this.#sql(statement);
-    const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
-    // Try DuckDB Iceberg reader first; fall back to GreptimeDB container during expand when telemetry/tables.json isn't provisioned yet.
-    try {
-      const scoped = Scope.duckdbQuery(statement, reader.apps, reader.me, nonce);
-      const explained = await this.env.TELEMETRY.query(`EXPLAIN (FORMAT JSON) ${scoped}`);
-      const planText = explained.results[0]?.rows?.[0]?.[1];
-      if (typeof planText !== "string") throw new RefusedError("One statement at a time: you read your telemetry with one SELECT");
-      Scope.checkDuckdb(planText, nonce);
-      return await this.env.TELEMETRY.query(scoped);
-    } catch (error) {
-      if (!message(error).includes("TELEMETRY_TABLES_MISSING")) throw error;
-    }
     const columns = (
       await this.#greptimeSql("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'")
     ).results[0]!.rows!.map(([table, column, type]) => ({ table: String(table), column: String(column), type: String(type) }));
+    const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
     const scoped = Scope.query(statement, columns, reader.apps, reader.me, nonce);
     // Only the first statement is planned; what followed it ran read-only, and isn't answered.
     const plan = (await this.#greptimeSql(`EXPLAIN VERBOSE ${scoped}`)).results[0];
@@ -303,15 +292,9 @@ export class Telemetry extends Actor<Bindings> {
     }
   }
 
-  // Runs SQL over the network's Iceberg telemetry tables via embedded DuckDB (`env.TELEMETRY.query`), falling back to
-  // GreptimeDB during expand on networks that don't have `telemetry/tables.json` yet.
+  // Keep reads on GreptimeDB during dual-write verification until Iceberg matches GreptimeDB's hourly volume.
   async #sql(statement: string): Promise<QueryResult & { took_ms: number }> {
-    try {
-      return await this.env.TELEMETRY.query(statement);
-    } catch (error) {
-      if (!message(error).includes("TELEMETRY_TABLES_MISSING")) throw error;
-      return this.#greptimeSql(statement);
-    }
+    return this.#greptimeSql(statement);
   }
 
   // Runs SQL as the read-only user on the GreptimeDB container (expand fallback).
