@@ -60,7 +60,7 @@ export const assumptions: Assumption[] = [
       "Better Auth 1.7.25's adapter on D1 makes `incrementOne` one UPDATE … RETURNING with every condition, `consumeOne` one " +
       "DELETE … RETURNING, and `deleteMany` say how many rows it deleted. Its docs don't say so, and its lock around using " +
       "up a code is per isolate: the first scenario in `qr.ts` fails if any of this changes.",
-    doc: "apps/sign-in/edge/node_modules/@better-auth/kysely-adapter/dist/index.mjs",
+    doc: "https://github.com/better-auth/better-auth/tree/main/packages/kysely-adapter",
     rulesOut: "two requests both changing one row by a condition only one of them should meet",
   },
   {
