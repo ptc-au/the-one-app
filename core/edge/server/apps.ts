@@ -29,8 +29,6 @@ const UP = 120_000;
 const instance = (memory: number) => ({ vcpu: 1, memoryMib: Math.ceil(memory / 1024 ** 2), diskMb: 8000 });
 /** How long a container has to stop once it's asked to: GreptimeDB flushes its tables and saves its metadata. */
 const STOP = 60_000;
-/** The most memory a container on Cloudflare has. */
-const MOST = 12 * 1024 ** 3;
 
 declare global {
   interface ServerEnv {
@@ -73,12 +71,12 @@ export class AppContainer extends DurableObject<ServerEnv> {
   async start({ image, port, env = {}, memory = 1024 ** 3, idle = 5 * 60_000 }: Start) {
     const container = this.ctx.container;
     if (!container?.images[image]) return `The image ${image} isn't on Cloudflare yet: the edge's next deploy adds it`;
-    if (memory > MOST) return `No Cloudflare container has ${memory} bytes of memory`;
     await this.ctx.storage.put({ port, idle });
     let ended: Promise<string> | undefined;
     if (!container.running) {
       container.start({ image: container.images[image], instance: instance(memory), enableInternet: true, env: { ...env, PORT: String(port) } });
-      // How it ended, where it does: Cloudflare rejects its monitor with its exit code.
+      // How it ended, where it does: Cloudflare rejects its monitor with its exit code, or why it couldn't start, as
+      // where no instance has the memory asked.
       ended = container.monitor().then(() => "it exited with 0", (error) => String(error));
     }
     await container.setInactivityTimeout(idle);
