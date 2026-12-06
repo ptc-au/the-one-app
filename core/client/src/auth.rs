@@ -598,17 +598,21 @@ impl Client {
     /// server takes it, for as long as this waits (`forward` in `core/edge/origin.ts`), which is till the request's own
     /// timeout ends it (`rpc`), and wakes the network's Cloudflare server for it, which then answers it. Unanswered
     /// (`unanswered`) where the edge couldn't be asked, as a device that's offline is, or this network has no edge.
-    pub(crate) async fn held(&self, message: &[u8], background: bool) -> Result<Vec<u8>> {
+    pub(crate) async fn held(&self, message: &[u8]) -> Result<Vec<u8>> {
         let Some(address) = self.address.as_deref() else { return Err(crate::rpc::unanswered().into()) };
         let url = format!("{}/mcp", address.trim_end_matches('/'));
         let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None)
             .await
             .map_err(|_| crate::rpc::unanswered())?;
         let says = |reason: &str| response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == reason));
-        // The edge reached and no server on: for a request in the background, which it neither holds nor wakes one
-        // for, that's the network asleep.
-        if says("NO_SERVER_ANSWERED") || says("NETWORK_ASLEEP") {
-            return Err(if background { crate::rpc::asleep() } else { crate::rpc::unanswered() }.into());
+        // The edge reached, and says none of the network's servers is on or on its way (`NETWORK_ASLEEP`, only for a
+        // request in the background, which it neither holds nor wakes one for), or that none answered, as while one
+        // restarts, which is asked again.
+        if says("NETWORK_ASLEEP") {
+            return Err(crate::rpc::asleep().into());
+        }
+        if says("NO_SERVER_ANSWERED") {
+            return Err(crate::rpc::unanswered().into());
         }
         Ok(serde_json::to_vec(&response)?)
     }

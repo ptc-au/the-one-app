@@ -358,7 +358,7 @@ impl Client {
                     Err(why) if unreached(&why) && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {
                         *reached.lock().expect("no ask panics") = "edge";
                         let held = said.as_ref().map_or_else(|| message.to_vec(), |request| request.to_string().into_bytes());
-                        return self.held(&held, said.as_ref().is_some_and(background)).await;
+                        return self.held(&held).await;
                     }
                     Err(why) => return Err(why),
                 };
