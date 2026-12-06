@@ -347,7 +347,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
   listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), d1 });
 };
-for (const worker of [...all, [serverConfig, server, "fallback", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
+for (const worker of [...all, [serverConfig, server, "server", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
 await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
 if (what === "build") process.exit(0);
 
