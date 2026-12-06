@@ -5,9 +5,6 @@
 // (`host.js`'s `sandbox`). Its errors carry what `scanCode` in the UI library says: `CAMERA_REFUSED` where the camera is refused,
 // `NO_CAMERA` where there is none.
 
-/** How often a frame of the camera is read, in ms. */
-const EVERY = 150
-
 /** Whether this browser has a camera to ask for. → a promise of it. */
 export async function hasCamera() {
   if (!navigator.mediaDevices?.getUserMedia || !navigator.mediaDevices.enumerateDevices) return false
@@ -69,24 +66,25 @@ export async function scanCode() {
     await video.play()
     const read = await reader()
     return await new Promise((done, failed) => {
-      const stop = (/** @type {string | undefined} */ text) => (clearInterval(timer), removeEventListener("keydown", pressed, true), done(text))
+      // Each frame the camera gives is read, as the browser says it's shown (`requestVideoFrameCallback`), once the
+      // read before it has ended.
+      let frame = 0
+      let ended = false
+      const stop = (/** @type {string | undefined} */ text) => ((ended = true), video.cancelVideoFrameCallback(frame), removeEventListener("keydown", pressed, true), done(text))
       const pressed = (/** @type {KeyboardEvent} */ event) => event.key === "Escape" && (event.stopPropagation(), stop(undefined))
       addEventListener("keydown", pressed, true)
       cancel.onclick = () => stop(undefined)
-      let reading = false
-      const timer = setInterval(async () => {
-        if (reading || !video.videoWidth) return
-        reading = true
+      const next = () => (frame = video.requestVideoFrameCallback(shown))
+      const shown = async () => {
         try {
           const text = await read(video)
           if (text) stop(text)
+          else if (!ended) next()
         } catch (error) {
-          clearInterval(timer)
           failed(error)
-        } finally {
-          reading = false
         }
-      }, EVERY)
+      }
+      next()
     })
   } finally {
     for (const track of stream.getTracks()) track.stop()
