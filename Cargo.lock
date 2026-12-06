@@ -326,7 +326,7 @@ dependencies = [
  "data-encoding",
  "dirs",
  "ed25519-dalek 3.0.0",
- "encryption_client",
+ "encryption",
  "global-hotkey",
  "gtk",
  "icns",
@@ -1559,7 +1559,7 @@ dependencies = [
  "data-encoding",
  "dirs",
  "dotenvy",
- "encryption_client",
+ "encryption",
  "flate2",
  "git_repos_client",
  "iroh",
@@ -1572,7 +1572,6 @@ dependencies = [
  "serde_json",
  "stateright",
  "tokio",
- "vault_client",
 ]
 
 [[package]]
@@ -3115,7 +3114,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "encryption_client"
+name = "encryption"
 version = "0.1.0"
 dependencies = [
  "anyhow",
@@ -6899,7 +6898,7 @@ dependencies = [
  "anyhow",
  "client",
  "data-encoding",
- "encryption_client",
+ "encryption",
  "jni 0.21.1",
  "notify-rust",
  "objc2 0.6.5",
@@ -9410,7 +9409,7 @@ dependencies = [
  "dirs",
  "dotenvy",
  "ed25519-dalek 2.2.0",
- "encryption_client",
+ "encryption",
  "flate2",
  "futures",
  "getrandom 0.3.4",
@@ -12985,17 +12984,6 @@ dependencies = [
  "halfbrown",
  "itoa",
  "ryu",
-]
-
-[[package]]
-name = "vault_client"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "client",
- "data-encoding",
- "serde_json",
- "tokio",
 ]
 
 [[package]]

@@ -12,6 +12,7 @@ atomic-write-file = "0.3"
 # The env file its network's secrets manager writes beside its server, read as each build starts (`serving::daemon`).
 dotenvy = "0.15"
 client = { path = "../../core/client" }
+encryption = { path = "../../core/encryption" }
 data-encoding = "2"
 dirs = "7"
 flate2 = "1"
@@ -24,10 +25,8 @@ tokio = { workspace = true, features = ["signal"] }
 
 # The native code of the apps it ships with, which is never deployed (`client::files`).
 backups_client = { path = "../../apps/backups/client/native" }
-encryption_client = { path = "../../apps/encryption/client/native" }
 git_repos_client = { path = "../../apps/git-repos/client/native" }
 remote_shell_client = { path = "../../apps/remote-shell/client/native" }
-vault_client = { path = "../../apps/vault/client/native" }
 
 # Who's running this, and their login shell, and how many files the server it runs may open (`serving`).
 [target.'cfg(unix)'.dependencies]

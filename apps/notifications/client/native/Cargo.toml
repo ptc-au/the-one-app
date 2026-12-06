@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 client = { path = "../../../../core/client" }
-encryption_client = { path = "../../../encryption/client/native" }
+encryption = { path = "../../../../core/encryption" }
 serde = { version = "1", features = ["derive"] }
 serde_json.workspace = true
 tokio.workspace = true

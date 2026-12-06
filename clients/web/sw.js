@@ -1,7 +1,7 @@
 // The web client's service worker: what shows a notification in a browser, as a phone's notification extension does
 // (`apps/notifications/client/native/src/lib.rs`). It holds this browser's notification key, made here once, which
 // the page registers with its push subscription (`host.js`), and a push carries the notification encrypted to it, as
-// a server sealed it (`apps/encryption/client/native/src/cipher.rs`): HPKE's base mode with X-Wing, HKDF-SHA256 and
+// a server sealed it (`core/encryption/src/cipher.rs`): HPKE's base mode with X-Wing, HKDF-SHA256 and
 // AES-256-GCM, to the X-Wing key derived from it, which it registers signed by it, as a machine publishes one
 // (`x_wing`). One sealed before X-Wing, to a browser that registered none, is X25519, HKDF-SHA256 and
 // ChaCha20-Poly1305, to the key's X25519 form. A tap opens the app it's from, in a window of this address. `edge.js`

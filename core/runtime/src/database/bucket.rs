@@ -1,6 +1,6 @@
 //! The bucket (S3's API, as R2 and the local networks' store answer it) and the codecs a call wraps its blobs in.
 use anyhow::{Context, Result, bail};
-use encryption_client::cipher;
+use encryption::cipher;
 use std::sync::Arc;
 use std::time::Duration;
 

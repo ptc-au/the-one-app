@@ -199,7 +199,7 @@ pub(crate) async fn upload_file(app: &str, file: Vec<u8>) -> Result<Value, Strin
 /// client's own page to show them. It's that page that shows it, so no app's page is handed one.
 #[cfg_attr(mobile, tauri::command)]
 pub(crate) async fn recovery_key(subject: Option<String>) -> Result<String, String> {
-    encryption_client::recovery_key(&views()?.client, subject.as_deref()).await.map_err(|error| error.to_string())
+    encryption::recovery_key(&views()?.client, subject.as_deref()).await.map_err(|error| error.to_string())
 }
 
 /// Lets this device hold its person's key, or `subject`'s, with the recovery key they typed on the client's own page,
@@ -207,7 +207,7 @@ pub(crate) async fn recovery_key(subject: Option<String>) -> Result<String, Stri
 #[cfg_attr(mobile, tauri::command)]
 pub(crate) async fn recover(key: String, subject: Option<String>) -> Result<(), String> {
     let views = views()?;
-    encryption_client::recover(&views.client, &key, subject.as_deref()).await.map_err(|error| error.to_string())?;
+    encryption::recover(&views.client, &key, subject.as_deref()).await.map_err(|error| error.to_string())?;
     views.refresh(Changed::Anything).await;
     Ok(())
 }

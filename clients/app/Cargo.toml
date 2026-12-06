@@ -37,7 +37,7 @@ window = [
   "dep:notify",
   "dep:tray-icon",
   "dep:rfd",
-  "dep:encryption_client",
+  "dep:encryption",
   "dep:notifications_client",
   "dep:computer_use_client",
   "dep:remote_shell_client",
@@ -77,6 +77,7 @@ anyhow = { workspace = true, optional = true }
 renderer = { path = "renderer", optional = true }
 cli = { path = "../cli" }
 client = { path = "../../core/client" }
+encryption = { path = "../../core/encryption", optional = true }
 # The time each line it says to its log begins with (`eprintln!` in `lib.rs`).
 jiff = "0.2"
 data-encoding = { version = "2", optional = true }
@@ -97,7 +98,6 @@ tokio = { workspace = true, features = ["net", "rt-multi-thread"], optional = tr
 
 # The native code of the apps it ships with that only the window uses, beside the CLI's, which is never deployed
 # (`client::files`).
-encryption_client = { path = "../../apps/encryption/client/native", optional = true }
 notifications_client = { path = "../../apps/notifications/client/native", optional = true }
 computer_use_client = { path = "../../apps/computer-use/client/native", optional = true }
 remote_shell_client = { path = "../../apps/remote-shell/client/native", optional = true }

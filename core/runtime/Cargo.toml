@@ -24,7 +24,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 aes-gcm = "0.10"
 # The network's cipher, which an encrypted database's blobs are kept in.
-encryption_client = { path = "../../apps/encryption/client/native", default-features = false }
+encryption = { path = "../encryption", default-features = false }
 base64 = "0.22"
 hex = "0.4"
 # Comparing a secret in constant time, as `one-origin` is.

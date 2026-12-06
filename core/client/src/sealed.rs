@@ -1,5 +1,5 @@
 //! What's encrypted to a machine, by the Ed25519 key it's reached by, as Encryption encrypts to one
-//! (`apps/encryption/client/native/src/cipher.rs`, whose doc says what each is made of): HPKE (RFC 9180) with X-Wing,
+//! (`core/encryption/src/cipher.rs`, whose doc says what each is made of): HPKE (RFC 9180) with X-Wing,
 //! HKDF-SHA256 and AES-256-GCM, to the X-Wing key the machine derives from its own and publishes signed by it
 //! (`x_wing`), starting with that suite's IDs; or, as before X-Wing, with X25519, HKDF-SHA256 and ChaCha20-Poly1305, to
 //! that key's X25519 form, as libsodium and age do, for a machine on a build from before X-Wing, which says none. A

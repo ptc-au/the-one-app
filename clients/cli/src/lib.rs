@@ -9,6 +9,7 @@ mod events;
 mod mcp;
 pub mod serving;
 mod tasks;
+mod vault;
 
 use std::io::Write;
 use std::path::Path;
@@ -41,7 +42,7 @@ pub(crate) fn refused(message: impl Into<String>) -> anyhow::Error {
 /// What the native code of the apps this program ships with fills in of a tool's inputs, which every client it
 /// opens hands each call (`client::InputResolver`).
 pub fn resolvers() -> Vec<Arc<dyn InputResolver>> {
-    vec![Arc::new(encryption_client::Encrypts)]
+    vec![Arc::new(encryption::Encrypts)]
 }
 
 pub fn main() -> ExitCode {
@@ -121,7 +122,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     };
     // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
     // and its meter.
-    let servers = Arc::new(encryption_client::Servers::default());
+    let servers = Arc::new(encryption::Servers::default());
     // And the apps' functions that run on a device, where its server runs them (`runtime::serve::device`).
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let device = (service == "server").then(|| runtime::serve::device::OnDevice::new(&client::home()?, 2, None)).transpose()?;
@@ -209,7 +210,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         ["update"] => printed(serving::update(&client).await?),
         ["task", id] => tasks::show(&client, id, false).await?,
         ["task", id, "--result"] => tasks::show(&client, id, true).await?,
-        ["vault", "run", ..] => vault_client::run(&client, &args[2..]).await?,
+        ["vault", "run", ..] => vault::run(&client, &args[2..]).await?,
         ["events", ..] => printed(events::run(&client, &args[1..]).await?),
         ["deploy", ..] if words.contains(&"--files-from") => deploy::deploy_folder(&client, &args).await?,
         // An app at a git repo, as `go install` takes a module's path.

@@ -115,7 +115,7 @@ pub(crate) async fn opens() {
     // again with X-Wing in its place.
     let rewrapping = client.clone();
     spawn(async move {
-        if let Err(error) = encryption_client::rewrap(&rewrapping).await {
+        if let Err(error) = encryption::rewrap(&rewrapping).await {
             eprintln!("couldn't encrypt this device's key again with X-Wing: {error:#}")
         }
     });
@@ -302,7 +302,7 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         // A native window's inspector, which is this program's own.
         tools.push(Arc::new(native::Inspector));
         // Handing its person's keys to the servers waiting for them, with the client it opens.
-        let servers = Arc::new(encryption_client::Servers::default());
+        let servers = Arc::new(encryption::Servers::default());
         tools.push(servers.clone());
         let client = Client::open(home, "app", cli::resolvers(), tools).await?;
         servers.set(&client);

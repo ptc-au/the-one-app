@@ -1,7 +1,7 @@
 // The push services a notification wakes a device through: Apple's (APNs), Google's (FCM) and a browser's (Web
 // Push). Each makes the one request its service documents. The keys are the Worker's secrets (README.md); a service whose keys aren't there fails, saying so.
 //
-// What a device shows is encrypted to it by the server that sent it (`apps/encryption/client/native/src/cipher.rs`, `seal`),
+// What a device shows is encrypted to it by the server that sent it (`core/encryption/src/cipher.rs`, `seal`),
 // as `sealed`, and that's all that goes: the push service carries it and reads nothing. On an iPhone, the app's
 // notification extension opens it before it shows (`mutable-content`), so Apple has only a fixed line; on Android
 // it's a data message, which the app opens and shows itself. A device sent nothing to show is woken for its app to

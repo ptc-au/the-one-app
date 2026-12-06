@@ -1,6 +1,6 @@
 [package]
-name = "encryption_client"
-description = "Encryption's client-side code that's built into a client: what encryption is made of, and the inputs of a tool a device fills in."
+name = "encryption"
+description = "One Core's encryption crate: what encryption is made of, and what a device does with its person's keys."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,7 +14,7 @@ client = ["dep:client", "dep:futures-util", "dep:serde_json", "dep:tokio"]
 anyhow.workspace = true
 # What an encrypted blob is encrypted with: XChaCha20-Poly1305, whose nonce is long enough to be random.
 chacha20poly1305 = "0.11"
-client = { path = "../../../../core/client", optional = true }
+client = { path = "../client", optional = true }
 data-encoding = "2"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 # One key from another: an artifact's from its owner's (RFC 5869).
@@ -33,7 +33,7 @@ zeroize = "1"
 stateright = "0.31"
 
 # Which servers a device hands its person's keys to, with a hacked server as the opponent (`checks/hand_over.rs`):
-# `cargo test -p encryption_client --test hand_over`.
+# `cargo test -p encryption --test hand_over`.
 [[test]]
 name = "hand_over"
 path = "checks/hand_over.rs"

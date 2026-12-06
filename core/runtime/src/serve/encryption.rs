@@ -3,7 +3,7 @@
 use super::{Principal, Server};
 use crate::database::bucket::{BucketStore, Codec, WriteStatus};
 use base64::Engine as _;
-use encryption_client::cipher;
+use encryption::cipher;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;

@@ -3,7 +3,7 @@
 //! the X-Wing key it signed, or X25519 where it signed none), so neither the edge nor a push service reads it; the edge
 //! is asked as this server, signed by its key, and answers only a server acting for the network.
 use base64::Engine as _;
-use encryption_client::cipher;
+use encryption::cipher;
 use iroh::{PublicKey, SecretKey};
 use serde_json::{Value, json};
 

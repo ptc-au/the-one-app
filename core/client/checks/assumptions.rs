@@ -59,7 +59,7 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         id: "edge-servers-list",
         says: "The network's servers a person's keys are handed to are the ones the edge's Sign-In keeps in its database (`servers` in `apps/sign-in/edge/signed.ts`), which grows only for an owner whose device signed `add_server`, and which the device reads from the edge over TLS (`edge-tls`); Sign-In and its database run on Cloudflare, not on a network's server, which may hold the bucket's keys and so its list.",
         doc: "https://developers.cloudflare.com/d1/reference/data-security/",
-        rules_out: "a hacked server putting a server of its own on the list a device hands its person's keys to (`encryption_client::should`)",
+        rules_out: "a hacked server putting a server of its own on the list a device hands its person's keys to (`encryption::should`)",
     },
     Assumption {
         id: "edge-x-wing",
@@ -71,7 +71,7 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         id: "device-clock-timer",
         says: "A tokio interval fires on the device's own clock for as long as its runtime runs, whatever any server says.",
         doc: "https://docs.rs/tokio/latest/tokio/time/fn.interval.html",
-        rules_out: "a server choosing when a device hands its person's key to servers (`encryption_client::Servers`)",
+        rules_out: "a server choosing when a device hands its person's key to servers (`encryption::Servers`)",
     },
 ];
 

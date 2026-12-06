@@ -1,5 +1,5 @@
 // What lets a passkey unlock its person's key on a new device, as the encryption app keeps that key
-// (`apps/encryption/client/native`), for the sign-in page and the app's own passkey sheet (`with-passkey.ts`). A
+// (`core/encryption`), for the sign-in page and the app's own passkey sheet (`with-passkey.ts`). A
 // passkey's WebAuthn PRF output, which only the device it's used on ever has, derives an X-Wing key pair, whose private
 // key is 32 bytes derived from it. Its public key is kept with the passkey, and a device that holds the person's key
 // encrypts it to that key with HPKE: X-Wing, HKDF-SHA256 and AES-256-GCM, as the encryption app's `cipher` does, with
@@ -9,7 +9,7 @@
 // encrypted to the new device's own key, as a device that holds it lets one in. Nothing but the public key leaves this
 // page: not the PRF output, nor the person's key unencrypted. The same key opens a group's or the network's that's
 // sealed to it (`wrap`), and hands what's encrypted to the servers that act for whose it is (`forServers`), as the
-// encryption app's `cipher` and device code do (`apps/encryption/client/native`).
+// One Core's `cipher` and device code do (`core/encryption`).
 import { Aes256Gcm, CipherSuite, DhkemX25519HkdfSha256, HkdfSha256 } from "@hpke/core"
 import { Chacha20Poly1305 } from "@hpke/chacha20poly1305"
 import { XWing } from "@hpke/hybridkem-x-wing"

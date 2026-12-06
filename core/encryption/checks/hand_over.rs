@@ -8,8 +8,8 @@
 //!
 //! Whatever the server says, the stranger is never handed a key, and a server of the network missing them is.
 //!
-//! `cargo test -p encryption_client --test hand_over`.
-use encryption_client::should;
+//! `cargo test -p encryption --test hand_over`.
+use encryption::should;
 use serde_json::{Value, json};
 use stateright::{Checker, Model, Property};
 

@@ -521,7 +521,7 @@ const devices = () => ({
     invite: { fields: { userId: { type: "string", required: false, references: { model: "user", field: "id" } }, email: { type: "string", required: false }, expiresAt: { type: "date" }, device: { type: "string", required: false }, credential: { type: "string", required: false } } },
     // What a device that asked to be let in calls itself, which its person is shown with its code, the command that
     // ran it if a terminal did, roughly where it asked from, the device of theirs that scanned its code, and the X-Wing
-    // key an app published with it (`apps/encryption/client/native/src/cipher.rs`).
+    // key an app published with it (`core/encryption/src/cipher.rs`).
     deviceCode: {
       fields: {
         name: { type: "string", required: false },

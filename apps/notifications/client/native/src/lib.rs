@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use client::Client;
-use encryption_client::cipher;
+use encryption::cipher;
 use serde::Serialize;
 use serde_json::{Value, json};
 #[cfg(any(target_os = "android", target_os = "ios"))]
