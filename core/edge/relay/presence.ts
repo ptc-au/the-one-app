@@ -105,7 +105,7 @@ export class Presence extends DurableObject<Env> {
   devices = new Map<string, string[]>();
   /** Whether the Cloudflare server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
   cloudflare = false;
-  /** When each server's WebSocket was known to have ended without its saying it's stopping (`KEEPALIVE`). */
+  /** When the edge last answered each server whose WebSocket ended without its saying it's stopping (`KEEPALIVE`). */
   closed = new Map<string, number>();
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -115,18 +115,27 @@ export class Presence extends DurableObject<Env> {
       for (const [at, heard] of await ctx.storage.list<number>({ prefix: "heard " })) this.heard.set(at.slice("heard ".length), heard);
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
       this.cloudflare = (await ctx.storage.get<boolean>("cloudflare")) ?? false;
+      // A server's `ping` is answered without waking this object (`KEEPALIVE`).
+      ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
       for (const [at, when] of await ctx.storage.list<number>({ prefix: "closed " })) this.closed.set(at.slice("closed ".length), when);
-      // A WebSocket this object accepted and no longer has, as where Cloudflare reset it and ended them, ended by now.
+      // A WebSocket this object accepted and no longer has, as where Cloudflare reset it and ended them, was answered
+      // until now at most.
       for (const at of (await ctx.storage.list({ prefix: "socket " })).keys()) {
         const key = at.slice("socket ".length);
-        if (!this.open(key) && !this.closed.has(key)) await this.ended(key);
+        if (this.answered(key) === undefined && !this.closed.has(key)) await this.ended(key, Date.now());
       }
     });
   }
 
-  /** Whether the server `key` has a WebSocket open here, but `except`. */
-  open(key: string, except?: WebSocket) {
-    return this.ctx.getWebSockets(key).some((socket) => socket !== except && socket.readyState === WebSocket.OPEN);
+  /** When the edge last answered `socket`'s ping, or accepted it. */
+  last(socket: WebSocket) {
+    return Math.max(this.ctx.getWebSocketAutoResponseTimestamp(socket)?.getTime() ?? 0, (socket.deserializeAttachment() as { at: number }).at);
+  }
+
+  /** When the edge last answered the server `key` over a WebSocket open here, but `except`, if it has one. */
+  answered(key: string, except?: WebSocket) {
+    const open = this.ctx.getWebSockets(key).filter((socket) => socket !== except && socket.readyState === WebSocket.OPEN);
+    return open.length ? Math.max(...open.map((socket) => this.last(socket))) : undefined;
   }
 
   /** The server `key` opens its WebSocket here (`relay.ts`'s `/presence`): it's here while it's open. */
@@ -134,6 +143,9 @@ export class Presence extends DurableObject<Env> {
     const key = request.headers.get("one-server")!;
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server, [key]);
+    const now = Date.now();
+    server.serializeAttachment({ at: now });
+    await this.wake(now + KEEPALIVE);
     this.closed.delete(key);
     await this.ctx.storage.delete(`closed ${key}`);
     await this.ctx.storage.put(`socket ${key}`, true);
@@ -161,24 +173,23 @@ export class Presence extends DurableObject<Env> {
 
   async webSocketClose(socket: WebSocket, code: number, reason: string) {
     const [key] = this.ctx.getTags(socket);
-    if (this.open(key, socket)) return;
+    if (this.answered(key, socket) !== undefined) return;
     if (code === STOPPING_CLOSE.code && reason === STOPPING_CLOSE.reason) {
       await this.ctx.storage.delete(`socket ${key}`);
       await this.moved(key, true);
-    } else await this.ended(key);
+    } else await this.ended(key, this.last(socket));
   }
 
   async webSocketError(socket: WebSocket) {
     const [key] = this.ctx.getTags(socket);
-    if (!this.open(key, socket)) await this.ended(key);
+    if (this.answered(key, socket) === undefined) await this.ended(key, this.last(socket));
   }
 
-  /** The server `key`'s WebSocket ended without its saying it's stopping, known now: it's gone `KEEPALIVE` after. */
-  async ended(key: string) {
-    const now = Date.now();
-    this.closed.set(key, now);
-    await this.ctx.storage.put(`closed ${key}`, now);
-    await this.wake(now + KEEPALIVE);
+  /** The server `key`'s WebSocket ended without its saying it's stopping, last answered at `last`: it's gone `KEEPALIVE` after. */
+  async ended(key: string, last: number) {
+    this.closed.set(key, last);
+    await this.ctx.storage.put(`closed ${key}`, last);
+    await this.wake(last + KEEPALIVE);
   }
 
   /** What every server is told, as each answer to what it says and whenever any of it changes (`push`). */
@@ -593,12 +604,13 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Whether `device` is here: a server has its WebSocket open, or it ended without saying it's stopping within
-   * `KEEPALIVE`, or it said what it is within `SILENT`; and a device is connected to the relay.
+   * Whether `device` is here: the edge answered a server over its WebSocket within `KEEPALIVE`, open or since ended
+   * without its saying it's stopping, or it said what it is within `SILENT`; and a device is connected to the relay.
    */
   on(device: string) {
-    const [open, closed, heard] = [this.open(device), this.closed.get(device), this.heard.get(device)];
-    if (open || closed !== undefined || heard !== undefined) return here(open, closed, heard, Date.now(), KEEPALIVE, SILENT);
+    const [open, closed, heard] = [this.answered(device), this.closed.get(device), this.heard.get(device)];
+    const answered = open ?? closed;
+    if (answered !== undefined || heard !== undefined) return here(answered, heard, Date.now(), KEEPALIVE, SILENT);
     return this.devices.has(device);
   }
 
@@ -614,6 +626,13 @@ export class Presence extends DurableObject<Env> {
     await this.ctx.storage.put({ [`here ${device}`]: here, ...(!here && { [`seen ${device}`]: at }) });
     if (!server) return;
     told("relay server here", { "one.server": device, "one.here": here });
+    // One gone as it said it's starting or stopping is so till that lasts (`presence`), when every server is told again.
+    const status = !here && (await this.ctx.storage.get<ServerStatus>(`presence ${device}`));
+    const lasts = !status ? 0 : status.server_daemon_status === "starting" ? STARTING : status.server_daemon_status === "stopping" ? STOPPING : 0;
+    if (status && Date.now() < status.at + lasts) {
+      await this.ctx.storage.put(`lasts ${device}`, status.at + lasts);
+      await this.wake(status.at + lasts);
+    }
     await this.seen();
     await this.updated({ seen: device });
   }
@@ -621,19 +640,42 @@ export class Presence extends DurableObject<Env> {
   /** Every `SILENT / 3` while a server is here: one that hasn't said what it is within `SILENT` has gone since it last did. */
   async alarm() {
     for (const [key, heard] of this.heard) if (Date.now() - heard >= SILENT) await this.moved(key, true, heard);
+    const lasts = await this.ctx.storage.list<number>({ prefix: "lasts " });
+    const ended = [...lasts].filter(([, until]) => Date.now() >= until).map(([at]) => at);
+    if (ended.length) {
+      await this.ctx.storage.delete(ended);
+      await this.seen();
+    }
+    for (const [at, until] of lasts) if (!ended.includes(at)) await this.wake(until);
     for (const [key, closed] of this.closed) {
       if (Date.now() - closed < KEEPALIVE) continue;
       this.closed.delete(key);
       await this.ctx.storage.delete([`closed ${key}`, `socket ${key}`]);
       await this.moved(key, true, closed);
     }
+    // One gone quiet with its WebSocket open, whose network dropped without a word, is closed: it's gone.
+    for (const socket of this.ctx.getWebSockets()) {
+      const [key] = this.ctx.getTags(socket);
+      const last = this.last(socket);
+      if (socket.readyState !== WebSocket.OPEN || Date.now() - last < KEEPALIVE) continue;
+      socket.close(1001, "keepalive");
+      if (this.answered(key) !== undefined) continue;
+      await this.ctx.storage.delete(`socket ${key}`);
+      await this.moved(key, true, last);
+    }
     await this.look();
     await this.active();
-    // With the server running the relay gone, nobody is connected to it.
+    // With the server running the relay gone, nobody is connected to it, and a server here with its WebSocket open runs
+    // it, which says what it is only as that changes.
     const relay = await this.ctx.storage.get<string>("relay");
-    if (relay && !this.on(relay)) await this.connected({});
+    if (relay && !this.on(relay)) {
+      await this.connected({});
+      for (const key of new Set(this.ctx.getWebSockets().map((socket) => this.ctx.getTags(socket)[0])))
+        if (this.on(key) && (await this.relay(key)) !== relay) break;
+    }
     if ([...this.heard.values()].some((heard) => Date.now() - heard < SILENT)) await this.wake(Date.now() + SILENT / 3);
     for (const closed of this.closed.values()) await this.wake(closed + KEEPALIVE);
+    for (const socket of this.ctx.getWebSockets()) if (socket.readyState === WebSocket.OPEN) await this.wake(this.last(socket) + KEEPALIVE);
   }
 }
 
