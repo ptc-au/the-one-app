@@ -50,7 +50,7 @@
 //! of the other put in place by a person, as installing the app over `one-cli` does, runs the server from then on
 //! rather than being put back, and `home`,
 //! the server's own folder, its key among it. A build is put together from its runtime, as hard links, and its code
-//! (`Here::assemble`), so it's a whole Erlang release that any start starts. The server is told on its input what
+//! (`Here::assemble`), so it's a whole build that any start starts. The server is told on its input what
 //! changes of it (`core/runtime/src/serve/daemon.rs`), and says it to the network, where it's ready once it's active
 //! and running. What the two say to each other is `client::serve`'s.
 

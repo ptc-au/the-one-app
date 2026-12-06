@@ -49,7 +49,7 @@ const IDLE: Duration = Duration::from_secs(60);
 /// An endpoint holding `key`. It reaches others, and is reached, by key: straight to the addresses it's told and the
 /// ones it finds, and otherwise through the relay at its network's address, which is also the only thing it times.
 /// With no other relay and no address lookup, nothing about a network goes to anyone outside it. A network on one
-/// machine has no address, and so no relay. It listens on `port`, or on any that's free with `0`. A server's NIF
+/// machine has no address, and so no relay. It listens on `port`, or on any that's free with `0`. A server's runtime
 /// binds this same endpoint.
 pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16) -> Result<Endpoint> {
     let mut probes = NetReportConfig::minimal();

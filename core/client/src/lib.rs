@@ -700,15 +700,12 @@ pub fn files(folder: &Path) -> Result<Vec<String>> {
             files.push(path.iter().map(|part| part.to_string_lossy()).collect::<Vec<_>>().join("/"));
         }
     }
-    for native in ["nif", "bin"] {
-        for source in fs::read_dir(folder.join("server").join(native)).into_iter().flatten() {
-            let source = source?;
-            for built in fs::read_dir(source.path()).into_iter().flatten() {
-                let built = built?.file_name().to_string_lossy().into_owned();
-                let kind = ["linux-", "macos-", "windows-"].iter().any(|os| built.starts_with(os));
-                if kind && (native == "bin" || built.ends_with(".so")) {
-                    files.push(format!("server/{native}/{}/{built}", source.file_name().to_string_lossy()));
-                }
+    for source in fs::read_dir(folder.join("server/bin")).into_iter().flatten() {
+        let source = source?;
+        for built in fs::read_dir(source.path()).into_iter().flatten() {
+            let built = built?.file_name().to_string_lossy().into_owned();
+            if ["linux-", "macos-", "windows-"].iter().any(|os| built.starts_with(os)) {
+                files.push(format!("server/bin/{}/{built}", source.file_name().to_string_lossy()));
             }
         }
     }

@@ -2,7 +2,7 @@
 //! (`core/runtime/src/serve/tunnel.rs`), on its loopback, behind the network's relay tunnel. The program keeping
 //! the server running runs it (`one serve run`), so it goes on as one build of the server takes over from another,
 //! every device staying
-//! connected to it; a server kept running by a program from before runs it in its own runtime (its NIF). Every device and server reaches it at the
+//! connected to it. Every device and server reaches it at the
 //! network's address, which the edge passes `/relay` of on to that tunnel (`core/edge/relay/relay.ts`): it helps two
 //! of them connect directly, and carries their traffic where no direct path exists. It's plain HTTP here, Cloudflare
 //! holding the TLS, and has no QUIC address discovery, which needs UDP that a tunnel doesn't carry.
