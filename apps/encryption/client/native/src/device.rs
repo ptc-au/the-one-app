@@ -45,7 +45,7 @@ async fn tool_for(client: &Client, name: &str, inputs: Value, subject: Option<&s
     asked(client, params).await
 }
 
-/// Calls a tool as the device's own check (`_meta.background`), which neither wakes the network's sleeping Cloudflare
+/// Calls a tool as the device's own check (`_meta.background`), which neither wakes the network's sleeping fallback
 /// server nor keeps it awake, and gives what it answered.
 async fn background(client: &Client, name: &str, inputs: Value) -> Result<Value> {
     asked(client, json!({"name": name, "arguments": inputs, "_meta": {"background": true}})).await

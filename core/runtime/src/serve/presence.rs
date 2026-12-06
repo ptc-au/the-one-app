@@ -561,9 +561,9 @@ async fn listed(status: &Status, from: &Pair) -> bool {
 }
 
 /// Whether this is the network's Cloudflare server (`core/edge/server`), which its Durable Object starts with
-/// `ONE_CLOUDFLARE`.
+/// `ONE_CLOUDFLARE`, or `ONE_FALLBACK` until every network's edge sets the new name.
 pub fn on_cloudflare() -> bool {
-    std::env::var("ONE_CLOUDFLARE").is_ok_and(|value| value == "1")
+    ["ONE_CLOUDFLARE", "ONE_FALLBACK"].iter().any(|name| std::env::var(name).is_ok_and(|value| value == "1"))
 }
 
 /// What the edge says of the network's servers other than this one: whether one is ready, and which are gone: not here
