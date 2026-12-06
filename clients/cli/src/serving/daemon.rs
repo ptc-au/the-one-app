@@ -39,6 +39,11 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     // keeps answering its tools as one (`run`), as a machine that served a person or a group did, and does, after.
     // It starts again on a newer `one` once that's put in place, so what it answers is the latest.
     if !keyed(here) {
+        // One whose record says it's a server, given no keys, says so: personal's Cloudflare server had no bucket keys
+        // and answered as a device for hours, saying nothing, while the network had no server (6 Dec).
+        if here.read()?.server_membership == ServerMembership::Active {
+            eprintln!("This machine is one of the network's servers, but it has no keys to the network's bucket (BUCKET), so it only answers its tools as a device.");
+        }
         system::ready()?;
         tokio::select! {
             () = stopped() => return Ok(()),
@@ -71,7 +76,10 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
     if record.pair().is_some_and(|pair| !here.build(&pair.build).exists()) {
         let build = match here.newest_build() {
             Some(build) => build,
-            None => here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None).await?,
+            None => {
+                println!("The build {} isn't here, so it takes the core's latest release.", record.pair().map(|pair| pair.build).unwrap_or_default());
+                here.take(&released().await?, &record.told(ServerDaemonStatus::Starting), None).await?
+            }
         };
         record = here.change(|record| {
             *record = Record {
@@ -113,6 +121,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         relays,
     };
     let spawned = Instant::now();
+    println!("Starting the server on {}.", pair.build);
     let mut server = match launch.start(here, &pair, &record, false) {
         Ok(server) => server,
         Err(error) => return didnt_start(here, reports, &pair, verifying, &launch, spawned, format!("{error:#}")).await,
