@@ -48,6 +48,8 @@ pub(crate) struct Listed {
     apps: HashMap<String, String>,
     /// The tools an app's tool says it changes, by its name (`_meta.changes`): those of its app it leaves it out for are all.
     changes: HashMap<String, Vec<String>>,
+    /// The tools a device's runtime runs as well as a server (`_meta["one/local"]`): the app, code and export of each.
+    local: HashMap<String, (String, String, String)>,
 }
 
 /// The methods that only read, besides a tool that says it does.
@@ -77,6 +79,16 @@ pub(crate) fn listed(listed: &Value, formats: &[&str]) -> Listed {
         fills: tools.iter().filter_map(filled).collect(),
         reads: reads.filter_map(|tool| Some(tool["name"].as_str()?.to_owned())).collect(),
         apps: tools.iter().filter_map(|tool| Some((tool["name"].as_str()?.to_owned(), tool["_meta"]["app"].as_str()?.to_owned()))).collect(),
+        local: tools
+            .iter()
+            .filter_map(|tool| {
+                let local = &tool["_meta"]["one/local"];
+                Some((
+                    tool["name"].as_str()?.to_owned(),
+                    (tool["_meta"]["app"].as_str()?.to_owned(), local["code"].as_str()?.to_owned(), local["export"].as_str()?.to_owned()),
+                ))
+            })
+            .collect(),
         changes: tools
             .iter()
             .filter_map(|tool| {
@@ -114,6 +126,11 @@ impl Client {
         }
         Box::pin(self.fresh("tools/list", &json!({}), false)).await?;
         Ok(self.listed.lock().expect("no ask panics").clone().unwrap_or_default())
+    }
+
+    /// The app, code and export of `tool`, as the server lists it, if this device's runtime runs it (`Local`).
+    pub async fn local(&self, tool: &str) -> Option<(String, String, String)> {
+        self.listed().await.ok()?.local.get(tool).cloned()
     }
 
     /// Whether the server lists a tool of this name that only reads, as an app's native code asks before it calls one.

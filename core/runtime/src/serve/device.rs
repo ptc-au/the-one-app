@@ -58,6 +58,9 @@ impl OnDevice {
 
     /// The client its program opened with `tools`, which what its functions ask of their server goes through.
     pub fn opened(&self, client: Arc<client::Client>) {
+        if let Some(me) = self.me.upgrade() {
+            client.set_local(me);
+        }
         let _ = self.client.set(client);
     }
 
@@ -138,6 +141,32 @@ impl OnDevice {
     }
 }
 
+/// What a device's client runs itself (`client::Local`): a tool whose bindings it has all of, as a server asks a device's
+/// function, for the person this device is of.
+impl client::Local for OnDevice {
+    fn call<'a>(
+        &'a self,
+        app: &'a str,
+        export: &'a str,
+        code: &'a str,
+        args: Value,
+        subject: Option<String>,
+        caller: Value,
+    ) -> BoxFuture<'a, Result<Value>> {
+        async move {
+            let arguments = json!({ "args": args, "subject": subject, "caller": caller, "code": code });
+            Ok(match self.call(app, export, arguments).await {
+                Ok(answer) => crate::mcp::answered(answer),
+                Err(why) => {
+                    let failure: Value = serde_json::from_str(&why).unwrap_or_else(|_| json!({ "name": "Error", "message": why }));
+                    json!({ "isError": true, "content": [{ "type": "text", "text": failure["message"] }], "structuredContent": failure })
+                }
+            })
+        }
+        .boxed()
+    }
+}
+
 /// The apps' functions that run on a device, as tools of the device's own: what a server asks with the code of the
 /// app's it runs (`_meta.one/code`), as One Core asks none. Its client keeps the runtime for as long as it's open.
 struct Functions(Arc<OnDevice>);
@@ -195,6 +224,18 @@ impl Platform for Forward {
             use base64::Engine;
             let b64 = base64::engine::general_purpose::STANDARD;
             let client = runtime.client.get().cloned().ok_or("the device's client isn't open yet")?;
+            // A call of another app's tool follows the same rule as any: run here if this device has all its bindings.
+            if call.what == "apps.call" {
+                let name = format!("{}_{}", call.args["app"].as_str().unwrap_or_default(), call.args["tool"].as_str().unwrap_or_default());
+                let reads_only = call.args["reading"] != true || client.lists(&name).await;
+                let own = call.args["subject"].is_null() || call.args["subject"] == json!(call.subject);
+                if reads_only && own && let Some((app, code, export)) = client.local(&name).await {
+                    let mut caller: Value = call.caller.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();
+                    caller["app"] = json!(call.app);
+                    let arguments = json!({ "args": call.args["args"], "subject": call.subject, "caller": caller, "code": code });
+                    return runtime.call(&app, &export, arguments).await.map(|answer| (answer, None));
+                }
+            }
             // What its person's device signed for the call this runs in goes with what it asks, as a server passes it
             // on, so the edge opens their secrets for it (`core/edge/vault/secrets.ts`, `apps/sign-in/edge/signed.ts`).
             let caller: Value = call.caller.as_deref().and_then(|c| serde_json::from_str(c).ok()).unwrap_or_default();

@@ -142,6 +142,14 @@ pub trait DeviceTools: Send + Sync {
     }
 }
 
+/// A device's own runtime of the apps' tools: it runs, in its own V8, a tool whose bindings it has all of (`FETCH`, `APPS`,
+/// `ASSETS`: what a server's listing marks `_meta["one/local"]`), where a call would otherwise go to a server and back.
+pub trait Local: Send + Sync {
+    /// Runs `export` of `app` at `code`, as `caller` (the person asking, on this device) for `subject`, with `args`, and
+    /// gives its result as MCP's `CallToolResult`, or why it couldn't be run at all.
+    fn call<'a>(&'a self, app: &'a str, export: &'a str, code: &'a str, args: Value, subject: Option<String>, caller: Value) -> BoxFuture<'a, Result<Value>>;
+}
+
 /// What this device is called, as its person named it and its system says to an app that asks without a
 /// permission: a Mac's name in its settings ("Andre's MacBook Air"), a Linux machine's pretty hostname if it has one,
 /// and another computer's name as a host; an Android phone's name in its settings or else its model, and an iPhone's
@@ -515,6 +523,8 @@ pub struct Client {
     listed: std::sync::Mutex<Option<Arc<resolve::Listed>>>,
     /// Asking a server for `tools/list`, one at a time, so concurrent startup calls don't stampede.
     listing: Mutex<()>,
+    /// The runtime that runs the tools this device's bindings give, once its program opened one (`set_local`).
+    local: std::sync::OnceLock<Arc<dyn Local>>,
     /// The idempotency key of each write answered with a task, by its `taskId`, until the task is seen ended: what
     /// opens an answer the task keeps sealed (`rpc::opened_task`).
     tasks: std::sync::Mutex<std::collections::HashMap<String, String>>,
@@ -629,7 +639,7 @@ impl Client {
         let client = Arc::new_cyclic(|me| Self {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
             again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
-            listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
+            listed, listing, local: Default::default(), tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
             waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), asleep: AtomicBool::new(false), probed: std::sync::Mutex::new(None), woke: tokio::sync::Notify::new(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
         accept(endpoint, client.me.clone());
