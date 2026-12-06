@@ -77,7 +77,14 @@ export async function secret(env: Env): Promise<string> {
  */
 export async function inside(env: Env, request: globalThis.Request): Promise<Response | null> {
   if (!env.SERVER) return null;
-  const answer = await durable(env.SERVER, "server", (server) => server.fetch(request), { repeat: false });
+  // The Cloudflare server's Worker is deployed apart from the edge, once its release's image is there (`deployer/deploy.ts`),
+  // so the edge may run before it has `fetch` ("Handler does not export a fetch() function", personal, 7 Dec: 6 minutes of
+  // every call failing): its failure is no answer, and the network's tunnel is tried.
+  const answer = await durable(env.SERVER, "server", (server) => server.fetch(request), { repeat: false }).catch((error) => {
+    console.log(JSON.stringify({ origin: "the Cloudflare server's container wasn't reached", error: String(error) }));
+    return null;
+  });
+  if (!answer) return null;
   if (answer.status !== 530) return answer;
   await answer.body?.cancel();
   return null;

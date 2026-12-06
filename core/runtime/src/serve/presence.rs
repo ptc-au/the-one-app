@@ -564,6 +564,13 @@ async fn listed(status: &Status, from: &Pair) -> bool {
     }
 }
 
+/// The ports the network's Cloudflare server listens at for the edge's origin requests and for the network's relay,
+/// which its Durable Object passes the edge's requests to (`ORIGIN` and `RELAY` in `core/edge/server/worker.ts`). They're
+/// fixed, not given in its environment, as a container started before a release keeps its environment while its server
+/// takes that release's build.
+pub const CLOUDFLARE_ORIGIN_PORT: u16 = 8080;
+pub const CLOUDFLARE_RELAY_PORT: u16 = 8081;
+
 /// Whether this is the network's Cloudflare server (`core/edge/server`), which its Durable Object starts with
 /// `ONE_CLOUDFLARE`.
 pub fn on_cloudflare() -> bool {

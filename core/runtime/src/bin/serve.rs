@@ -107,7 +107,7 @@ fn main() -> Result<()> {
     };
     // The key it answers by, which an owner puts on the network's list of servers (`one add_server --key`).
     eprintln!("server {}", config.key);
-    let origin = std::env::var("ONE_ORIGIN_PORT").ok().filter(|_| daemon.is_some()).map_or("0".into(), |p| p);
+    let origin = if runtime::serve::presence::on_cloudflare() { runtime::serve::presence::CLOUDFLARE_ORIGIN_PORT.to_string() } else { std::env::var("ONE_ORIGIN_PORT").ok().filter(|_| daemon.is_some()).map_or("0".into(), |p| p) };
     // The Cloudflare server's container is reached at its address, not its loopback (`core/edge/server/worker.ts`).
     let host = if runtime::serve::presence::on_cloudflare() { "0.0.0.0" } else { "127.0.0.1" };
     let listen = flag("listen").unwrap_or_else(|| format!("{host}:{}", if daemon.is_some() { origin } else { "4100".into() }));

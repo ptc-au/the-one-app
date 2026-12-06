@@ -72,8 +72,9 @@ const INSTANCE = { vcpu: 4, memoryMib: 3072, diskMb: 4000 };
 const WARMS = 4;
 /**
  * The ports its server listens at in its container, which `fetch` passes the edge's requests to: what it answers the edge
- * at (`ONE_ORIGIN_PORT`), and the network's relay where it runs it (`ONE_RELAY_PORT`), as `tooling/network` gives a
- * network on one machine, whose edge reaches them there too.
+ * at, and the network's relay where it runs it. Its server has them fixed (`CLOUDFLARE_ORIGIN_PORT` in
+ * `core/runtime/src/serve/presence.rs`), not from its environment: a container started before a release keeps its
+ * environment while its server takes that release's build.
  */
 const ORIGIN = 8080;
 const RELAY = 8081;
@@ -251,8 +252,6 @@ export class Server extends DurableObject<ServerEnv> {
         ...environment,
         ONE_ADDRESS: this.env.ADDRESS,
         ONE_CLOUDFLARE: "1",
-        ONE_ORIGIN_PORT: String(ORIGIN),
-        ONE_RELAY_PORT: String(RELAY),
         ...(identity && { ONE_IDENTITY: identity }),
       },
     });

@@ -95,7 +95,7 @@ impl Tunnel {
                     Err(e) => eprintln!("Couldn't fetch cloudflared for the network's relay: {e:#}"),
                 },
                 None => {
-                    let port = std::env::var("ONE_RELAY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
+                    let port = if on_cloudflare() { super::presence::CLOUDFLARE_RELAY_PORT } else { std::env::var("ONE_RELAY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0) };
                     // The Cloudflare server's container is reached at its address, not its loopback.
                     let host = if on_cloudflare() { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
                     match client::relay::start(network.clone(), key.clone(), (host, port).into()).await {
