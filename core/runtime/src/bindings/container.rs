@@ -168,9 +168,12 @@ impl Containers {
         let port = exposed(&dockerfile).ok_or_else(|| format!("{path}/Dockerfile says no port (EXPOSE)"))?;
         let image = format!("localhost/one-runtime-{app}:{}", hashed(&context).map_err(|e| e.to_string())?);
         let mut up = self.up.lock().await;
+        // One that stopped by itself (its process ended, and `--rm` removed it) is started again, where it isn't answering.
         if let Some(u) = up.get_mut(&name).filter(|u| u.image == image) {
-            u.used = Instant::now();
-            return Ok(u.url.clone());
+            if tokio::net::TcpStream::connect(u.url.trim_start_matches("http://")).await.is_ok() {
+                u.used = Instant::now();
+                return Ok(u.url.clone());
+            }
         }
         let none = BTreeMap::new();
         if podman(&["image", "exists", &image], &none).await.is_err() {
