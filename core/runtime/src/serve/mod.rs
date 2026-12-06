@@ -936,7 +936,8 @@ impl Server {
             let (data, _) = self.library_file(code, path)?;
             return self.contents(uri, &data, path);
         }
-        let served = self.served(app).filter(|s| s.code == code && seen.contains_key(&s.name))?;
+        // An App Store app's pages aren't served until it's trusted (`Server::entrypoints`).
+        let served = self.served(app).filter(|s| s.code == code && seen.contains_key(&s.name) && !s.stored())?;
         if path.contains("..") {
             return None;
         }

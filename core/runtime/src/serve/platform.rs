@@ -289,7 +289,12 @@ impl Server {
         path.and_then(|p| super::icon(&app.folder, p)).map_or(Value::Null, Value::String)
     }
 
+    /// An app's screens. One from the App Store has none until an owner of the network trusts it: a page runs as
+    /// whoever opens it, and may call any tool they may, so a stranger's would reach past its wall (`library`).
     pub(super) fn entrypoints(&self, app: &Served) -> Vec<Value> {
+        if app.stored() {
+            return vec![];
+        }
         let title = &app.described["app"]["title"];
         app.routes
             .iter()
@@ -309,7 +314,11 @@ impl Server {
             .collect()
     }
 
+    /// An app's widgets, which are its pages too: none for one from the App Store until it's trusted (`entrypoints`).
     pub(super) fn widgets(&self, app: &Served) -> Vec<Value> {
+        if app.stored() {
+            return vec![];
+        }
         let title = &app.described["app"]["title"];
         app.described["app"]["widgets"]
             .as_array()
