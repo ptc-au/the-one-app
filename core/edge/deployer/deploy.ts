@@ -61,13 +61,13 @@ interface Plan {
   version: string;
   workers: Built[];
   before: Record<string, Live | null>;
-  /** The release's server runtime, which the network server's image is of. */
-  runtime: { sha256: string; build: string };
+  /** The release's server runtime and code, which the network server's image is of, tagged by `image`. */
+  server: { build: string; image: string };
 }
 
 /** How long before `until` it starts no step: a step's own time, as `deployer.ts` stops what's left at its end anyway. */
 const MARGIN = 60_000;
-/** The network server's images, one for each server runtime of the core's releases (`tooling/server-image`). */
+/** The network server's images, one for each server runtime and code of the core's releases (`tooling/server-image`). */
 const IMAGES = { registry: "ghcr.io", repository: "ptc-au/the-one-app/server" };
 /** A Worker's module types, as Wrangler names them by their files (its `rules`). */
 const MODULES: Record<string, string> = { js: "application/javascript+module", mjs: "application/javascript+module", wasm: "application/wasm", txt: "text/plain", md: "text/plain", html: "text/plain", bin: "application/octet-stream" };
@@ -251,9 +251,11 @@ async function planned(deploy: Deploy, api: Cloudflare, at: URL): Promise<Plan> 
   const own = (tag: string) => built.releases.replace("/latest/download", `/download/${encodeURIComponent(tag)}`);
   let listed: Response | undefined;
   for (const one of tags) if ((listed = await fetch(`${own(one)}/linux-x86_64.json?${Date.now()}`)).ok) break;
-  if (!listed?.ok) throw new Error(`The core's release of ${built.version} isn't listed yet (${listed?.status}), which has the server runtime its image is of`);
-  const { sha256, build } = ((await listed.json()) as Record<string, { sha256: string; build: string }>)["server-runtime"];
-  return { account: zone.account, zone: { id: zone.id, name: zone.name }, version: built.version, workers: built.workers, before, runtime: { sha256, build } };
+  if (!listed?.ok) throw new Error(`The core's release of ${built.version} isn't listed yet (${listed?.status}), which has the server runtime and code its image is of`);
+  const parts = (await listed.json()) as Record<string, { sha256: string; build: string }>;
+  const [runtime, code] = [parts["server-runtime"], parts["server-code"]];
+  const server = { build: code.build, image: await hex(`${runtime.sha256} ${code.sha256}`) };
+  return { account: zone.account, zone: { id: zone.id, name: zone.name }, version: built.version, workers: built.workers, before, server };
 }
 
 /**
@@ -624,7 +626,7 @@ class Registry {
 
 /**
  * The Cloudflare server's containers, with their images in the account's registry: its own (`server`) is the image of the
- * release's server runtime, the network server's image (`tooling/server-image`), copied from GitHub's registry the first time, layer by layer; the
+ * release's server runtime and code, the network server's image (`tooling/server-image`), copied from GitHub's registry the first time, layer by layer; the
  * apps' (`server/apps.ts`) are those the network's servers built and kept in its bucket. Each by its digest, as a
  * container of Cloudflare's `durable_object` scheduling policy takes no image from another registry.
  */
@@ -633,13 +635,13 @@ async function serverImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: s
   const { username, password } = await api.ask(`/accounts/${account}/containers/registries/registry.cloudflare.com/credentials`, { method: "POST", body: JSON.stringify({ expiration_minutes: 30, permissions: ["push", "pull"] }) });
   const authorization = `Basic ${btoa(`${username}:${password}`)}`;
   const own = new Registry(`https://registry.cloudflare.com/v2/${account}/${name}`, authorization);
-  const tag = `runtime-${plan.runtime.sha256}`;
+  const tag = `server-${plan.server.image}`;
   let digest = await own.has(tag);
   if (!digest) {
     const pull = (await (await fetch(`https://${IMAGES.registry}/token?scope=repository:${IMAGES.repository}:pull`)).json().catch(() => ({}))) as { token?: string };
     const published = new Registry(`https://${IMAGES.registry}/v2/${IMAGES.repository}`, `Bearer ${pull.token}`);
-    if (!pull.token || !(await published.has(plan.runtime.sha256))) throw new Error(`the image of the release's server runtime (${plan.runtime.build}) isn't published yet: \`tooling/server-image\` publishes it`);
-    const manifest = await published.manifest(plan.runtime.sha256);
+    if (!pull.token || !(await published.has(plan.server.image))) throw new Error(`the image of the release's server (${plan.server.build}) isn't published yet: \`tooling/server-image\` publishes it`);
+    const manifest = await published.manifest(plan.server.image);
     for (const { digest, size } of [manifest.parsed.config, ...manifest.parsed.layers]) {
       if (await own.hasBlob(digest)) continue;
       await own.put(digest, size, async () => {

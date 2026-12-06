@@ -2,9 +2,8 @@
 # (`../server/worker.ts`): the server runtime of a core's
 # release and the programs a server runs beside it, and the build put together from that runtime and the same release's
 # server code, as a home server puts one together (`clients/cli/src/serving/here.rs`'s `take`), so the server starts on
-# it at once, where taking the build's code at each start took seconds, and the network's update takes it on to a newer
-# server code in place (`core/runtime/src/serve/code.rs`). So the image changes when the runtime does:
-# `tooling/server-image` builds it then, tagged by the runtime's SHA-256, and pushes it to GitHub's registry, public,
+# the network's build at once, with no restart after. So the image changes with each server release:
+# `tooling/server-image` builds it then, tagged by the SHA-256 of the runtime's and the code's, and pushes it to GitHub's registry, public,
 # as everything in it is the core's public release; each network's deploy copies it into its own account's registry
 # (`../deployer/deploy.ts`). Nothing in it is a network's: its identity and keys are handed to it as it
 # starts (`entrypoint.sh`). Ubuntu 24.04 has the glibc (2.35 or newer) and OpenSSL 3 the server's builds need. What a

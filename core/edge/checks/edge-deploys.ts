@@ -9,7 +9,7 @@
 //
 // The opponent is a hacked server, holding every token a server has, none of which can write the edge: it says
 // whatever it likes of itself at any time (any build, published or not, up to date or not), as a server's reports
-// reach the updater (`relay/relay.ts`). The environment also lists a published build's release (the server runtime its image is of) a while after it's published (20 s, 6 Dec),
+// reach the updater (`relay/relay.ts`). The environment also lists a published build's release (the server runtime and code its image is of) a while after it's published (20 s, 6 Dec),
 // publishes newer builds as a deploy runs (PTC's every few
 // minutes, 3 Dec), fails a deploy's check, fails a step after the edge is live (the Cloudflare server, the Logpush job,
 // the deployer: 5 Dec), keeps an app's container image in the bucket as a server deploys it (`images`) and has the server say so

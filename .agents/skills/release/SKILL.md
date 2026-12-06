@@ -40,7 +40,7 @@ drop an old protocol only once none of them speaks only it.
 | An app's container image (`server/<folder>/Dockerfile` or what it copies) | `tooling/publish-images` once it's on `main`, so a network with no server that has Podman (PTC, on its Cloudflare server) deploys it; then the app's release as above |
 | The server and the UI library (`core/runtime/`, `core/ui/`, the rest of `core/` but its edge) | `tooling/release server`: the network's servers restart |
 | The edge (`core/edge/`, `clients/web/`, `clients/app/page/`, an app's `edge/`) | `tooling/release edge`: only the edge deploys, by itself, about a minute after it's published, and no server is built or restarts. `tooling/release` with no argument releases each part that changed |
-| The network server's image (`core/edge/server-image/`), which a release builds only for a new server runtime | `tooling/server-image`, once it's on `main` (`tooling/release server` runs it) |
+| The network server's image (`core/edge/server-image/`), which a server release builds, with an edge of the same build to deploy it | `tooling/server-image`, once it's on `main` (`tooling/release server` runs it) |
 | The desktop app or CLI (`core/client/`, `clients/`) | `tooling/release client` |
 | A phone's app | `tooling/release client`; the iPhone's goes to TestFlight (the skill `iphone`), and a network's people get one at a milestone only, which Andre calls |
 | Docs, `tooling/`, `.agents/` | Nothing |

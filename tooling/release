@@ -79,6 +79,12 @@ for arg in "$@"; do
   esac
 done
 ((${#wanted[@]})) || wanted=(server edge client)
+# A release of servers has the edge at its build too, as its deploy is what puts the build's image in the Cloudflare server
+# (`core/edge/deployer/deploy.ts`): without it the image kept the build before, and each cold start restarted onto the network's.
+if [[ " ${wanted[*]} " == *" server"* ]]; then
+  export edge_with_server=yes
+  [[ " ${wanted[*]} " == *" edge "* ]] || wanted+=(edge)
+fi
 
 # Every build is published with the platform's Ed25519 signature of its name, build and SHA-256, by BUILD_SIGNING_KEY,
 # a PKCS#8 DER in base64 (resolved via `.env.schema` with `varlock`), whose public half, `key`, is built into `one`,
@@ -578,7 +584,7 @@ survey() {
       # The edge is built on Linux, from what `edge_inputs` says, and left as it is where the published one is built from the same.
       if [[ -n $latest ]] && covers "$latest"; then
         if [[ $latest == "$build" ]]; then notes+=("$name  $build is published already"); else notes+=("$name  $latest is published, which has $build's changes"); fi
-      elif [[ -n $latest ]] && jq -e --arg i "$(edge_inputs)" '.latest.edge.inputs == $i' <<<"$builds" >/dev/null; then
+      elif [[ -z ${edge_with_server:-} && -n $latest ]] && jq -e --arg i "$(edge_inputs)" '.latest.edge.inputs == $i' <<<"$builds" >/dev/null; then
         notes+=("$name  built from the same as $latest, which stays the latest")
       elif [[ $here == linux-* ]]; then mine+=("$name")
       else echo "$name isn't built on $here: build it on a Linux machine with tooling/release edge" >&2 && exit 1; fi

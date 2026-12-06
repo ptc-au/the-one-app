@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the network server's image (`core/edge/server-image/`), which a network's server on Cloudflare runs (its
-# Cloudflare server, `core/edge/server/`), for the server runtime of the core's latest release, and pushes it to
-# GitHub's registry, `ghcr.io/ptc-au/the-one-app/server:<the runtime's SHA-256>`, where
+# Cloudflare server, `core/edge/server/`), for the server runtime and code of the core's latest release, and pushes it to
+# GitHub's registry, `ghcr.io/ptc-au/the-one-app/server:<the SHA-256 of the runtime's and the code's SHA-256s>`, where
 # that tag isn't there yet: each network's deploy copies it into its own account's registry by that tag
 # (`core/edge/deployer/deploy.ts`). A release runs it once it's published (`tooling/release`), and where it can't push
 # from there, the Actions workflow `server-image` runs it, which only builds what's still missing:
@@ -27,12 +27,14 @@ code_url=$(part '."server-code".link.url')
 one_url=$(part '."one-cli".link.url')
 one_sha256=$(part '."one-cli".sha256')
 
+# The tag: the runtime and the code the image holds, as `core/edge/deployer/deploy.ts` names it.
+tag=$(printf '%s %s' "$runtime" "$code" | sha256sum | cut -d' ' -f1)
 # Whether the tag's there, asked as anyone asks: a package no one pushed to yet says it's denied.
 pull=$(curl -sSL "https://ghcr.io/token?scope=repository:$repository:pull" | jq -r '.token // empty')
 status=$(curl -s -o /dev/null -w '%{http_code}' -I -H "Authorization: Bearer $pull" \
-  -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://ghcr.io/v2/$repository/manifests/$runtime")
+  -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' "https://ghcr.io/v2/$repository/manifests/$tag")
 if [[ $status == 200 ]]; then
-  echo "$image:$runtime is published already"
+  echo "$image:$tag is published already"
   exit 0
 fi
 
@@ -50,11 +52,11 @@ podman build --platform linux/amd64 --pull=newer \
   --build-arg CLOUDFLARED_VERSION="$(jq -r .version "$pin")" \
   --build-arg CLOUDFLARED_URL="https://github.com/cloudflare/cloudflared/releases/download/$(jq -r .version "$pin")/$(jq -r .builds.x86_64.file "$pin")" \
   --build-arg CLOUDFLARED_SHA256="$(jq -r .builds.x86_64.sha256 "$pin")" \
-  -t "$image:$runtime" "$root/core/edge/server-image"
+  -t "$image:$tag" "$root/core/edge/server-image"
 # Signed in for the push alone, the token handed over on stdin, never shown.
 user=${GITHUB_ACTOR:-$(gh api user -q .login)}
 if [[ -n ${GITHUB_TOKEN:-} ]]; then printenv GITHUB_TOKEN; else gh auth token; fi | podman login ghcr.io -u "$user" --password-stdin >/dev/null
-podman push --format v2s2 "$image:$runtime"
+podman push --format v2s2 "$image:$tag"
 podman logout ghcr.io >/dev/null
-podman rmi "$image:$runtime" >/dev/null
-echo "Pushed $image:$runtime"
+podman rmi "$image:$tag" >/dev/null
+echo "Pushed $image:$tag"
