@@ -20,12 +20,12 @@ import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { notify } from "../origin.ts";
-import { servers as listed, reader } from "../presigner/presigner.ts";
+import { firstOwn, servers as listed, reader } from "../presigner/presigner.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
 import { unserved, type Request, type Tunnel } from "../server/decide.ts";
-import { failing, outage, type Outage } from "./outage.ts";
+import { failing, outage, taken, type Outage } from "./outage.ts";
 
 declare global {
   interface Env {
@@ -52,6 +52,11 @@ type Delivery = { id: string; subscription: Subscription; body: string; tries: n
 const WAITS = [60_000, 300_000, 1_800_000];
 const TRIES = 5;
 const SENDING = 60_000;
+/** How often the telemetry waiting for a server to take it is looked at (`taking`), and how long the alerts the edge raised are kept for a device to poll, as a server keeps events (`core/runtime/src/serve/events.rs`). */
+const TAKING = 5 * 60_000;
+const RAISED = 7 * 24 * 3_600_000;
+/** An alert the edge raised, as `events/poll` gives it, with its number among them. */
+type Raised = { seq: number; occurrence: { eventId: string; name: string; timestamp: string; data: Record<string, unknown>; _meta: { place: string } } };
 /** How soon after a call found no server another is let tell the Cloudflare server (`unserved`): a held call finds none every 250 ms. */
 const TELL = 2_000;
 
@@ -474,27 +479,87 @@ export class Presence extends DurableObject<Env> {
    * same data), since `since`, so whoever is subscribed to those hears it with no change. Its label `cause` says
    * which of the two it is.
    */
-  async alerted(name: "no_server" | "no_server_resolved" | "edge_failing" | "edge_failing_resolved", since: number, now: number) {
+  async alerted(name: "no_server" | "no_server_resolved" | "edge_failing" | "edge_failing_resolved" | "telemetry_untaken" | "telemetry_untaken_resolved", since: number, now: number) {
     const { storage } = this.ctx;
     const [subscriptions, network, outbox] = await Promise.all([storage.get<Subscription[]>("subscriptions"), storage.get<string>("network"), storage.get<Delivery[]>("outbox")]);
     const minutes = Math.round((now - since) / 60_000);
     const firing = !name.endsWith("_resolved");
-    const rule = "network down";
-    const cause = name.startsWith("no_server") ? "no server" : "edge failing";
-    const description =
-      cause === "no server"
-        ? firing
-          ? `No server has answered the network's requests for ${minutes} min, and its Cloudflare server hasn't taken over.`
-          : `A server answers the network's requests again, after ${minutes} min with none.`
-        : firing
-          ? `The edge's Worker has failed most of its requests for ${minutes} min.`
-          : `The edge's Worker answers its requests again, after ${minutes} min failing most of them.`;
+    const telemetry = name.startsWith("telemetry_untaken");
+    // The same rule the network's servers raise for it (`apps/greptimedb/server/rules.ts`), so whoever filters by it hears either.
+    const rule = telemetry ? "telemetry not arriving" : "network down";
+    const cause = telemetry ? "telemetry not taken" : name.startsWith("no_server") ? "no server" : "edge failing";
+    const description = {
+      "no server": firing
+        ? `No server has answered the network's requests for ${minutes} min, and its Cloudflare server hasn't taken over.`
+        : `A server answers the network's requests again, after ${minutes} min with none.`,
+      "edge failing": firing
+        ? `The edge's Worker has failed most of its requests for ${minutes} min.`
+        : `The edge's Worker answers its requests again, after ${minutes} min failing most of them.`,
+      "telemetry not taken": firing
+        ? `A server is ready, and none of the network's telemetry has been taken from the bucket for ${minutes} min: GreptimeDB isn't taking it.`
+        : `The network's telemetry is taken again, after ${minutes} min with none.`,
+    }[cause];
     const data = { network: network ?? null, rule, labels: { cause }, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: cause ${cause} (${minutes}). ${description}` };
     const event = firing ? "greptimedb.alert_firing" : "greptimedb.alert_resolved";
-    const body = JSON.stringify({ eventId: `evt_${random()}`, name: event, timestamp: new Date(now).toISOString(), data });
+    const occurrence = { eventId: `evt_${random()}`, name: event, timestamp: new Date(now).toISOString(), data, _meta: { place: rule } };
+    const body = JSON.stringify({ eventId: occurrence.eventId, name: event, timestamp: occurrence.timestamp, data });
+    await this.raised(occurrence, now);
     told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule, "one.cause": cause });
     const queued = (subscriptions ?? []).map((subscription) => ({ id: `msg_${random()}`, subscription, body, tries: 0, at: now }));
     await storage.put("outbox", [...(outbox ?? []), ...queued]);
+  }
+
+  /** Keeps `occurrence`, which the edge raised, for `RAISED`, for a device to poll (`polled`). */
+  async raised(occurrence: Raised["occurrence"], now: number) {
+    const { storage } = this.ctx;
+    const was = (await storage.get<Raised[]>("raised")) ?? [];
+    const seq = (was.at(-1)?.seq ?? 0) + 1;
+    await storage.put("raised", [...was.filter((kept) => now - Date.parse(kept.occurrence.timestamp) < RAISED), { seq, occurrence }]);
+  }
+
+  /**
+   * What a device polls the network's events for (`events/poll`, `core/runtime/src/serve/events.rs`) when no server
+   * answers: the alerts the edge raised since it last asked, named `name` and whose data has each of `arguments`. A
+   * device's first poll here has nothing, as a poll with no cursor does, and begins at what happens next. They go once,
+   * to the device that asked, and the device's cursor is the server's, so none is given back.
+   */
+  async polled(device: string, name: string, arguments_: Record<string, unknown>) {
+    const { storage } = this.ctx;
+    const [raised, polled] = await Promise.all([storage.get<Raised[]>("raised"), storage.get<number>(`polled ${device} ${name}`)]);
+    const head = raised?.at(-1)?.seq ?? 0;
+    if (polled === head) return [];
+    await storage.put(`polled ${device} ${name}`, head);
+    if (polled === undefined) return [];
+    return (raised ?? []).filter((kept) => kept.seq > polled && kept.occurrence.name === name && Object.entries(arguments_).every(([key, value]) => kept.occurrence.data[key] === value)).map((kept) => kept.occurrence);
+  }
+
+  /**
+   * Whether the network's telemetry is being taken (`outage.ts`, `taken`), every `TAKING` while a server is here: the
+   * app that keeps it has its servers send what the edge and they keep on to GreptimeDB each minute, and remove it, so
+   * the oldest left in the bucket says whether any is. It's the edge that says so, as a network whose GreptimeDB can't
+   * start has nothing that could.
+   */
+  async taking() {
+    const { storage } = this.ctx;
+    const now = Date.now();
+    if (now - ((await storage.get<number>("taking at")) ?? 0) < TAKING) return;
+    await storage.put("taking at", now);
+    const first = await firstOwn(this.env, "greptimedb", "otlp/").catch(() => undefined);
+    // A failed look is no news.
+    if (first === undefined) return;
+    const made = first === null ? undefined : /\/(\d{13})\d*-[^/]*$/.exec(first)?.[1];
+    const servers = await listed(reader(this.env));
+    const presence = await this.presence(servers);
+    const was = (await storage.get<Outage>("untaken")) ?? null;
+    const { kept, send } = taken(was, { now, waiting: made ? now - Number(made) : null, served: Object.values(presence).some((here) => here?.server_ready) });
+    if (kept) {
+      if (kept.since !== was?.since || kept.fired !== was.fired) await storage.put("untaken", kept);
+    } else if (was) await storage.delete("untaken");
+    if (send) {
+      await this.alerted(send, (kept ?? was)!.since, now);
+      await this.deliver();
+      await this.wake(now + SILENT / 3);
+    }
   }
 
   /** Sends each delivery that's due, signed as Standard Webhooks says; one that fails waits, and goes after `TRIES`. */
@@ -666,6 +731,7 @@ export class Presence extends DurableObject<Env> {
       await this.moved(key, true, last);
     }
     await this.look();
+    await this.taking().catch((error) => told("edge telemetry check failed", {}, String(error)));
     await this.active();
     // With the server running the relay gone, nobody is connected to it, and a server here with its WebSocket open runs
     // it, which says what it is only as that changes.

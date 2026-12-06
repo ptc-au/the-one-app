@@ -89,9 +89,9 @@ function stamped(env: Env, message: string) {
  * connected, or the one it reached was stopping or gone: for `hold` milliseconds where it's given, or else until
  * `signal`, its caller's, says they went, as an MCP client's own timeout or a person closing the page does, and the edge
  * tells them it's still at it meanwhile (`mcp/mcp.ts`'s `streamed`). Where neither is given, for `HOLD`. The server
- * hears the caller's going as the request's (`origin.rs`).
+ * hears the caller's going as the request's (`origin.rs`). `by` is who it's from, which its span says.
  */
-export async function forward(env: Env, message: string, hold?: number, signal?: AbortSignal, request: Request = "call"): Promise<Forwarded> {
+export async function forward(env: Env, message: string, hold?: number, signal?: AbortSignal, request: Request = "call", by: Record<string, string> = {}): Promise<Forwarded> {
   const start = Date.now();
   const until = start + (hold ?? (signal ? Infinity : HOLD));
   const body = stamped(env, message);
@@ -102,7 +102,7 @@ export async function forward(env: Env, message: string, hold?: number, signal?:
       const answer = await origin(env, request, "/server/call", { method: "POST", body, signal });
       if (answer.ok) {
         const answered = answer.status === 202 ? "" : await answer.text();
-        step(parent, "origin call", start, { "one.tries": tries, "one.bytes": answered.length });
+        step(parent, "origin call", start, { ...by, "one.tries": tries, "one.bytes": answered.length });
         return { answer: answered };
       }
       // 530: no server is connected. 503: the one reached is stopping, or stepped aside. 502: the replica reached
@@ -115,7 +115,7 @@ export async function forward(env: Env, message: string, hold?: number, signal?:
       why = `The network's servers couldn't be reached: ${error}`;
     }
     if (Date.now() + AGAIN > until) {
-      step(parent, "origin call", start, { "one.tries": tries }, why);
+      step(parent, "origin call", start, { ...by, "one.tries": tries }, why);
       return gaveUp(env, request, why, true);
     }
     await scheduler.wait(AGAIN);

@@ -75,3 +75,26 @@ export function tallied(was: Tally, now: number, failed: boolean): { kept: Tally
   const report = failed && kept.failed > kept.ok && now - kept.reported >= REPORT;
   return { kept: report ? { ...kept, reported: now } : kept, report };
 }
+
+/** How old the oldest telemetry an app's server hasn't taken may be, in milliseconds, before it counts as not taken: a server takes each minute's. */
+export const UNTAKEN = 15 * 60_000;
+/** How long a server has to be ready, with that much waiting, before it's an alert: one that just woke is given time to take what waited for it. */
+export const CATCHING_UP = 5 * 60_000;
+
+/** What `Presence` saw as it looked: how long the oldest telemetry not taken has waited, or `null` for none, and whether a server is ready. */
+export type Taking = { now: number; waiting: number | null; served: boolean };
+
+/**
+ * What to keep, and what to send, of the network's telemetry not being taken: `"telemetry_untaken"` once it has waited
+ * `UNTAKEN` or more, with a server ready for `CATCHING_UP`, and `"telemetry_untaken_resolved"` once, and only if it fired,
+ * when what waits is younger. With no server ready nothing is decided: a network whose servers sleep has telemetry waiting
+ * for the next one, which is not a fault.
+ */
+export function taken(was: Outage | null, seen: Taking): { kept: Outage | null; send: "telemetry_untaken" | "telemetry_untaken_resolved" | null } {
+  const { now, waiting, served } = seen;
+  if (!served) return { kept: was?.fired ? was : null, send: null };
+  if (waiting === null || waiting < UNTAKEN) return { kept: null, send: was?.fired ? "telemetry_untaken_resolved" : null };
+  const since = was?.since ?? now;
+  if (!was?.fired && now - since >= CATCHING_UP) return { kept: { since, fired: true }, send: "telemetry_untaken" };
+  return { kept: { since, fired: was?.fired ?? false }, send: null };
+}

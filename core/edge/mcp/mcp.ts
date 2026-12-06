@@ -175,7 +175,9 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
     const asked = routes(body);
     const page = asked && env.WHO && (await env.WHO.device(new URL(request.url).origin, device));
     if (asked && page) return router(env, asked, new URL(request.url).origin, page);
-    return forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
+    const by = caller(request, body, { device });
+    const answer = await forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by });
+    return (await alerts(env, new URL(request.url).origin, body, device, answer)) ?? answer;
   }
   // A browser or an assistant someone let in. One that's since become nobody's signs in, or is let in, again.
   const who = await signedIn(request, env);
@@ -186,7 +188,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   // What an assistant has seen is kept here, as it says none itself; a browser's page keeps its own.
   const keeps = !who.session;
   const said = await attested(env, who, keeps ? withSeen(body, await durable(env.SEEN, who.device, (seen) => seen.seen())) : body);
-  const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx });
+  const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by: caller(request, body, { device: who.device, user: who.who }) });
   if (keeps) await sawIn(env, who.device, answer);
   if (!(await nobodys(answer))) return withCookies(answer, who.cookies);
   if (who.challenge) return new Response(null, { status: 401, headers: { "www-authenticate": who.challenge } });
@@ -195,6 +197,53 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   const name = who.who.replace(/^users\//, "");
   const why = `This browser signed in as ${name}, but the network's servers didn't know it as theirs. Sign in again, and if this happens again, tell whoever runs the network.`;
   return Response.json({ jsonrpc: "2.0", id: null, error: { code: -32000, message: why, data: status(Code.UNAUTHENTICATED, "DEVICE_NOT_SIGNED_IN", why) } }, { status: 401 });
+}
+
+/**
+ * Who a request is from, as OpenTelemetry's semantic conventions name it, on the spans the edge makes of it, so a
+ * client that asks again and again names itself: its address and user agent, the user it signed in as (`user.id`), the
+ * device (a key's first 8 characters) and the MCP method it asked. They're said on the request's own span too, and
+ * given back for the spans of what it passes on (`origin.ts`).
+ */
+function caller(request: Request, body: string, who: { device: string; user?: string }): Record<string, string> {
+  let method: unknown;
+  try {
+    method = JSON.parse(body)?.method;
+  } catch {}
+  const header = (name: string) => request.headers.get(name) ?? undefined;
+  const by = Object.fromEntries(
+    Object.entries({
+      "one.device": who.device.slice(0, 8),
+      "user.id": who.user,
+      "user_agent.original": header("user-agent")?.slice(0, 200),
+      "client.address": header("cf-connecting-ip"),
+      "mcp.method.name": typeof method === "string" ? method : undefined,
+    }).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+  console.log(JSON.stringify({ telemetry: { attributes: by } }));
+  return by;
+}
+
+/**
+ * A device's poll for the network's alerts (`events/poll` of `greptimedb.alert_firing` or `greptimedb.alert_resolved`)
+ * that no server answered, answered by the edge with the alerts it raised itself since the device last asked
+ * (`Presence.polled`): a network with no server can still tell its people it has none. Only a device the network's
+ * sign-in knows as someone's is answered. `null` for any other call, and for one a server answered.
+ */
+async function alerts(env: Env, origin: string, body: string, device: string, answer: Response): Promise<Response | null> {
+  if (answer.status !== 503) return null;
+  let call: { id?: unknown; method?: unknown; params?: { name?: unknown; arguments?: unknown } };
+  try {
+    call = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const name = call.params?.name;
+  if (call.method !== "events/poll" || (name !== "greptimedb.alert_firing" && name !== "greptimedb.alert_resolved")) return null;
+  if (!env.WHO || !(await env.WHO.device(origin, device))) return null;
+  const given = typeof call.params?.arguments === "object" && call.params.arguments !== null ? (call.params.arguments as Record<string, unknown>) : {};
+  const events = await durable(env.PRESENCE, "network", (presence) => presence.polled(device, name, given));
+  return Response.json({ jsonrpc: "2.0", id: call.id ?? null, result: { resultType: "complete", events, truncated: false, hasMore: false, nextPollMs: 1000 } });
 }
 
 /**
@@ -477,7 +526,7 @@ async function forward(
   from: { device: string } | { link: string } | { webhook: string },
   headers?: Headers,
   mode?: string,
-  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked },
+  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked; by?: Record<string, string> },
 ) {
   let call: Call;
   try {
@@ -522,10 +571,10 @@ async function forward(
   // every half an hour woke it within a minute of each sleep).
   const background = "device" in from && meta.background === true;
   const forwarded = notification
-    ? relayed(env, message, 0, client?.signal, "notification")
+    ? relayed(env, message, 0, client?.signal, "notification", client?.by)
     : background
-      ? relayed(env, message, 0, client?.signal, "background")
-      : relayed(env, message, client?.hold, client?.signal, client?.request);
+      ? relayed(env, message, 0, client?.signal, "background", client?.by)
+      : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by);
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.

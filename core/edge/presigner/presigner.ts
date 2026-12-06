@@ -688,6 +688,20 @@ export async function networkApp(env: Env, app: string, name: string): Promise<s
   return got.text();
 }
 
+/**
+ * The first key, in the bucket's order, that the network's own app `app` keeps under `prefix`, or null where it keeps
+ * none: the oldest of what's named by when it was made, as GreptimeDB's telemetry waiting for a server to send it on is
+ * (`otlp/<day>/<hour>/<time>-…`). One list of one key.
+ */
+export async function firstOwn(env: Env, app: string, prefix: string): Promise<string | null> {
+  const url = new URL(env.BUCKET);
+  url.search = new URLSearchParams({ "list-type": "2", prefix: `${NETWORK}own/${app}/${prefix}`, "max-keys": "1" }).toString();
+  const got = await bucket(env).fetch(url);
+  if (!got.ok) throw new Error(`The bucket answered ${got.status} for a list of ${app}'s ${prefix}`);
+  const key = /<Key>([^<]+)<\/Key>/.exec(await got.text())?.[1];
+  return key ? key.slice(`${NETWORK}own/${app}/`.length) : null;
+}
+
 /** The list of servers kept under `prefix`, `null` if there's none yet. */
 async function list(env: Env, prefix: string): Promise<string[] | null> {
   const got = await bucket(env).fetch(blob(env, `${prefix}servers`));

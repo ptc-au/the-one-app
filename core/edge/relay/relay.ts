@@ -47,7 +47,12 @@ export default {
     // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
     // tunnel (`core/runtime/src/serve/tunnel.rs`): passed on as they are, a WebSocket's frames too, which the edge
     // doesn't touch.
-    if (url.pathname === "/relay" || url.pathname === "/ping") return reached(env, url.pathname === "/relay" ? "relay" : "ping", await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request)));
+    if (url.pathname === "/relay" || url.pathname === "/ping") {
+      // Who's asking, so a client that connects again and again names itself: all the edge knows of one before iroh's own handshake.
+      const attributes = { "user_agent.original": request.headers.get("user-agent")?.slice(0, 200) ?? "", "client.address": request.headers.get("cf-connecting-ip") ?? "" };
+      console.log(JSON.stringify({ telemetry: { attributes } }));
+      return reached(env, url.pathname === "/relay" ? "relay" : "ping", await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request)));
+    }
     return refuse(404, "The relay is at /relay");
   },
 } satisfies ExportedHandler<Env>;
