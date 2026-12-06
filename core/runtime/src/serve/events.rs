@@ -14,7 +14,7 @@
 //! due, because it failed, or its server stopped first, is the database's alarm to try again (`ring` in `timer.rs`):
 //! 1, 5 and 30 minutes on, and every 30 minutes after for a hook while its event is kept, at most four more times for
 //! a webhook. It's delivered at least once, with the same `webhook-id` for each try of one delivery.
-use super::{Principal, Served, Server};
+use super::{Principal, Server};
 use crate::actor::ActorId;
 use crate::database::lease::Seen;
 use crate::database::storage::{SqlTx, StorageError};
@@ -269,16 +269,76 @@ pub fn signature(secrets: &[&str], id: &str, timestamp: &str, body: &str) -> Str
         .join(" ")
 }
 
+/// Platform events a device itself reports (`one/event`), not owned by any app.
+fn device_events() -> [Value; 1] {
+    [json!({
+        "name": "power",
+        "description": "A device was plugged into or unplugged from its charger.",
+        "filter": {
+            "type": "object",
+            "properties": {
+                "device": { "type": "string", "description": "Its device key" },
+                "charging": { "type": "boolean", "description": "Whether it's on its charger" },
+            },
+        },
+        "payload": {
+            "type": "object",
+            "properties": {
+                "device": { "type": "string", "description": "Its device key" },
+                "name": { "type": ["string", "null"], "description": "What the device is called" },
+                "charging": { "type": "boolean", "description": "Whether it's on its charger" },
+            },
+            "required": ["device", "charging"],
+        },
+    })]
+}
+
 impl Server {
-    /// The event `name` as the app of that name declares it, for whoever `subject` is.
-    fn declared(&self, name: &str, subject: &str) -> Result<(Arc<Served>, Value), Failed> {
+    /// The event `name` as the app of that name (or `device`, for platform device events) declares it, for whoever `subject` is.
+    fn declared(&self, name: &str, subject: &str) -> Result<(String, Value), Failed> {
         let missing =
             || (NOT_FOUND, format!("There's no event {name} for {subject}. events/list says the events there are."));
         let (app, event) = name.split_once('.').ok_or_else(missing)?;
+        if app == "device" {
+            return device_events()
+                .into_iter()
+                .find(|e| e["name"] == event)
+                .map(|e| ("device".into(), e))
+                .ok_or_else(missing);
+        }
         let served = self.served(app).ok_or_else(missing)?;
         let found =
             served.described["app"]["events"].as_array().into_iter().flatten().find(|e| e["name"] == event).cloned();
-        found.map(|e| (served, e)).ok_or_else(missing)
+        found.map(|e| (served.name.clone(), e)).ok_or_else(missing)
+    }
+
+    /// `one/event`: a device reports a platform event of its own (`device.<event>`), which is kept and delivered to
+    /// every app hooking into it (`onEvent`) and every subscriber, as an app's event is.
+    pub(super) async fn device_event(self: &Arc<Self>, params: &Value, who: &Principal) -> Result<Value, Failed> {
+        let device = (who.caller["kind"] == "person")
+            .then(|| who.caller["device"].as_str())
+            .flatten()
+            .ok_or_else(|| (-32000, "Only a device reports its own events.".into()))?;
+        let name = named(&params["name"])?;
+        let Some(("device", event)) = name.split_once('.') else {
+            return Err(bad(format!("A device event is named device.<event>, and {} isn't one.", given(&params["name"]))));
+        };
+        let subject = who.subject.as_deref().unwrap_or("network");
+        let (_, schema) = self.declared(&name, subject)?;
+        let mut data = match &params["data"] {
+            Value::Null => serde_json::Map::new(),
+            Value::Object(map) => map.clone(),
+            other => return Err(bad(format!("A device event's data is an object, and this is {}.", given(other)))),
+        };
+        data.insert("device".into(), json!(device));
+        let data = Value::Object(data);
+        if let Err(why) = crate::mcp::check(&schema["payload"], &data) {
+            return Err(bad(why));
+        }
+        self.emitted("device", event, &data, params["idempotencyKey"].as_str(), who)
+            .await
+            .map_err(|why| (-32603, why))?;
+        Ok(json!({ "ok": true }))
     }
 
     /// Runs `work` on the events database of `app` for `subject`, in one transaction.
@@ -624,6 +684,15 @@ impl Server {
                 }));
             }
         }
+        for event in device_events() {
+            events.push(json!({
+                "name": format!("device.{}", event["name"].as_str().unwrap_or_default()),
+                "description": event["description"],
+                "delivery": delivery_of(&event),
+                "inputSchema": event["filter"],
+                "payloadSchema": event["payload"],
+            }));
+        }
         events.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
         match &params["cursor"] {
             Value::Null => {}
@@ -666,10 +735,10 @@ impl Server {
             }
         };
         let subject = who.subject.clone().unwrap_or_else(|| "network".into());
-        let (served, _) = self.declared(&name, &subject)?;
+        let (app, _) = self.declared(&name, &subject)?;
         let since = now() - age;
         let (head, oldest, rows) = self
-            .events_db(&served.name, &subject, who.actor.as_deref(), {
+            .events_db(&app, &subject, who.actor.as_deref(), {
                 let name = name.clone();
                 move |tx| {
                     let ends = tx.exec("select coalesce(max(seq), 0) as head, min(seq) as oldest from events_log", &[], true)?;
@@ -706,7 +775,7 @@ impl Server {
     /// again is the same one, keeping its place and what its deliveries have been like.
     pub(super) async fn events_subscribe(self: &Arc<Self>, params: &Value, who: &Principal) -> Result<Value, Failed> {
         let name = named(&params["name"])?;
-        let (served, event) = self.declared(&name, who.subject.as_deref().unwrap_or("network"))?;
+        let (app, event) = self.declared(&name, who.subject.as_deref().unwrap_or("network"))?;
         let delivery = &params["delivery"];
         if delivery["mode"] != "webhook" {
             let mode = if delivery.is_object() { delivery["mode"].clone() } else { delivery.clone() };
@@ -742,7 +811,7 @@ impl Server {
         let sub = id(&actor, &subject, &url, &name, &arguments);
         let asked = (sub.clone(), actor, name.clone(), url, secret, arguments);
         let (kept, head, oldest) = self
-            .events_db(&served.name, &subject, who.actor.as_deref(), move |tx| {
+            .events_db(&app, &subject, who.actor.as_deref(), move |tx| {
                 let (sub, actor, name, url, secret, arguments) = &asked;
                 let at = now();
                 let expires = ttl.map(|t| at + t);
@@ -789,9 +858,9 @@ impl Server {
         let url = url_of(&params["delivery"])?;
         let arguments = arguments_of(&params["arguments"])?;
         let subject = who.subject.clone().unwrap_or_else(|| "network".into());
-        let (served, _) = self.declared(&name, &subject)?;
+        let (app, _) = self.declared(&name, &subject)?;
         let sub = id(who.actor.as_deref().unwrap_or_default(), &subject, &url, &name, &arguments);
-        self.events_db(&served.name, &subject, who.actor.as_deref(), move |tx| {
+        self.events_db(&app, &subject, who.actor.as_deref(), move |tx| {
             tx.exec("delete from events_subscriptions where id = ?", &[json!(sub)], false)?;
             tx.exec("delete from events_outbox where subscription = ?", &[json!(sub)], false)?;
             Ok(())
@@ -826,11 +895,11 @@ impl Server {
         {
             return Err(gone());
         }
-        let Some(served) =
-            self.served(&app).filter(|s| s.described["app"]["events"].as_array().is_some_and(|e| !e.is_empty()))
-        else {
+        let has_events = app == "device"
+            || self.served(&app).is_some_and(|s| s.described["app"]["events"].as_array().is_some_and(|e| !e.is_empty()));
+        if !has_events {
             return Err(gone());
-        };
+        }
         let asked = id.to_string();
         let rows = self
             .events_db(&app, &subject, who.actor.as_deref(), move |tx| {
@@ -853,7 +922,7 @@ impl Server {
         Ok(json!({
             "id": id,
             "name": name,
-            "source": served.name,
+            "source": app,
             "author": meta["author"],
             "place": meta["place"],
             "at": occurrence["timestamp"],

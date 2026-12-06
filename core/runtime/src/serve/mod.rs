@@ -665,6 +665,11 @@ impl Server {
                 Ok(answer) => mcp::reply(&id, answer),
                 Err(why) => mcp::error(&id, -32000, &why),
             },
+            "one/event" => match self.device_event(params, &who).await {
+                Ok(answer) => mcp::reply(&id, answer),
+                Err((events::NOT_FOUND, why)) => mcp::missing(&id, &why),
+                Err((code, why)) => mcp::error(&id, code, &why),
+            },
             "tools/list" => {
                 let seen = self.seen(who.subject.as_deref()).await;
                 mcp::reply(&id, json!({ "tools": self.listed(&who, meta["mode"].as_str(), &seen) }))
