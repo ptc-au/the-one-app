@@ -148,6 +148,10 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     };
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     servers.set(&client);
+    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+    if let Some(device) = &device {
+        device.opened(client.clone());
+    }
     remote_shell_client::set(&client);
     // A command whose network's server is waking up says so once, as it waits for it: the state may move out of it and
     // into it again meanwhile, as one call is answered and another is still held.
