@@ -304,7 +304,9 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     // A new image is a new tag, as is an app's, and the Worker deployed again to take it.
     tag = (await hex(`${tag} ${JSON.stringify(containers)}`)).slice(0, 24);
   }
-  if (!again && live?.tag === tag && live.percentage === 100) return { deployed: false };
+  // A Worker whose containers have no application yet is deployed again, as below: a Durable Object class has a container
+  // only in a version uploaded after its application was made (6 Dec: `network-server`, a new script, ran with none).
+  if (!again && live?.tag === tag && live.percentage === 100 && !(containers && (await applicationsMissing(api, account, name, containers)))) return { deployed: false };
   // The release is read only for a Worker that's deployed.
   const files = await deploy.files(folder);
   const config = JSON.parse(decoded(files.get(`${folder}wrangler.jsonc`))!);
@@ -374,7 +376,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   await api.ask(`/accounts/${account}/workers/scripts/${name}/schedules`, { method: "PUT", body: JSON.stringify((config.triggers?.crons ?? []).map((cron: string) => ({ cron }))) });
   if (!live) await api.ask(`/accounts/${account}/workers/scripts/${name}/subdomain`, { method: "POST", body: JSON.stringify({ enabled: false, previews_enabled: false }) });
   if (kind === "edge") await api.ask(`/accounts/${account}/workers/domains`, { method: "PUT", body: JSON.stringify({ hostname: at.hostname, service: name, environment: "production", zone_id: plan.zone.id }) });
-  if (containers) await applications(api, account, name, containers);
+  if (containers && (await applications(api, account, name, containers)) && !again) return uploaded(deploy, api, plan, worker, there, true);
   // Its Workflows, as Wrangler makes them once the script that runs them is up: a binding names one, and doesn't make it.
   for (const { name: workflow, class_name, script_name } of config.workflows ?? []) await workflowMade(api, account, { name: workflow, class_name, script_name: script_name ?? name });
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, once it's deployed.
@@ -803,12 +805,24 @@ async function prepared(api: Cloudflare, account: string, containers: { images: 
   }
 }
 
+/** Whether some of `name`'s containers have no application on its class's namespace (`applications`). */
+async function applicationsMissing(api: Cloudflare, account: string, name: string, containers: { name: string; class_name: string }[]) {
+  const namespaces = await api.ask<{ id: string; class: string; script: string }[]>(`/accounts/${account}/workers/durable_objects/namespaces?per_page=1000`);
+  const existing = await api.ask<{ id: string }[]>(`/accounts/${account}/containers/applications`);
+  return containers.some((container) => {
+    const namespace = namespaces.find((one) => one.class === container.class_name && one.script === name);
+    return !namespace || !existing.some(({ id }) => id === namespace.id);
+  });
+}
+
 /**
  * The container application of each of `name`'s containers, made where there's none, as Wrangler makes it: by the
  * namespace of its Durable Object, whose id the application's is. One whose namespace is gone first, as Cloudflare keeps
- * one when its namespace goes (a rollback to a version without its class) and refuses another of its name (3 Dec).
+ * one when its namespace goes (a rollback to a version without its class) and refuses another of its name (3 Dec). Gives
+ * whether it made one, which the Worker is then deployed again for.
  */
 async function applications(api: Cloudflare, account: string, name: string, containers: { name: string; class_name: string }[]) {
+  let made = false;
   const namespaces = await api.ask<{ id: string; class: string; script: string }[]>(`/accounts/${account}/workers/durable_objects/namespaces?per_page=1000`);
   const existing = await api.ask<{ id: string; name: string; durable_objects?: { namespace_id: string } }[]>(`/accounts/${account}/containers/applications`);
   for (const application of existing) {
@@ -820,5 +834,7 @@ async function applications(api: Cloudflare, account: string, name: string, cont
     if (!namespace) throw new Error(`${name}'s ${container.class_name} has no Durable Object namespace after it was deployed`);
     if (existing.some(({ id }) => id === namespace.id)) continue;
     await api.ask(`/accounts/${account}/containers/applications`, { method: "POST", body: JSON.stringify({ name: container.name, scheduling_policy: "durable_object", durable_objects: { namespace_id: namespace.id } }) });
+    made = true;
   }
+  return made;
 }
