@@ -403,6 +403,13 @@ impl Client {
                 match asked {
                     Ok(response) => return Ok(response),
                     Err(RequestError::Unreachable) => {}
+                    // The edge reaches the network's active server, which the device can't tell from the others.
+                    Err(RequestError::Refused) if said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {
+                        *reached.lock().expect("no ask panics") = "edge";
+                        let held = said.as_ref().map_or_else(|| message.to_vec(), |request| request.to_string().into_bytes());
+                        return self.held(&held).await;
+                    }
+                    Err(RequestError::Refused) => {}
                     Err(RequestError::Stopped) if reads => stopped = true,
                     Err(RequestError::Stopped) => bail!(
                         "The server went away before it answered, as one does while it restarts, so this may or may \

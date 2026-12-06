@@ -112,6 +112,8 @@ pub fn address(endpoint: &Endpoint, network: Option<&Network>) -> Result<Endpoin
 pub enum RequestError {
     /// It couldn't be reached, so it was asked nothing.
     Unreachable,
+    /// It took nothing of it (`REFUSED`), as one that's stopping, or isn't the network's active server, does.
+    Refused,
     /// It stopped answering after it was asked, so it may have done what was asked.
     Stopped,
 }
@@ -284,7 +286,7 @@ impl Reached {
             let chunk = receive.read_chunk(LIMIT).await.map_err(|unanswered| {
                 self.gone.store(true, Ordering::Relaxed);
                 match unanswered {
-                    ReadError::Reset(REFUSED) => RequestError::Unreachable,
+                    ReadError::Reset(REFUSED) => RequestError::Refused,
                     _ => RequestError::Stopped,
                 }
             })?;
