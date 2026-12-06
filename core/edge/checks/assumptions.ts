@@ -93,6 +93,12 @@ export const assumptions = [
     rulesOut: "a Cloudflare server that was started never answering (`checks/server.ts`: a container that's started answers by its next look)",
   },
   {
+    id: "container-fetch",
+    says: "`getTcpPort(port).fetch(request)` on a running Container passes a request, a WebSocket upgrade too, to what listens at `port` on the container's address, not its loopback, and rejects where the Container isn't running or nothing listens at `port` yet.",
+    doc: "https://developers.cloudflare.com/durable-objects/api/container/#gettcpport",
+    rulesOut: "the edge's call to the Cloudflare server being lost with no word: `Server.fetch` answers 530 for a rejection, so `forward` holds the call and tries again (`origin.ts`), as for a tunnel with no replica, and the server listens on `0.0.0.0` before its apps load",
+  },
+  {
     id: "container-images",
     says: "A Cloudflare Container started by a Durable Object (`durable_object` scheduling policy) runs only an image in the account's own registry (`registry.cloudflare.com`) named by its digest in the Worker's configuration, and a new image reaches a running Worker only as a deploy of it: no registry of another (GitHub's, Docker Hub's) is pulled from at start. So an app's image kept in the bucket (`core/runtime/src/serve/images.rs`) is copied into the registry by a deploy of the edge, which the network's update asks for (`images`).",
     doc: "https://developers.cloudflare.com/containers/guides/image-management/",

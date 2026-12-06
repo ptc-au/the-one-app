@@ -108,27 +108,17 @@ fn main() -> Result<()> {
     // The key it answers by, which an owner puts on the network's list of servers (`one add_server --key`).
     eprintln!("server {}", config.key);
     let origin = std::env::var("ONE_ORIGIN_PORT").ok().filter(|_| daemon.is_some()).map_or("0".into(), |p| p);
-    let listen = flag("listen").unwrap_or_else(|| format!("127.0.0.1:{}", if daemon.is_some() { origin } else { "4100".into() }));
+    // The Cloudflare server's container is reached at its address, not its loopback (`core/edge/server/worker.ts`).
+    let host = if runtime::serve::presence::on_cloudflare() { "0.0.0.0" } else { "127.0.0.1" };
+    let listen = flag("listen").unwrap_or_else(|| format!("{host}:{}", if daemon.is_some() { origin } else { "4100".into() }));
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     if let Some(daemon) = &daemon {
         daemon.read(rt.handle().clone());
     }
     let bind = || rt.block_on(tokio::net::TcpListener::bind(&listen)).with_context(|| format!("listening at {listen}"));
-    // The network's Cloudflare server joins the network's tunnel before its apps load, where a server joins once it's
-    // ready: its Durable Object starts it only where no other server is ready (`core/edge/server/decide.ts`), so no
-    // call it takes from the tunnel is one another could have, and a call that reaches it waits in its listener's queue
-    // until it serves. Joining at READY took cloudflared 1.5 to 2 s to register after (6 Dec, personal). A build
-    // starting beside another, for an update, joins as it takes over.
-    let early = if daemon.as_ref().is_some_and(|daemon| !daemon.standby()) && runtime::serve::presence::on_cloudflare() {
-        let http = bind()?;
-        let tunnel = Tunnel::new(config.address.as_deref().unwrap_or_default(), http.local_addr()?.port(), &work);
-        // `takes` spawns cloudflared, which needs the runtime this thread is in only inside `block_on`.
-        let _in = rt.enter();
-        tunnel.takes(true);
-        Some((http, tunnel))
-    } else {
-        None
-    };
+    // The network's Cloudflare server listens before its apps load, so a call its Durable Object passes to the
+    // container waits in the listener's queue until it serves, where one that came before the port was open failed.
+    let early = if daemon.as_ref().is_some_and(|daemon| !daemon.standby()) && runtime::serve::presence::on_cloudflare() { Some(bind()?) } else { None };
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, code, rt.handle().clone()))?;
     eprintln!("loaded {} apps in {:?}", server.apps.read().unwrap().len(), started.elapsed());
@@ -136,19 +126,16 @@ fn main() -> Result<()> {
         rt.block_on(daemon.take_over());
     }
     server.reopen();
-    let (http, joined) = match early {
-        Some((http, tunnel)) => (http, Some(tunnel)),
-        None => (bind()?, None),
+    let http = match early {
+        Some(http) => http,
+        None => bind()?,
     };
     let address = rt.block_on(server.listen(flag("iroh").map(|p| p.parse()).transpose()?.unwrap_or(0)))?;
     if let Some(servers) = flag("servers") {
         std::fs::write(servers, serde_json::to_vec(&[address])?)?;
     }
     let Some(daemon) = daemon else { return rt.block_on(server.serve(http, std::future::pending())) };
-    let tunnel = match joined {
-        Some(tunnel) => tunnel,
-        None => Tunnel::new(server.config.address.as_deref().unwrap_or_default(), http.local_addr()?.port(), &work),
-    };
+    let tunnel = Tunnel::new(server.config.address.as_deref().unwrap_or_default(), http.local_addr()?.port(), &work);
     let lifecycle = Lifecycle::new(server.clone(), daemon.clone(), tunnel)?;
     #[cfg(target_os = "linux")]
     runtime::serve::watchdog::start(server.clone());

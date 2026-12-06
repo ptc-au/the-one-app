@@ -5,8 +5,10 @@
 //! network's relay (`client::relay`), which only the server the edge names runs: where the program keeping this server
 //! running runs it (`ONE_RELAYS`), it's told to, so the relay goes on as the next build takes over; otherwise it runs
 //! here. A network on one machine has no tunnels: its edge reaches the origin and the relay at the ports it gave them
-//! (`ONE_ORIGIN_PORT`, `ONE_RELAY_PORT`, `tooling/network`).
+//! (`ONE_ORIGIN_PORT`, `ONE_RELAY_PORT`, `tooling/network`), and so does the network's Cloudflare server, which its
+//! Durable Object reaches with the container's own `fetch()` (`core/edge/server/worker.ts`): no connector runs in it.
 use super::daemon::Daemon;
+use super::presence::on_cloudflare;
 use anyhow::{Context, Result};
 use client::serve::RelayRun;
 use sha2::{Digest, Sha256};
@@ -18,13 +20,12 @@ use tokio::process::{Child, Command};
 /// How long it waits before starting a connector that ended again.
 const AGAIN: Duration = Duration::from_secs(5);
 
-/// The cloudflared it runs, for each kind of machine, with its SHA-256, from Cloudflare's releases: One Core's pin,
-/// which the network server's image is given it from too (`tooling/server-image`).
+/// The cloudflared it runs, for each kind of machine, with its SHA-256, from Cloudflare's releases: One Core's pin.
 const PIN: &str = include_str!("../../cloudflared.json");
 
 pub struct Tunnel {
-    /// Where the edge reaches it: a network on one machine has no tunnels.
-    local: bool,
+    /// Where the edge reaches it at its ports: a network on one machine, or the Cloudflare server, has no tunnels.
+    direct: bool,
     /// The network tunnel's and relay tunnel's tokens (`TUNNEL_TOKEN`, `RELAY_TOKEN`).
     token: Option<String>,
     relay_token: Option<String>,
@@ -46,9 +47,9 @@ enum Relay {
 
 impl Tunnel {
     pub fn new(address: &str, origin: u16, home: &Path) -> Tunnel {
-        let local = url::Url::parse(address).is_ok_and(|u| matches!(u.host_str(), Some("localhost" | "127.0.0.1")));
+        let direct = on_cloudflare() || url::Url::parse(address).is_ok_and(|u| matches!(u.host_str(), Some("localhost" | "127.0.0.1")));
         Tunnel {
-            local,
+            direct,
             token: std::env::var("TUNNEL_TOKEN").ok(),
             relay_token: std::env::var("RELAY_TOKEN").ok(),
             origin,
@@ -62,7 +63,7 @@ impl Tunnel {
     /// itself off the tunnel at once, and finishes what it passed on within its grace period.
     pub fn takes(&self, takes: bool) {
         let mut network = self.network.lock().unwrap();
-        if takes == network.is_some() || self.local {
+        if takes == network.is_some() || self.direct {
             return;
         }
         if !takes {
@@ -85,7 +86,7 @@ impl Tunnel {
         let mut relay = self.relay.lock().await;
         let was = std::mem::discriminant(&*relay);
         match (&*relay, run) {
-            (Relay::None, true) => match daemon.filter(|d| d.relays && !self.local) {
+            (Relay::None, true) => match daemon.filter(|d| d.relays && !self.direct) {
                 Some(daemon) => match program(&self.home).await {
                     Ok(cloudflared) => {
                         daemon.relay(Some(RelayRun { token: network.token.clone(), cloudflared: cloudflared.display().to_string() }));
@@ -95,10 +96,12 @@ impl Tunnel {
                 },
                 None => {
                     let port = std::env::var("ONE_RELAY_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(0);
-                    match client::relay::start(network.clone(), key.clone(), port).await {
+                    // The Cloudflare server's container is reached at its address, not its loopback.
+                    let host = if on_cloudflare() { [0, 0, 0, 0] } else { [127, 0, 0, 1] };
+                    match client::relay::start(network.clone(), key.clone(), (host, port).into()).await {
                         Ok((running, port)) => {
                             eprintln!("This server runs the network's relay, on port {port}");
-                            let connector = (!self.local).then(|| {
+                            let connector = (!self.direct).then(|| {
                                 let (stop, stopped) = tokio::sync::oneshot::channel();
                                 let token = self.relay_token.clone().unwrap_or_default();
                                 tokio::spawn(connect(self.home.clone(), token, port, stopped));

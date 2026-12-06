@@ -61,10 +61,10 @@ pub type Devices = Arc<Mutex<HashMap<ConnectionId, (String, String, Option<bool>
 
 /// Starts the relay on `port` of the loopback, or any free one with `0`, admitting whom `network`'s edge admits, as
 /// the server whose key is `key` asks it. Gives it and its port.
-pub async fn start(network: Network, key: SecretKey, port: u16) -> Result<(Relay, u16)> {
+pub async fn start(network: Network, key: SecretKey, listen: SocketAddr) -> Result<(Relay, u16)> {
     let devices = Devices::default();
     let changed = Arc::new(Notify::new());
-    let mut relay = RelayConfig::new(SocketAddr::from(([127, 0, 0, 1], port)));
+    let mut relay = RelayConfig::new(listen);
     relay.tls = None;
     let clients = Arc::new(OnceLock::new());
     relay.access = Arc::new(Admit { network, key, devices: devices.clone(), changed: changed.clone(), clients: clients.clone() });

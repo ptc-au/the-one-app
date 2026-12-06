@@ -88,7 +88,7 @@ impl Relays {
     async fn start(&self, run: RelayRun) -> Result<Running> {
         let token = self.token.clone().context("the server's environment has no RELAY_TOKEN")?;
         let network = client::Network { address: self.address.clone(), token: run.token.clone() };
-        let (relay, port) = client::relay::start(network, self.key.clone(), 0).await?;
+        let (relay, port) = client::relay::start(network, self.key.clone(), ([127, 0, 0, 1], 0).into()).await?;
         println!("This program runs the network's relay, on port {port}");
         let (stop, stopped) = oneshot::channel();
         let connector = tokio::spawn(connect(run.cloudflared.clone(), token, port, stopped, self.told.clone()));

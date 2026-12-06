@@ -1,5 +1,5 @@
 // How the edge reaches its network's servers: through the network's Cloudflare Tunnel, of which every network server
-// runs a replica (`core/runtime/src/serve/tunnel.rs`), at the tunnel's own hostname (`ORIGIN`, which
+// but the Cloudflare server runs a replica (`core/runtime/src/serve/tunnel.rs`), at the tunnel's own hostname (`ORIGIN`, which
 // `deployer/deploy.ts` names). Cloudflare sends
 // each request to the closest replica that's connected, and to another at once where one goes (its "Deploy replicas"),
 // which is how a call reaches a server that's on: the edge picks none. A server answers only what carries the
@@ -71,11 +71,24 @@ export async function secret(env: Env): Promise<string> {
   return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/**
+ * What the network's Cloudflare server answers `request` while it takes calls, from its container (`Server.fetch`), or
+ * `null` where it doesn't: then the network's tunnel is where a server is, if any. A network with no Containers has none.
+ */
+export async function inside(env: Env, request: globalThis.Request): Promise<Response | null> {
+  if (!env.SERVER) return null;
+  const answer = await durable(env.SERVER, "server", (server) => server.fetch(request), { repeat: false });
+  if (answer.status !== 530) return answer;
+  await answer.body?.cancel();
+  return null;
+}
+
 /** Asks the network's servers `request` at `path`, as `init` says, with the origin secret. */
 async function origin(env: Env, request: Request, path: string, init: RequestInit = {}) {
   const headers = new Headers(init.headers);
   headers.set(SECRET, await secret(env));
-  return reached(env, request, await fetch(`${env.ORIGIN}${path}`, { ...init, headers }));
+  const answer = await inside(env, new globalThis.Request(`https://container${path}`, { ...init, headers }));
+  return reached(env, request, answer ?? (await fetch(`${env.ORIGIN}${path}`, { ...init, headers })));
 }
 
 /** `message` as the edge passes it to a server: saying the edge's protocol and build. */

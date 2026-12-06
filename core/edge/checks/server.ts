@@ -106,11 +106,11 @@ const replica = (state: State) => state.server === "ready" || (state.server === 
 /** How long the tunnel answers 502 or nothing before `Presence` takes it as having no replica (`DEAD` in `presence.ts`). */
 const DEAD = 5_000;
 /**
- * What asking the tunnel finds: the Cloudflare server's own replica where it takes calls; 502 or nothing from a replica whose
- * server is gone, which is none once that's lasted `DEAD`; none where there's no replica.
+ * What asking the tunnel finds: the other server's replica; 502 or nothing from a replica whose server is gone, which is
+ * none once that's lasted `DEAD`; none where there's no replica, as there's none of the Cloudflare server's, which takes
+ * the edge's calls at its container's ports (`Server.fetch`).
  */
-const probed = (state: State): Tunnel | null =>
-  state.server === "ready" || (state.running && !state.aside) ? "answered" : replica(state) && state.now - state.went! < DEAD ? null : "empty";
+const probed = (state: State): Tunnel | null => (state.server === "ready" ? "answered" : replica(state) && state.now - state.went! < DEAD ? null : "empty");
 /** Whether the tunnel takes no call for the server: it's off, or gone and its replica dropped or silent for `DEAD`. */
 const unserving = (state: State) => state.server === "off" || (state.server === "gone" && (!state.replica || state.now - state.went! >= DEAD));
 /** Whether `request` finds no server: the relay's have none while it moves, too. */

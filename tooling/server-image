@@ -38,7 +38,6 @@ if [[ $status == 200 ]]; then
   exit 0
 fi
 
-pin=$root/core/runtime/cloudflared.json
 podman build --platform linux/amd64 --pull=newer \
   --label org.opencontainers.image.source=https://github.com/ptc-au/the-one-app \
   --build-arg RUNTIME_BUILD="$runtime_build" \
@@ -49,9 +48,6 @@ podman build --platform linux/amd64 --pull=newer \
   --build-arg CODE_SHA256="$code" \
   --build-arg ONE_URL="$one_url" \
   --build-arg ONE_SHA256="$one_sha256" \
-  --build-arg CLOUDFLARED_VERSION="$(jq -r .version "$pin")" \
-  --build-arg CLOUDFLARED_URL="https://github.com/cloudflare/cloudflared/releases/download/$(jq -r .version "$pin")/$(jq -r .builds.x86_64.file "$pin")" \
-  --build-arg CLOUDFLARED_SHA256="$(jq -r .builds.x86_64.sha256 "$pin")" \
   -t "$image:$tag" "$root/core/edge/server-image"
 # Signed in for the push alone, the token handed over on stdin, never shown.
 user=${GITHUB_ACTOR:-$(gh api user -q .login)}

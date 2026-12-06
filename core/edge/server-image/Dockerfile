@@ -17,8 +17,8 @@ RUN apt-get update \
 RUN echo 'PRETTY_HOSTNAME="Cloudflare server"' >/etc/machine-info
 ENV ONE_HOME=/data/home ONE_PROGRAM=/data/bin/one ONE_SUBJECT=network
 # The runtime where a server keeps the one it put a build together from (`runtimes/<its build>`), that build
-# (`builds/<its server code's build>`: the runtime's files hard-linked, and the server code), its `one`, and the
-# cloudflared its build pins, each checked by its SHA-256.
+# (`builds/<its server code's build>`: the runtime's files hard-linked, and the server code) and its `one`, each checked by
+# its SHA-256.
 ARG RUNTIME_BUILD
 ARG RUNTIME_URL
 ARG RUNTIME_SHA256
@@ -27,11 +27,8 @@ ARG CODE_URL
 ARG CODE_SHA256
 ARG ONE_URL
 ARG ONE_SHA256
-ARG CLOUDFLARED_VERSION
-ARG CLOUDFLARED_URL
-ARG CLOUDFLARED_SHA256
 RUN set -eu; \
-  runtime=/data/home/server/runtimes/$RUNTIME_BUILD; mkdir -p "$runtime" /data/bin /data/home/server/home/cloudflared; \
+  runtime=/data/home/server/runtimes/$RUNTIME_BUILD; mkdir -p "$runtime" /data/bin; \
   curl -fsSL "$RUNTIME_URL" -o /tmp/runtime.tar.gz; \
   echo "$RUNTIME_SHA256  /tmp/runtime.tar.gz" | sha256sum -c -; \
   tar -xzf /tmp/runtime.tar.gz -C "$runtime"; rm /tmp/runtime.tar.gz; \
@@ -42,9 +39,6 @@ RUN set -eu; \
   curl -fsSL "$ONE_URL" -o /tmp/one.gz; \
   echo "$ONE_SHA256  /tmp/one.gz" | sha256sum -c -; \
   gunzip -c /tmp/one.gz >/data/bin/one; rm /tmp/one.gz; \
-  cloudflared=/data/home/server/home/cloudflared/$CLOUDFLARED_VERSION; \
-  curl -fsSL "$CLOUDFLARED_URL" -o "$cloudflared"; \
-  echo "$CLOUDFLARED_SHA256  $cloudflared" | sha256sum -c -; \
-  chmod 755 /data/bin/one "$cloudflared"
+  chmod 755 /data/bin/one
 COPY --chmod=755 entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

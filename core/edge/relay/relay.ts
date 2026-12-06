@@ -9,7 +9,7 @@
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
 import { verifiedKey } from "../ask.ts";
 import type { Subscription } from "./presence.ts";
-import { reached } from "../origin.ts";
+import { inside, reached } from "../origin.ts";
 import { admits, reader, servers } from "../presigner/presigner.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
@@ -45,13 +45,14 @@ export default {
     if (url.pathname === "/relay/subscriptions") return handleSubscriptions(env, request);
     if (url.pathname === "/relay/environment") return handleEnvironment(env, request);
     // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
-    // tunnel (`core/runtime/src/serve/tunnel.rs`): passed on as they are, a WebSocket's frames too, which the edge
+    // tunnel (`core/runtime/src/serve/tunnel.rs`), or in the Cloudflare server's container where it runs it
+    // (`origin.ts`'s `inside`): passed on as they are, a WebSocket's frames too, which the edge
     // doesn't touch.
     if (url.pathname === "/relay" || url.pathname === "/ping") {
       // Who's asking, so a client that connects again and again names itself: all the edge knows of one before iroh's own handshake.
       const attributes = Object.fromEntries(Object.entries({ "user_agent.original": request.headers.get("user-agent")?.slice(0, 200), "client.address": request.headers.get("cf-connecting-ip") }).filter(([, value]) => value));
       console.log(JSON.stringify({ telemetry: { attributes } }));
-      return reached(env, url.pathname === "/relay" ? "relay" : "ping", await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request)));
+      return reached(env, url.pathname === "/relay" ? "relay" : "ping", (await inside(env, request)) ?? (await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request))));
     }
     return refuse(404, "The relay is at /relay");
   },

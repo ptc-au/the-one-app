@@ -5,7 +5,7 @@
 // It runs only while it's used. It starts as the network's tunnel loses its last replica, as every server's does as
 // its machine goes off or its network drops (4 Dec: PTC's one machine is on Wi-Fi that cuts out), unless one of the
 // network's servers is ready, or is restarting onto an update, which is back within seconds and the edge holds calls
-// for: so a release's restart doesn't start it. Its Durable Object asks the tunnel at each look (`Presence.probe`), and Cloudflare says there's no replica (530) once a server's cloudflared has gone, at once where it
+// for: so a release's restart doesn't start it. Its Durable Object asks the tunnel, which it isn't a replica of, at each look (`Presence.probe`), and Cloudflare says there's no replica (530) once a server's cloudflared has gone, at once where it
 // closed and within QUIC's idle timeout where its network dropped; it then starts, whichever server `Presence` still
 // has as ready, where that would wait `KEEPALIVE` for one that went without a word. It starts too when a call finds
 // no server to take it (the edge holds it meanwhile, `origin.ts`), as after it stopped with
@@ -144,8 +144,7 @@ function looksAt(seen: Seen, act: Do, kept: Kept): number | null {
 function decided(seen: Seen, kept: Kept): { act: Do; kept: Kept; why: string } {
   const { now, unserved, ready } = seen;
   const slept = kept.slept ?? 0;
-  // While it runs, the tunnel's answer may be its own.
-  const served = seen.tunnel === "answered" && !seen.running ? now : kept.served;
+  const served = seen.tunnel === "answered" ? now : kept.served;
   if (seen.running) {
     // One that ran before its Durable Object kept when it started is taken as started now.
     const started = kept.started ?? now;
