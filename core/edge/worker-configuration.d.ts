@@ -10,11 +10,12 @@ interface __BaseEnv_Env {
 	CHANGES: DurableObjectNamespace<import("./edge").Changes>;
 	SEEN: DurableObjectNamespace<import("./edge").Seen>;
 	PRESENCE: DurableObjectNamespace<import("./edge").Presence>;
+	WRITES: DurableObjectNamespace<import("./edge").Writes>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./edge");
-		durableNamespaces: "NetworkUpdater" | "Changes" | "Seen" | "Presence";
+		durableNamespaces: "NetworkUpdater" | "Changes" | "Seen" | "Presence" | "Writes";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

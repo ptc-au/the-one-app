@@ -16,6 +16,7 @@ import { here } from "./relay/common.ts";
 export { Network, Own, Changes } from "./presigner/presigner.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
+export { Writes } from "./relay/writes.ts";
 export { Seen } from "./mcp/seen.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
@@ -34,6 +35,8 @@ declare global {
     TUNNEL_TOKEN: string;
     /** Who's here (`relay/presence.ts`). */
     PRESENCE: DurableObjectNamespace<import("./relay/presence.ts").Presence>;
+    /** Who claimed each write's idempotency key, one for each subject (`relay/writes.ts`). */
+    WRITES: DurableObjectNamespace<import("./relay/writes.ts").Writes>;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
     /** The network's relay tunnel's token, which the server running the relay runs its connector with
