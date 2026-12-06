@@ -8,6 +8,7 @@
 #     tooling/network pages <folder>
 #     tooling/network google <folder>
 #     tooling/network allow <folder> <item> <app>
+#     tooling/network device <folder> <name>
 #     tooling/network freeze|unfreeze <folder> [<server>]
 #     tooling/network gap <folder> [<seconds>]
 #
@@ -18,6 +19,11 @@
 #
 # `allow` switches a Vault item of the user ONE_AS names (`owner`) on for an app, which the Vault leaves to a person's own
 # screen (an agent asks with `vault_request`, and the person answers on their device): here, as their signed-in browser.
+#
+# `device` signs another device in as `owner`, by the code it shows and `one sign-in approve`, as a person's second one
+# is, and says its home, `<folder>/devices/<name>`: `ONE_HOME=<that> one ...` acts as that device, which holds no key, as
+# a phone that hasn't been given one doesn't. An assistant (`one mcp`) acts as the first client, whose home the start says.
+# What lets one in at `/mcp` by itself is a person's passkey (Allow on its consent page asks for one, `signedInJustNow`).
 #
 # `freeze` stops a server as a machine asleep is, and `unfreeze` lets it go on. `gap` has the edge go away for
 # `seconds`, as a deploy of it does: its connections are reset and a new one is refused, until it's back.
@@ -68,9 +74,9 @@ set -euo pipefail
 set -m # What's started is a job with a process group of its own, so all of it is stopped at once.
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-usage="tooling/network [start|stop|restart|pages|google|allow|freeze|unfreeze|gap] <folder> [<server> | <seconds>] [--standby | --standby-from <checkout>] [--owner <name>] [--live-edge]"
+usage="tooling/network [start|stop|restart|pages|google|allow|device|freeze|unfreeze|gap] <folder> [<server> | <seconds>] [--standby | --standby-from <checkout>] [--owner <name>] [--live-edge]"
 action=
-case ${1-} in start | stop | restart | pages | google | allow | freeze | unfreeze | gap) action=$1 && shift ;; esac
+case ${1-} in start | stop | restart | pages | google | allow | device | freeze | unfreeze | gap) action=$1 && shift ;; esac
 original=("$@")
 positional=() standby= standby_from= owner= live=()
 while (($#)); do
@@ -147,6 +153,21 @@ case $action in
     running || { echo "No network is running in $folder." >&2 && exit 1; }
     command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
     cd "$root/tooling/emulate" && exec bun setup.ts "$folder" "$root/target/debug/one" allow "${ONE_AS:-owner}" "$named" "$third" ;;
+  device)
+    running || { echo "No network is running in $folder." >&2 && exit 1; }
+    [[ -n $named ]] || { echo "$usage" >&2 && exit 1; }
+    home=$folder/devices/$named one=$root/target/debug/one
+    mkdir -p "$home"
+    jq '{address}' "$folder/client/network" >"$home/network"
+    ONE_HOME=$home "$one" sign-in devices >"$home/sign-in.log" 2>&1 &
+    signing=$!
+    code='[0-9A-Z]{4}-[0-9A-Z]{4}'
+    grep -q -m1 -E "$code" <(tail -F --pid=$signing -n +1 "$home/sign-in.log") ||
+      { cat "$home/sign-in.log" >&2 && exit 1; }
+    ONE_AS=owner ONE_HOME=$folder/only-server "$one" sign-in approve --code "$(grep -o -m1 -E "$code" "$home/sign-in.log")" >/dev/null
+    kill -USR1 $signing
+    wait $signing || { cat "$home/sign-in.log" >&2 && exit 1; }
+    echo "$named is a device of owner's: export ONE_HOME=$home" && exit 0 ;;
   freeze | unfreeze)
     # A server, `server` if none is named, is made a fault of (`freeze` and `gap`, at the top), as a person's network
     # meets one: stopped as a machine asleep is, which nothing below gives up on, so only a deadline does.
@@ -195,8 +216,11 @@ stopping() {
     kill -- "-${started[at]}" 2>/dev/null || true
     wait "${started[at]}" 2>/dev/null || true
   done
-  rm -f "$folder/pid" "$folder/ready"
+  rm -rf "$sockets" "$folder/pid" "$folder/ready"
 }
+# A Unix socket's path is at most 108 bytes (`sun_path`), which a folder inside a worktree's own is over: the server's
+# notifications are heard at one in a short folder of their own.
+sockets=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/network.XXXXXX")
 trap stopping EXIT
 trap exit TERM INT HUP
 one=$root/target/debug/one
@@ -427,9 +451,8 @@ start() {
   # what the two say to each other on its input and output is what every live server's start runs. It's running once
   # `one` tells systemd so (`sd_notify`'s READY=1, which a `Type=notify` unit waits for), heard here as systemd hears
   # it, on a socket of the network's, in its log.
-  rm -f "$folder/$1.notify"
-  ( { python3 -c "$notified" "$folder/$1.notify" & } &&
-    exec env "${env[@]}" NOTIFY_SOCKET="$folder/$1.notify" "$program" serve run) >"$folder/$1.log" 2>&1 &
+    ( { python3 -c "$notified" "$sockets/$1" & } &&
+    exec env "${env[@]}" NOTIFY_SOCKET="$sockets/$1" "$program" serve run) >"$folder/$1.log" 2>&1 &
   started+=($!) names+=("$1")
   wait_for "^READY=1" "$folder/$1.log" || { tail -n 30 "$folder/$1.log" >&2 && exit 1; }
   wait_for "^The network is set up|^The network isn't set up" "$folder/$1.log"
