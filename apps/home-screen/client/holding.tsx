@@ -1,12 +1,12 @@
 import { For, onSettled, Show, untrack } from "solid-js"
-import { covers, haptic, Icon, type IconName, Image, keydown, pinShortcut, Pressable, Text, toast, View, viewport } from "ui"
+import { covers, haptic, Icon, type IconName, keydown, pinShortcut, Pressable, Text, toast, View, viewport } from "ui"
 import { type Held } from "./machine.ts"
-import { type Entrypoint, type Item, type Widget as WidgetItem, src } from "./types.ts"
+import { type Entrypoint, type Item, type Widget as WidgetItem } from "./types.ts"
 import { corner } from "./layout.ts"
 import { looks } from "./looks.ts"
 import { home, state, pins, room, laidPage, windowWidth } from "./store.ts"
 import { type Owner, owners, draft, addable, addToHome, removeFromHome } from "./owners.ts"
-import { Card, Tile } from "./tiles.tsx"
+import { AppIcon, Card, Tile } from "./tiles.tsx"
 
 /// What a finger holds, lifted over the dimmed Home Screen, as a phone's is, with its menu beside it, which grows out of
 /// it with a spring: Edit Home Screen and Remove App on a Home page; in the App Library, Add to Home Screen, onto any
@@ -60,7 +60,7 @@ export function Holding(props: { owner: Owner; index: number; held: Held }) {
         {(item) => (
           <View aria-hidden="true" style={[looks.copy, looks.copyAt(held.x + (held.width - copyWidth) / 2, held.y + (held.height - copyHeight) / 2, copyWidth, copyHeight, scale)]}>
             <View style={looks.lifting}>
-              <Show when={item().widget} fallback={library ? <Image src={src((item() as Entrypoint).icon)} alt="" style={[looks.iconImage(corner(copyWidth)), looks.square(copyWidth)]} /> : <Tile name={(item() as Entrypoint).name} icon={(item() as Entrypoint).icon} size={tile} scale={scale} />}>
+              <Show when={item().widget} fallback={library ? <AppIcon icon={(item() as Entrypoint).icon} style={[looks.iconImage(corner(copyWidth)), looks.square(copyWidth)]} /> : <Tile name={(item() as Entrypoint).name} icon={(item() as Entrypoint).icon} size={tile} scale={scale} />}>
                 <Card item={item() as WidgetItem} owner={props.owner} still />
               </Show>
             </View>

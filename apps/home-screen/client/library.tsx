@@ -1,13 +1,13 @@
 // The App Library: one page of every app you can reach, by category, with its search, Background Apps and an app's icon
 // in it.
 import { createMemo, createSignal, For, Show } from "solid-js"
-import { ScrollView, Empty, Icon, Image, type Located, Pressable, type Rect, Search, Text, View } from "ui"
+import { ScrollView, Empty, Icon, type Located, Pressable, type Rect, Search, Text, View } from "ui"
 import { BAR, corner, TOP_ROW } from "./layout.ts"
-import { type Category, type Listed, src } from "./types.ts"
+import { type Category, type Listed } from "./types.ts"
 import { looks } from "./looks.ts"
 import { along, home, state, launcher, room, tapping } from "./store.ts"
 import { type Owner, badgeOf, findIn, type From, launch, opens, press } from "./owners.ts"
-import { Count } from "./tiles.tsx"
+import { AppIcon, Count } from "./tiles.tsx"
 import { holds } from "./holds.ts"
 
 /// Whether Background Apps is open, which each device remembers. Its storage may be missing or refused, as in a
@@ -160,7 +160,7 @@ export function Library(props: { owner: Owner; size?: { width: number; height: n
                 <Show when={count() > 4}>
                   <Pressable role="button" aria-label={`All of ${category().category}`} onPress={opening(key, count, (more) => squareOfMore(laid(), more))} style={[looks.more, looks.square(laid().icon + 14)]}>
                     <For each={category().entrypoints.slice(3, 7)} keyed={(entrypoint) => entrypoint.entrypoint ?? entrypoint.app}>
-                      {(entrypoint) => <Image src={src(entrypoint().icon)} alt="" style={[looks.iconImage(corner((laid().icon + 9) / 2)), looks.square((laid().icon + 9) / 2)]} />}
+                      {(entrypoint) => <AppIcon icon={entrypoint().icon} style={[looks.iconImage(corner((laid().icon + 9) / 2)), looks.square((laid().icon + 9) / 2)]} />}
                     </For>
                   </Pressable>
                 </Show>
@@ -250,7 +250,7 @@ function LibraryEntrypoint(props: { entrypoint: Listed; owner: Owner; icon: numb
       style={[looks.entry, props.small && looks.entrySmall]}
     >
       <View style={[looks.slots, looks.square(props.icon)]}>
-        <Image src={src(props.entrypoint.icon)} alt="" style={[looks.iconImage(corner(props.icon)), looks.square(props.icon)]} />
+        <AppIcon icon={props.entrypoint.icon} style={[looks.iconImage(corner(props.icon)), looks.square(props.icon)]} />
         <Count count={badge()} />
       </View>
       <Text style={[looks.name, props.small && looks.smallName]}>{props.entrypoint.name}</Text>

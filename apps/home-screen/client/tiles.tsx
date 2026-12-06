@@ -71,7 +71,7 @@ export const Count = (props: { count?: number }) => (
 /// An icon with its name under it, `size` across, drawn `scale` times larger. The app starts as a finger lands on it,
 /// and shows as the finger lifts, unless the finger held it, growing out of its icon. `style` moves it (`onTransitionEnd`: it has landed), and
 /// `nameStyle` its name. Its badge is drawn at its icon's corner, unless `counted` is false: then whoever flies it draws the badge.
-export function Tile(props: { name: string; icon: string; size: number; scale: number; badge?: number; counted?: boolean; onPress?: (behind: boolean, from?: From) => void; holds?: Holds; onLayout?: (event: Laid) => void; onTransitionEnd?: (event: { rest?: boolean }) => void; style?: Styles; nameStyle?: Styles }) {
+export function Tile(props: { name: string; icon: string | null; size: number; scale: number; badge?: number; counted?: boolean; onPress?: (behind: boolean, from?: From) => void; holds?: Holds; onLayout?: (event: Laid) => void; onTransitionEnd?: (event: { rest?: boolean }) => void; style?: Styles; nameStyle?: Styles }) {
   const from = (event: Located): From => {
     const tile = event.currentTarget.getBoundingClientRect()
     const size = props.size * props.scale
@@ -93,13 +93,20 @@ export function Tile(props: { name: string; icon: string; size: number; scale: n
       style={[looks.tileBox, props.style]}
     >
       <View style={[looks.icon, looks.square(props.size)]}>
-        <Image src={src(props.icon)} alt="" style={[looks.iconImage(corner(props.size)), looks.square(props.size)]} />
+        <AppIcon icon={props.icon} style={[looks.iconImage(corner(props.size)), looks.square(props.size)]} />
         <Count count={props.counted === false ? undefined : props.badge} />
       </View>
       <Text style={[looks.name, props.nameStyle]}>{props.name}</Text>
     </Pressable>
   )
 }
+
+/// An app's icon, or a blank square where it has none, so one app without one never stops the Home Screen.
+export const AppIcon = (props: { icon: string | null; style: Styles }) => (
+  <Show when={props.icon} fallback={<View style={[props.style, looks.blankIcon]} />}>
+    {(icon) => <Image src={src(icon())} alt="" style={props.style} />}
+  </Show>
+)
 
 /// ⊖, at the corner of what it takes off: pressed, not held or lifted.
 export function Minus(props: { label: string; left: number; top: number; onPress: () => void }) {

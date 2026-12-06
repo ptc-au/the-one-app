@@ -101,6 +101,8 @@ export const looks = styles({
   tileBox: { alignItems: "center", gap: sizes.iconGap, minWidth: 0, width: "100%" },
   // An app's icon, `size` across: corners from `corner`, the 18 points a Home Screen icon of 60 has, so a small icon in an App Library category is the same shape.
   iconImage: (borderRadius: number) => ({ borderRadius }),
+  // What stands where an app with no icon would be, as the App Store's listing has it.
+  blankIcon: { backgroundColor: tokens.colour.quinaryLabel },
   name: { font: tokens.type.caption, lineClamp: 1, textAlign: "center", maxWidth: "100%" },
   smallName: { font: tokens.type.small },
   // An empty page's words, inside its margins and in its middle, as iOS's ContentUnavailableView is.

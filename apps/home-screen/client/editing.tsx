@@ -1,13 +1,13 @@
 // What editing a Home Screen opens over it: the widget gallery, the sheet that says no, and + and Done.
 import { createMemo, createSignal, For, refresh, Show, untrack } from "solid-js"
-import { Button, call, Empty, Errored, Icon, Image, List, Loading, Pressable, Row, ScrollView, Sheet, Text, toast, type Rect, View } from "ui"
+import { Button, call, Empty, Errored, Icon, List, Loading, Pressable, Row, ScrollView, Sheet, Text, toast, type Rect, View } from "ui"
 import { PILLS, TOP_ROW } from "./layout.ts"
 import { type Held } from "./machine.ts"
-import { type Entrypoint, type Size, type Widget as WidgetItem, src } from "./types.ts"
+import { type Entrypoint, type Size, type Widget as WidgetItem } from "./types.ts"
 import { looks } from "./looks.ts"
 import { home, state, room, laidPage } from "./store.ts"
 import { answered, json, type Owner, and, runsFor, named } from "./owners.ts"
-import { Card } from "./tiles.tsx"
+import { AppIcon, Card } from "./tiles.tsx"
 
 const SIZES: Record<Size, string> = { "2x2": "Small", "4x2": "Medium", "4x4": "Large" }
 
@@ -34,7 +34,7 @@ export function Gallery(props: { owner: Owner }) {
         fallback={
           <Show when={props.owner.widgets.length} fallback={<Empty>No widgets yet.</Empty>}>
             <List each={props.owner.widgets} keyed={(widget) => widget.widget}>
-              {(widget) => <Row heading={widget().name} start={widget().opens ? <Image src={src(widget().opens!.icon)} alt="" style={looks.widgetIcon} /> : undefined} onPress={() => (setPicked(widget()), setSize(widget().sizes[0]))} />}
+              {(widget) => <Row heading={widget().name} start={widget().opens ? <AppIcon icon={widget().opens!.icon} style={looks.widgetIcon} /> : undefined} onPress={() => (setPicked(widget()), setSize(widget().sizes[0]))} />}
             </List>
           </Show>
         }

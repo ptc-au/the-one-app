@@ -5,7 +5,8 @@
 export interface Entrypoint {
   entrypoint: string
   name: string
-  icon: string
+  /** Null for an app with no icon: a blank square is drawn, as an App Store listing draws one. */
+  icon: string | null
   app: string
   category: string
   subject?: `groups/${string}`
