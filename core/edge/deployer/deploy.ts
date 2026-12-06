@@ -120,8 +120,6 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   };
 
   try {
-    const server = workers.find(({ kind }) => kind === "server");
-    if (server) await timed("move the Cloudflare server", () => moved(deploy, api, plan, server));
     for (const worker of workers) {
       if (worker.kind === "deployer") continue;
       if (worker.kind === "server") await upload(worker).catch(unfinishedBy(unfinished, "The Cloudflare server isn't deployed"));
@@ -140,9 +138,9 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   // The registry keeps only the images the Cloudflare server's live Worker and the version before it name: those it
   // pushed for this deploy are named now, and no other deploy runs at once.
   const server = workers.find(({ kind }) => kind === "server");
-  if (server && (await api.live(plan.account.id, OLD))) await timed(`delete ${OLD}`, () => api.ask(`/accounts/${plan.account.id}/workers/scripts/${OLD}?force=true`, { method: "DELETE" }).then(() => true));
-  for (const name of [server?.name, OLD]) if (name) await timed(`prune registry of ${name}`, () => pruned(api, plan.account.id, name)).catch(unfinishedBy(unfinished, "The account's image registry isn't pruned"));
-  // The network's deployer once the edge is live, as this deploy may be running in it.
+  if (server) await timed("prune registry", () => pruned(api, plan.account.id, server.name)).catch(unfinishedBy(unfinished, "The account's image registry isn't pruned"));
+  // The network's deployer once the edge is live, as this deploy may be running in it. So a change to this file first
+  // runs in the release after its own (6 Dec: a one-time step ran a release late), and a deploy that fails leaves it.
   const deployer = workers.find(({ kind }) => kind === "deployer");
   if (deployer) await upload(deployer).catch(unfinishedBy(unfinished, "The network's deployer isn't deployed"));
   // Those deployed without a binding to a Worker that wasn't there yet, now that it is: on a new account, the parts and
@@ -390,61 +388,6 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, once it's deployed.
   for (const database of d1) await migrated(api, account, database, files, folder);
   return { deployed: true, without };
-}
-
-/**
- * One time, removed once every network has moved (6 Dec): the Cloudflare server's Worker was `network-fallback`, and its
- * class `Fallback`. Its Durable Objects, whose storage holds what makes it the same server (`server/worker.ts`), move to
- * `server` as Cloudflare transfers a class between Workers, then are renamed `Server`
- * (https://developers.cloudflare.com/durable-objects/reference/durable-objects-migrations/), each step a version of a
- * Worker that's only its classes: the target expects them, the source gives them, the target takes them, then renames
- * one. A container application stays with its namespace (tried on throwaway Workers, 6 Dec: the same id, its storage and
- * its container after both), and an application's name can't change, so `fallback`'s is deleted and the deploy makes
- * `server`'s; the server is off till then. The old Worker goes once the edge is bound to the new one. A deploy runs in
- * the deployer of the release before (its own Worker goes last), so this ran from the release after the one that added it.
- */
-const OLD = "network-fallback";
-/** What the Cloudflare server's Worker says of the class it renamed, as long as it's moving. */
-const MOVED = { Fallback: { type: "durable-object", state: "renamed", renamed_to: "Server" } };
-async function moved(deploy: Deploy, api: Cloudflare, plan: Plan, server: Built) {
-  const account = plan.account.id;
-  // Where it got to, as Cloudflare says which Worker each namespace is in, so a deploy that stopped part-way goes on.
-  const namespaces = await api.ask<{ class: string; script: string }[]>(`/accounts/${account}/workers/durable_objects/namespaces?per_page=1000`);
-  const at = (script: string, name: string) => namespaces.some((one) => one.script === script && one.class === name);
-  const [given, taken] = [!at(OLD, "Fallback"), at(server.name, "Fallback")];
-  if (given && !taken) return false;
-  const config = JSON.parse(decoded((await deploy.files(`workers/${server.name}/`)).get(`workers/${server.name}/wrangler.jsonc`))!);
-  // Each version names the containers the classes had, with their images: a transfer keeps a class's container, and
-  // Cloudflare refuses one whose receiving class declares none.
-  const version = (name: string) => api.ask<{ deployments: { versions: { version_id: string }[] }[] }>(`/accounts/${account}/workers/scripts/${name}/deployments`).then(({ deployments }) => deployments[0].versions[0].version_id);
-  const runtime = (name: string) => version(name).then((id) => api.ask<{ resources: { script_runtime: { containers?: { name: string; class_name: string; images: Record<string, string> }[] } } }>(`/accounts/${account}/workers/scripts/${name}/versions/${id}`));
-  const containers = ((await runtime(given ? server.name : OLD)).resources.script_runtime.containers ?? []).map((one) => ({ ...one, class_name: one.class_name === "Server" ? "Fallback" : one.class_name }));
-  const container = (name: string) => containers.find(({ class_name }) => class_name === name)?.name;
-  const classes = (name: string, exports: Record<string, object>, renamed = false) => {
-    const named = (one: string) => (renamed && one === "Fallback" ? "Server" : one);
-    const code = `import { DurableObject } from "cloudflare:workers";\n${Object.entries(exports)
-      .filter(([, state]) => !("state" in state) || state.state !== "renamed")
-      .map(([name]) => `export class ${name} extends DurableObject {}\n`)
-      .join("")}export default { fetch: () => new Response("The Cloudflare server is moving", { status: 503 }) };\n`;
-    const form = new FormData();
-    const held = exports.Fallback && "state" in exports.Fallback && exports.Fallback.state === "transferred" ? [] : containers.map((one) => ({ ...one, class_name: named(one.class_name) }));
-    form.set("metadata", JSON.stringify({ main_module: "classes.js", compatibility_date: config.compatibility_date, exports, containers: held, annotations: { "workers/message": `${plan.version}, moving` } }));
-    form.set("classes.js", new File([code], "classes.js", { type: MODULES.js }));
-    return api.ask(`/accounts/${account}/workers/scripts/${name}`, { method: "PUT", body: form });
-  };
-  const sqlite = (name: string) => ({ type: "durable-object", storage: "sqlite", ...(container(name) && { container: container(name) }) });
-  const both = (state: object) => ({ Fallback: { ...sqlite("Fallback"), ...state }, AppContainer: { ...sqlite("AppContainer"), ...state } });
-  if (!given) {
-    await classes(server.name, both({ state: "expecting-transfer", transfer_from: OLD }));
-    await classes(OLD, { Fallback: { type: "durable-object", state: "transferred", transferred_to: server.name }, AppContainer: { type: "durable-object", state: "transferred", transferred_to: server.name } });
-    await api.ask(`/accounts/${account}/workers/scripts/${OLD}/schedules`, { method: "PUT", body: "[]" });
-  }
-  await classes(server.name, both({}));
-  await classes(server.name, { ...MOVED, Server: sqlite("Fallback"), AppContainer: sqlite("AppContainer") }, true);
-  // An application's name can't change, and the deploy makes `server`'s on the namespace once `fallback`'s is gone.
-  const applications = await api.ask<{ id: string; name: string }[]>(`/accounts/${account}/containers/applications`);
-  for (const { id } of applications.filter(({ name }) => name === "fallback")) await api.ask(`/accounts/${account}/containers/applications/${id}`, { method: "DELETE" });
-  return true;
 }
 
 /** The config keys this deploys, which are all a Worker of the edge has: one with more is refused rather than deployed without it. */
@@ -710,7 +653,7 @@ async function serverImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: s
     digest = await own.tag(tag, manifest);
   }
   const containers: { name: string; class_name: string; images: Record<string, string> }[] = [{ name: "server", class_name: "Server", images: { server: `registry.cloudflare.com/${account}/${name}@${digest}` } }];
-  const exports = { ...MOVED, Server: { type: "durable-object", storage: "sqlite", container: "server" }, AppContainer: { type: "durable-object", storage: "sqlite" } as Record<string, string> };
+  const exports = { Server: { type: "durable-object", storage: "sqlite", container: "server" }, AppContainer: { type: "durable-object", storage: "sqlite" } as Record<string, string> };
   // A token that may not read R2 (PTC's, 4 Dec) has no app's container on Cloudflare, and the Cloudflare server all the same.
   const apps = await appImages(deploy, api, account, new Registry(`https://registry.cloudflare.com/v2/${account}/${name}-apps`, authorization)).catch((error: Error & { status?: number }) => {
     if (error.status !== 401 && error.status !== 403) throw error;
@@ -865,8 +808,7 @@ export async function untar(stream: ReadableStream<Uint8Array>, each: (path: str
  * Cloudflare's garbage collection of the layers (the account's limit is in `checks/assumptions.ts`, `registry-size`).
  */
 async function pruned(api: Cloudflare, account: string, name: string) {
-  // A Worker that's gone names no image.
-  const deployments = !(await api.live(account, name)) ? [] : ((await api.ask(`/accounts/${account}/workers/scripts/${name}/deployments`)).deployments as { versions: { version_id: string }[] }[]);
+  const deployments = (await api.ask(`/accounts/${account}/workers/scripts/${name}/deployments`)).deployments as { versions: { version_id: string }[] }[];
   const named = new Map<string, string[]>();
   const images = async (version: string) => {
     if (!named.has(version)) {
