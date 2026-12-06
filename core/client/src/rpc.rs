@@ -185,6 +185,7 @@ impl Client {
     /// Its person asked something: the relay is connected to again, if it was left (`sleeping`).
     async fn awake(&self) {
         if self.asleep.swap(false, Ordering::Relaxed) {
+            self.woke.notify_waiters();
             self.link().start_relay().await;
         }
     }
@@ -275,6 +276,21 @@ impl Client {
     /// as MCP's progress notifications. A request is asked for them with a `progressToken` of its own where it
     /// carries none, since they're what keeps a long one from being taken for a server that went away.
     pub async fn ask_notified(&self, message: &[u8], notified: impl Fn(&[u8])) -> Result<Vec<u8>> {
+        // A call in the background that finds the network asleep is held, not failed: asleep is a state of the network,
+        // not an error, and what asked it, as an app starting, needn't ask again. It's asked once it wakes (`awake`: its
+        // person asked something, or the edge said it's up when a held call is let through every `PROBE`).
+        let held = serde_json::from_slice::<Value>(message).is_ok_and(|request| request["method"] == "tools/call" && background(&request));
+        loop {
+            match self.ask_once(message, &notified).await {
+                Err(why) if held && is_asleep(&why) => {
+                    let _ = tokio::time::timeout(PROBE, self.woke.notified()).await;
+                }
+                answered => return answered,
+            }
+        }
+    }
+
+    async fn ask_once(&self, message: &[u8], notified: &impl Fn(&[u8])) -> Result<Vec<u8>> {
         // Only a device that's in asks its servers, and behind them, nothing they'd refuse it for that. One that's
         // opening is asked once it's in or isn't, unless its network doesn't answer, which leaves it unable to say
         // which.
@@ -447,6 +463,8 @@ impl Client {
                     span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "offline"));
                     measured.push(opentelemetry::KeyValue::new("error.type", "offline"));
                 }
+                // The network asleep is a state, not an error (`asleep`).
+                Some(_) if response.as_ref().is_err_and(is_asleep) => span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "asleep")),
                 Some(refused) => {
                     span.set_status(Status::error(refused));
                     measured.push(opentelemetry::KeyValue::new("error.type", "refused"));
