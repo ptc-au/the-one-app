@@ -48,8 +48,7 @@ export const app = defineApp({
 
 /** The Vault item that keeps the GitHub App's private key. */
 const ITEM = "GitHub Sync";
-/** How long an installation's token is kept, and how long a repo that's moved on GitHub no more goes before it's synced again anyway, in milliseconds. */
-const TOKEN_KEPT = 45 * 60_000;
+/** How long a repo that's moved on GitHub no more goes before it's synced again anyway, in milliseconds. */
 const RESYNC = 60 * 60_000;
 
 type Row = Record<string, string | number | null | ArrayBuffer>;
@@ -87,14 +86,14 @@ async function jwt(env: Env<"APPS">, appId: number) {
   return (await env.APPS.call<{ jwt: string }>("vault", "jwt", { item: ITEM, field: "private_key", claims: GitHub.claims(appId) })).jwt;
 }
 
-// An installation's token, kept while it's good: as the network, whoever's push it's passing on, as who may push is Git
+// An installation's token, kept until the expiry GitHub gave it: as the network, whoever's push it's passing on, as who may push is Git
 // Repos' to say, before it asks.
 async function token(db: ActorStorage, env: Env<"APPS" | "FETCH">, a: App) {
   const kept = rows(db, "select token, until from tokens")[0];
   if (kept && (kept.until as number) > Date.now()) return kept.token as string;
   const fresh = await GitHub.token(env, await jwt(env, a.github_id), a.org);
-  db.sql.exec("insert or replace into tokens (id, token, until) values (1, ?, ?)", fresh, Date.now() + TOKEN_KEPT);
-  return fresh;
+  db.sql.exec("insert or replace into tokens (id, token, until) values (1, ?, ?)", fresh.token, fresh.until);
+  return fresh.token;
 }
 
 type Bindings = Env<"DB" | "APPS" | "FETCH" | "PROGRAM">;

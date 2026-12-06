@@ -98,10 +98,11 @@ export function claims(appId: number) {
   return { iat: now - 60, exp: now + 540, iss: appId };
 }
 
-/** A token for the app's installation on `org`, good for an hour, by its JSON Web Token `jwt`. */
+/** A token for the app's installation on `org`, by its JSON Web Token `jwt`, and when GitHub says it expires. */
 export async function token(env: Net, jwt: string, org: string) {
   const { id } = await request<{ id: number }>(env, "GET", `/orgs/${org}/installation`, null, { bearer: jwt });
-  return (await request<{ token: string }>(env, "POST", `/app/installations/${id}/access_tokens`, null, { bearer: jwt })).token;
+  const { token, expires_at } = await request<{ token: string; expires_at: string }>(env, "POST", `/app/installations/${id}/access_tokens`, null, { bearer: jwt });
+  return { token, until: Date.parse(expires_at) };
 }
 
 /** The repos the app's installation reaches, by their full names: owner/name. */
