@@ -197,7 +197,8 @@ async function replaced(env: Env<"APPS">, ctx: CallContext, there: Item, name: s
 async function fromBrowser(env: Env<"APPS" | "BLOBS">, ctx: CallContext, session: string, fields: Record<string, JsonObject>, download?: string) {
   if (ctx.caller.kind !== "person") refuse("A browser is a person's: nobody is asking.");
   const key = `saving/${random(12)}`;
-  await env.APPS.call("permissions", "share", { artifact: env.BLOBS.name, relation: "editor", who: "chrome" });
+  const chrome = (await env.APPS.list()).find((a) => a.name === "chrome")?.app ?? "network/apps/chrome";
+  await env.APPS.call("permissions", "share", { artifact: env.BLOBS.name, relation: "editor", who: chrome });
   try {
     await env.APPS.call("chrome", "upload", { session, artifact: env.BLOBS.name, key, fields, ...(download ? { download } : {}) }, { subject: ctx.caller.user });
     const sent = await (await env.BLOBS.get(key))?.json<{ site: string; values: Record<string, string> }>();
@@ -1244,7 +1245,11 @@ const withApps = { type: "array", items: { type: "string" }, description: "Other
 async function contentsArtifact(env: Env<"BLOBS" | "APPS">, ctx: CallContext, there: Item, apps: readonly string[]) {
   const name = artifact(ctx, there.id);
   await env.BLOBS.open(name, "owner").catch(() => env.BLOBS.create(there.id));
-  for (const who of apps) await env.APPS.call("permissions", "share", { artifact: name, relation: "editor", who });
+  const installed = await env.APPS.list();
+  for (const appName of apps) {
+    const who = installed.find((a) => a.name === appName)?.app ?? `network/apps/${appName}`;
+    await env.APPS.call("permissions", "share", { artifact: name, relation: "editor", who });
+  }
   return name;
 }
 
