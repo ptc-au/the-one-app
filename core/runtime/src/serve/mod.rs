@@ -110,6 +110,12 @@ pub struct Served {
 }
 
 impl Served {
+    /// Where the files its manifest names are (an icon, a page's file): its code's folder, which is its `v8/` where it
+    /// has one, as the paths in `defineApp` are from `server/`'s parent.
+    pub fn code_folder(&self) -> PathBuf {
+        crate::apps::code(&self.folder).unwrap_or_else(|| self.folder.clone())
+    }
+
     pub fn tools(&self) -> impl Iterator<Item = &Value> {
         self.described["tools"].as_array().into_iter().flatten()
     }
@@ -899,7 +905,8 @@ impl Server {
                 self.apps.read().unwrap().values().filter(|a| seen.contains_key(&a.name)).cloned().collect();
             let found = apps.iter().find_map(|app| {
                 let path = app.described["app"]["icon"].as_str()?;
-                (icon(&app.folder, path)?.strip_prefix("ui://icons/")? == named).then(|| app.folder.join(path))
+                let folder = app.code_folder();
+                (icon(&folder, path)?.strip_prefix("ui://icons/")? == named).then(|| folder.join(path))
             })?;
             return self.contents(uri, &std::fs::read(found).ok()?, named);
         }
@@ -918,7 +925,7 @@ impl Server {
         // `client/` (`Version.client?`). Its server's source stays its own.
         let page = path.strip_prefix("client/")?;
         let built = served.client.as_ref().and_then(|c| std::fs::read(c.join(page)).ok());
-        let data = built.or_else(|| std::fs::read(served.folder.join(path)).ok())?;
+        let data = built.or_else(|| std::fs::read(served.code_folder().join(path)).ok())?;
         self.contents(uri, &data, path)
     }
 

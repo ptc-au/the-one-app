@@ -420,7 +420,7 @@ impl Server {
         let m = &app.described["app"];
         // What a person reads of it where it's listed: its icon as a `data:` address, as One Core's listing has it, so
         // it needs nothing else to be drawn.
-        let icon = m["icon"].as_str().and_then(|path| icon_data(&app.folder, path)).map_or(Value::Null, Value::String);
+        let icon = m["icon"].as_str().and_then(|path| icon_data(&app.code_folder(), path)).map_or(Value::Null, Value::String);
         let entrypoints: Vec<Value> = self
             .entrypoints(&app)
             .iter()

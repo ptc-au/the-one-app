@@ -284,7 +284,7 @@ impl Server {
     /// An app's icon as a client reads it, by an address named for what's in it:
     /// `ui://icons/<sha256>/icon.<ext>`, or null where it isn't one of the app's files.
     pub(super) fn file(&self, app: &Served, path: Option<&str>) -> Value {
-        path.and_then(|p| super::icon(&app.folder, p)).map_or(Value::Null, Value::String)
+        path.and_then(|p| super::icon(&app.code_folder(), p)).map_or(Value::Null, Value::String)
     }
 
     pub(super) fn entrypoints(&self, app: &Served) -> Vec<Value> {
