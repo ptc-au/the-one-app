@@ -13,7 +13,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { actor, ask, busy, Cut, step, type Touches } from "./explore.ts";
 
 /** Who a binding's call is for and from, as the server is told. */
@@ -256,7 +256,7 @@ const started = new Map<string, Runtime>();
 /** The app in `folder` on the runtime, one per thread. */
 export function runtime(folder: string) {
   folder = resolve(folder);
-  const app = basename(dirname(folder));
+  const app = basename(folder);
   let rt = started.get(folder);
   if (!rt) started.set(folder, (rt = new Runtime(app, build(folder, app))));
   return rt;
