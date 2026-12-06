@@ -916,8 +916,9 @@ impl Server {
             && subject == "network"
             && self.config.address.is_some()
             && let Ok((200, _, body)) = self.edge_request("/relay/event", &[], Some(json!({ "id": id }).to_string())).await
+            && !body.is_null()
         {
-            occurrence = serde_json::from_slice::<Value>(&body).ok();
+            occurrence = Some(body);
         }
         let Some(occurrence) = occurrence else {
             return Err(gone());
