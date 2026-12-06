@@ -148,23 +148,15 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
     servers.set(&client);
     remote_shell_client::set(&client);
-    // A command whose network's server is waking up says so once, as it waits for it.
+    // A command whose network's server is waking up says so once, as it waits for it: the state may move out of it and
+    // into it again meanwhile, as one call is answered and another is still held.
     if service == "cli" {
         let mut state = client.state();
         tokio::spawn(async move {
-            let mut waking = false;
-            while state.changed().await.is_ok() {
-                let now = state.borrow().connection() == Connection::Waking;
-                if now && !waking {
-                    eprintln!("{}", Connection::Waking);
-                }
-                waking = now;
+            if state.wait_for(|state| state.connection() == Connection::Waking).await.is_ok() {
+                eprintln!("{}", Connection::Waking);
             }
         });
-    }
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if let Some(device) = &device {
-        device.opened(client.clone());
     }
     // A server's machine keeps its person's agent tools' files as its network says, as a computer's app does.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
