@@ -22,7 +22,7 @@ export const assumptions = [
   },
   {
     id: "connection-said",
-    says: "The client tells a page its connection (`online`, `offline`, `reconnecting`) as it changes, in `ui/notifications/host-context-changed`.",
+    says: "The client tells a page its connection (`online`, `offline`, `reconnecting`, `waking`) as it changes, in `ui/notifications/host-context-changed`.",
     doc: "clients/app/page/bridge.js",
     rulesOut: "a paused request never told the device is back (it then fails at its deadline)",
   },

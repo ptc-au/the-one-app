@@ -116,6 +116,10 @@ pub enum Connection {
     Offline,
     /// Asking again after its network didn't answer, or its servers said it's behind them, and not answered yet.
     Reconnecting,
+    /// Its network's edge answered, and none of its servers is on yet, but one is on its way: it starts from asleep, as
+    /// a network's Cloudflare server does for what its person does, or restarts onto an update. It asks again by
+    /// itself, as it does where its network doesn't answer.
+    Waking,
     /// Its servers answer, but refused it for being on a version before theirs that doesn't talk with them
     /// (`core/runtime/src/mcp/mod.rs`), saying why: from then on it asks only what brings it up to date
     /// (`updates`), as an app that requires an update does nothing but offer it, rather than being refused again for
@@ -132,10 +136,12 @@ impl Connection {
         matches!(
             (self, next),
             // It was answered, or wasn't.
-            (Connecting | Reconnecting | Offline, Online | Behind(_))
-            | (Connecting | Reconnecting, Offline)
+            (Connecting | Reconnecting | Offline | Waking, Online | Behind(_))
+            | (Connecting | Reconnecting | Waking, Offline)
             // It tries again.
-            | (Offline, Reconnecting)
+            | (Offline | Waking, Reconnecting)
+            // The edge says a server is on its way.
+            | (Connecting | Reconnecting | Offline | Online, Waking)
             // It lost its network, or a server says it's behind it.
             | (Online, Offline | Behind(_))
             // It lost its network, or its person tries again.
@@ -153,6 +159,7 @@ impl Connection {
         match self {
             Self::Offline => Some(crate::rpc::OFFLINE),
             Self::Reconnecting => Some("Reconnecting…"),
+            Self::Waking => Some(crate::rpc::WAKING),
             _ => None,
         }
     }
@@ -166,6 +173,7 @@ impl From<Connection> for &'static str {
             Connection::Behind(_) => "behind",
             Connection::Offline => "offline",
             Connection::Reconnecting => "reconnecting",
+            Connection::Waking => "waking",
         }
     }
 }
@@ -175,6 +183,7 @@ impl std::fmt::Display for Connection {
         f.write_str(match self {
             Self::Connecting => "Connecting to your network…",
             Self::Reconnecting => "Reconnecting to your network…",
+            Self::Waking => crate::rpc::WAKING,
             Self::Online => "Online.",
             Self::Offline => crate::rpc::UNANSWERED,
             Self::Behind(why) => why,
@@ -197,12 +206,12 @@ pub(crate) async fn reconnecting(client: std::sync::Weak<Client>) {
     let Some((mut state, tried)) = client.upgrade().map(|client| (client.state(), client.again.clone())) else {
         return;
     };
-    // Where it was when it last looked: answered after `Offline` or `Reconnecting`, it's back.
+    // Where it was when it last looked: answered after `Offline`, `Waking` or `Reconnecting`, it's back.
     let (mut again, mut was) = (FIRST, state.borrow().connection());
     loop {
         let now = state.borrow_and_update().clone();
         let before = std::mem::replace(&mut was, now.connection());
-        if now.connection() == Connection::Offline {
+        if matches!(now.connection(), Connection::Offline | Connection::Waking) {
             tokio::select! {
                 _ = sleep(again.mul_f64(0.5 + fastrand::f64() / 2.0)) => {}
                 _ = tried.notified() => {}
@@ -228,7 +237,7 @@ pub(crate) async fn reconnecting(client: std::sync::Weak<Client>) {
             }
             continue;
         }
-        if now.connection().answers() && matches!(before, Connection::Offline | Connection::Reconnecting) {
+        if now.connection().answers() && matches!(before, Connection::Offline | Connection::Waking | Connection::Reconnecting) {
             again = FIRST;
             let Some(client) = client.upgrade() else { return };
             if client.watching.load(Ordering::Relaxed) {
@@ -261,7 +270,7 @@ impl Client {
         });
         let mut since = self.unanswered.lock().expect("no ask panics");
         match answers {
-            Some(Connection::Offline) => drop(since.get_or_insert_with(|| (Instant::now(), self.offline()))),
+            Some(Connection::Offline | Connection::Waking) => drop(since.get_or_insert_with(|| (Instant::now(), self.offline()))),
             Some(connection) if connection.answers() => {
                 if let Some((since, offline)) = since.take().filter(|(since, _)| since.elapsed() > UNNOTICED) {
                     let took = since.elapsed().as_secs_f64() * 1000.0;
@@ -284,7 +293,7 @@ impl Client {
     /// Has a client whose network didn't answer ask it again now, as the device says it's back online or its app is
     /// in front again, rather than when it next would (`reconnecting`). One that's answered asks nothing.
     pub fn reconnect(&self) {
-        if self.state.borrow().connection() == Connection::Offline {
+        if matches!(self.state.borrow().connection(), Connection::Offline | Connection::Waking) {
             self.again.notify_one();
         }
         // A device that shows a code asks whether its person approved it, which a code that ended waits for.

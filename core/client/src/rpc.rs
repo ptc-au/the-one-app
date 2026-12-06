@@ -154,6 +154,22 @@ pub(crate) fn asleep() -> Status {
     Status::new(code::UNAVAILABLE, "NETWORK_ASLEEP", "Your network is asleep. It wakes when you next use it.")
 }
 
+/// What a window says over its page while a server is on its way (`waking`), and what a call says that found it so.
+pub(crate) const WAKING: &str = "Waking up the server…";
+
+/// What a request is answered where the edge answered and none of the network's servers is on yet, but one is on its way,
+/// as one restarting onto an update, or the Cloudflare server that starts for what a person does (`NETWORK_WAKING`,
+/// `core/edge/mcp/mcp.ts`): `UNAVAILABLE`, so what asked it asks again, as a page's `call` does. The device isn't
+/// offline, as it reached the edge.
+pub(crate) fn waking() -> Status {
+    Status::new(code::UNAVAILABLE, "NETWORK_WAKING", WAKING)
+}
+
+/// Whether `why` is that a server is on its way (`waking`).
+fn is_waking(why: &anyhow::Error) -> bool {
+    why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_WAKING"))
+}
+
 /// Whether `why` is that the network is asleep (`asleep`).
 fn is_asleep(why: &anyhow::Error) -> bool {
     why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"))
@@ -432,6 +448,8 @@ impl Client {
                 Connection::Behind(why) => Connection::Behind(why),
                 _ => Connection::Online,
             }),
+            // The edge answered that a server is on its way: the device reached it, so it isn't offline, and it asks again.
+            Err(why) if is_waking(why) => now.with(Connection::Waking),
             Err(why) if !unreached(why) && now.connection().answers() => None,
             Err(_) => now.with(Connection::Offline),
             Ok(response) if !updates(&message) => now.with(left_behind(response).map_or(Connection::Online, Connection::Behind)),

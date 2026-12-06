@@ -34,7 +34,7 @@ const launcher = { uri: "ui://home-screen/1/client/index.html", mimeType: "text/
 const notes = { uri: "ui://notes/1/client/index.html", mimeType: "text/html;profile=mcp-app", name: "Notes", _meta: { trusted: true, runtimeVersion: 1 } }
 const appStore = { uri: "ui://app-store/1/client/index.html", mimeType: "text/html;profile=mcp-app", name: "App Store", _meta: { category: "app-store", trusted: true, runtimeVersion: 1 } }
 /// What the client says over the page while its network doesn't answer (`Connection::banner` in core/client).
-const BANNER = { offline: "Can't reach your network", reconnecting: "Reconnecting…" }
+const BANNER = { offline: "Can't reach your network", reconnecting: "Reconnecting…", waking: "Waking up the server…" }
 const signedIn = (connection) => ({ seq: 0, session: { state: "signedIn" }, connection, banner: BANNER[connection] })
 const opening = (connection) => ({ seq: 0, session: { state: "opening" }, connection, banner: BANNER[connection] })
 /// What never answers, as a server that hasn't yet.
@@ -57,9 +57,11 @@ const scenes = {
   "Opening, connecting": { start: { state: opening("connecting"), taps: true, runtimeVersion: 1 }, apps: PENDING },
   "Opening, offline": { start: { state: opening("offline"), taps: true, runtimeVersion: 1 }, apps: UNANSWERED },
   "Opening, reconnecting": { start: { state: opening("reconnecting"), taps: true, runtimeVersion: 1 }, apps: UNANSWERED },
+  "Opening, waking": { start: { state: opening("waking"), taps: true, runtimeVersion: 1 }, apps: UNANSWERED },
   "Opening, offline, on a computer": { start: { state: opening("offline") }, apps: UNANSWERED, size: COMPUTER },
   "Home Screen, offline": { start: { state: signedIn("online") }, tell: [["state", signedIn("offline")]] },
   "Home Screen, reconnecting": { start: { state: signedIn("online") }, tell: [["state", signedIn("offline")], ["state", signedIn("reconnecting")]] },
+  "Home Screen, waking": { start: { state: signedIn("online") }, tell: [["state", signedIn("waking")]] },
   "An app, offline": { start: { state: signedIn("online"), open: "notes" }, tell: [["state", signedIn("offline")]] },
   "No Home Screen": { start: { state: signedIn("online") }, listed: [appStore] },
   "Home Screen didn't open": { start: { state: signedIn("online"), taps: true, runtimeVersion: 1 }, open_launcher: () => Promise.reject("home-screen/client/index.html didn't draw in 15 s: no answer yet to home-screen_pages.") },

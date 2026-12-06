@@ -456,7 +456,7 @@ export const covers: typeof Page.covers = (shut, { layer = true } = {}) => {
   }
 }
 /// `<Button disabled={connection() === "offline"}>Send</Button>`: whether this device reaches its network now, as it
-/// changes: `"online"`, `"connecting"` as it opens, `"offline"`, or `"reconnecting"` once it has lost it. For what can't be done without it: what was answered stays
+/// changes: `"online"`, `"connecting"` as it opens, `"offline"`, or `"reconnecting"` once it has lost it, or `"waking"` while a server is on its way. For what can't be done without it: what was answered stays
 /// shown either way, and the client says it's offline itself. A client that doesn't say is `"online"`.
 export const connection: typeof Page.connection = () => connected()
 /** Where the page is in itself as its host was last told it (`place`). */

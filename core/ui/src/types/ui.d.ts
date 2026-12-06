@@ -831,7 +831,7 @@ export declare function size(bytes: number): string
 export declare function haptic(kind: "light" | "medium" | "heavy" | "rigid" | "soft" | "selection" | "success" | "warning" | "error"): void
 /** Plays a short sound, a WAV or an MP3 file of the app's named as an image is, on the device's speakers. */
 export declare function play(src: string): Promise<void>
-export declare function connection(): "connecting" | "online" | "offline" | "reconnecting"
+export declare function connection(): "connecting" | "online" | "offline" | "reconnecting" | "waking"
 /** Whether this page is shown, as it changes: not while its person is in another app, as their device's Settings. */
 export declare function visible(): boolean
 /** Whether its person is away from this device, as it changes: its screen is locked, it's asleep, or nobody has

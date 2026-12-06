@@ -611,6 +611,9 @@ impl Client {
         if says("NETWORK_ASLEEP") {
             return Err(crate::rpc::asleep().into());
         }
+        if says("NETWORK_WAKING") {
+            return Err(crate::rpc::waking().into());
+        }
         if says("NO_SERVER_ANSWERED") {
             return Err(crate::rpc::unanswered().into());
         }

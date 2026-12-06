@@ -96,7 +96,7 @@ export type Session =
 export type Push = { state: "notAsked" | "denied" | "registering" | "registered" | "homeScreen" } | { state: "failed"; why: string }
 
 /** Whether the client reaches its network, beside its session (`Connection` in core/client). */
-export type Connection = "connecting" | "online" | "offline" | "reconnecting"
+export type Connection = "connecting" | "online" | "offline" | "reconnecting" | "waking"
 
 /** What the page is told of the device's session: the session, its place in the order the page hears them in, and while it's signing in, where the window goes. */
 export interface Told {

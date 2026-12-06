@@ -199,8 +199,9 @@ async function mcp(method, params = {}) {
   }
   // The edge answered that the network is asleep, as it does a request in the background that finds no server on (it
   // neither holds nor wakes one for it): this browser reached the edge, so it's online. The next thing its person does wakes it.
-  const asleep = response.status === 503 && error?.data?.details?.some((/** @type {{ reason?: string }} */ detail) => detail.reason === "NETWORK_ASLEEP")
-  answered(response.status !== 503 || !!asleep)
+  const says = (/** @type {string} */ reason) => response.status === 503 && error?.data?.details?.some((/** @type {{ reason?: string }} */ detail) => detail.reason === reason)
+  // Or that a server is on its way (`NETWORK_WAKING`), as one restarting onto an update or starting from asleep is: it's online, and asks again.
+  answered(response.status !== 503 || !!says("NETWORK_ASLEEP"), !!says("NETWORK_WAKING"))
   for (const [key, number] of Object.entries(result?._meta?.session ?? {})) {
     if (typeof number === "number" && !(seen[key] >= number)) seen[key] = number
   }
@@ -304,11 +305,11 @@ function connected(next) {
 /// and no person should have to ask for what was going to come back anyway: at once as the browser says it's online
 /// again or the page is seen again, and otherwise as `again` says. Once it answers, every open app asks again, for
 /// what it missed.
-/** @param {boolean} now */
-function answered(now) {
-  const lost = connection === "offline" || connection === "reconnecting"
+/** @param {boolean} now @param {boolean} [waking] */
+function answered(now, waking = false) {
+  const lost = connection === "offline" || connection === "reconnecting" || connection === "waking"
   const was = connection
-  connected(now ? "online" : "offline")
+  connected(now ? "online" : waking ? "waking" : "offline")
   if (was === connection) return
   if (now && lost) {
     // A listing that fails is the connection going out again (`answered`), which is reported as `one.client.unanswered` once it's back.
@@ -666,7 +667,7 @@ function outdated(subject, resources) {
 let session = { session: { state: "opening" } }
 let told = 0
 /// What the window says over its page while this browser's network doesn't answer, none while it does.
-const banner = () => (connection === "offline" ? OFFLINE : connection === "reconnecting" ? "Reconnecting…" : undefined)
+const banner = () => (connection === "offline" ? OFFLINE : connection === "reconnecting" ? "Reconnecting…" : connection === "waking" ? "Waking up the server…" : undefined)
 /** @returns {import("../app/page/host.js").State} */
 const state = () => ({ seq: told, ...session, connection, banner: banner() })
 /// Moves its session to `now`, which the page hears.

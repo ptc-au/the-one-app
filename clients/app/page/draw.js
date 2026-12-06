@@ -112,7 +112,7 @@ export function draw() {
     byId("banner").hidden = !banner
     placed()
   }
-  byId("banner-spinner").hidden = context.connection !== "reconnecting"
+  byId("banner-spinner").hidden = context.connection !== "reconnecting" && context.connection !== "waking"
   byId("banner-text").textContent = context.banner ?? ""
   byId("banner-retry").hidden = context.connection !== "offline"
 }
