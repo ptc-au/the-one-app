@@ -9,9 +9,6 @@ use std::time::Duration;
 /// The kinds of machine the core's release makes builds for.
 const TARGETS: [&str; 4] = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64"];
 
-/// How long Update Now waits for the network's update to finish: a restart is seconds, and each server restarts in turn.
-const UPDATE_NOW: Duration = Duration::from_secs(600);
-
 /// What the edge says of a server, and what a server said of its update, which isn't what it's doing once it's quiet.
 const PRESENCE: [&str; 6] = ["connected", "server_membership", "server_daemon_status", "server_ready", "server_ready_reason", "last_seen"];
 const UPDATE: [&str; 3] = ["server_update_status", "server_update_stage", "went_back"];
@@ -158,7 +155,9 @@ impl Server {
     }
 
     /// `update`: Software Update's Update Now: tells the network's updater to take every server to the latest build,
-    /// and answers once the network's update says it's up to date, or after `UPDATE_NOW`.
+    /// and answers once the network's update says it's up to date, which it always comes to: a server that doesn't
+    /// take the build in the updater's time goes back (`core/edge/updater/rules.ts`). It's a task, so its caller
+    /// checks back or cancels it as it likes.
     pub async fn update_now(&self, who: &Principal) -> Result<Value, String> {
         self.owns_network(who).await?;
         let mut told = self.network_update.subscribe();
@@ -166,12 +165,8 @@ impl Server {
         if status != 200 {
             return Err(format!("The network's updater wasn't told: the edge said {status}: {network}"));
         }
-        let until = tokio::time::Instant::now() + UPDATE_NOW;
-        while network["network_update_status"] != "up_to_date" {
-            match tokio::time::timeout_at(until, told.changed()).await {
-                Ok(Ok(())) => network = told.borrow_and_update().clone(),
-                _ => break,
-            }
+        while network["network_update_status"] != "up_to_date" && told.changed().await.is_ok() {
+            network = told.borrow_and_update().clone();
         }
         let text = software_update(&network);
         Ok(json!({ "content": [{ "type": "text", "text": text }], "structuredContent": { "network": network } }))
