@@ -11,6 +11,8 @@ use anyhow::{Context, Result, bail};
 use client::Client;
 use serde_json::{Value, json};
 
+use crate::{Refused, refused};
+
 /// Runs git as this device's person: a repo of the network's is read as whoever deploys, not whoever it's for.
 fn git(folder: &Path, args: &[&str]) -> Result<String> {
     let mut git = Command::new("git");
@@ -69,11 +71,11 @@ fn pushed(folder: &Path, name: &str) -> Result<Option<Pushed>> {
             git(folder, &["rev-parse", "--abbrev-ref", "origin/HEAD"])
         })?;
         if !contains(folder, &branch, &commit)? {
-            bail!(
+            return Err(refused(format!(
                 "{name} wasn't deployed: commit {} isn't on {branch}, so what's live would come from a commit no \
                  branch has. Rebase onto {branch}, push, then deploy.",
                 &commit[..12]
-            );
+            )));
         }
     }
     let path = git(folder, &["rev-parse", "--show-prefix"])?.trim_end_matches('/').to_owned();
@@ -84,28 +86,48 @@ fn pushed(folder: &Path, name: &str) -> Result<Option<Pushed>> {
     Ok(Some(Pushed { commit, dirty, source, remote: remote.is_ok(), path }))
 }
 
-/// `one deploy <git url> [--name <name>] [--path <folder>] [--ref <ref>]`: deploys the app at a git repo, someone
-/// else's as well as yours, at its default branch's latest commit, or the ref's: the server fetches it. Its name is
-/// the repo's, or `--name`, and its folder in the repo the repo itself where it has a `SKILL.md`, `apps/<name>`
-/// otherwise, or `--path`.
-pub async fn deploy_repo(client: &Client, args: &[String]) -> Result<ExitCode> {
-    let source = &args[1];
-    let after = |flag: &str| args.iter().position(|arg| arg == flag).and_then(|at| args.get(at + 1)).cloned();
-    let name = after("--name").unwrap_or_else(|| {
+pub struct RepoArgs {
+    pub source: String,
+    pub name: String,
+    pub path: Option<String>,
+    pub reference: Option<String>,
+    pub new: Option<String>,
+}
+
+/// Parses `one deploy <git url> [--name <name>] [--path <folder>] [--ref <ref>] [--new <value>]`.
+pub fn parse_repo(source: &str, flags: &[String]) -> std::result::Result<RepoArgs, Refused> {
+    let (mut name, mut path, mut reference, mut new) = (None, None, None, None);
+    let mut iter = flags.iter();
+    while let Some(flag) = iter.next() {
+        let Some(value) = iter.next() else {
+            return Err(Refused::new(format!("{flag} takes a value")));
+        };
+        match flag.as_str() {
+            "--name" => name = Some(value.clone()),
+            "--path" => path = Some(value.clone()),
+            "--ref" => reference = Some(value.clone()),
+            "--new" => new = Some(value.clone()),
+            _ => return Err(Refused::new(format!("{} deploy <repo> doesn't take {flag}", client::command()))),
+        }
+    }
+    let name = name.unwrap_or_else(|| {
         source.trim_end_matches('/').trim_end_matches(".git").rsplit(['/', ':']).next().unwrap_or_default().to_owned()
     });
-    let mut from = json!({"source": source});
-    if let Some(path) = after("--path") {
+    Ok(RepoArgs { source: source.to_owned(), name, path, reference, new })
+}
+
+/// Deploys the app at a git repository URL via the `deploy` tool.
+pub async fn deploy_repo(client: &Client, parsed: RepoArgs) -> Result<ExitCode> {
+    let mut from = json!({"source": parsed.source});
+    if let Some(path) = parsed.path {
         from["path"] = json!(path);
     }
-    if let Some(reference) = after("--ref") {
+    if let Some(reference) = parsed.reference {
         from["ref"] = json!(reference);
     }
-    let mut command = vec!["deploy".to_owned(), "--name".to_owned(), name, "--from".to_owned(), from.to_string()];
-    for flag in ["--new"] {
-        if let Some(value) = after(flag) {
-            command.extend([flag.to_owned(), value]);
-        }
+    let mut command = vec!["deploy".to_owned(), "--name".to_owned(), parsed.name, "--from".to_owned(), from.to_string()];
+    if let Some(value) = parsed.new {
+        command.extend(["--new".to_owned(), value]);
     }
     crate::command(client, &command).await
 }
@@ -142,13 +164,13 @@ pub async fn deploy_folder(client: &Client, args: &[String]) -> Result<ExitCode>
     let live = live.and_then(|app| app["from"]["commit"].as_str());
     if let Some(live) = live.filter(|live| !force && *live != commit) {
         if !contains(&folder, &commit, live)? {
-            bail!(
+            return Err(refused(format!(
                 "{name} wasn't deployed: its live version is from commit {}, which yours ({}) doesn't contain, so \
                  deploying it would drop changes that are live. Pull or rebase onto it and deploy again, or pass \
                  --force to replace it anyway.",
                 &live[..12],
                 &commit[..12]
-            );
+            )));
         }
     }
 

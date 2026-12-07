@@ -19,6 +19,22 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+/// Usage or argument error from `one restore`, treated as `Refused` by the CLI.
+#[derive(Debug)]
+pub struct UsageError(pub String);
+
+impl std::fmt::Display for UsageError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for UsageError {}
+
+fn usage_error(message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(UsageError(message.into()))
+}
+
 const USAGE: &str = "one restore --from <destination> [--to <bucket>] [--d1 <file.sql> (--edge-key <hex> | --recovery-key-from <file>)] [--backup <name>]\n\n\
     Restores a whole network from a backup into an empty bucket, with no network running, or carries on with one that\n\
     was cut short, into the bucket it was restoring. With --d1 <file.sql>, verifies the edge's signed sign-in D1\n\
@@ -87,21 +103,21 @@ impl Destination {
         if !(address.starts_with("https://") || address.starts_with("http://")) {
             return Ok(Self::Folder(PathBuf::from(address)));
         }
-        let url: url::Url = address.parse().with_context(|| format!("{address} isn't an address"))?;
+        let url: url::Url = address.parse().map_err(|_| usage_error(format!("{address} isn't an address")))?;
         let mut parts = url.path().trim_matches('/').splitn(2, '/');
         let name =
-            parts.next().filter(|name| !name.is_empty()).context("an address names its bucket after the host")?;
+            parts.next().filter(|name| !name.is_empty()).ok_or_else(|| usage_error("an address names its bucket after the host"))?;
         let folder = parts.next().map(|folder| format!("{}/", folder.trim_end_matches('/'))).unwrap_or_default();
-        let keys = keys.with_context(|| format!("{address} needs its keys: --from-keys or --to-keys"))?;
-        let text = fs::read_to_string(keys).with_context(|| format!("couldn't read {keys}"))?;
+        let keys = keys.ok_or_else(|| usage_error(format!("{address} needs its keys: --from-keys or --to-keys")))?;
+        let text = fs::read_to_string(keys).map_err(|err| usage_error(format!("couldn't read {keys}: {err}")))?;
         let value = |name: &str| {
             text.lines()
                 .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('=').map(str::trim))
                 .map(str::to_owned)
         };
         let credentials = Credentials::new(
-            value("ACCESS_KEY_ID").with_context(|| format!("{keys} has no ACCESS_KEY_ID line"))?,
-            value("SECRET_ACCESS_KEY").with_context(|| format!("{keys} has no SECRET_ACCESS_KEY line"))?,
+            value("ACCESS_KEY_ID").ok_or_else(|| usage_error(format!("{keys} has no ACCESS_KEY_ID line")))?,
+            value("SECRET_ACCESS_KEY").ok_or_else(|| usage_error(format!("{keys} has no SECRET_ACCESS_KEY line")))?,
         );
         let endpoint: url::Url = format!("{}://{}", url.scheme(), url.authority()).parse()?;
         let region = env::var("AWS_REGION").unwrap_or_else(|_| "auto".to_owned());
@@ -368,18 +384,18 @@ pub async fn restore(args: &[String]) -> Result<String> {
         match word.as_str() {
             "--list" => flags.insert("list", String::new()),
             flag @ ("--from" | "--to" | "--backup" | "--from-keys" | "--to-keys" | "--d1" | "--edge-key" | "--recovery-key-from") => {
-                flags.insert(&flag[2..], words.next().context(USAGE)?.clone())
+                flags.insert(&flag[2..], words.next().ok_or_else(|| usage_error(USAGE))?.clone())
             }
-            _ => bail!("{USAGE}"),
+            _ => return Err(usage_error(USAGE)),
         };
     }
-    let from = Destination::at(flags.get("from").context(USAGE)?, flags.get("from-keys"))?;
+    let from = Destination::at(flags.get("from").ok_or_else(|| usage_error(USAGE))?, flags.get("from-keys"))?;
     let backups = from.list("backups/").await?;
     if flags.contains_key("list") {
         return Ok(backups.iter().map(|name| name.trim_start_matches("backups/")).collect::<Vec<_>>().join("\n"));
     }
     if !flags.contains_key("to") && !flags.contains_key("d1") {
-        bail!("{USAGE}");
+        return Err(usage_error(USAGE));
     }
 
     let name = match flags.get("backup") {

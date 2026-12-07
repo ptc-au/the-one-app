@@ -6,41 +6,58 @@
 
 use std::process::{ExitCode, Stdio};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use client::Client;
 use data_encoding::BASE64;
 use serde_json::json;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
+use crate::{Refused, refused};
+
 /// What a command's output has in place of the secret.
 const CONCEALED: &[u8] = b"<concealed>";
 
-/// Runs the command `args` names after `--`, with the secret of the handle `--handle` names, once.
-pub async fn run(client: &Client, args: &[String]) -> Result<ExitCode> {
-    let usage = || format!("{} vault run --handle <handle> [--env NAME] -- <command> [args…]", client::command());
-    let at = args.iter().position(|arg| arg == "--").with_context(usage)?;
+pub struct Args {
+    pub handle: String,
+    pub env: Option<String>,
+    pub program: String,
+    pub args: Vec<String>,
+}
+
+/// Parses `one vault run --handle <handle> [--env NAME] -- <command> [args…]`.
+pub fn parse(args: &[String]) -> std::result::Result<Args, Refused> {
+    let usage = || Refused::new(format!("{} vault run --handle <handle> [--env NAME] -- <command> [args…]", client::command()));
+    let Some(at) = args.iter().position(|arg| arg == "--") else {
+        return Err(usage());
+    };
     let (flags, command) = (&args[..at], &args[at + 1..]);
     let (mut handle, mut env) = (None, None);
     for pair in flags.chunks(2) {
         match pair {
-            [flag, value] if flag == "--handle" => handle = Some(value.as_str()),
-            [flag, value] if flag == "--env" => env = Some(value.as_str()),
-            _ => bail!("{}", usage()),
+            [flag, value] if flag == "--handle" => handle = Some(value.clone()),
+            [flag, value] if flag == "--env" => env = Some(value.clone()),
+            _ => return Err(usage()),
         }
     }
-    let (Some(handle), [program, args @ ..]) = (handle, command) else { bail!("{}", usage()) };
+    let (Some(handle), [program, rest @ ..]) = (handle, command) else {
+        return Err(usage());
+    };
+    Ok(Args { handle, env, program: program.clone(), args: rest.to_vec() })
+}
 
-    let secret = redeemed(client, handle).await?;
-    let mut child = tokio::process::Command::new(program);
-    child.args(args).stdout(Stdio::piped()).stderr(Stdio::piped());
-    match env {
+/// Runs the command with the secret of `--handle`, concealing the secret from stdout and stderr.
+pub async fn run(client: &Client, parsed: Args) -> Result<ExitCode> {
+    let secret = redeemed(client, &parsed.handle).await?;
+    let mut child = tokio::process::Command::new(&parsed.program);
+    child.args(&parsed.args).stdout(Stdio::piped()).stderr(Stdio::piped());
+    match parsed.env {
         Some(name) => child.env(
             name,
             String::from_utf8(secret.clone()).context("the secret isn't text, so it goes on the command's input")?,
         ),
         None => child.stdin(Stdio::piped()),
     };
-    let mut child = child.spawn().with_context(|| format!("couldn't run {program}"))?;
+    let mut child = child.spawn().with_context(|| format!("couldn't run {}", parsed.program))?;
     if let Some(mut input) = child.stdin.take() {
         // A command that doesn't read it all still runs: what it didn't read is let go.
         let _ = input.write_all(&secret).await;
@@ -60,7 +77,7 @@ pub async fn run(client: &Client, args: &[String]) -> Result<ExitCode> {
 async fn redeemed(client: &Client, handle: &str) -> Result<Vec<u8>> {
     let result = client.request("tools/call", json!({"name": "vault_redeem", "arguments": {"handle": handle}})).await?;
     if result["isError"] == true {
-        bail!("{}", result["content"][0]["text"].as_str().unwrap_or("The Vault didn't hand it over."));
+        return Err(refused(result["content"][0]["text"].as_str().unwrap_or("The Vault didn't hand it over.")));
     }
     let sealed = result["structuredContent"]["sealed"].as_str().context("the Vault answered no sealed secret")?;
     let sealed = BASE64.decode(sealed.as_bytes()).context("the Vault's answer isn't base64")?;

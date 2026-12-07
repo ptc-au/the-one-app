@@ -27,6 +27,12 @@ use serde_json::{Map, Value, json};
 #[derive(Debug)]
 pub(crate) struct Refused(String);
 
+impl Refused {
+    pub(crate) fn new(message: impl Into<String>) -> Self {
+        Self(message.into())
+    }
+}
+
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
@@ -36,7 +42,7 @@ impl std::fmt::Display for Refused {
 impl std::error::Error for Refused {}
 
 pub(crate) fn refused(message: impl Into<String>) -> anyhow::Error {
-    anyhow::Error::new(Refused(message.into()))
+    anyhow::Error::new(Refused::new(message))
 }
 
 /// What the native code of the apps this program ships with fills in of a tool's inputs, which every client it
@@ -71,7 +77,10 @@ pub fn main() -> ExitCode {
         // server (`client::report_unopened`). A caller's mistake (bad command or input, or a request a server already
         // answered with a JSON-RPC error) is `refused`, not an error, so it never alerts.
         if let Ok(home) = client::home() {
-            let record = if error.downcast_ref::<Refused>().is_some() || error.downcast_ref::<client::RpcError>().is_some() {
+            let record = if error.downcast_ref::<Refused>().is_some()
+                || error.downcast_ref::<backups_client::UsageError>().is_some()
+                || error.downcast_ref::<client::RpcError>().is_some()
+            {
                 json!({"name": "one.cli.failed", "attributes": {"one.outcome": "refused"}})
             } else {
                 json!({"name": "one.cli.failed", "error": format!("{error:#}")})
@@ -97,19 +106,72 @@ const COMMANDS: &str = "Besides the tools:\n\n\
                            {one} restore        restores a whole network from a backup, with none running\n\
                            {one} --version      says which build it is";
 
-async fn run(args: Vec<String>) -> Result<ExitCode> {
-    if args == ["--version"] {
-        println!("{} {} {}", client::command(), client::build(), client::target());
-        return Ok(ExitCode::SUCCESS);
-    }
-    // A network is restored where there's none running.
-    if args.first().is_some_and(|word| word == "restore") {
-        return Ok(printed(backups_client::restore(&args[1..]).await?));
-    }
+enum Parsed {
+    Version,
+    Restore(Vec<String>),
+    Mcp { code: bool },
+    Run { file: String },
+    Search { query: String },
+    ServeRun,
+    Update,
+    Task { id: String, result: bool },
+    VaultRun(vault::Args),
+    Events(events::Command),
+    DeployFolder(Vec<String>),
+    DeployRepo(deploy::RepoArgs),
+    Tool(Vec<String>),
+}
+
+/// Parses built-in CLI commands up front so every usage, flag, or argument mistake is `Refused`
+/// before opening a network client.
+fn parse(args: &[String]) -> std::result::Result<Parsed, Refused> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    let service = match words.as_slice() {
-        ["serve", "run", ..] => "daemon",
-        ["mcp", ..] => "mcp",
+    let one = client::command();
+    match words.as_slice() {
+        ["--version"] => Ok(Parsed::Version),
+        ["restore", ..] => Ok(Parsed::Restore(args[1..].to_vec())),
+        ["mcp"] => Ok(Parsed::Mcp { code: false }),
+        ["mcp", "--code"] => Ok(Parsed::Mcp { code: true }),
+        ["mcp", ..] => Err(Refused::new(format!("Usage: {one} mcp [--code]"))),
+        ["run", file] if !file.starts_with("--") => Ok(Parsed::Run { file: (*file).to_owned() }),
+        ["run", ..] => Err(Refused::new(format!("Usage: {one} run <file>"))),
+        ["search", query @ ..] if !query.is_empty() && !query[0].starts_with("--") => Ok(Parsed::Search { query: query.join(" ") }),
+        ["search", ..] => Err(Refused::new(format!("Usage: {one} search <words>"))),
+        ["serve", "run", ..] => Ok(Parsed::ServeRun),
+        ["serve", ..] => Err(Refused::new(format!("Usage: {one} serve run"))),
+        ["update"] => Ok(Parsed::Update),
+        ["update", ..] => Err(Refused::new(format!("Usage: {one} update"))),
+        ["task", id] if !id.starts_with("--") => Ok(Parsed::Task { id: (*id).to_owned(), result: false }),
+        ["task", id, "--result"] if !id.starts_with("--") => Ok(Parsed::Task { id: (*id).to_owned(), result: true }),
+        ["task", ..] => Err(Refused::new(format!("Usage: {one} task <id> [--result]"))),
+        ["vault", "run", ..] => vault::parse(&args[2..]).map(Parsed::VaultRun),
+        ["events", ..] => events::parse(&args[1..]).map(Parsed::Events),
+        ["deploy", ..] if words.contains(&"--files-from") => Ok(Parsed::DeployFolder(args.to_vec())),
+        ["deploy", repo, ..] if !repo.starts_with("--") => deploy::parse_repo(repo, &args[2..]).map(Parsed::DeployRepo),
+        _ => Ok(Parsed::Tool(args.to_vec())),
+    }
+}
+
+async fn run(args: Vec<String>) -> Result<ExitCode> {
+    let parsed = parse(&args)?;
+    match parsed {
+        Parsed::Version => {
+            println!("{} {} {}", client::command(), client::build(), client::target());
+            return Ok(ExitCode::SUCCESS);
+        }
+        // A network is restored where there's none running.
+        Parsed::Restore(restore_args) => {
+            return Ok(printed(backups_client::restore(&restore_args).await?));
+        }
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        Parsed::Events(events::Command::Device(device_cmd)) => {
+            return Ok(printed(events::run_device(device_cmd)?));
+        }
+        _ => {}
+    }
+    let service = match &parsed {
+        Parsed::ServeRun => "daemon",
+        Parsed::Mcp { .. } => "mcp",
         _ => "cli",
     };
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
@@ -145,16 +207,15 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     if service != "daemon" {
         signed_in(&client).await?;
     }
-    let code = match words.as_slice() {
-        ["mcp"] | ["mcp", "--code"] => {
-            // It runs for as long as its agent does, so it keeps this device's `one` on the latest build, as the app
-            // does, and is that build between calls once there's one (`mcp::serve`).
+    let code = match parsed {
+        Parsed::Version | Parsed::Restore(_) => unreachable!("handled before opening client"),
+        Parsed::Mcp { code } => {
             let taking = client.clone();
-            mcp::serve(client.clone(), words.len() == 2, async move { serving::keep_taking(&taking).await }).await?;
+            mcp::serve(client.clone(), code, async move { serving::keep_taking(&taking).await }).await?;
             ExitCode::SUCCESS
         }
-        ["run", file] => {
-            let code = fs::read_to_string(file).with_context(|| format!("couldn't read {file}"))?;
+        Parsed::Run { file } => {
+            let code = fs::read_to_string(&file).map_err(|err| refused(format!("couldn't read {file}: {err}")))?;
             let request = json!({"name": "execute", "arguments": {"code": code}, "_meta": {"mode": "code"}});
             let result = client.request("tools/call", request).await?;
             println!("{}", result["structuredContent"]["text"].as_str().unwrap_or_default());
@@ -165,24 +226,22 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
                 ExitCode::SUCCESS
             }
         }
-        ["search", query @ ..] if !query.is_empty() && !query[0].starts_with("--") => {
-            let request = json!({"name": "search", "arguments": {"query": query.join(" ")}, "_meta": {"mode": "cli"}});
+        Parsed::Search { query } => {
+            let request = json!({"name": "search", "arguments": {"query": query}, "_meta": {"mode": "cli"}});
             let result = client.request("tools/call", request).await?;
             printed(text(&result))
         }
-        ["serve", "run", ..] => {
+        Parsed::ServeRun => {
             serving::run(client.clone()).await?;
             ExitCode::SUCCESS
         }
-        ["update"] => printed(serving::update(&client).await?),
-        ["task", id] => tasks::show(&client, id, false).await?,
-        ["task", id, "--result"] => tasks::show(&client, id, true).await?,
-        ["vault", "run", ..] => vault::run(&client, &args[2..]).await?,
-        ["events", ..] => printed(events::run(&client, &args[1..]).await?),
-        ["deploy", ..] if words.contains(&"--files-from") => deploy::deploy_folder(&client, &args).await?,
-        // An app at a git repo, as `go install` takes a module's path.
-        ["deploy", repo, ..] if !repo.starts_with("--") => deploy::deploy_repo(&client, &args).await?,
-        _ => command(&client, &args).await?,
+        Parsed::Update => printed(serving::update(&client).await?),
+        Parsed::Task { id, result } => tasks::show(&client, &id, result).await?,
+        Parsed::VaultRun(vault_args) => vault::run(&client, vault_args).await?,
+        Parsed::Events(events_cmd) => printed(events::run(&client, events_cmd).await?),
+        Parsed::DeployFolder(deploy_args) => deploy::deploy_folder(&client, &deploy_args).await?,
+        Parsed::DeployRepo(repo_args) => deploy::deploy_repo(&client, repo_args).await?,
+        Parsed::Tool(tool_args) => command(&client, &tool_args).await?,
     };
     client.close().await;
     Ok(code)
@@ -415,7 +474,7 @@ async fn inputs(client: &Client, tool: &Value, flags: &[String]) -> Result<Value
             None if kinds.contains(&"boolean") => Value::Bool(true),
             None => return Err(refused(format!("--{name} needs {}", takes(schema)))),
             Some(path) if from_file && schema["format"] == "upload" => {
-                let file = fs::read(path).with_context(|| format!("couldn't read {path}"))?;
+                let file = fs::read(path).map_err(|err| refused(format!("couldn't read {path}: {err}")))?;
                 let app = tool["name"].as_str().and_then(|tool| tool.split('_').next()).unwrap_or_default();
                 Value::String(client.upload(app, file).await?)
             }
@@ -536,16 +595,16 @@ fn takes(schema: &Value) -> String {
 /// or `{"base64": ...}` for one that isn't text, as `deploy` takes an app's files. A file for an input that says
 /// it's base64 (its schema's `contentEncoding`) is read as it is and written as that.
 pub(crate) fn read(path: &Path, base64: bool) -> Result<Value> {
-    let couldnt = || format!("couldn't read {}", path.display());
+    let couldnt = |err: std::io::Error| refused(format!("couldn't read {}: {err}", path.display()));
     if base64 {
-        return Ok(Value::String(BASE64.encode(&fs::read(path).with_context(couldnt)?)));
+        return Ok(Value::String(BASE64.encode(&fs::read(path).map_err(couldnt)?)));
     }
     if !path.is_dir() {
-        return Ok(Value::String(fs::read_to_string(path).with_context(couldnt)?));
+        return Ok(Value::String(fs::read_to_string(path).map_err(couldnt)?));
     }
     let mut into = Map::new();
-    for file in client::files(path).with_context(couldnt)? {
-        let data = fs::read(path.join(&file)).with_context(couldnt)?;
+    for file in client::files(path).map_err(|err| refused(format!("couldn't read {}: {err}", path.display())))? {
+        let data = fs::read(path.join(&file)).map_err(couldnt)?;
         let value = match String::from_utf8(data) {
             Ok(text) => Value::String(text),
             Err(data) => json!({"base64": BASE64.encode(data.as_bytes())}),
