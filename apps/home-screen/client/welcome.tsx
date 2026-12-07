@@ -1,29 +1,20 @@
 // Welcome: the first step of onboarding, shown once per person, on whichever device they open first after signing
 // in, before their Home Screen (the tip `welcome`, kept with their pages), where their device's renderer draws it. Their network's logo and name, then four things it
-// does, each with a picture (the .webp beside it, drawn on the art board of art.tsx), going on to the next every 6.5 s until one is
+// does, each with a picture that plays as it's shown (slides.tsx), going on to the next every 6.5 s until one is
 // chosen, which stays. On a computer the four are rows beside a large picture, the one shown with its line and a line
 // filling under it as it plays; on a phone, the one shown is over the picture, with a dot for each under it. Continue
 // goes on to onboarding's next step for this device (home.tsx), or the Home Screen.
 import { createProjection, createSignal, For, onCleanup, runWithOwner, Show } from "solid-js"
 import { Button, call, defineVars, type Element, Image, Pressable, safeArea, styles, Text, tokens, View } from "ui"
-import { Panel, Words } from "./art.tsx"
+import { Panel } from "./art.tsx"
+import { Automate, Devices, Multiplayer, Secure } from "./slides.tsx"
 
-/// What a row and its picture say, in order, as Andre wrote them. A picture is its art board's centre, 428 by 302,
-/// drawn as it was once its animation had played. `names` are words it leaves out to be drawn here in the panel's own
-/// text colour, which a picture can't have in light and dark: each is its words and where they go on the board.
-const items: { title: string; text: string; picture: string; names?: { x: number; y: number; text: string }[] }[] = [
-  { title: "Create your own apps", text: "Performant, secure, and on all your devices.", picture: "devices.webp" },
-  { title: "Automate anything", text: "Connect APIs and apps, even ones without an API.", picture: "automate.webp" },
-  { title: "Secure", text: "Encrypted passwords and data only you can open.", picture: "secure.webp" },
-  {
-    title: "Multiplayer",
-    text: "Collaborate on apps, automations, and data with others.",
-    picture: "multiplayer.webp",
-    names: [
-      { x: 50, y: 52.75, text: "Sarah" },
-      { x: 328, y: 146.75, text: "James" },
-    ],
-  },
+/// What a row and its picture say, in order, as Andre wrote them.
+const items: { title: string; text: string; picture: () => Element }[] = [
+  { title: "Create your own apps", text: "Performant, secure, and on all your devices.", picture: Devices },
+  { title: "Automate anything", text: "Connect APIs and apps, even ones without an API.", picture: Automate },
+  { title: "Secure", text: "Encrypted passwords and data only you can open.", picture: Secure },
+  { title: "Multiplayer", text: "Collaborate on apps, automations, and data with others.", picture: Multiplayer },
 ]
 
 /// How long each is shown before the next, as the mockup plays them.
@@ -79,7 +70,6 @@ const look = styles({
   line: { position: "absolute", start: tokens.grid[3], end: tokens.grid[3], bottom: 0, height: own.line, borderRadius: tokens.radius.full, overflow: "hidden" },
   filling: { height: "100%", backgroundColor: tokens.colour.tertiaryLabel, animationName: { from: { width: "0%" }, to: { width: "100%" } }, animationDuration: 6500, animationTimingFunction: "linear", animationFillMode: "forwards" },
   scene: { position: "absolute", top: 0, start: 0, width: "100%", height: "100%", pointerEvents: "none" },
-  art: { position: "absolute", top: 14, start: 6, width: 428, height: 302 },
   shown: { animationName: { from: { opacity: 0 }, to: { opacity: 1 } }, animationDuration: 450, animationTimingFunction: "ease", animationFillMode: "both" },
   gone: { animationName: { from: { opacity: 1 }, to: { opacity: 0 } }, animationDuration: 450, animationTimingFunction: "ease", animationFillMode: "both" },
   unseen: { opacity: 0 },
@@ -113,7 +103,7 @@ export const network = () => (answer ??= ask())
 /// indicator). `onContinue` goes on. `progress` is where it is among onboarding's steps, over its title where it's narrow.
 export function Welcome(props: { width: number; height: number; onContinue: () => void; progress?: Element }) {
   const [shown, setShown] = createSignal(0)
-  // How many times each has been shown, so its line fills again from its start each time it is.
+  // How many times each has been shown, so it plays again from its start each time it is.
   const [runs, setRuns] = createSignal([1, 0, 0, 0])
   const [was, setWas] = createSignal<number>()
   const [held, setHeld] = createSignal(false)
@@ -147,8 +137,9 @@ export function Welcome(props: { width: number; height: number; onContinue: () =
       <For each={items}>
         {(item, index) => (
           <View style={[look.scene, shown() === index() ? look.shown : was() === index() ? look.gone : look.unseen]}>
-            <Image src={item.picture} alt="" style={look.art} />
-            <For each={item.names}>{(name) => <Words x={name.x} y={name.y} size={10} weight={650} onPanel>{name.text}</Words>}</For>
+            <Show when={runs()[index()]} keyed>
+              {item.picture()}
+            </Show>
           </View>
         )}
       </For>
