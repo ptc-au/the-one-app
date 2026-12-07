@@ -85,16 +85,15 @@ impl DeviceTools for Runner {
 
     /// What Remote Shell's server asks for each call (`apps/remote-shell/server/remote_shell.ex`): a command as it was
     /// asked, its secrets redeemed, and its 60-second timeout where it said none; a file sent or received at the path a
-    /// download, an upload or a copy named. The apps that run their own commands through it (iPhone Simulator, Stay
-    /// Awake) are asked by their own calls, whose commands their servers make, and by Computer Use's, which lists and
-    /// drives a simulator's screen through iPhone Simulator's, as it drives the computer's own.
+    /// download, an upload or a copy named. The apps that run their own commands through it (Stay Awake) are asked by
+    /// their own calls, whose commands their servers make, and by Computer Use's, which drives the computer's own screen.
     fn allows(&self, tool: &str, arguments: &Value, call: &client::signed::Call) -> bool {
         let said = |key: &str| call.arguments.get(key).filter(|value| !value.is_null());
         let asked = |key: &str| arguments.get(key).filter(|value| !value.is_null());
         let path = |spec: &str| said(spec).and_then(Value::as_str).and_then(|spec| spec.split_once(':')).map(|(_, path)| json!(path));
         let secrets = |given: Option<&Value>| given.and_then(Value::as_object).map(|secrets| secrets.keys().cloned().collect::<Vec<_>>()).unwrap_or_default();
         match (tool, call.name.as_str()) {
-            (_, name) if ["iphone-simulator_", "stay-awake_", "computer-use_"].iter().any(|app| name.starts_with(app)) => true,
+            (_, name) if ["stay-awake_", "computer-use_"].iter().any(|app| name.starts_with(app)) => true,
             ("run", "remote-shell_run") => {
                 asked("command") == said("command")
                     && asked("dir") == said("dir")

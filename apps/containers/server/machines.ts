@@ -1,6 +1,6 @@
-// What every app that runs something on a person's own machines does the same way: Containers, Android Emulator,
-// iPhone Simulator and Chrome find the machines that can run it, ask one, and stop what's gone unused. They import this
-// beside their own code, as the Google apps import `google-account`'s.
+// What every app that runs something on a person's own machines does the same way: Containers and Chrome find the
+// machines that can run it, ask one, and stop what's gone unused. They import this beside their own code, as the Google
+// apps import `google-account`'s, and so do Android Emulator and iPhone Simulator, which are in drevantonder/one-apps.
 import { RefusedError, type Env, type JsonObject } from "one";
 
 /** How long what a machine runs (a container, an emulator, a simulator) may go unused before it's stopped. */

@@ -31,7 +31,6 @@ export const FORBIDDEN_ENV_KEYS = new Set([
  */
 export const DEFAULT_SYSTEM_APPS: Record<string, readonly string[]> = {
   "agent-board": [],
-  "android-emulator": [],
   "app-store": [],
   "backups": ["BACKUPS_BUCKET", "BACKUPS_ACCESS_KEY_ID", "BACKUPS_SECRET_ACCESS_KEY"],
   "chrome": [],
@@ -42,7 +41,6 @@ export const DEFAULT_SYSTEM_APPS: Record<string, readonly string[]> = {
   "google-chat-app": ["GOOGLE_CHAT_APP_CREDENTIALS"],
   "home-screen": [],
   "inspector": [],
-  "iphone-simulator": [],
   "notifications": [],
   "remote-shell": [],
   "settings": [],
