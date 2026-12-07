@@ -292,12 +292,10 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
   }
 
   async #artifacts(op: string, a: Record<string, any>, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
-    const prefix = this.ctx.props.prefix ?? "";
     const keyOf = (key: string) => {
       if (key.includes("..") || key.startsWith("/")) throw new Error(JSON.stringify({ name: "RefusedError", message: `${key} isn't a blob's name` }));
-      return `${prefix}${key}`;
+      return key;
     };
-    const strip = (key: string) => key.slice(prefix.length);
     switch (op) {
       case "list": {
         const listed = await bucket.page(this.env, {
@@ -309,25 +307,25 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
         });
         return {
           value: {
-            objects: listed.objects.map((o) => ({ key: strip(o.key), etag: o.etag, size: o.size })),
+            objects: listed.objects,
             truncated: listed.truncated,
-            delimitedPrefixes: listed.delimitedPrefixes.map(strip),
+            delimitedPrefixes: listed.delimitedPrefixes,
             ...(listed.cursor ? { cursor: listed.cursor } : {}),
           },
         };
       }
       case "head": {
         const got = await bucket.head(this.env, keyOf(String(a.key ?? "")));
-        return { value: got ? { key: strip(got.key), size: got.size, etag: got.etag } : null };
+        return { value: got };
       }
       case "get": {
         const got = await bucket.get(this.env, keyOf(String(a.key ?? "")));
         if (!got) return { value: null };
-        return { value: { key: strip(got.key), size: got.size, etag: got.etag }, body: got.bytes };
+        return { value: { key: got.key, size: got.size, etag: got.etag }, body: got.bytes };
       }
       case "put": {
         const wrote = await bucket.putIf(this.env, keyOf(String(a.key ?? "")), body ?? new Uint8Array(), { onlyIf: a.onlyIf, httpMetadata: a.httpMetadata });
-        return { value: wrote ? { key: strip(wrote.key), size: wrote.size, etag: wrote.etag, httpMetadata: wrote.httpMetadata } : null };
+        return { value: wrote };
       }
       case "delete": {
         for (const key of (Array.isArray(a.keys) ? a.keys : []) as string[]) await bucket.remove(this.env, keyOf(key));
