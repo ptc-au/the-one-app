@@ -21,9 +21,12 @@ An app of this repo is live on the owner's network seconds after you deploy it, 
     one deploy --name <app> --files-from apps/<app>     # the commit pushed to main
     one deploy https://github.com/ptc-au/the-one-app --name <app> --path apps/<app> --ref <commit>   # back to an earlier one
 
-What's live is a commit: uncommitted changes are tested on a local network (`tooling/network`), never deployed here.
-The build sandbox compiles first and rejects with the compile error while keeping the running build. Deploying reaches
-this network only; every other network picks up updated core apps on the next edge release (`release`).
+The app is built on this machine, with Bun and git (if one is missing, `one deploy` says which; install it, or pass
+`--sandbox` to have the network's build sandbox build it from the pushed commit). It compiles first and rejects with the
+compile error while keeping the running build. What's live is a commit, built from it: with uncommitted changes the
+listing says `dirty`, so test those on a local network (`tooling/network`) and deploy a commit. Deploying reaches
+this network only; every other network picks up updated core apps on the next edge release (`release`), which carries
+each core app built in the release's run.
 
 To run a device tool on a specific machine (for example, Remote Shell on Windows), pass `--device <name>`:
 

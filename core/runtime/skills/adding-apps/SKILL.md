@@ -21,6 +21,10 @@ Adding one for the person themselves needs nothing more; for a group or the netw
 who isn't asks one of them to, themselves: the network takes no requests. Once it's added, it runs for whoever it's
 for: the person, the group's members, or everyone.
 
+Adding one builds it on this machine, with Bun and git, and the build loads the app's own code to list its screens and
+tools, so read it before the first deploy and not after. If Bun or git is missing, ask the person to install it
+(https://bun.sh/install); `--sandbox` has the network's build sandbox build it instead, which keeps it off this machine.
+
 Clone the repo (`git clone`), or for a repo of the network's own Git Repos, `git clone one::users/<name>/made/git-repos/<repo>`,
 and check out the commit you'll add, so what's added is what you read. Then read it, and use your judgment as you
 go. What matters:

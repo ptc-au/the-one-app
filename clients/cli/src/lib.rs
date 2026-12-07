@@ -6,6 +6,7 @@
 
 mod deploy;
 mod events;
+mod local;
 mod mcp;
 pub mod serving;
 mod tasks;
@@ -119,6 +120,7 @@ enum Parsed {
     Events(events::Command),
     DeployFolder(Vec<String>),
     DeployRepo(deploy::RepoArgs),
+    UpdateApp { name: String },
     Tool(Vec<String>),
 }
 
@@ -148,6 +150,8 @@ fn parse(args: &[String]) -> std::result::Result<Parsed, Refused> {
         ["events", ..] => events::parse(&args[1..]).map(Parsed::Events),
         ["deploy", ..] if words.contains(&"--files-from") => Ok(Parsed::DeployFolder(args.to_vec())),
         ["deploy", repo, ..] if !repo.starts_with("--") => deploy::parse_repo(repo, &args[2..]).map(Parsed::DeployRepo),
+        ["apps", "update", ..] if words.contains(&"--sandbox") => Ok(Parsed::Tool(args.iter().filter(|arg| *arg != "--sandbox").cloned().collect())),
+        ["apps", "update", "--name", name] if !name.starts_with("--") => Ok(Parsed::UpdateApp { name: (*name).to_owned() }),
         _ => Ok(Parsed::Tool(args.to_vec())),
     }
 }
@@ -241,6 +245,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         Parsed::Events(events_cmd) => printed(events::run(&client, events_cmd).await?),
         Parsed::DeployFolder(deploy_args) => deploy::deploy_folder(&client, &deploy_args).await?,
         Parsed::DeployRepo(repo_args) => deploy::deploy_repo(&client, repo_args).await?,
+        Parsed::UpdateApp { name } => deploy::update(&client, &name).await?,
         Parsed::Tool(tool_args) => command(&client, &tool_args).await?,
     };
     client.close().await;

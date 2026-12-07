@@ -18,6 +18,6 @@ to an App Library at once, theirs, a group's they own or everyone's (`library_ad
 (`soft-delete restore`), as everything deleted is.
 
 Add App takes a git URL, such as a GitHub repo's: only network owners can add an app from outside the network, which
-the network builds once (`deploy`'s `store`) and puts in their App Library. It runs in a sandbox with normal app
+the network builds once, in its build sandbox, which is for whoever has no machine to build on (`deploy`'s `store`), and puts in their App Library. It runs in a sandbox with normal app
 permissions, and only for whoever adds it to an App Library: it keeps each person's own data apart and reaches only
 its own data, blobs, and the tools its caller can reach.

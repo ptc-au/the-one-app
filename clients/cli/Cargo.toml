@@ -14,6 +14,7 @@ dirs = "7"
 flate2 = "1"
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
+tempfile = "3"
 # Ctrl+C cancels the call it's waiting on.
 tokio = { workspace = true, features = ["signal"] }
 

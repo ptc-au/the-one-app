@@ -47,7 +47,7 @@ Every server that has Podman (rootless where it can be) runs containers by itsel
 can't says what it lacks in `machines` (`lacks`), in Settings and in Device Load, and runs them once it has it.
 
 `cloudflare` is a machine too, always on: it's where `create` goes when none of the user's machines is on, and when
-`machine: "cloudflare"` asks. It runs only its own image, `sandbox` (Bun, Node, Git and a C toolchain, to build apps in), and
+`machine: "cloudflare"` asks. It runs only its own image, `sandbox` (Bun, Node, Git and a C toolchain, to build the apps no machine of the person's can: the App Store's and a pushed repo's, or a deploy asked to with `--sandbox`), and
 does `exec` (in `/workspace`), `read_file`, `write_file`, `stop`, `start`, `remove` and `list`. It has no desktop or screen, `commit`, ports,
 mounts, restart policy, `logs` or secrets for `exec`: those say so and name the machines that do. Its files are gone as it
 stops, which Cloudflare does itself two hours after it was last used; `start` brings back an empty one.

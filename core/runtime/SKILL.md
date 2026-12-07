@@ -199,3 +199,14 @@ bun core/runtime/check/check.ts <app-dir> [--untrusted]
 
 Strict tsgo against these types and the UI library's, and the few rules types can't say
 (`core/runtime/check/README.md`).
+
+## Deploying
+
+```sh
+one deploy --name <app> --files-from apps/<app>     # from a folder of a git repo, on its default branch
+```
+
+The app is built on the machine you run this on, with Bun and git, and what's sent is its source and its build, which the
+network checks loads and lists. The listing says the commit it was built from, and `dirty` where the files had changes not
+committed. If Bun or git is missing it says so: ask the person to install it (https://bun.sh/install) and run it again. The
+network's build sandbox is only for a machine that can't (`--sandbox`, from the commit the repo's remote has).

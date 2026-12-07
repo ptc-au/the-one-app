@@ -40,7 +40,7 @@ Run `tooling/release` in the foreground or wait with your harness's background w
 
 | Changed | Release |
 | --- | --- |
-| One of this repo's apps (`apps/<name>/`) | `one deploy --name <name> --files-from apps/<name>` once on `main` (and `ptc deploy` if PTC runs it). Other networks pick up core app changes automatically on the next edge release |
+| One of this repo's apps (`apps/<name>/`) | `one deploy --name <name> --files-from apps/<name>` once on `main` (and `ptc deploy` if PTC runs it), built on your machine with Bun and git. Other networks pick up core app changes automatically on the next edge release, which carries every core app built in its run |
 | An app in a network's own repo | `one deploy --name <name> --files-from apps/<name>` from that repo; rebase instead of `--force` if a newer commit is live |
 | An app's native binary (`server/bin/`) | `tooling/programs`, then `tooling/publish-programs` once on `main` |
 | An app's container image (`server/<folder>/Dockerfile` or inputs) | `tooling/publish-images` once on `main`, then deploy the app |
