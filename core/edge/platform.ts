@@ -894,10 +894,12 @@ async function blobsCall(env: Env, whose: Whose, isArtifacts: boolean, op: strin
     case "put": {
       const key = keyOf(String(a.key ?? ""));
       const full = `${base}${key}`;
-      const wrote = await bucket.putIf(env, full, stream ?? body ?? new Uint8Array(), {
+      const size = typeof a.size === "number" ? a.size : undefined;
+      const payload = stream && size === undefined ? new Uint8Array(await new Response(stream).arrayBuffer()) : (stream ?? body ?? new Uint8Array());
+      const wrote = await bucket.putIf(env, full, payload, {
         onlyIf: a.onlyIf,
         httpMetadata: a.httpMetadata,
-        size: typeof a.size === "number" ? a.size : undefined,
+        size: payload instanceof Uint8Array ? payload.byteLength : size,
       });
       if (wrote && isArtifacts && full.startsWith("network/deployed/")) {
         await deployDo(env, (d) => d.changed()).catch(() => {});
