@@ -1,7 +1,7 @@
 // The network's servers and clients, as the rest of the edge needs them: who the network's servers are (`servers`),
 // whether a key is one of the network's own (`admits`), what an app's part is given of them (`Network`) and the blobs
-// an app's part writes for its app's servers (`Own`), the active-server lookup (`/network/server`), and the few blobs
-// the edge itself reads (`networkApp`, `firstOwn`, `latestTelemetry`). The edge holds the network's bucket credentials
+// an app's part writes for its app's servers (`Own`), the active-server lookup (`/network/server`), a call of an app on
+// Workers a server passes on (`/network/actor`), and the few blobs the edge itself reads (`networkApp`, `firstOwn`, `latestTelemetry`). The edge holds the network's bucket credentials
 // for those. A server doesn't ask it for the bucket: each holds credentials for its network's bucket itself and sends
 // S3's conditional requests (`If-Match`, `If-None-Match`) to it directly, as `core/runtime/src/database/bucket.rs` does.
 import { WorkerEntrypoint } from "cloudflare:workers";
@@ -10,6 +10,7 @@ import { presence } from "./relay/common.ts";
 import { durable } from "./durable.ts";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
+import type { ActorCall } from "./actor/actor.ts";
 import { problem } from "./status.ts";
 
 /** A W3C `traceparent`: its trace and span. */
@@ -67,6 +68,17 @@ export default {
     if (pathname === "/presigner/servers" && request.method === "GET") {
       if (!(await admits(env, by, request.headers.get("one-token")))) return problem(403, "This network doesn't know you");
       return Response.json({ servers: await servers(env) });
+    }
+    // A call of an app's function a server runs on Workers, which it has decided may run (`actor/actor.ts`).
+    if (pathname === "/network/actor" && request.method === "POST") {
+      if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers run its apps' Actors");
+      const call: ActorCall = JSON.parse(body);
+      // Not tried again: a mutation that ran once isn't run twice. What failed here is the call's failure, said as the
+      // app's code's would be.
+      const answer = await durable(env.ACTORS, `${call.app}/${call.name}`, (actor) => actor.run(call), { repeat: false }).catch((error: Error) => ({
+        error: JSON.stringify({ name: "Error", message: `${call.app}'s Actor on Workers failed: ${error.message}` }),
+      }));
+      return Response.json(answer);
     }
     return problem(404, "The network's active server is at /network/server");
   },

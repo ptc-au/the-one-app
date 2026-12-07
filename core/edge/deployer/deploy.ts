@@ -377,6 +377,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
       ...(config.images ? [{ name: config.images.binding, type: "images" }] : []),
       ...(config.version_metadata ? [{ name: config.version_metadata.binding, type: "version_metadata" }] : []),
       ...(config.assets?.binding ? [{ name: config.assets.binding, type: "assets" }] : []),
+      ...(config.worker_loaders ?? []).map(({ binding }: { binding: string }) => ({ name: binding, type: "worker_loader" })),
     ],
     ...(containers && { containers }),
     compatibility_date: config.compatibility_date,
@@ -415,7 +416,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
 }
 
 /** The config keys this deploys, which are all a Worker of the edge has: one with more is refused rather than deployed without it. */
-const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "d1_databases", "pipelines", "images", "version_metadata", "assets", "containers", "exports"]);
+const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "d1_databases", "pipelines", "images", "version_metadata", "assets", "containers", "exports", "worker_loaders"]);
 function checkConfig(name: string, config: Record<string, unknown>) {
   const unknown = Object.keys(config).filter((key) => !KNOWN.has(key));
   if (unknown.length) throw new Error(`${name}'s config has ${unknown.join(", ")}, which the deploy doesn't upload: add it to \`deployer/deploy.ts\``);

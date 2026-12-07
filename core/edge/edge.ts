@@ -19,6 +19,7 @@ export { Network, Own } from "./network.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
 export { Seen } from "./mcp/seen.ts";
+export { AppActor, Platform } from "./actor/actor.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {

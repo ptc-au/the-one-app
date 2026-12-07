@@ -10,15 +10,17 @@
   // A release tells the edge it has published (`/relay/released`), and every five minutes it reads what the core has
   // released anyway, which the network's servers take (`updater/core.ts`): a network the release doesn't know of hears so.
   "triggers": { "crons": ["*/5 * * * *"] },
-  // The rules every agent is told first (`mcp/rules.md`) and Vault's sign-in callback page (`vault/page/index.html`), as text.
-  "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html"] }],
+  // The rules every agent is told first (`mcp/rules.md`), Vault's sign-in callback page (`vault/page/index.html`) and the
+  // modules an app's Dynamic Worker is given beside its own code (`actor/*.dynamic.js`), as text.
+  "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html", "**/*.dynamic.js"] }],
   // The network's updater (`updater/updater.ts`), which takes a deploy's code once it's idle, or after 5 seconds where it's busy; and
   // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); and who's here (`relay/presence.ts`).
   "durable_objects": {
     "bindings": [
       { "name": "UPDATER", "class_name": "NetworkUpdater" },
       { "name": "SEEN", "class_name": "Seen" },
-      { "name": "PRESENCE", "class_name": "Presence" }
+      { "name": "PRESENCE", "class_name": "Presence" },
+      { "name": "ACTORS", "class_name": "AppActor" }
     ],
     "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
   },
@@ -28,8 +30,10 @@
     { "tag": "v3", "new_sqlite_classes": ["Presence"] },
     { "tag": "v4", "new_sqlite_classes": ["Writes"] },
     { "tag": "v5", "deleted_classes": ["Writes"] },
-    { "tag": "v6", "deleted_classes": ["Changes"] }
+    { "tag": "v6", "deleted_classes": ["Changes"] },
+    { "tag": "v7", "new_sqlite_classes": ["AppActor"] }
   ],
+  "worker_loaders": [{ "binding": "LOADER" }],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
   // TUNNEL_TOKEN and RELAY_TOKEN the network's tunnels', which `deployer/deploy.ts` gives it (`origin.ts`, `relay/relay.ts`). `wrangler dev` takes them from its environment.
   "secrets": { "required": ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "TUNNEL_TOKEN", "RELAY_TOKEN"] }

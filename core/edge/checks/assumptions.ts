@@ -3,6 +3,18 @@
 
 export const assumptions = [
   {
+    id: "worker-loader",
+    says: "The Worker Loader runs code it's given as a Dynamic Worker: `env.LOADER.get(id, callback)` calls `callback` for the code only where no Worker of that `id` is warm, so a new version of the code needs a new `id`, and a Worker with `globalOutbound: null` reaches no network but through the bindings it's given.",
+    doc: "https://developers.cloudflare.com/dynamic-workers/, https://developers.cloudflare.com/dynamic-workers/usage/bindings/",
+    rulesOut: "an Actor running an app's code from a build other than the one its `id` names (`actor/actor.ts` names it by app, build and edge version)",
+  },
+  {
+    id: "do-facets",
+    says: "A Durable Object's facet (`ctx.facets.get(name, callback)`) is a Durable Object of a Dynamic Worker's class with a SQLite database of its own, kept under its name: it keeps running the class it started with until `ctx.facets.abort(name)`, after which `get` starts it again, with any class, on the same database. A facet can't set an alarm (\"Facets currently cannot set alarms\", workerd, 7 Dec 2026).",
+    doc: "https://developers.cloudflare.com/dynamic-workers/usage/durable-object-facets/",
+    rulesOut: "an app's new build running on the Actor's data while its old one still runs there (`AppActor` aborts the facet on a new build), and an app's alarm being lost (its code sets `AppActor`'s own, through an `RpcTarget` each call brings)",
+  },
+  {
     id: "do-websocket-auto-response",
     says: "A Durable Object's runtime answers a message on a WebSocket it accepted that matches its auto-response's request with its response, without waking the object, and keeps when it last did (`getWebSocketAutoResponseTimestamp`), only while that WebSocket is attached to it: a forced code update or reset ends the WebSockets of the running instance, which answer nothing after.",
     doc: "https://developers.cloudflare.com/durable-objects/api/state/#setwebsocketautoresponse",
