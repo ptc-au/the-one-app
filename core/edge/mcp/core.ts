@@ -718,6 +718,8 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
   }
 
   let actors: string[];
+  const purge = typeof args.subject === "string" && args.subject.startsWith("purge:");
+  if (purge) args = { ...args, subject: String(args.subject).slice(6) };
   if (typeof args.subject === "string") {
     actors = [isSvc ? args.subject : ownerOfApp(app!, args.subject)];
   } else {
@@ -739,7 +741,7 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
     actors = [...found].sort();
   }
 
-  const op = args.purge === true ? "purge" : restore ? "restore" : "snapshot";
+  const op = purge ? "purge" : restore ? "restore" : "snapshot";
   const done: Json[] = [];
   for (const actor of actors) {
     // Prefer root prefix (edge-native); fall back to legacy `runtime/` prefix when restoring older snapshots.
