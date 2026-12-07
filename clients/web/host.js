@@ -131,11 +131,6 @@ const CLIENT = { name: "one-web" }
 /// `google.rpc.Status`'s UNAUTHENTICATED: what the edge answers a browser whose servers don't know it as anyone's (`core/edge/mcp/mcp.ts`).
 const UNAUTHENTICATED = 16
 
-/// What this page has seen of each app's data, as servers answered it (`_meta.session`): each key's newest number, as
-/// Cosmos DB's session token is kept, which each request says.
-/** @type {Record<string, number>} */
-const seen = {}
-
 /// How long this page waits for a server's answer, in milliseconds, where a request says none: what an interactive
 /// client waits, as the app's client has it (`WAITS` in `core/client`).
 const WAITS = 30_000
@@ -163,10 +158,9 @@ async function mcp(method, params = {}) {
   try {
     const headers = { "content-type": "application/json", accept: "application/json, text/event-stream", traceparent: `00-${span.traceId}-${span.spanId}-01` }
     // It says which client it is, as MCP's 2026-07-28 has each request say, as the app's does (`say` in `core/client`).
-    // And what this page has seen of each app's data, which a server answers no older than.
     // And how long it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that stops waits
     // for it for no longer than, and which it gives up after: a request that says no more is waited for `WAITS`.
-    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, session: seen, timeout: WAITS, progressToken: ++tokens, ...params._meta } }
+    const said = { ...params, _meta: { "io.modelcontextprotocol/clientInfo": CLIENT, timeout: WAITS, progressToken: ++tokens, ...params._meta } }
     response = await fetch("/mcp", { method: "POST", headers, signal: AbortSignal.timeout(said._meta.timeout), body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: said }) })
   } catch (error) {
     if (error instanceof DOMException && error.name === "TimeoutError") {
@@ -203,9 +197,6 @@ async function mcp(method, params = {}) {
   // Or that a server is on its way (`NETWORK_WAKING`), as one restarting onto an update or starting from asleep is: it's online, and asks again.
   // None answering is said in the status of a plain answer, and in the answer of a stream, whose status was said before it was known.
   answered(!(response.status === 503 || says("NO_SERVER_ANSWERED")) || says("NETWORK_ASLEEP"), says("NETWORK_WAKING"))
-  for (const [key, number] of Object.entries(result?._meta?.session ?? {})) {
-    if (typeof number === "number" && !(seen[key] >= number)) seen[key] = number
-  }
   ended(error?.message ?? (result?.isError ? (result.content?.[0]?.text ?? "The tool failed") : undefined))
   if (error) throw Object.assign(new Error(error.message), { code: error.code, data: error.data })
   if (method === "tools/call") await keepFiles(result)

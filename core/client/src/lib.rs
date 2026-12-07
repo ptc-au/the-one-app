@@ -517,10 +517,6 @@ pub struct Client {
     /// The idempotency key of each write answered with a task, by its `taskId`, until the task is seen ended: what
     /// opens an answer the task keeps sealed (`rpc::opened_task`).
     tasks: std::sync::Mutex<std::collections::HashMap<String, String>>,
-    /// What this device has seen of each app's data, as servers answered it (`_meta.session`), which each request says,
-    /// so whichever server answers next answers no older (`OneCore.Call.session/2`), as Cosmos DB's session token
-    /// is kept. It's kept in its home (`session`), as `one` is a new run for each command.
-    session: std::sync::Mutex<serde_json::Map<String, Value>>,
     /// What this client says of itself in what it records (`report`), as OpenTelemetry's resource attributes say a
     /// service: which client it is (`service.name`), its build, its device's name and its operating system, until its
     /// SDK is made, as it first records something (`telemetry`).
@@ -607,12 +603,10 @@ impl Client {
         let listing = Mutex::default();
         let resource = Arc::new(std::sync::RwLock::new(resource(service)));
         let address = config.map(|config| config.address);
-        let session = fs::read(home.join("session")).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default();
-        let session = std::sync::Mutex::new(session);
         let client = Arc::new_cyclic(|me| Self {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
             again: Arc::default(), approval: Arc::default(), link, peer, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
-            listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
+            listed, listing, tasks: std::sync::Mutex::default(), resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
             waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), relinked: Arc::default(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
         client.panics();

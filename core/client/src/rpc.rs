@@ -393,8 +393,7 @@ impl Client {
             span.end();
             self.telemetry().operation_duration.record(began.elapsed().as_secs_f64(), &measured);
         }
-        if let Ok(response) = &response {
-            self.seen(response);
+        if response.is_ok() {
             self.send_soon();
         }
         match response {
@@ -557,34 +556,6 @@ impl Client {
         }
         if request["method"] == "tools/call" && request["params"]["_meta"]["direct"].is_null() {
             request["params"]["_meta"]["direct"] = json!(true);
-        }
-        let session = self.session.lock().expect("no ask panics");
-        if !session.is_empty() && request["params"]["_meta"]["session"].is_null() {
-            request["params"]["_meta"]["session"] = Value::Object(session.clone());
-        }
-    }
-
-    /// Keeps what a server answered this device has seen (`_meta.session`), each key's newest, in its home too.
-    fn seen(&self, response: &[u8]) {
-        let Ok(answer) = serde_json::from_slice::<Value>(response) else { return };
-        let Some(seen) = answer["result"]["_meta"]["session"].as_object() else { return };
-        let mut session = self.session.lock().expect("no ask panics");
-        let was = session.clone();
-        for (key, number) in seen {
-            let Some(number) = number.as_u64() else { continue };
-            if session.get(key).and_then(Value::as_u64).is_none_or(|had| had < number) {
-                session.insert(key.clone(), json!(number));
-            }
-        }
-        // Written whole and renamed into place, as several `one` runs may at once. One that isn't kept leaves the
-        // next run asking only as new as it had, no worse than a device that has seen nothing.
-        if *session != was {
-            let writing = self.home.join(format!("session.{}", std::process::id()));
-            let written = std::fs::write(&writing, Value::Object(session.clone()).to_string())
-                .and_then(|()| std::fs::rename(&writing, self.home.join("session")));
-            if let Err(why) = written {
-                eprintln!("this device's session isn't kept: {why}");
-            }
         }
     }
 
