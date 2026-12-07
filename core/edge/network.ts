@@ -131,15 +131,6 @@ export class Own extends WorkerEntrypoint<Env, { app: string }> {
   }
 }
 
-export async function getKept(env: Env, key: string): Promise<ArrayBuffer | null> {
-  const got = await env.R2.get(key);
-  return got && got.arrayBuffer();
-}
-
-export async function putKept(env: Env, key: string, body: ArrayBuffer): Promise<void> {
-  await env.R2.put(key, body);
-}
-
 export async function readBlob(env: Env, key: string): Promise<{ text: string; tag: string } | null> {
   const got = await env.R2.get(key);
   return got && { text: await got.text(), tag: got.etag };

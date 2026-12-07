@@ -6,7 +6,7 @@
 // housekeeping (`Platform`, `one/platform`), until those services are ported here.
 //
 // Its one alarm is the sooner of the app's own (what its code sets) and the next snapshot (`Timers`). A snapshot is the
-// database as the messages of a move (`move.js`), compressed, kept in the network's bucket in the Actor's own
+// database as the lines of a move (`move.js`), compressed, kept in the network's bucket in the Actor's own
 // folder (`<subject>/own/<app>/workers/snapshot`), where Backups finds it with everything else; `restore` puts it back.
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { durable } from "../durable.ts";
@@ -438,7 +438,7 @@ type Facet = {
     alarm: Alarm,
   ): Promise<Answer & { wrote: boolean; pending?: boolean }>;
   move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
-  dump(alarm: Alarm): Promise<{ manifest: unknown; messages: unknown[] }>;
+  dump(alarm: Alarm): Promise<ReadableStream<Uint8Array>>;
   runAlarm(
     call: { subject: string | null; env?: Record<string, string>; address?: string | null },
     platform: Fetcher,

@@ -1,39 +1,62 @@
-// Moves an Actor's database between the server and its facet's SQLite (`apps_move_data`, `core/runtime/src/database/export.rs`),
-// as messages: `begin` (what the database is), `rows` (a table's statements), `finish` (verify it, byte for byte).
-// `takeMove` takes them in. `dump` gives them out, as a snapshot is made of them (`actor.ts`): the same messages, so a
-// snapshot restores through `takeMove` and is read by the server as a move is.
+// Moves an Actor's database as messages (`apps_snapshot`, `apps_restore`): `begin` (what the database is), `rows` (a
+// table's statements), `finish` (swap it in). `takeMove` takes them in. `dumpMove` gives them out as a stream of lines,
+// one JSON message each, which a snapshot keeps (`snapshots.ts`) and which restores through `takeMove`.
 //
 // An Actor's facet's `move(message)` is `takeMove(...)`. It answers for a message sent twice and for a move cut off and
-// begun again, and a move in replaces whatever the database held.
+// begun again. A move in loads its rows into staging tables, and `finish` swaps them for the database in one
+// transaction, so a move that fails part way leaves the database as it was.
 
+/** The staging tables' name prefix, and the move's own state table, which the database's snapshots leave out. */
+const OWN = "data_move";
 
-/** The rows a table's hashed block holds: `BLOCK` in `export.rs`. */
-const BLOCK = 1024;
+const STATE = `create table if not exists ${OWN} (key text primary key, value text not null)`;
 
-const STATE = "create table if not exists data_move (key text primary key, value text not null)";
+const quoteName = (name) => `"${String(name).replaceAll('"', '""')}"`;
+const staging = (name) => quoteName(`${OWN}_${name}`);
+
+const NAME = '"(?:[^"]|"")+"|`[^`]+`|\\[[^\\]]+\\]|\\w+';
+const unquote = (name) => (/^["`[]/.test(name) ? name.slice(1, -1).replaceAll('""', '"') : name);
+
+/**
+ * A table's `create` statement, for a staging table of its own: its name, and the names of the tables its foreign keys
+ * refer to, are the staging tables', as SQLite or an app wrote them. `names` are all the tables'.
+ */
+function stagedCreate(name, create, names) {
+  const found = new RegExp(`^\\s*create\\s+table\\s+(?:if\\s+not\\s+exists\\s+)?(${NAME})`, "i").exec(create);
+  if (!found) throw new Error(`can't find the name of ${name} in its create statement`);
+  const end = found.index + found[0].length;
+  const renamed = `${create.slice(0, end - found[1].length)}${staging(name)}${create.slice(end)}`;
+  return renamed.replace(new RegExp(`\\breferences\\s+(${NAME})`, "gi"), (all, to) => {
+    const table = names.find((n) => n.toLowerCase() === unquote(to).toLowerCase());
+    return table === undefined ? all : `references ${staging(table)}`;
+  });
+}
 
 export async function takeMove(storage, message) {
   const { sql } = storage;
   sql.exec(STATE);
-  const get = (key) => sql.exec("select value from data_move where key = ?", key).toArray()[0]?.value;
+  // Foreign keys are checked at the end of the transaction, so the order rows and tables come in doesn't matter within it.
+  const deferred = (work) =>
+    storage.transactionSync(() => {
+      sql.exec("pragma defer_foreign_keys = on");
+      return work();
+    });
+  const get = (key) => sql.exec(`select value from ${OWN} where key = ?`, key).toArray()[0]?.value;
   const set = (key, value) =>
-    sql.exec("insert into data_move (key, value) values (?, ?) on conflict (key) do update set value = excluded.value", key, value);
+    sql.exec(`insert into ${OWN} (key, value) values (?, ?) on conflict (key) do update set value = excluded.value`, key, value);
 
   if (message.op === "begin") {
     const { from, manifest } = message;
     if (get("done") === from) return { done: true };
     return storage.transactionSync(() => {
       if (get("from") !== from) {
-        // What's here is an earlier copy, or the Actor's own data being restored over: this one replaces it.
-        for (const { name } of sql.exec("select name from sqlite_schema where type = 'table' and name not like 'sqlite_%' and name not like '_cf_%'").toArray()) {
-          if (name !== "data_move") sql.exec(`drop table "${String(name).replaceAll('"', '""')}"`);
+        // What's staged is an earlier copy: this one replaces it. The database itself isn't touched until `finish`.
+        for (const { name } of sql.exec("select name from sqlite_schema where type = 'table' and substr(name, 1, 10) = ?", `${OWN}_`).toArray()) {
+          sql.exec(`drop table ${quoteName(name)}`);
         }
-        sql.exec("delete from data_move");
-        for (const table of manifest.tables) sql.exec(table.create);
-        // A Durable Object's SQL takes no `pragma user_version`: how many migrations ran is in `migrations_ran`
-        // (`facet.dynamic.js`), which also keeps a facet that starts meanwhile from running them over what's here.
-        sql.exec("create table migrations_ran (ran integer not null)");
-        sql.exec("insert into migrations_ran values (?)", manifest.user_version);
+        sql.exec(`delete from ${OWN}`);
+        const names = manifest.tables.map((table) => table.name);
+        for (const table of manifest.tables) sql.exec(stagedCreate(table.name, table.create, names));
         set("from", from);
         set("manifest", JSON.stringify(manifest));
         for (const table of manifest.tables) set(`next:${table.name}`, "0");
@@ -49,62 +72,47 @@ export async function takeMove(storage, message) {
     const next = Number(get(`next:${table}`));
     if (first < next) return { next }; // taken already
     if (first > next) throw new Error(`${table} is at row ${next}, not ${first}`);
-    storage.transactionSync(() => {
+    const prefix = `insert into ${quoteName(table)}`;
+    deferred(() => {
       for (const { sql: query, params = [] } of statements) {
-        sql.exec(query, ...params.map((p) => (p !== null && typeof p === "object" ? bytes(p.blob) : p)));
+        if (!query.startsWith(prefix)) throw new Error(`a statement of ${table} doesn't start with "${prefix}"`);
+        sql.exec(`insert into ${staging(table)}${query.slice(prefix.length)}`, ...params.map((p) => (p !== null && typeof p === "object" ? bytes(p.blob) : p)));
       }
       set(`next:${table}`, String(first + count));
     });
     return { next: first + count };
   }
+
+  // finish: `rows` is how many rows each table holds.
+  if (get("done") === message.from) return { ok: true, found: JSON.parse(get("found")) };
   const manifest = JSON.parse(get("manifest"));
-  const problems = [];
-  storage.transactionSync(() => {
-    if (!get("after")) {
-      for (const statement of manifest.after) sql.exec(statement);
-      set("after", "1");
-    }
-  });
   const found = {};
+  const problems = [];
   for (const table of manifest.tables) {
-    found[table.name] = await digest(sql, table);
-    if (found[table.name].rows !== table.rows || found[table.name].sha256 !== table.sha256) problems.push(table.name);
+    found[table.name] = Number(sql.exec(`select count(*) as n from ${staging(table.name)}`).toArray()[0].n);
+    if (found[table.name] !== message.rows[table.name]) problems.push(table.name);
   }
-  const created = sql
-    .exec("select sql from sqlite_schema where sql is not null and name not like 'sqlite_%' and name not like '_cf_%' and name not in ('data_move', 'migrations_ran') order by rowid")
-    .toArray();
-  if ((await sha256(new TextEncoder().encode(created.map((r) => `${r.sql}\0`).sort().join("")))) !== manifest.schema_sha256) problems.push("schema");
   if (problems.length > 0) return { ok: false, problems, found };
+  deferred(() => {
+    const live = sql
+      .exec("select type, name from sqlite_schema where type in ('table', 'view') and name not like 'sqlite_%' and name not like '_cf_%'")
+      .toArray()
+      .filter(({ name }) => !String(name).startsWith(OWN));
+    for (const { type, name } of live) sql.exec(`drop ${type} ${quoteName(name)}`);
+    for (const table of manifest.tables) sql.exec(`alter table ${staging(table.name)} rename to ${quoteName(table.name)}`);
+    for (const statement of manifest.after) sql.exec(statement);
+    // A Durable Object's SQL takes no `pragma user_version`: how many migrations ran is in `migrations_ran`
+    // (`facet.dynamic.js`), which also keeps a facet that starts meanwhile from running them over what's here.
+    sql.exec("create table migrations_ran (ran integer not null)");
+    sql.exec("insert into migrations_ran values (?)", manifest.user_version);
+    set("found", JSON.stringify(found));
+    set("done", message.from);
+  });
   if (manifest.alarm !== null) await storage.setAlarm(manifest.alarm);
   else await storage.deleteAlarm();
-  set("done", message.from);
   return { ok: true, found };
 }
 
-/** A table's rows and hash, as `export.rs` makes them. */
-async function digest(sql, table) {
-  const encoder = new TextEncoder();
-  const blocks = [];
-  let rows = 0;
-  let block = [];
-  const close = async () => blocks.push(await digestBytes(encoder.encode(block.join(""))));
-  for (const row of sql.exec(table.select)) {
-    block.push(`${Object.values(row)[0]}\n`);
-    rows++;
-    if (rows % BLOCK === 0) {
-      await close();
-      block = [];
-    }
-  }
-  if (rows % BLOCK !== 0) await close();
-  const all = new Uint8Array(blocks.length * 32);
-  blocks.forEach((b, i) => all.set(b, i * 32));
-  return { rows, sha256: hex(await digestBytes(all)) };
-}
-
-const digestBytes = async (data) => new Uint8Array(await crypto.subtle.digest("SHA-256", data));
-const hex = (b) => [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-const sha256 = async (data) => hex(await digestBytes(data));
 const bytes = (base64) => Uint8Array.from(atob(base64), (c) => c.charCodeAt(0)).buffer;
 
 /** The most a statement of a snapshot holds: a Durable Object's SQL takes at most 100 KB a statement. */
@@ -112,8 +120,7 @@ const STATEMENT = 60_000;
 /** The rows of one message. */
 const MESSAGE = 512_000;
 
-const quoteName = (name) => `"${String(name).replaceAll('"', '""')}"`;
-/** The SQL text of a value, exact: integers and blobs by `quote`, reals to 17 digits (`value_sql` in `export.rs`). */
+/** The SQL text of a value, exact: integers and blobs by `quote`, reals to 17 digits. */
 const valueSql = (column) => {
   const c = quoteName(column);
   return `case typeof(${c}) when 'integer' then cast(${c} as text) when 'real' then printf('%!.17g', ${c}) else quote(${c}) end`;
@@ -124,105 +131,118 @@ const base64 = (buffer) => {
   for (let at = 0; at < bytes.length; at += 8192) text += String.fromCharCode(...bytes.subarray(at, at + 8192));
   return btoa(text);
 };
-/** What the move itself keeps in the database, which isn't the app's. */
-const OWN = ["data_move", "migrations_ran"];
 
 /**
- * The database as the messages of a move: its `manifest` (what `manifest` in `export.rs` says of a SQLite file) and the
- * `messages` of every table's rows, in the order `takeMove` takes them. `alarm` is the app's own alarm, or null.
+ * The database as a stream of lines, each a JSON message and a newline: a header with the `manifest` (its tables'
+ * `create` statements, the other schema objects to create after, `alarm`, the app's own alarm or null), a `rows` message
+ * for each batch of a table's rows, in the order `takeMove` takes them, and last how many rows each table had.
+ *
+ * Rows are read a batch at a time, by the table's key, as the stream is read, so the database is never held in memory.
+ * A write between two batches shows in the later ones: a table's rows are from one moment each, the tables
+ * from slightly different moments.
  */
 export async function dumpMove({ sql }, alarm) {
   const objects = sql
     .exec("select type, name, tbl_name, sql from sqlite_schema where sql is not null and name not like 'sqlite_%' and name not like '_cf_%' order by rowid")
     .toArray()
-    .filter((o) => !OWN.includes(o.name) && !OWN.includes(o.tbl_name));
-  const tables = [];
-  const after = [];
-  for (const o of objects) {
-    if (o.type === "table") tables.push(o);
-    else after.push(o.sql);
-  }
+    .filter((o) => o.name !== "migrations_ran" && o.tbl_name !== "migrations_ran" && !o.name.startsWith(OWN) && !o.tbl_name.startsWith(OWN));
+  const tables = objects.filter((o) => o.type === "table").map((o) => tableOf(sql, o));
   const manifest = {
     user_version: sql.exec("select ran from migrations_ran").toArray()[0]?.ran ?? 0,
-    tables: [],
-    after,
+    tables: tables.map(({ name, create }) => ({ name, create })),
+    after: objects.filter((o) => o.type !== "table").map((o) => o.sql),
     alarm,
-    schema_sha256: await sha256(new TextEncoder().encode(objects.map((o) => `${o.sql}\0`).sort().join(""))),
   };
-  for (const { name, sql: create } of tables) {
-    const columns = sql.exec("select name from pragma_table_xinfo(?) where hidden = 0", name).toArray().map((c) => c.name);
-    let order;
-    try {
-      sql.exec(`select rowid from ${quoteName(name)} limit 0`).toArray();
-      order = "rowid";
-    } catch {
-      order = sql.exec("select name from pragma_table_info(?) where pk > 0 order by pk", name).toArray().map((c) => quoteName(c.name)).join(", ");
-    }
-    const table = {
-      name,
-      create,
-      select: `select '(' || ${columns.map(valueSql).join(" || ',' || ")} || ')' from ${quoteName(name)} order by ${order}`,
-      insert: `insert into ${quoteName(name)}(${columns.map(quoteName).join(", ")}) values `,
-    };
-    Object.assign(table, await digest(sql, table));
-    manifest.tables.push(table);
-  }
-  const messages = [];
-  for (const table of manifest.tables) messages.push(...rowsOf(sql, table));
-  return { manifest, messages };
+  const lines = linesOf(sql, tables, manifest);
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    pull(controller) {
+      const next = lines.next();
+      if (next.done) controller.close();
+      else controller.enqueue(encoder.encode(`${next.value}\n`));
+    },
+  });
 }
 
-/** A table's rows as messages of statements, as `rows` in `export.rs` makes them. */
-function rowsOf(sql, table) {
-  const out = [];
-  let statements = [];
-  let tuples = [];
-  let tupleSize = 0;
-  let first = 0;
-  let count = 0;
-  let size = 0;
-  const flush = () => {
-    if (tuples.length > 0) statements.push({ sql: `${table.insert}${tuples.join(",")}` });
-    tuples = [];
-    tupleSize = 0;
-  };
-  let index = 0;
-  for (const row of sql.exec(table.select)) {
-    const tuple = Object.values(row)[0];
-    index++;
-    if (tuple.length > STATEMENT) {
-      flush();
-      statements.push(bigRow(sql, table, index - 1));
-    } else {
-      if (tupleSize + tuple.length > STATEMENT) flush();
-      tupleSize += tuple.length + 1;
-      tuples.push(tuple);
-    }
-    size += tuple.length;
-    count++;
-    if (size > MESSAGE) {
-      flush();
-      out.push({ table: table.name, first, count, statements });
-      first += count;
-      [count, size, statements] = [0, 0, []];
-    }
+/** What reading a table by its key takes: its columns, and the key to order and page by (`rowid`, or its primary key). */
+function tableOf(sql, { name, sql: create }) {
+  const columns = sql.exec("select name from pragma_table_xinfo(?) where hidden = 0", name).toArray().map((c) => c.name);
+  let key;
+  try {
+    sql.exec(`select rowid from ${quoteName(name)} limit 0`).toArray();
+    key = ["rowid"];
+  } catch {
+    key = sql.exec("select name from pragma_table_info(?) where pk > 0 order by pk", name).toArray().map((c) => quoteName(c.name));
   }
-  flush();
-  if (count > 0) out.push({ table: table.name, first, count, statements });
-  return out;
+  return { name, create, columns, key, insert: `insert into ${quoteName(name)}(${columns.map(quoteName).join(", ")}) values ` };
+}
+
+/** The lines of the dump: header, messages, row counts. */
+function* linesOf(sql, tables, manifest) {
+  yield JSON.stringify({ v: 2, manifest });
+  const rows = {};
+  for (const table of tables) {
+    const keys = table.key.map((_, i) => `${table.key[i]} as "__k${i}"`).join(", ");
+    const tuple = `'(' || ${table.columns.map(valueSql).join(" || ',' || ")} || ')' as "__t"`;
+    const list = table.key.join(", ");
+    let after = null;
+    let limit = 100;
+    let statements = [];
+    let tuples = [];
+    let tupleSize = 0;
+    let first = 0;
+    let count = 0;
+    let size = 0;
+    const flush = () => {
+      if (tuples.length > 0) statements.push({ sql: `${table.insert}${tuples.join(",")}` });
+      tuples = [];
+      tupleSize = 0;
+    };
+    for (;;) {
+      const where = after === null ? "" : `where (${list}) > (${after.map(() => "?").join(", ")})`;
+      const batch = sql.exec(`select ${keys}, ${tuple} from ${quoteName(table.name)} ${where} order by ${list} limit ${limit}`, ...(after ?? [])).toArray();
+      if (batch.length === 0) break;
+      let batchSize = 0;
+      for (const row of batch) {
+        const text = row.__t;
+        const key = table.key.map((_, i) => row[`__k${i}`]);
+        if (text.length > STATEMENT) {
+          flush();
+          statements.push(bigRow(sql, table, key));
+        } else {
+          if (tupleSize + text.length > STATEMENT) flush();
+          tupleSize += text.length + 1;
+          tuples.push(text);
+        }
+        size += text.length;
+        batchSize += text.length;
+        count++;
+        if (size > MESSAGE) {
+          flush();
+          yield JSON.stringify({ table: table.name, first, count, statements });
+          first += count;
+          [count, size, statements] = [0, 0, []];
+        }
+      }
+      after = table.key.map((_, i) => batch[batch.length - 1][`__k${i}`]);
+      limit = Math.max(1, Math.min(1000, Math.floor((MESSAGE * batch.length) / Math.max(batchSize, 1))));
+    }
+    flush();
+    if (count > 0) yield JSON.stringify({ table: table.name, first, count, statements });
+    rows[table.name] = first + count;
+  }
+  yield JSON.stringify({ rows });
 }
 
 /** A row too long for a statement: its values as parameters, a blob in base64. An integer beyond 2^53 can't be one. */
-function bigRow(sql, table, at) {
-  const columns = [...table.insert.slice(table.insert.indexOf("(") + 1, table.insert.lastIndexOf(")")).matchAll(/"((?:[^"]|"")*)"/g)].map((m) => m[1].replaceAll('""', '"'));
-  const order = table.select.split(" order by ").at(-1);
-  const from = table.select.split(" from ").at(-1).split(" order by ")[0];
-  const cells = columns.map((c) => `typeof(${quoteName(c)}) as "t${columns.indexOf(c)}", ${quoteName(c)} as "v${columns.indexOf(c)}"`).join(", ");
-  const row = sql.exec(`select ${cells} from ${from} order by ${order} limit 1 offset ${at}`).toArray()[0];
-  const params = columns.map((_, i) => {
+function bigRow(sql, table, key) {
+  const cells = table.columns.map((c, i) => `typeof(${quoteName(c)}) as "t${i}", ${quoteName(c)} as "v${i}"`).join(", ");
+  const list = table.key.join(", ");
+  const row = sql.exec(`select ${cells} from ${quoteName(table.name)} where (${list}) = (${key.map(() => "?").join(", ")})`, ...key).toArray()[0];
+  const params = table.columns.map((_, i) => {
     const [type, value] = [row[`t${i}`], row[`v${i}`]];
     if (type === "integer" && !Number.isSafeInteger(value)) throw new Error("a long row holds an integer beyond 2^53");
     return type === "blob" ? { blob: base64(value) } : value;
   });
-  return { sql: `${table.insert}(${columns.map(() => "?").join(",")})`, params };
+  return { sql: `${table.insert}(${table.columns.map(() => "?").join(",")})`, params };
 }

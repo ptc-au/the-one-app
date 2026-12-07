@@ -125,3 +125,51 @@ export async function remove(env: Env, key: string): Promise<void> {
 export async function put(env: Env, key: string, body: Uint8Array): Promise<void> {
   await env.R2.put(key, body);
 }
+
+/** The size of a part of a multipart upload. R2 wants every part but the last the same size, and at least 5 MiB. */
+const PART = 8 * 1024 * 1024;
+
+/**
+ * Writes the blob `key` from a stream of unknown length, holding at most a part of it in memory at a time: one put for
+ * what fits in a part, else a multipart upload. R2 discards an upload that's never completed, as one that fails here.
+ * Answers how many bytes it wrote.
+ */
+export async function putStream(env: Env, key: string, body: ReadableStream<Uint8Array>): Promise<number> {
+  let upload: R2MultipartUpload | undefined;
+  const parts: R2UploadedPart[] = [];
+  const part = async (bytes: Uint8Array) => {
+    upload ??= await env.R2.createMultipartUpload(key);
+    parts.push(await upload.uploadPart(parts.length + 1, bytes));
+  };
+  let held: Uint8Array[] = [];
+  let have = 0;
+  let total = 0;
+  const joined = () => {
+    const all = new Uint8Array(have);
+    let offset = 0;
+    for (const chunk of held) (all.set(chunk, offset), (offset += chunk.byteLength));
+    return all;
+  };
+  const reader = body.getReader();
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    held.push(value);
+    have += value.byteLength;
+    total += value.byteLength;
+    // A part is sent once there's more after it, so the last one, which may be small, goes with the upload's end.
+    while (have > PART) {
+      const all = joined();
+      await part(all.subarray(0, PART));
+      held = [all.slice(PART)];
+      have -= PART;
+    }
+  }
+  if (upload === undefined) {
+    await env.R2.put(key, joined());
+    return total;
+  }
+  await part(joined());
+  await upload.complete(parts);
+  return total;
+}

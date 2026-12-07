@@ -1,11 +1,12 @@
 // Every Durable Object of the edge whose SQLite is data a person made (an app's Actor, an events Actor, Encryption,
-// Permissions, Soft Delete) keeps a snapshot of it in the network's bucket, where Backups finds it, and can put it back.
-// A snapshot is the database as the messages of a move (`actor/move.js`), compressed, in the Actor's own folder in the bucket,
-// `<prefix><subject>/own/<app or service>/workers/snapshot`, beside where a server kept the database before. It's taken
-// an hour after a change at the latest, by the object's one alarm, which is whichever is sooner of its own work's and the
-// snapshot's (`Snapshots.arm`). Restoring replays the messages through `takeMove`, which checks every table row by row.
+// Permissions, Soft Delete, Vault) keeps a snapshot of it in the network's bucket, where Backups finds it, and can put it back.
+// A snapshot is the database as the lines of a move (`actor/move.js`), gzipped, written as it's read so the object never holds
+// the database. Each is a version, `<prefix><subject>/own/<app or service>/workers/snapshots/<time>`, and the last few are
+// kept. `workers/snapshot` beside them points at the newest and the ones before it, and is written last, so a dump that fails
+// leaves the last good snapshot the one it points at. It's taken after a change by the object's one alarm, which is
+// whichever is sooner of its own work's and the snapshot's (`Snapshots.arm`). Restoring replays the lines through `takeMove`.
 import { dumpMove, takeMove } from "./actor/move.js";
-import { getKept, putKept } from "./network.ts";
+import { open, put, putStream, read, remove } from "./bucket.ts";
 
 /**
  * How long a changed database waits for its next snapshot, in milliseconds: an hour, so a Backups of any schedule keeps
@@ -17,9 +18,6 @@ const EVERY = 60 * 60 * 1000;
 export type Folder = { prefix: string; name: string; app: string };
 
 const keyOf = ({ prefix, name, app }: Folder) => `${prefix}${name}/own/${app}/workers/snapshot`;
-
-/** The messages of a move a snapshot keeps, as `dumpMove` makes them. */
-export type Dump = { manifest: unknown; messages: unknown[] };
 
 /** When an object's next snapshot is due, and the alarm that's the sooner of that and the object's own. */
 export class Snapshots {
@@ -83,7 +81,7 @@ export class Snapshots {
   }
 
   /** Takes the snapshot if it's due: from the object's alarm. Failures back off into the future instead of re-arming a past time in a tight loop. */
-  async run(env: Env, dump: () => Promise<Dump>): Promise<void> {
+  async run(env: Env, dump: () => Promise<ReadableStream<Uint8Array>>): Promise<void> {
     const due = await this.storage.get<number>("snapshot");
     const folder = await this.storage.get<Folder>("folder");
     if (due === undefined || due > Date.now() || folder === undefined) return;
@@ -106,27 +104,87 @@ export class Snapshots {
   }
 }
 
-/** Keeps the database `dump` gives in the bucket, in place of its last snapshot. */
-export async function keep(env: Env, folder: Folder, dump: () => Promise<Dump>): Promise<Record<string, unknown>> {
-  const { manifest, messages } = await dump();
-  const at = Date.now();
-  const kept = await new Response(new Blob([JSON.stringify({ v: 1, at, manifest, messages })]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-  const key = keyOf(folder);
-  await putKept(env, key, kept);
-  return { key, at, size: kept.byteLength };
+/** How many versions of a snapshot are kept. A bad newest one (a database that was wrong when it was taken) leaves two to take by hand. */
+const VERSIONS = 3;
+
+/** What `workers/snapshot` says: the newest snapshot's key and time, and the versions kept, newest first. */
+type Pointer = { v: 2; at: number; key: string; versions: string[] };
+
+/** The pointer, or null where there's none, or the object's bytes for a snapshot of the first kind, which is the whole database gzipped in that one object. */
+async function pointerOf(env: Env, folder: Folder): Promise<Pointer | Uint8Array | null> {
+  const bytes = await read(env, keyOf(folder));
+  if (bytes === null) return null;
+  return bytes[0] === 0x1f && bytes[1] === 0x8b ? bytes : (JSON.parse(new TextDecoder().decode(bytes)) as Pointer);
 }
 
-/** Puts the last snapshot back as the database, by the messages of a move `take` takes in, each checked. */
+/** Keeps the database `dump` gives in the bucket as the newest version, and the last few before it. */
+export async function keep(env: Env, folder: Folder, dump: () => Promise<ReadableStream<Uint8Array>>): Promise<Record<string, unknown>> {
+  const at = Date.now();
+  const key = `${keyOf(folder)}s/${at}`;
+  const size = await putStream(env, key, (await dump()).pipeThrough(new CompressionStream("gzip")));
+  const was = await pointerOf(env, folder);
+  const versions = [key, ...(was !== null && !(was instanceof Uint8Array) ? was.versions : [])];
+  await put(env, keyOf(folder), new TextEncoder().encode(JSON.stringify({ v: 2, at, key, versions: versions.slice(0, VERSIONS) } satisfies Pointer)));
+  for (const gone of versions.slice(VERSIONS)) await remove(env, gone);
+  return { key, at, size };
+}
+
+/** The lines of a gzipped stream of text. A last line with no newline after it is a stream that was cut short. */
+async function* linesOf(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+  const reader = body.pipeThrough(new DecompressionStream("gzip")).pipeThrough(new TextDecoderStream()).getReader();
+  let rest = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    rest += value;
+    let from = 0;
+    for (let end = rest.indexOf("\n"); end !== -1; end = rest.indexOf("\n", from)) {
+      yield rest.slice(from, end);
+      from = end + 1;
+    }
+    rest = rest.slice(from);
+  }
+  if (rest !== "") throw new Error("the snapshot's last line is cut short");
+}
+
+/** Puts the last snapshot back as the database, by the messages of a move `take` takes in. */
 export async function restore(env: Env, folder: Folder, take: (message: unknown) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
-  const key = keyOf(folder);
-  const kept = await getKept(env, key);
-  if (kept === null) throw new Error(`there's no snapshot of ${folder.app}'s ${folder.name} at ${key}`);
-  const { at, manifest, messages } = (await new Response(new Blob([kept]).stream().pipeThrough(new DecompressionStream("gzip"))).json()) as { at: number } & Dump;
+  const pointerKey = keyOf(folder);
+  const pointer = await pointerOf(env, folder);
+  if (pointer === null) throw new Error(`there's no snapshot of ${folder.app}'s ${folder.name} at ${pointerKey}`);
   // Every restore is a move of its own, so a second isn't taken for the first.
-  const from = `${key}@${at}:${Date.now()}`;
-  await take({ op: "begin", from, manifest });
-  for (const message of messages) await take({ op: "rows", from, message });
-  const finished = await take({ op: "finish", from });
+  let key = pointerKey;
+  let at: number;
+  let finished: Record<string, unknown>;
+  if (pointer instanceof Uint8Array) {
+    const { at: keptAt, manifest, messages } = (await new Response(new Blob([pointer]).stream().pipeThrough(new DecompressionStream("gzip"))).json()) as {
+      at: number;
+      manifest: { tables: { name: string; rows: number }[] };
+      messages: unknown[];
+    };
+    at = keptAt;
+    const from = `${key}@${at}:${Date.now()}`;
+    await take({ op: "begin", from, manifest });
+    for (const message of messages) await take({ op: "rows", from, message });
+    finished = await take({ op: "finish", from, rows: Object.fromEntries(manifest.tables.map((t) => [t.name, t.rows])) });
+  } else {
+    ({ key, at } = pointer);
+    const version = await open(env, key);
+    if (version === null) throw new Error(`${folder.app}'s snapshot ${key} is missing, which ${pointerKey} points at`);
+    const from = `${key}:${Date.now()}`;
+    let rows: Record<string, number> | undefined;
+    let began = false;
+    for await (const line of linesOf(version.response.body!)) {
+      const message = JSON.parse(line);
+      if (!began) {
+        await take({ op: "begin", from, manifest: message.manifest });
+        began = true;
+      } else if (message.rows !== undefined) rows = message.rows;
+      else await take({ op: "rows", from, message });
+    }
+    if (rows === undefined) throw new Error(`${folder.app}'s snapshot ${key} is cut short`);
+    finished = await take({ op: "finish", from, rows });
+  }
   if (finished.ok !== true) throw new Error(`${folder.app}'s snapshot doesn't match what was restored: ${JSON.stringify(finished)}`);
   return { key, at, restored: true, found: finished.found };
 }

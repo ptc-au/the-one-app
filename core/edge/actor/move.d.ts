@@ -5,9 +5,7 @@ export function takeMove(
   storage: { sql: SqlStorage; transactionSync<T>(closure: () => T): T; setAlarm(at: number): unknown; deleteAlarm(): unknown },
   message: unknown,
 ): Promise<Record<string, unknown>>;
-export function dumpMove(
-  storage: { sql: SqlStorage },
-  alarm: number | null,
-): Promise<{ manifest: unknown; messages: unknown[] }>;
+/** The database as lines of JSON messages (`move.js`). */
+export function dumpMove(storage: { sql: SqlStorage }, alarm: number | null): Promise<ReadableStream<Uint8Array>>;
 declare const text: string;
 export default text;
