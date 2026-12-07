@@ -708,7 +708,8 @@ jobs:
           notarise "$app"
 
           ln -s /Applications "$work/stage/Applications"
-          hdiutil create -volname "$name" -srcfolder "$work/stage" -ov -format UDZO "$work/$name.dmg" >/dev/null
+          stage_mb=$(du -sm "$work/stage" | awk '{print $1}')
+          hdiutil create -volname "$name" -srcfolder "$work/stage" -size "$((stage_mb + 64))m" -fs HFS+ -ov -format UDZO "$work/$name.dmg" >/dev/null
           sign "$work/$name.dmg"
           notarise "$work/$name.dmg"
 
