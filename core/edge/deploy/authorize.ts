@@ -1,5 +1,6 @@
-// Deciding and running `deploy` and `apps_update` on the edge (all-Workers step 5): whose app it is, whether it runs
-// trusted, and whether the person may (checked against `env.PERMISSIONS`), then `Deploy.ship` builds and lists it.
+// Deciding and running `deploy` and `apps_update` on the edge: whose app it is, whether it runs trusted, and whether the
+// person may (checked against `env.PERMISSIONS`), then `Deploy.ship` builds and lists it in the sandbox, or `Deploy.shipBuilt`
+// lists what the person built where they deploy from (`built`).
 // Replaces `core/runtime/src/serve/deploy.rs`.
 import { unzipSync } from "fflate";
 import mime from "mime";
@@ -8,7 +9,7 @@ import { list, read } from "../bucket.ts";
 import { readBlob } from "../network.ts";
 import { idOf, kept, listing } from "./code.ts";
 import type { Built } from "./deploy.ts";
-import type { Deploy as ShipCall, From } from "./ship.ts";
+import type { Deploy as ShipCall, From, Source } from "./ship.ts";
 import { entrypointsOf, firstOwner, hooksRun, ownsNamespace, reaches, type Whose } from "../platform.ts";
 
 type Json = any;
@@ -21,7 +22,11 @@ const NETWORK_REPO = /^[a-z][a-z0-9+.-]*::((?:users\/[^/]+|groups\/[^/]+|network
 type DeployDo = {
   apps(): Promise<{ apps: Built[]; workers: string[] }>;
   ship(call: ShipCall): Promise<{ value: unknown } | { refused: string }>;
+  shipBuilt(call: ShipCall, source: Source, build: Uint8Array): Promise<{ value: unknown } | { refused: string }>;
 };
+
+/** An app the person built where they deploy from: its source as a zip, and its build, as `job.ts` makes them, base64. */
+type Zips = { source: string; build: string };
 
 const deployDo = <R>(env: Env, fn: (d: DeployDo) => Promise<R>) =>
   durable(env.DEPLOY, "network", (d) => fn(d as unknown as DeployDo), { repeat: false });
@@ -61,7 +66,15 @@ async function networkRepo(env: Env, source: string | undefined): Promise<string
 }
 
 /** Calls `Deploy.ship` after resolving any internal `source` hook. */
-async function ship(env: Env, subject: string, name: string, from: From, source: string, trusted: boolean, newer: boolean, who: Whose): Promise<void> {
+async function ship(env: Env, subject: string, name: string, from: From, source: string, trusted: boolean, newer: boolean, who: Whose, built?: Zips): Promise<void> {
+  if (built) {
+    const commit = from.commit;
+    if (typeof commit !== "string" || !/^[0-9a-f]{40}$/.test(commit)) throw refused(`${name} wasn't deployed: a build says the commit it's of.`);
+    const zip = Uint8Array.fromBase64(built.source);
+    const done = await deployDo(env, (d) => d.shipBuilt({ name, subject, from, trusted, newer, remote: null, token: null }, { zip, from, commit }, Uint8Array.fromBase64(built.build)));
+    if ("refused" in done) throw refused(done.refused);
+    return;
+  }
   let remote: string | null = null;
   let token: string | null = null;
   if (source.includes("::") && !source.startsWith("::")) {
@@ -133,18 +146,17 @@ export async function deployTool(env: Env, name: string, inputs: Json, who: Whos
     throw refused("An app's name is lowercase letters, digits and hyphens, starting with a letter");
   }
   if (ownsNamespace(name)) throw refused(`${name} is part of One Core, not an app to deploy.`);
-  const from = (inputs?.from ?? {}) as From & { dirty?: boolean };
-  if (from.dirty === true) {
-    throw refused(`${name} wasn't deployed: its files have changes not committed. Commit them, push, then deploy.`);
-  }
-  if (inputs?.files !== undefined && inputs?.files !== null) {
-    throw refused(`${name} wasn't deployed: what's live is a commit. Commit its files, push, then deploy from the repo.`);
+  const from = (inputs?.from ?? {}) as From;
+  const built = (inputs?.built ?? undefined) as Zips | undefined;
+  if (from.dirty === true && !built) {
+    throw refused(`${name} wasn't deployed: its files have changes not committed, which only a build made where you deploy from takes. Commit them and push, or build it there.`);
   }
   const actor = who.actor;
   if (!actor) throw refused("A deploy is for a person");
   const source = typeof from.source === "string" ? from.source : undefined;
   const repo = await networkRepo(env, source);
   const store = inputs?.store === true;
+  if (store && built) throw refused(`${name} wasn't added: the App Store builds an app itself, for everyone.`);
   if (store && (repo !== null || source === undefined)) {
     throw refused(`${name} wasn't added: the App Store takes an app from a git URL outside the network. One from a repo here is in it already.`);
   }
@@ -174,7 +186,7 @@ export async function deployTool(env: Env, name: string, inputs: Json, who: Whos
   }
   if (why) throw refused(why);
   if (!source) throw refused(`${name} wasn't deployed: give the git repo and commit it's at (from).`);
-  await ship(env, subject, name, from, source, trusted, false, who);
+  await ship(env, subject, name, from, source, trusted, false, who, built);
   return deployedAnswer(env, subject, name, trusted);
 }
 

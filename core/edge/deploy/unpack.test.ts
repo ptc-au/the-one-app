@@ -5,7 +5,7 @@ import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { zipSync } from "fflate";
-import { Refusal, unpack } from "./sandbox/unpack.ts";
+import { Refusal, unpack } from "./job/unpack.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text);
 

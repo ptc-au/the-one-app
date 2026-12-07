@@ -170,16 +170,46 @@ if (what !== "pages") {
   await Bun.write(`${web}/ui/skills.json`, JSON.stringify(skills));
   // The renderer's frame, with the renderer built for it as WebAssembly.
   await $`bun build.js ${web}/renderer ${web}/ui/client`.cwd(`${root}/clients/web/renderer`).quiet();
-  // What an app is built with in the sandbox (`deploy/build.ts`), as a server build ships it (`tooling/release`): the bundler, the
-  // route lister and the UI library's builder, with the step that runs them (`deploy/sandbox/job.ts`). The sandbox installs their packages.
+  // What an app is built with (`deploy/job/job.ts`): the bundler, the route lister and the UI library's builder, with the step that
+  // runs them. `/deploy-tools.tgz` is what the CLI builds an app with on the machine of whoever deploys it, and the network's build
+  // sandbox with where there's none; both install the packages of each folder that has a `package.json`.
   const tools = `${built}/tools`;
   rmSync(tools, { recursive: true, force: true });
   const beside = (/** @type {string} */ from, /** @type {string} */ to) => cpSync(`${root}/${from}`, `${tools}/${to}`, { recursive: true, filter: (file) => basename(file) !== "node_modules" });
   beside("core/runtime/bundle", "v8/bundle");
   beside("core/runtime/check", "v8/check");
   beside("core/ui/dist/build", "ui/build");
-  beside("core/edge/deploy/sandbox", "job");
+  beside("core/edge/deploy/job", "job");
   await $`tar -czf ${web}/deploy-tools.tgz -C ${tools} .`;
+  // The core's apps at this commit, built here for the network to list when it takes this edge (`Deploy.alarm`): a release's run
+  // is a machine with everything, which the network's sandbox is only the fallback for. A local network's edge has none.
+  if (what !== "dev") {
+    await Promise.all(["v8/bundle", "v8/check", "ui/build", "job"].map((dir) => $`bun install --frozen-lockfile --production`.cwd(`${tools}/${dir}`).quiet()));
+    const commit = (await $`git -C ${root} rev-parse HEAD`.text()).trim();
+    const work = `${built}/core-apps`;
+    rmSync(work, { recursive: true, force: true });
+    const names = readdirSync(`${root}/apps`, { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+    /** @type {Record<string, unknown>} */
+    const apps = {};
+    const step = async (/** @type {string} */ name, /** @type {string} */ kind, /** @type {unknown} */ job) => {
+      const folder = `${work}/${name}`;
+      await Bun.write(`${folder}/job.json`, JSON.stringify(job));
+      await $`bun ${tools}/job/job.ts ${kind} ${folder}`.quiet();
+      const done = await Bun.file(`${folder}/done.json`).json();
+      if (done.error !== undefined) throw new Error(`${name} didn't ${kind}: ${done.error}`);
+      return folder;
+    };
+    const build = async (/** @type {string} */ name) => {
+      const from = { source: "https://github.com/ptc-au/the-one-app", ref: null, commit, path: `apps/${name}` };
+      const folder = await step(name, "fetch", { name, from, trusted: true, local: root, others: [] });
+      apps[name] = (await Bun.file(`${folder}/from.json`).json()).from;
+      await step(name, "build", { name, code: commit });
+      for (const file of ["source.zip", "build.zip"]) cpSync(`${folder}/${file}`, `${web}/core-apps/${name}/${file}`);
+    };
+    // A few at once: each is a bundle and a page's build.
+    for (let at = 0; at < names.length; at += 4) await Promise.all(names.slice(at, at + 4).map(build));
+    await Bun.write(`${web}/core-apps/index.json`, JSON.stringify({ commit, apps }));
+  }
 }
 // The app's own page, as its window has it, at `/page/`, which the app keeps and loads from its next start if it's
 // newer than its own and it runs on it (`clients/app/src/page.rs`), with what's said of it in `update.json`: its

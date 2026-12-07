@@ -1,7 +1,10 @@
-// Builds an app in the network's sandbox (all-Workers step 5): the `cloudflare` machine's Linux container (`apps/containers/edge`),
-// which the edge reaches through its `SANDBOXES` binding, with the tools an app is built with (`sandbox/job.ts`, and what
-// `edge.js` packs in `deploy-tools.tgz`) and git. One sandbox, kept warm between deploys (it's stopped after `IDLE` of none, and
-// its tools are put in again as it starts), builds one app at a time. What each step makes is read back as files.
+// Builds an app in the network's sandbox: the `cloudflare` machine's Linux container (`apps/containers/edge`), which the edge
+// reaches through its `SANDBOXES` binding, with the tools an app is built with (`job/job.ts`, and what `edge.js` packs in
+// `deploy-tools.tgz`) and git. Only for what has no machine of its own to build on: the App Store's apps, a push to a repo
+// of the network's Git Repos, an update pressed in an app, and a deploy asked to (`--sandbox`). Everything else is built
+// where it's deployed from (`clients/cli/src/local.rs`).
+// One sandbox, kept warm between deploys (it's stopped after `IDLE` of none, and its tools are put in again as it starts),
+// builds one app at a time. What each step makes is read back as files.
 // An untrusted app (one from the App Store or another outside repo) is built in a sandbox of its own, removed when it's done,
 // so it can't see what another build left, or leave anything for the next.
 
@@ -94,7 +97,7 @@ export class Job {
   }
 
   /** Runs `job.ts <step>` on the folder, and gives why it didn't end well: a refusal of the app, as the person is told it. */
-  async step(step: "fetch" | "core" | "build"): Promise<void> {
+  async step(step: "fetch" | "build"): Promise<void> {
     await this.must(`${step}`, `cd /workspace && bun tools/job/job.ts ${step} ${this.folder}`);
     const done = JSON.parse(new TextDecoder().decode((await this.read("done.json")) ?? new Uint8Array()) || "{}") as { error?: string; refused?: boolean };
     if (done.error !== undefined) throw done.refused ? new Refused(done.error) : new Error(done.error);

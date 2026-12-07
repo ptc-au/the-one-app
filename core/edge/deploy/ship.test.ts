@@ -29,7 +29,7 @@ const removed = () => asked.filter((one) => one.what === "remove").map((one) => 
 beforeEach(() => (asked = []));
 
 test("an untrusted app's deploy runs in a sandbox of its own, which is removed even when the deploy fails", async () => {
-  await expect(deploy(env, [], new Uint8Array(), call(false))).rejects.toThrow("the tools");
+  await expect(deploy(env, new Uint8Array(), call(false))).rejects.toThrow("the tools");
   const used = new Set(asked.map((one) => one.sandbox));
   expect(used.size).toBe(1);
   expect([...used][0]).not.toBe("deploy");
@@ -37,14 +37,14 @@ test("an untrusted app's deploy runs in a sandbox of its own, which is removed e
 });
 
 test("two untrusted deploys never share a sandbox", async () => {
-  await expect(deploy(env, [], new Uint8Array(), call(false))).rejects.toThrow();
-  await expect(deploy(env, [], new Uint8Array(), call(false))).rejects.toThrow();
+  await expect(deploy(env, new Uint8Array(), call(false))).rejects.toThrow();
+  await expect(deploy(env, new Uint8Array(), call(false))).rejects.toThrow();
   const used = new Set(asked.map((one) => one.sandbox));
   expect(used.size).toBe(2);
 });
 
 test("a trusted app's deploy uses the shared sandbox and doesn't remove it", async () => {
-  await expect(deploy(env, [], new Uint8Array(), call(true))).rejects.toThrow();
+  await expect(deploy(env, new Uint8Array(), call(true))).rejects.toThrow();
   expect(new Set(asked.map((one) => one.sandbox))).toEqual(new Set(["deploy"]));
   expect(removed()).toEqual([]);
 });

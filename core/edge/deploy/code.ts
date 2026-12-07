@@ -7,7 +7,14 @@ import { unzipSync } from "fflate";
 import { list, read } from "../bucket.ts";
 
 /** What a listing says, as `ship.ts` writes it. */
-export type Listing = { generation: number; code: string; trusted: boolean; from: { source?: string; commit?: string } | null };
+export type Listing = {
+  generation: number;
+  code: string;
+  trusted: boolean;
+  from: { source?: string; commit?: string; tree?: string | null; at?: number; dirty?: boolean } | null;
+  /** Built on the machine of whoever deployed it, not by the edge. */
+  local?: boolean;
+};
 
 /** What the network keys an app by (its tools' prefix, its Actors, its data under `own/`): its name where the network owns it, else
  * its owner's kind, name and its own name joined by `_` (`users_alice_notes`). A name has no `_`, so the network's apps keep their

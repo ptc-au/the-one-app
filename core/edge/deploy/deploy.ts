@@ -13,7 +13,7 @@ import type { Route } from "../mcp/shape.ts";
 import { CORE } from "../skills/core.ts";
 import * as skills from "../skills/skills.ts";
 import { Refused } from "./build.ts";
-import { core, deploy, repoOf, type CoreListed, type Deploy as Ask } from "./ship.ts";
+import { core, deploy, deployBuilt, repoOf, type CoreApps, type CoreListed, type Deploy as Ask, type Source } from "./ship.ts";
 
 const PREFIX = "network/deployed/";
 /** Namespaces owned by One Core (`core/runtime/src/serve/listed.rs`'s `owns_namespace`): never served from `network/deployed/`. */
@@ -162,7 +162,20 @@ export class Deploy extends DurableObject<Env> {
   /** `deploy` and `apps_update`, as a server decided them: builds the app in the sandbox and lists it, or says `refused` why not. */
   async ship(call: Ask): Promise<{ value: unknown } | { refused: string }> {
     try {
-      const value = await this.#alone(async () => deploy(this.env, await this.refresh(), await this.#tools(), call));
+      const value = await this.#alone(async () => deploy(this.env, await this.#tools(), call));
+      this.changed();
+      await this.refresh();
+      return { value };
+    } catch (error) {
+      if (error instanceof Refused) return { refused: error.message };
+      throw error;
+    }
+  }
+
+  /** `deploy` of an app built on the deploying machine: lists `build` of `source`, or says `refused` why not. */
+  async shipBuilt(call: Ask, source: Source, build: Uint8Array): Promise<{ value: unknown } | { refused: string }> {
+    try {
+      const value = await this.#alone(() => deployBuilt(this.env, call, source, build));
       this.changed();
       await this.refresh();
       return { value };
@@ -180,39 +193,30 @@ export class Deploy extends DurableObject<Env> {
 
   /**
    * Takes the network's core apps to the commit this edge was built from, as a release of the core is a release of its apps
-   * to every network: each app of the core's repo at it that's behind it is deployed for the network. The edge is deployed
-   * after the servers are on that build, so the apps are never ahead of what runs them. Retried by Cloudflare where the repo
-   * couldn't be read.
+   * to every network: each app `edge.js` built for this edge that's behind it is listed for the network. The edge is deployed
+   * after the servers are on that build, so the apps are never ahead of what runs them. Retried by Cloudflare where it fails.
    */
   async alarm(): Promise<void> {
     const version = this.env.VERSION;
-    if (!this.env.SANDBOXES) {
-      await this.ctx.storage.put("core", version);
-      return;
-    }
     if ((await this.ctx.storage.get("core")) === version) return;
-    // A build with no commit of the core's (a local network's) has none to take them to.
-    const short = version.split("+")[1]?.split(".")[1];
-    if (short) {
+    // A local network's edge has no core apps built for it, only a release does.
+    const got = await this.env.ASSETS.fetch("https://assets.invalid/core-apps/index.json");
+    if (got.ok) {
+      const index = (await got.json()) as CoreApps;
       const listed = await this.refresh();
       const known: Record<string, CoreListed> = {};
       for (const { id: name, owner } of listed) {
         if (owner !== "network") continue;
         const from = (await listing(this.env, owner, name))?.from;
         const repo = repoOf(from);
-        known[name] = !repo || !from?.commit ? { kind: "nocommit" } : repo === repoOf({ source: CORE_REPO }) ? { kind: "core", commit: from.commit } : { kind: "other" };
+        known[name] = !repo || !from?.commit ? { kind: "nocommit" } : repo === repoOf({ source: CORE_REPO }) ? { kind: "core", commit: from.commit, tree: from.tree, at: from.at } : { kind: "other" };
       }
-      try {
-        const { deployed, failed } = await this.#alone(async () => core(this.env, listed, await this.#tools(), short, known));
-        for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
-        for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
-        this.changed();
-        await this.refresh();
-      } catch (error) {
-        // What's wrong with the repo, as a commit it hasn't, is tried again when the edge is on another build.
-        if (!(error instanceof Refused)) throw error;
-        console.log(error.message);
-      }
+      const short = index.commit.slice(0, 12);
+      const { deployed, failed } = await this.#alone(() => core(this.env, index, known));
+      for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
+      for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
+      this.changed();
+      await this.refresh();
     }
     await this.ctx.storage.put("core", version);
   }

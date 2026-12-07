@@ -1,23 +1,23 @@
-// What a deploy runs in a sandbox, with Bun (`bun job.ts <fetch|core|build> <folder>`), as the edge's `Deploy` asks
-// (`../deploy.ts`): it reads and writes the files of `<folder>`, whose `job.json` says what to do, and ends with a
-// `done.json`: `{ error }` for something wrong with the app, or what it made. The tools it builds with are beside it
-// (`/workspace/tools`, assembled by `edge.js`: this file is `job/job.ts` in it): the bundler (`v8/bundle`), the route lister (`v8/check`) and the UI
-// library's builder (`ui/build`), as a server build ships them.
+// What builds an app, with Bun (`bun job.ts <fetch|build> <folder>`). It runs on the machine of whoever deploys (the CLI,
+// `clients/cli/src/local.rs`), in the release's run that builds the core's apps (`edge.js`), and in the edge's build sandbox
+// (`../build.ts`) for an app built where nobody has Bun. It reads and writes the files of `<folder>`, whose `job.json` says
+// what to do, and ends with a `done.json`: `{ error }` for something wrong with the app, or `{}`. The tools it builds with are
+// beside it (`tools/`, assembled by `edge.js` and served as `/deploy-tools.tgz`: this file is `job/job.ts` in it): the bundler
+// (`v8/bundle`), the route lister (`v8/check`) and the UI library's builder (`ui/build`).
 //
-// - `fetch` clones the repo `job.from.source` names (an Artifacts `remote` + `token` for a repo of the network's Git Repos),
-//   reads the commit and the app's folder at it as `source.zip`, and says what it's from (`from.json`).
-// - `core` clones the core's repo and reads each app of it at `job.short` that's behind it, as `apps/<name>.zip`.
-// - `build` builds the app unpacked from `source.zip` (and the apps it imports from beside it, `siblings/<name>.zip`)
-//   as a server does, into `build.zip`: `build.json`, its server code under `server/` and its page under `client/`.
+// - `fetch` reads the commit and the app's folder at it as `source.zip`, and says what it's from (`from.json`): from the
+//   repo `job.local` is the folder of, with `from.dirty` the files on disk as they are, or else from a clone of the repo
+//   `job.from.source` names (an Artifacts `remote` + `token` for a repo of the network's Git Repos). The apps it imports
+//   from beside it (`../../containers/server/machines.ts`), which are folders of the same repo, come as `siblings/<name>.zip`.
+// - `build` builds the app unpacked from `source.zip` (and its siblings) as a server does, into `build.zip`: `build.json`,
+//   its server code under `server/` and its page under `client/`.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { zipSync } from "fflate";
+import { basename, dirname, join } from "node:path";
+import { unzipSync, zipSync } from "fflate";
 import { Refusal, unpack } from "./unpack.ts";
 
 const TOOLS = join(import.meta.dir, "..");
-/** The repo the core's apps are deployed from. */
-const CORE = "https://github.com/ptc-au/the-one-app";
 /** Git's own, as a deploy reads a repo: a file is its committed bytes whatever machine reads it. */
 const BYTES = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
 /** How git is run for an untrusted app: over https alone, signed in as nobody. */
@@ -53,7 +53,7 @@ function repoOf(from: { source?: string } | null): string | null {
 /** An app's folder in a repo at `commit`: the repo itself where it has a `SKILL.md`, `apps/<name>` otherwise. */
 const folderOf = (copy: string, commit: string, name: string) => (rev(copy, `${commit}:SKILL.md`) ? "" : `apps/${name}`);
 
-type From = { source?: string; ref?: string | null; commit?: string | null; path?: string | null; root?: string | null; fork?: string };
+type From = { source?: string; ref?: string | null; commit?: string | null; path?: string | null; root?: string | null; fork?: string; dirty?: boolean; tree?: string | null; at?: number };
 
 /**
  * The app that the app deployed from `from` at `path` is a fork of, as GitHub has a fork: an app of another repo, itself
@@ -86,75 +86,86 @@ function fork(copy: string, roots: string[], from: From, path: string, others: {
   return null;
 }
 
-type FetchJob = { name: string; from: From; trusted: boolean; remote?: string | null; token?: string | null; others: { artifact: string; from: From }[] };
+type FetchJob = { name: string; from: From; trusted: boolean; remote?: string | null; token?: string | null; local?: string | null; others: { artifact: string; from: From }[] };
 
-/** Clones the repo, reads the commit and the app's folder at it as a zip. */
+/** The files of `path` in the repo `repo` as they are on disk, as a zip: what git tracks and what it doesn't ignore. */
+function worktree(repo: string, path: string): Uint8Array | null {
+  const listed = git(repo, [], ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", path === "" ? "." : path]);
+  if (listed.code !== 0) return null;
+  const prefix = path === "" ? "" : `${path}/`;
+  const zip: Record<string, Uint8Array> = {};
+  for (const file of listed.out.toString().split("\0")) {
+    if (file !== "" && existsSync(join(repo, file))) zip[file.slice(prefix.length)] = readFileSync(join(repo, file));
+  }
+  return Object.keys(zip).length ? zipSync(zip) : null;
+}
+
+/** The folder `path` of the repo `copy` at `commit` as a zip: as committed, or with `dirty`, as it is on disk. `null` where there's none. */
+function read(copy: string, commit: string, path: string, dirty: boolean): Uint8Array | null {
+  if (dirty) return worktree(copy, path);
+  const archived = git(copy, [], ["archive", "--format=zip", "--end-of-options", path === "" ? commit : `${commit}:${path}`]);
+  return archived.code === 0 ? archived.out : null;
+}
+
+/** Reads the commit and the app's folder at it as a zip, from the repo on this machine or a clone. */
 function fetch(folder: string) {
   const job: FetchJob = JSON.parse(readFileSync(join(folder, "job.json"), "utf8"));
   const { name, from, trusted } = job;
   const source = from.source ?? "";
-  const copy = join(folder, "clone");
-  const url = job.remote ?? (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source) ? `https://github.com/${source}.git` : source);
-  const limit = trusted || job.remote ? [] : UNTRUSTED;
-  const auth = job.token ? ["-c", `http.extraHeader=Authorization: Bearer ${job.token}`] : [];
-  // Git 2.43 ignores `--filter` on local clones (`uploadpack.allowFilter` is off by default), yet still marks origin as a
-  // promisor remote; cloning a local shallow repo then loops spawning `promisor-remote` fetches until the machine runs out of
-  // memory or tasks.
-  const local = url.startsWith("file://") || existsSync(url);
-  const cloned = git(folder, [...limit, ...auth], ["clone", "--quiet", "--bare", ...(local || job.remote ? [] : ["--filter=blob:none"]), "--", url, copy]);
-  if (cloned.code !== 0) throw new Refusal(`git clone said: ${cloned.err}`);
+  const copy = job.local ?? join(folder, "clone");
+  if (!job.local) {
+    const url = job.remote ?? (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source) ? `https://github.com/${source}.git` : source);
+    const limit = trusted || job.remote ? [] : UNTRUSTED;
+    const auth = job.token ? ["-c", `http.extraHeader=Authorization: Bearer ${job.token}`] : [];
+    // Git 2.43 ignores `--filter` on local clones (`uploadpack.allowFilter` is off by default), yet still marks origin as a
+    // promisor remote; cloning a local shallow repo then loops spawning `promisor-remote` fetches until the machine runs out of
+    // memory or tasks.
+    const local = url.startsWith("file://") || existsSync(url);
+    const cloned = git(folder, [...limit, ...auth], ["clone", "--quiet", "--bare", ...(local || job.remote ? [] : ["--filter=blob:none"]), "--", url, copy]);
+    if (cloned.code !== 0) throw new Refusal(`git clone said: ${cloned.err}`);
+  }
   const wanted = from.commit ?? from.ref ?? "HEAD";
   const commit = rev(copy, `${wanted}^{commit}`);
   if (!commit) throw new Refusal(`git rev-parse said: ${git(copy, [], ["rev-parse", "--verify", "--quiet", "--end-of-options", `${wanted}^{commit}`]).err}`);
   const path = from.path ?? (rev(copy, `${commit}:SKILL.md`) ? "" : `apps/${name}`);
-  const tree = path === "" ? commit : `${commit}:${path}`;
-  const zip = git(copy, [], ["archive", "--format=zip", "--end-of-options", tree]);
-  if (zip.code !== 0) throw new Refusal(`${source} has no app at ${path === "" ? "its root" : path} in ${wanted}`);
+  const zip = read(copy, commit, path, from.dirty === true && job.local != null);
+  if (!zip) throw new Refusal(`${source} has no app at ${path === "" ? "its root" : path} in ${wanted}`);
   const roots = out(git(copy, [], ["rev-list", "--max-parents=0", "--reverse", "--end-of-options", commit]));
   // A ref that's the commit itself, as a deploy that goes back to one names it, is no branch to update along.
   const kept: From = { ...from };
   if (kept.ref === commit) delete kept.ref;
-  Object.assign(kept, { commit, path, root: roots.split("\n")[0] || null });
+  // `tree` and `at` tell an edge release whether the commit's app is the one already listed, or older than it.
+  Object.assign(kept, {
+    commit,
+    path,
+    root: roots.split("\n")[0] || null,
+    tree: rev(copy, `${commit}:${path}`),
+    at: Number(out(git(copy, [], ["show", "-s", "--format=%ct", "--end-of-options", commit]))),
+  });
   const forked = fork(copy, roots.split("\n"), kept, path, job.others);
   if (forked) kept.fork = forked;
-  writeFileSync(join(folder, "source.zip"), zip.out);
-  writeFileSync(join(folder, "from.json"), JSON.stringify({ from: kept, commit }));
-}
-
-type Listed = { kind: "absent" | "nocommit" | "other" } | { kind: "core"; commit: string };
-type CoreJob = { short: string; listed: Record<string, Listed> };
-
-/** The core's apps at `job.short` that are behind it, each as `apps/<name>.zip` and what it's from. */
-function core(folder: string) {
-  const job: CoreJob = JSON.parse(readFileSync(join(folder, "job.json"), "utf8"));
-  const copy = join(folder, "clone");
-  const cloned = git(folder, [], ["clone", "--quiet", "--bare", "--filter=blob:none", "--", CORE, copy]);
-  if (cloned.code !== 0) throw new Refusal(`The core's apps weren't taken to ${job.short}: ${cloned.err}`);
-  const commit = rev(copy, `${job.short}^{commit}`);
-  if (!commit) throw new Refusal(`The core's apps weren't taken to ${job.short}: ${CORE} has no such commit`);
-  const names = out(git(copy, [], ["ls-tree", "-d", "--name-only", "--end-of-options", commit, "apps/"]))
-    .split("\n")
-    .flatMap((line) => (line.startsWith("apps/") ? [line.slice("apps/".length)] : []));
-  mkdirSync(join(folder, "apps"), { recursive: true });
-  const behind: Record<string, From> = {};
-  for (const name of names) {
-    const listed = job.listed[name] ?? { kind: "absent" };
-    const path = `apps/${name}`;
-    // Not behind: the listed one isn't the core's, or it's the commit, or it's from a newer commit, or its folder is the same.
-    if (listed.kind === "other") continue;
-    if (listed.kind === "core") {
-      if (listed.commit === commit) continue;
-      const newer = git(copy, [], ["merge-base", "--is-ancestor", commit, listed.commit]).code === 0;
-      const tree = (at: string) => rev(copy, `${at}:${path}`);
-      if (newer || tree(listed.commit) === tree(commit)) continue;
+  writeFileSync(join(folder, "source.zip"), zip);
+  // Each app it imports from beside it, found in each file of it and of those, as the folders of the repo beside its own.
+  if (path !== "") {
+    const beside = dirname(path);
+    const found = new Set<string>([basename(path)]);
+    const todo = [zip];
+    while (todo.length) {
+      const files = unzipSync(todo.pop()!, { filter: (f) => /\.(ts|tsx|js|jsx|mjs)$/.test(f.name) });
+      for (const bytes of Object.values(files)) {
+        for (const [, other] of new TextDecoder().decode(bytes).matchAll(/\.\.\/\.\.\/([a-z][a-z0-9-]*)\//g)) {
+          if (found.has(other!)) continue;
+          found.add(other!);
+          const sibling = read(copy, commit, join(beside, other!), from.dirty === true && job.local != null);
+          if (!sibling) continue;
+          mkdirSync(join(folder, "siblings"), { recursive: true });
+          writeFileSync(join(folder, "siblings", `${other}.zip`), sibling);
+          todo.push(sibling);
+        }
+      }
     }
-    const zip = git(copy, [], ["archive", "--format=zip", "--end-of-options", `${commit}:${path}`]);
-    if (zip.code !== 0) continue;
-    const root = out(git(copy, [], ["rev-list", "--max-parents=0", "--reverse", "--end-of-options", commit])).split("\n")[0] || null;
-    writeFileSync(join(folder, "apps", `${name}.zip`), zip.out);
-    behind[name] = { source: CORE, ref: null, commit, path, root };
   }
-  writeFileSync(join(folder, "behind.json"), JSON.stringify({ commit, behind }));
+  writeFileSync(join(folder, "from.json"), JSON.stringify({ from: kept, commit }));
 }
 
 /** Every file under `folder`, by its path from it. */
@@ -167,16 +178,17 @@ function files(folder: string): string[] {
 
 const bun = process.execPath;
 
-type BuildJob = { name: string; code: string; siblings: string[] };
+type BuildJob = { name: string; code: string };
 
 /** Builds the app as a server does: its packages installed, its server bundled, its screens listed and their page built. */
 function build(folder: string) {
-  const { name, code, siblings }: BuildJob = JSON.parse(readFileSync(join(folder, "job.json"), "utf8"));
+  const { name, code }: BuildJob = JSON.parse(readFileSync(join(folder, "job.json"), "utf8"));
   const apps = join(folder, "apps");
   const root = join(apps, name);
-  // Every app it imports from is one folder of the same `apps/` (`../../google-account/server/google.ts`).
   unpack(readFileSync(join(folder, "source.zip")), root);
-  for (const sibling of siblings) unpack(readFileSync(join(folder, "siblings", `${sibling}.zip`)), join(apps, sibling));
+  // Every app it imports from is one folder of the same `apps/` (`../../containers/server/machines.ts`).
+  const siblings = join(folder, "siblings");
+  if (existsSync(siblings)) for (const file of readdirSync(siblings)) unpack(readFileSync(join(siblings, file)), join(apps, file.replace(/\.zip$/, "")));
   const server = join(root, "server");
   if (!existsSync(join(server, "index.ts"))) throw new Refusal("it has no server/index.ts, which is what this server runs.");
   const manifest = existsSync(join(root, "package.json")) ? JSON.parse(readFileSync(join(root, "package.json"), "utf8")) : {};
@@ -222,7 +234,7 @@ function build(folder: string) {
 
 const [what, folder] = process.argv.slice(2);
 try {
-  ({ fetch, core, build })[what as "fetch" | "core" | "build"]!(folder!);
+  ({ fetch, build })[what as "fetch" | "build"]!(folder!);
   writeFileSync(join(folder!, "done.json"), JSON.stringify({}));
 } catch (error) {
   writeFileSync(join(folder!, "done.json"), JSON.stringify({ error: (error as Error).message, refused: error instanceof Refusal }));
