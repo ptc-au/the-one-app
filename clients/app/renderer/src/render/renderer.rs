@@ -450,6 +450,7 @@ impl Renderer {
         for target in &mut self.targets {
             target.put_away(&self.device);
         }
+        let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
     /// Keeps `rgba`, `width` by `height` pixels as raster `id`'s image, a frame drawn before (a window's snapshot,
@@ -639,21 +640,29 @@ impl Renderer {
         for target in &mut self.targets {
             target.idle();
         }
+        let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
-    /// Lets go of it, and its surfaces once the GPU's done what it was given (or hung), before its window goes or
-    /// has new ones. A surface holds its native window till it goes: a surface made on that window meanwhile is refused
-    /// (DirectComposition takes a window for one target at a time), so one kept as its GPU hung left the window with
-    /// nothing to draw on, and the app with no windows (a Windows VM's, 30 Nov). It waits for the GPU with no limit as
-    /// it goes (wgpu-hal's Direct3D 12 `unconfigure`), so a GPU that never comes back is a call that never returns,
-    /// which the watchdog stops.
+    /// Destroys the renderer and its surfaces after waiting for pending GPU work (up to HANG),
+    /// then flushes wgpu's deferred resource destruction so textures and buffers free immediately
+    /// even when no other window is drawing.
     pub fn destroy(mut self) {
+        let (device, queue) = (self.device.clone(), self.queue.clone());
         for target in &mut self.targets {
             target.reserved = None;
         }
         self.wait(HANG);
-        let _calling = super::watchdog::calling("letting go of a surface");
-        drop(self);
+        {
+            let _calling = super::watchdog::calling("letting go of a surface");
+            drop(self);
+        }
+        // wgpu-hal Metal only prunes Fence::pending_command_buffers on the next submit. Submitting
+        // an empty batch replaces the last retaining MTLCommandBuffer with an unretained one,
+        // releasing the closed window's CAMetalDrawable and textures right away.
+        #[cfg(target_vendor = "apple")]
+        queue.submit(std::iter::empty());
+        let _ = queue;
+        let _ = device.poll(wgpu::PollType::Poll);
     }
 
     /// Adds `bytes` to the frame's data, at the next multiple of the alignment, and says where.

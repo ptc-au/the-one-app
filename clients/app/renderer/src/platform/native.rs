@@ -52,7 +52,13 @@ fn start() -> anyhow::Result<Native> {
             Ok(event_loop) => event_loop,
             Err(error) => return drop(ready_to.send(Err(anyhow::anyhow!("{error}")))),
         };
-        let windows = Display::connect(&event_loop.handle()).and_then(Windows::new);
+        let windows = {
+            #[cfg(target_os = "macos")]
+            let init = objc2::rc::autoreleasepool(|_| Display::connect(&event_loop.handle()).and_then(Windows::new));
+            #[cfg(not(target_os = "macos"))]
+            let init = Display::connect(&event_loop.handle()).and_then(Windows::new);
+            init
+        };
         let mut windows = match windows {
             Ok(windows) => windows,
             Err(error) => return drop(ready_to.send(Err(error))),
@@ -68,10 +74,19 @@ fn start() -> anyhow::Result<Native> {
         let _ = ready_to.send(Ok(()));
         loop {
             let timeout = windows.due();
-            if let Err(error) = event_loop.dispatch(timeout, &mut windows) {
-                log::error!("native windows: {error}");
-            }
-            windows.turn();
+            let mut step = || {
+                if let Err(error) = event_loop.dispatch(timeout, &mut windows) {
+                    log::error!("native windows: {error}");
+                }
+                windows.turn();
+            };
+            // Drain Objective-C autoreleased objects every turn on macOS. wgpu-hal's Metal
+            // acquire_texture calls CALayer.delegate and NSView.window without a pool, which
+            // otherwise pins every closed window's view, CAMetalLayer, and IOSurfaces forever.
+            #[cfg(target_os = "macos")]
+            objc2::rc::autoreleasepool(|_| step());
+            #[cfg(not(target_os = "macos"))]
+            step();
         }
     })?;
     ready.recv()??;

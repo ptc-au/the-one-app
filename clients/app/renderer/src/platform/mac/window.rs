@@ -337,6 +337,21 @@ impl Display {
         }
         window.window.get_on_main(|window| {
             window.setDelegate(None);
+            // Clear the CAMetalLayer and detach the content view before closing so Core Animation
+            // drops any backing IOSurface drawables immediately instead of waiting for deferred teardown.
+            let clear_layer = |view: &NSView| {
+                if let Some(layer) = view.layer().and_then(|layer| layer.downcast::<CAMetalLayer>().ok()) {
+                    layer.setDrawableSize(objc2_core_foundation::CGSize::new(0.0, 0.0));
+                    let () = unsafe { msg_send![&*layer, setDevice: std::ptr::null::<AnyObject>()] };
+                }
+            };
+            if let Some(content) = window.contentView() {
+                clear_layer(&content);
+                for subview in content.subviews().iter() {
+                    clear_layer(&subview);
+                }
+            }
+            window.setContentView(None);
             window.close();
             // The last app window gone, the One App is an accessory again: its launcher has no Dock icon.
             if last {

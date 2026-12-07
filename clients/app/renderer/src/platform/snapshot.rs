@@ -47,7 +47,7 @@ pub(super) fn keep(stem: &Path, width: u32, height: u32, rgba: Vec<u8>) {
             let folder = file.parent().ok_or_else(|| anyhow::anyhow!("a snapshot is kept in a folder"))?;
             std::fs::create_dir_all(folder)?;
             let mut png = Vec::new();
-            let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Adaptive);
+            let encoder = image::codecs::png::PngEncoder::new_with_quality(&mut png, image::codecs::png::CompressionType::Fast, image::codecs::png::FilterType::Sub);
             image::ImageEncoder::write_image(encoder, &rgba, width, height, image::ExtendedColorType::Rgba8)?;
             let mut writing = file.clone().into_os_string();
             writing.push(".writing");

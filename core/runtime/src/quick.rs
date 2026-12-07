@@ -31,6 +31,9 @@ const DEVICE: &str = include_str!("../js/device.js");
 const MEMORY: usize = 512 << 20;
 const STACK: usize = 1 << 20;
 
+/// How long an idle app runtime stays loaded before being dropped to reclaim memory.
+const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// The bytes an app's code keeps in the host (`blob`, `read`, `size` in `device.js`), by id, until nothing of it runs.
 #[derive(Default)]
 struct Kept {
@@ -50,8 +53,9 @@ impl Kept {
 pub type Answer = Result<Json, String>;
 
 enum Command {
-    Load { app: String, files: Arc<BTreeMap<String, Vec<u8>>>, entry: String, done: oneshot::Sender<Result<String>> },
-    Call { app: String, export: String, args: Json, subject: Option<String>, caller: Option<Json>, reply: oneshot::Sender<Answer> },
+    Load { app: String, files: BTreeMap<String, Vec<u8>>, entry: String, done: oneshot::Sender<Result<String>> },
+    Loaded { app: String, reply: oneshot::Sender<bool> },
+    Call { app: String, export: String, args: Json, subject: Option<String>, caller: Option<Json>, reply: oneshot::Sender<Option<Answer>> },
     /// What a binding an app waited on got: its value, and the bytes it came with.
     Settle { generation: u64, id: u64, got: Result<(Json, Option<Bytes>), String> },
 }
@@ -79,11 +83,19 @@ impl Quick {
     /// Loads `app`'s version: its manifest, tools and triggers, as JSON (`describe` in `js/one.js`).
     pub async fn load(&self, app: &str, files: BTreeMap<String, Vec<u8>>, entry: &str) -> Result<String> {
         let (done, wait) = oneshot::channel();
-        let _ = self.tx.send(Command::Load { app: app.into(), files: Arc::new(files), entry: entry.into(), done });
+        let _ = self.tx.send(Command::Load { app: app.into(), files, entry: entry.into(), done });
         wait.await.context("its thread stopped")?
     }
 
+    /// Returns whether `app` currently has a live runtime loaded.
+    pub async fn loaded(&self, app: &str) -> bool {
+        let (reply, wait) = oneshot::channel();
+        let _ = self.tx.send(Command::Loaded { app: app.into(), reply });
+        wait.await.unwrap_or(false)
+    }
+
     /// Runs `export` of `app` as the version last loaded, for `subject`, as `caller` (`one.d.ts`'s `Caller`).
+    /// Returns `None` if `app` is not currently loaded (e.g. evicted after being idle).
     pub fn call(
         &self,
         app: &str,
@@ -91,7 +103,7 @@ impl Quick {
         args: &Json,
         subject: Option<&str>,
         caller: Option<&Json>,
-    ) -> impl Future<Output = Answer> + use<> {
+    ) -> impl Future<Output = Option<Answer>> + use<> {
         let (reply, wait) = oneshot::channel();
         let _ = self.tx.send(Command::Call {
             app: app.into(),
@@ -101,7 +113,7 @@ impl Quick {
             caller: caller.cloned(),
             reply,
         });
-        async move { wait.await.map_err(|_| "its thread stopped".to_string())? }
+        async move { wait.await.unwrap_or_else(|_| Some(Err("its thread stopped".to_string()))) }
     }
 }
 
@@ -109,8 +121,9 @@ impl Quick {
 struct App {
     /// Its callbacks, which hold its context's values, drop before its runtime.
     asks: Rc<RefCell<HashMap<u64, (Persistent<Function<'static>>, Persistent<Function<'static>>)>>>,
-    calls: Rc<RefCell<HashMap<u64, oneshot::Sender<Answer>>>>,
+    calls: Rc<RefCell<HashMap<u64, oneshot::Sender<Option<Answer>>>>>,
     blobs: Rc<RefCell<Kept>>,
+    last_used: tokio::time::Instant,
     context: AsyncContext,
     runtime: AsyncRuntime,
 }
@@ -125,7 +138,32 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
     let mut apps: HashMap<u64, App> = HashMap::new();
     let mut current: HashMap<String, u64> = HashMap::new();
     let mut generations = 0u64;
-    while let Some(command) = rx.recv().await {
+    let mut sweep = tokio::time::interval(std::time::Duration::from_secs(15));
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let command = tokio::select! {
+            command = rx.recv() => match command {
+                Some(command) => command,
+                None => break,
+            },
+            _ = sweep.tick(), if !apps.is_empty() => {
+                let now = tokio::time::Instant::now();
+                let expired: Vec<u64> = apps
+                    .iter()
+                    .filter(|(g, a)| {
+                        a.calls.borrow().is_empty()
+                            && a.asks.borrow().is_empty()
+                            && (current.values().all(|c| c != *g) || now.saturating_duration_since(a.last_used) >= IDLE)
+                    })
+                    .map(|(g, _)| *g)
+                    .collect();
+                for g in expired {
+                    apps.remove(&g);
+                    current.retain(|_, cur| *cur != g);
+                }
+                continue;
+            }
+        };
         match command {
             Command::Load { app, files, entry, done } => {
                 generations += 1;
@@ -133,19 +171,24 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                 let _ = done.send(loaded.map(|(loaded, described)| {
                     apps.insert(generations, loaded);
                     if let Some(old) = current.insert(app, generations) {
-                        // A version replaced goes once nothing it started is left.
-                        if apps.get(&old).is_some_and(|old| old.calls.borrow().is_empty()) {
+                        // Drop a replaced version once it has no in-flight calls or pending host asks.
+                        if apps.get(&old).is_some_and(|old| old.calls.borrow().is_empty() && old.asks.borrow().is_empty()) {
                             apps.remove(&old);
                         }
                     }
                     described
                 }));
             }
+            Command::Loaded { app, reply } => {
+                let loaded = current.get(&app).is_some_and(|g| apps.contains_key(g));
+                let _ = reply.send(loaded);
+            }
             Command::Call { app, export, args, subject, caller, reply } => {
-                let Some(loaded) = current.get(&app).and_then(|g| apps.get(g)) else {
-                    let _ = reply.send(Err(json!({ "name": "Error", "message": format!("{app} isn't loaded") }).to_string()));
+                let Some(loaded) = current.get(&app).and_then(|g| apps.get_mut(g)) else {
+                    let _ = reply.send(None);
                     continue;
                 };
+                loaded.last_used = tokio::time::Instant::now();
                 static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
                 let id = IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 loaded.calls.borrow_mut().insert(id, reply);
@@ -158,13 +201,14 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                 if let Err(why) = sent
                     && let Some(reply) = loaded.calls.borrow_mut().remove(&id)
                 {
-                    let _ = reply.send(Err(json!({ "name": "Error", "message": format!("{why:#}") }).to_string()));
+                    let _ = reply.send(Some(Err(json!({ "name": "Error", "message": format!("{why:#}") }).to_string())));
                 }
                 settle(loaded);
             }
             Command::Settle { generation, id, got } => {
-                let Some(loaded) = apps.get(&generation) else { continue };
+                let Some(loaded) = apps.get_mut(&generation) else { continue };
                 let Some((resolve, reject)) = loaded.asks.borrow_mut().remove(&id) else { continue };
+                loaded.last_used = tokio::time::Instant::now();
                 let told = block_on(loaded.context.with(|ctx| -> rquickjs::Result<()> {
                     match got {
                         Ok((mut value, bytes)) => {
@@ -186,7 +230,7 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                     eprintln!("quickjs: couldn't tell {generation}'s call of what it got: {why}");
                 }
                 settle(loaded);
-                // A version replaced, and finished with, goes.
+                // Drop a replaced version once its remaining work finishes.
                 if current.values().all(|g| *g != generation) && apps.get(&generation).is_some_and(|a| a.calls.borrow().is_empty() && a.asks.borrow().is_empty()) {
                     apps.remove(&generation);
                 }
@@ -195,24 +239,26 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
     }
 }
 
-/// Runs what a call or an answer made ready, until nothing is, and keeps no bytes an app isn't using any more.
+/// Drains pending QuickJS jobs, clears temporary host blobs, and runs GC when idle.
 fn settle(app: &App) {
     while block_on(app.runtime.execute_pending_job()).unwrap_or(false) {}
     if app.calls.borrow().is_empty() && app.asks.borrow().is_empty() {
         app.blobs.borrow_mut().by_id.clear();
+        block_on(app.runtime.run_gc());
     }
 }
 
 /// Makes a runtime of `app`'s version, loads its module and describes it.
-fn start(device: &Arc<Device>, own: &mpsc::UnboundedSender<Command>, generation: u64, app: &str, files: Arc<BTreeMap<String, Vec<u8>>>, entry: &str) -> Result<(App, String)> {
+fn start(device: &Arc<Device>, own: &mpsc::UnboundedSender<Command>, generation: u64, app: &str, files: BTreeMap<String, Vec<u8>>, entry: &str) -> Result<(App, String)> {
     let runtime = AsyncRuntime::new()?;
+    let source_files = Arc::new(std::sync::Mutex::new(files));
     block_on(async {
         runtime.set_memory_limit(MEMORY).await;
         runtime.set_max_stack_size(STACK).await;
-        runtime.set_loader(Resolve, Modules { files }).await;
+        runtime.set_loader(Resolve, Modules { files: source_files.clone() }).await;
     });
     let context = block_on(AsyncContext::full(&runtime))?;
-    let loaded = App { asks: Rc::default(), calls: Rc::default(), blobs: Rc::default(), context, runtime };
+    let loaded = App { asks: Rc::default(), calls: Rc::default(), blobs: Rc::default(), last_used: tokio::time::Instant::now(), context, runtime };
     let said = json!({ "device": device.said() }).to_string();
     let why = |e: rquickjs::CaughtError| anyhow::anyhow!("{e}");
     // Its modules run until they wait; what they threw is in their promises.
@@ -225,6 +271,8 @@ fn start(device: &Arc<Device>, own: &mpsc::UnboundedSender<Command>, generation:
         Ok((Persistent::save(&ctx, device), Persistent::save(&ctx, app)))
     }))?;
     settle(&loaded);
+    // Free uncompressed source files once modules are loaded and compiled.
+    source_files.lock().unwrap_or_else(|e| e.into_inner()).clear();
     let described = block_on(loaded.context.with(|ctx| -> Result<String> {
         let mut namespace = None;
         for (name, promise) in [("device.js", imports.0), (entry, imports.1)] {
@@ -241,6 +289,7 @@ fn start(device: &Arc<Device>, own: &mpsc::UnboundedSender<Command>, generation:
         let load: Function = device.get("load").map_err(|e| anyhow::anyhow!("{e}"))?;
         load.call::<_, String>((This(device), app, namespace)).catch(&ctx).map_err(why)
     }))?;
+    block_on(loaded.runtime.run_gc());
     Ok((loaded, described))
 }
 
@@ -307,7 +356,7 @@ fn host<'js>(ctx: &Ctx<'js>, device: &Arc<Device>, own: &mpsc::UnboundedSender<C
         "done",
         Function::new(ctx.clone(), move |id: f64, ok: bool, json: String| {
             let Some(reply) = calls.borrow_mut().remove(&(id as u64)) else { return };
-            let _ = reply.send(if ok { serde_json::from_str(&json).map_err(|e| e.to_string()) } else { Err(json) });
+            let _ = reply.send(Some(if ok { serde_json::from_str(&json).map_err(|e| e.to_string()) } else { Err(json) }));
         }),
     )?;
     Ok(host)
@@ -408,7 +457,7 @@ fn join(from: &str, specifier: &str) -> String {
 }
 
 struct Modules {
-    files: Arc<BTreeMap<String, Vec<u8>>>,
+    files: Arc<std::sync::Mutex<BTreeMap<String, Vec<u8>>>>,
 }
 
 impl Loader for Modules {
@@ -419,7 +468,8 @@ impl Loader for Modules {
             Some(("one", "device.js")) => DEVICE.to_owned(),
             Some(("one", "app")) => "export const { query, mutation, fn, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, ToolResult, CATEGORIES } = globalThis[Symbol.for(\"one.app\")];".to_owned(),
             Some(("app", path)) => {
-                let bytes = self.files.get(path).ok_or_else(|| refused(format!("no file {path}")))?;
+                let files = self.files.lock().unwrap_or_else(|e| e.into_inner());
+                let bytes = files.get(path).ok_or_else(|| refused(format!("no file {path}")))?;
                 let text = std::str::from_utf8(bytes).map_err(|e| refused(e.to_string()))?;
                 if path.ends_with(".ts") || path.ends_with(".mts") {
                     crate::modules::strip(path, text).map_err(|e| refused(format!("{e:#}")))?

@@ -687,6 +687,12 @@ fn unkeyed(mut params: Value) -> Value {
 }
 
 /// What was asked, as the app's log says it: `tools/call settings_badge`, `resources/list`.
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.client.reading();
+    }
+}
+
 fn asked(method: &str, params: &Value) -> String {
     params["name"].as_str().map_or_else(|| method.to_owned(), |tool| format!("{method} {tool}"))
 }

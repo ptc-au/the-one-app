@@ -62,6 +62,51 @@ impl OnDevice {
         self.quick.get_or_init(|| Quick::start(self.device.clone()))
     }
 
+    /// Path for the cached `one/built` bundle on disk so an idle-evicted app reloads without a network round-trip.
+    fn built_path(&self, app: &str, code: &str) -> Option<std::path::PathBuf> {
+        if code.is_empty() || code.contains("..") || !code.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.')) {
+            return None;
+        }
+        Some(self.device.folder.join(app).join(format!("{code}.built.json")))
+    }
+
+    fn cache_built(&self, app: &str, built: &Value) {
+        let Some(code) = built["code"].as_str() else { return };
+        let Some(path) = self.built_path(app, code) else { return };
+        let Some(dir) = path.parent() else { return };
+        if std::fs::create_dir_all(dir).is_err() {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(built) {
+            let tmp = dir.join(format!(".{code}.built.tmp"));
+            if std::fs::write(&tmp, bytes).is_ok() && std::fs::rename(&tmp, &path).is_ok()
+                && let Ok(entries) = std::fs::read_dir(dir)
+            {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p != path && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.ends_with(".built.json")) {
+                        let _ = std::fs::remove_file(p);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Fetch the built bundle for `app` at `code`, preferring the on-disk copy when present.
+    async fn fetch_built(&self, app: &str, code: &str) -> Result<Value, String> {
+        if let Some(path) = self.built_path(app, code)
+            && let Ok(bytes) = std::fs::read(&path)
+            && let Ok(built) = serde_json::from_slice::<Value>(&bytes)
+            && built["code"].as_str() == Some(code)
+        {
+            return Ok(built);
+        }
+        let client = self.client.get().cloned().ok_or("the device's client isn't open yet")?;
+        let built = client.request("one/built", json!({ "app": app })).await.map_err(|e| format!("{e:#}"))?;
+        self.cache_built(app, &built);
+        Ok(built)
+    }
+
     /// `app` at `code`: as it has it, or else as its server has it now, which it asks for and loads.
     async fn served(&self, app: &str, code: &str) -> Result<Arc<Served>, String> {
         let had = || self.apps.read().unwrap().get(app).filter(|s| s.code == code).cloned();
@@ -72,11 +117,22 @@ impl OnDevice {
         if let Some(served) = had() {
             return Ok(served);
         }
-        let client = self.client.get().cloned().ok_or("the device's client isn't open yet")?;
-        let built = client.request("one/built", json!({ "app": app })).await.map_err(|e| format!("{e:#}"))?;
+        let built = self.fetch_built(app, code).await?;
         let served = self.load(app, &built).await.map_err(|e| format!("{app}'s build: {e:#}"))?;
         self.apps.write().unwrap().insert(app.to_string(), served.clone());
         Ok(served)
+    }
+
+    /// Reloads an idle-evicted app back into QuickJS from disk (or `one/built` if missing).
+    async fn reload_quick(&self, app: &str, code: &str) -> Result<(), String> {
+        let _loading = self.loading.lock().await;
+        if self.quick().loaded(app).await {
+            return Ok(());
+        }
+        let built = self.fetch_built(app, code).await?;
+        let served = self.load(app, &built).await.map_err(|e| format!("{app}'s build: {e:#}"))?;
+        self.apps.write().unwrap().insert(app.to_string(), served);
+        Ok(())
     }
 
     /// Loads `app` from the build its server gave (`one/built`).
@@ -160,7 +216,16 @@ impl OnDevice {
             return Err(json!({ "name": "InvalidInput", "message": why }).to_string());
         }
         let caller = &arguments["caller"];
-        self.quick().call(app, export, &args, arguments["subject"].as_str(), (!caller.is_null()).then_some(caller)).await
+        let subject = arguments["subject"].as_str();
+        let caller = (!caller.is_null()).then_some(caller);
+        if let Some(answer) = self.quick().call(app, export, &args, subject, caller).await {
+            return answer;
+        }
+        self.reload_quick(app, &served.code).await?;
+        self.quick()
+            .call(app, export, &args, subject, caller)
+            .await
+            .unwrap_or_else(|| Err(json!({ "name": "Error", "message": format!("{app} isn't loaded") }).to_string()))
     }
 }
 

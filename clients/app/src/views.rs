@@ -106,12 +106,29 @@ impl Views {
         }
     }
 
-    /// Forgets the window `label`: it's closed.
+    /// Forgets the window `label`: it's closed, and drops subscriptions no remaining window uses.
     pub(crate) fn gone(&self, label: &str) {
         self.shown(label, false);
-        let mut windows = self.windows.lock().expect("no view panics");
-        windows.asks.remove(label);
-        windows.away.remove(label);
+        let unused: Vec<String> = {
+            let mut windows = self.windows.lock().expect("no view panics");
+            windows.away.remove(label);
+            let Some(removed) = windows.asks.remove(label) else { return };
+            let unused: Vec<String> = removed
+                .into_iter()
+                .filter(|view| view != "client" && !windows.asks.values().any(|views| views.contains(view)))
+                .collect();
+            for view in &unused {
+                windows.missed.remove(view);
+            }
+            unused
+        };
+        if !unused.is_empty() {
+            let dropped: Vec<Arc<Subscription>> = {
+                let mut shown = self.subscriptions.lock().expect("no view panics");
+                unused.iter().filter_map(|view| shown.remove(view)).collect()
+            };
+            drop(dropped);
+        }
     }
 
     /// Whether any window is on screen.

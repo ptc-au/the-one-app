@@ -248,6 +248,7 @@ void* text_input_new(NSView* view, void* context, TextInputSend send) {
 
 void text_input_free(void* input) {
   TextInput* text_input = (__bridge_transfer TextInput*)input;
+  text_input.messenger.handler = nil;
   if (text_input.plugin.superview != nil) {
     [text_input.plugin removeFromSuperview];
   }
