@@ -1,0 +1,1043 @@
+# Releases the One App: deploys edges via `wrangler deploy` for every network in `tooling/networks.json`,
+# builds/signs/packages all desktop and mobile clients on native GitHub runners, publishes to GitHub Releases,
+# updates each network's installers + `/download/latest.json` feed, and uploads both iOS apps to TestFlight.
+# Triggered explicitly (`gh workflow run release.yml`); never runs on push.
+name: Release
+run-name: Release ${{ inputs.part || 'all' }} (${{ inputs.network || 'all' }})${{ inputs.force && ' [force]' || '' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      part:
+        description: What to release
+        type: choice
+        default: all
+        options: [all, edge, client, ios]
+      force:
+        description: Bypass input-hash checks and rebuild/deploy even if unchanged
+        type: boolean
+        default: false
+      network:
+        description: Target network(s) for edge deploy and installers
+        type: choice
+        default: all
+        options: [all, one, ptc]
+
+concurrency:
+  group: release-${{ inputs.part || 'all' }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  RUST_VERSION: "1.99.1"
+  BUN_VERSION: "1.4.4"
+  TAURI_CLI_VERSION: "2.12.4"
+  RCODESIGN_VERSION: "0.29.0"
+  JSIGN_VERSION: "7.6"
+  APKTOOL_VERSION: "2.12.1"
+  KEY_PUB: "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d2f2"
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      commit: ${{ steps.plan.outputs.commit }}
+      networks: ${{ steps.plan.outputs.networks }}
+      edge_inputs: ${{ steps.plan.outputs.edge_inputs }}
+      linux_inputs: ${{ steps.plan.outputs.linux_inputs }}
+      macos_inputs: ${{ steps.plan.outputs.macos_inputs }}
+      windows_inputs: ${{ steps.plan.outputs.windows_inputs }}
+      android_inputs: ${{ steps.plan.outputs.android_inputs }}
+      ios_native_inputs: ${{ steps.plan.outputs.ios_native_inputs }}
+      run_edge: ${{ steps.plan.outputs.run_edge }}
+      run_linux: ${{ steps.plan.outputs.run_linux }}
+      run_macos: ${{ steps.plan.outputs.run_macos }}
+      run_windows: ${{ steps.plan.outputs.run_windows }}
+      run_android: ${{ steps.plan.outputs.run_android }}
+      run_ios: ${{ steps.plan.outputs.run_ios }}
+      run_any_client: ${{ steps.plan.outputs.run_any_client }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - id: plan
+        env:
+          PART: ${{ inputs.part || 'all' }}
+          FORCE: ${{ inputs.force }}
+          NETWORK_FILTER: ${{ inputs.network || 'all' }}
+        run: |
+          set -euo pipefail
+          build=$(tooling/version)
+          commit=$(git rev-parse HEAD)
+          if [[ $NETWORK_FILTER == all ]]; then
+            networks=$(jq -c '.' tooling/networks.json)
+          else
+            networks=$(jq -c --arg n "$NETWORK_FILTER" '[.[] | select(.name == $n)]' tooling/networks.json)
+          fi
+
+          client_inputs() {
+            local target=$1 crate=$2 triple=$3
+            {
+              echo "$KEY_PUB"
+              INPUT_HASH_EXCLUDE="clients/app/page clients/app/renderer/tests clients/app/renderer/examples core/client/tests core/client/checks core/runtime/tests" \
+                tooling/input-hash "$crate" "$triple"
+              sha256sum core/protocol.json
+              if [[ $target == macos-* ]]; then
+                find clients/app/macos -type f -print0 | sort -z | xargs -0 sha256sum
+                sha256sum clients/app/macos.entitlements
+              fi
+              git ls-files -z core/ui/src/Allo-Variable.woff2 core/ui/package.json core/ui/bun.lock | xargs -0 sha256sum
+            } | sha256sum | cut -d' ' -f1
+          }
+
+          edge_inputs=$({
+            echo "$KEY_PUB"
+            git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web clients/app/page clients/app/tauri.conf.json \
+              ':(glob)apps/*/edge/**' ':(exclude,glob)**/checks/**' ':(exclude,glob)**/*.test.ts' ':(exclude,glob)**/*.md'
+            tooling/input-hash clients/web/renderer wasm32-unknown-unknown
+          } | sha256sum | cut -d' ' -f1)
+
+          linux_inputs=$(client_inputs linux-x86_64 clients/one x86_64-unknown-linux-gnu)
+          macos_inputs=$(client_inputs macos-aarch64 clients/one aarch64-apple-darwin)
+          windows_inputs=$(client_inputs windows-x86_64 clients/one x86_64-pc-windows-msvc)
+          android_inputs=$(client_inputs android-aarch64 clients/app aarch64-linux-android)
+          ios_native_inputs=$({
+            INPUT_HASH_EXCLUDE=clients/app/page tooling/input-hash clients/app aarch64-apple-ios
+            git ls-files -s clients/app/gen/apple core/protocol.json
+          } | sha256sum | cut -d' ' -f1)
+
+          latest_json() {
+            curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/$1.json?$(date +%s%N)" 2>/dev/null || echo '{}'
+          }
+          j_linux=$(latest_json linux-x86_64)
+          j_macos=$(latest_json macos-aarch64)
+          j_windows=$(latest_json windows-x86_64)
+          j_android=$(latest_json android-aarch64)
+          j_ios=$(latest_json ios)
+
+          latest_edge_inputs=$(jq -r '.edge.inputs // ""' <<<"$j_linux")
+          latest_edge_build=$(jq -r '.edge.build // ""' <<<"$j_linux")
+          edge_behind=false
+          for addr in $(jq -r '.[].address' <<<"$networks"); do
+            live_ver=$(curl -fsSL "$addr/page/update.signed.json?$(date +%s%N)" 2>/dev/null | jq -r '.update | fromjson | .version // ""' || echo "")
+            if [[ -n $latest_edge_build && $live_ver != "$latest_edge_build" ]]; then
+              echo "Edge at $addr is $live_ver (latest is $latest_edge_build)"
+              edge_behind=true
+            fi
+          done
+
+          want_edge=false want_linux=false want_macos=false want_windows=false want_android=false want_ios=false
+          if [[ $PART == all || $PART == edge ]]; then
+            if [[ $FORCE == true || $edge_inputs != "$latest_edge_inputs" || $edge_behind == true ]]; then want_edge=true; fi
+          fi
+          if [[ $PART == all || $PART == client ]]; then
+            if [[ $FORCE == true || $linux_inputs != "$(jq -r '.one.inputs // ""' <<<"$j_linux")" ]]; then want_linux=true; fi
+            if [[ $FORCE == true || $macos_inputs != "$(jq -r '.one.inputs // ""' <<<"$j_macos")" ]]; then want_macos=true; fi
+            if [[ $FORCE == true || $windows_inputs != "$(jq -r '.one.inputs // ""' <<<"$j_windows")" ]]; then want_windows=true; fi
+            if [[ $FORCE == true || $android_inputs != "$(jq -r '.one.inputs // ""' <<<"$j_android")" ]]; then want_android=true; fi
+          fi
+          if [[ $PART == all || $PART == client || $PART == ios ]]; then
+            ios_recorded=$(jq -r '.native_inputs // ""' <<<"$j_ios")
+            if [[ $FORCE == true || $ios_native_inputs != "$ios_recorded" ]]; then want_ios=true; fi
+          fi
+
+          any_client=false
+          if [[ $want_linux == true || $want_macos == true || $want_windows == true || $want_android == true ]]; then any_client=true; fi
+
+          cat <<EOF >>"$GITHUB_OUTPUT"
+          build=$build
+          commit=$commit
+          networks=$networks
+          edge_inputs=$edge_inputs
+          linux_inputs=$linux_inputs
+          macos_inputs=$macos_inputs
+          windows_inputs=$windows_inputs
+          android_inputs=$android_inputs
+          ios_native_inputs=$ios_native_inputs
+          run_edge=$want_edge
+          run_linux=$want_linux
+          run_macos=$want_macos
+          run_windows=$want_windows
+          run_android=$want_android
+          run_ios=$want_ios
+          run_any_client=$any_client
+          EOF
+
+          echo "Build: $build ($commit)"
+          echo "Plan: edge=$want_edge linux=$want_linux macos=$want_macos windows=$want_windows android=$want_android ios=$want_ios"
+
+  test-ts:
+    needs: plan
+    if: needs.plan.outputs.run_edge == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - run: |
+          for folder in core/edge core/edge/deploy/sandbox apps/backups apps/sign-in/edge; do
+            (cd "$folder" && bun install --frozen-lockfile)
+          done
+          bun run test:ts
+
+  test-rust:
+    needs: plan
+    if: needs.plan.outputs.run_any_client == 'true' || needs.plan.outputs.run_ios == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test-rust
+      - run: cargo test -p client -p runtime
+
+  build-edge:
+    needs: plan
+    if: needs.plan.outputs.run_edge == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: wasm32-unknown-unknown
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: jdx/mise-action@v2
+        with:
+          install_args: github:wasm-bindgen/wasm-bindgen github:WebAssembly/binaryen
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: web-renderer
+      - name: Build edge bundle
+        env:
+          PAGE_SIGNING_KEY: ${{ secrets.PAGE_SIGNING_KEY }}
+        run: |
+          cd core/edge
+          bun install --frozen-lockfile
+          bun edge.js build ../../target/edge-built
+      - uses: actions/upload-artifact@v4
+        with:
+          name: edge-built
+          path: target/edge-built
+          retention-days: 1
+
+  deploy-edge:
+    needs: [plan, test-ts, build-edge]
+    if: needs.plan.outputs.run_edge == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.networks) }}
+    environment: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: edge-built
+          path: target/edge-built
+      - name: Install Wrangler
+        run: cd core/edge && bun install --frozen-lockfile
+      - name: Deploy edge via wrangler deploy
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          bun core/edge/wrangler-deploy.ts "${{ matrix.address }}" target/edge-built \
+            --edge-inputs "${{ needs.plan.outputs.edge_inputs }}" \
+            ${{ inputs.force && '--force' || '' }}
+
+  record-edge:
+    needs: [plan, deploy-edge]
+    if: needs.plan.outputs.run_edge == 'true' && needs.deploy-edge.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
+        run: |
+          bun tooling/release-lib.ts publish-release \
+            --build "${{ needs.plan.outputs.build }}" \
+            --commit "${{ needs.plan.outputs.commit }}" \
+            --part edge \
+            --edge-inputs "${{ needs.plan.outputs.edge_inputs }}"
+
+  build-linux:
+    needs: plan
+    if: needs.plan.outputs.run_linux == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libgtk-3-dev libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libasound2-dev pkg-config
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: linux-client
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+        run: |
+          mkdir -p out
+          cargo build --release -p one
+          gzip -9 -c target/release/one > out/one-linux-x86_64.gz
+          echo "${{ needs.plan.outputs.linux_inputs }}" > out/one-linux-x86_64.inputs
+          cargo build --release -p one --no-default-features
+          gzip -9 -c target/release/one > out/one-cli-linux-x86_64.gz
+          echo "${{ needs.plan.outputs.linux_inputs }}" > out/one-cli-linux-x86_64.inputs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-linux
+          path: out
+          retention-days: 1
+
+  build-windows:
+    needs: plan
+    if: needs.plan.outputs.run_windows == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-client
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Locate DXC, NSIS, and jsign
+        run: |
+          dxc_dir=$(find "/c/Program Files (x86)/Windows Kits/10/bin" -name dxc.exe -path '*/x64/*' 2>/dev/null | sort -V | tail -1 | xargs -r dirname)
+          if [[ -n $dxc_dir ]]; then
+            echo "$(cygpath -w "$dxc_dir")" >> "$GITHUB_PATH"
+          fi
+          if [[ -d "/c/Program Files (x86)/NSIS" ]]; then
+            echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
+          elif ! command -v makensis >/dev/null; then
+            choco install nsis -y --no-progress
+            echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/jsign.jar" "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
+      - name: Build, sign, and package Windows binaries
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          BUILD: ${{ needs.plan.outputs.build }}
+          INPUTS: ${{ needs.plan.outputs.windows_inputs }}
+          JSIGN_JAR: ${{ runner.temp }}/jsign.jar
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          ARTIFACT_SIGNING_CLIENT_ID: ${{ secrets.ARTIFACT_SIGNING_CLIENT_ID }}
+          ARTIFACT_SIGNING_TENANT_ID: ${{ secrets.ARTIFACT_SIGNING_TENANT_ID }}
+          ARTIFACT_SIGNING_CLIENT_SECRET: ${{ secrets.ARTIFACT_SIGNING_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          mkdir -p stage out
+          cargo build --release -p one
+          cp target/release/one.exe stage/one.exe
+          cargo build --release -p one --no-default-features
+          cp target/release/one.exe stage/one-cli.exe
+
+          VERSION="${BUILD%%+*}" bun tooling/windows-name stage/one.exe stage/one-cli.exe
+          bun tooling/release-lib.ts windows-sign stage/one.exe stage/one-cli.exe
+
+          cat > "$RUNNER_TEMP/sign.cmd" <<EOF
+          @echo off
+          bun "$(cygpath -w "$PWD/tooling/release-lib.ts")" windows-sign %*
+          EOF
+
+          makensis /V2 \
+            "/DVERSION=${BUILD%%+*}" \
+            "/DPROGRAM=$(cygpath -w "$PWD/stage/one.exe")" \
+            "/DOUTFILE=$(cygpath -w "$PWD/out/one-setup-windows-x86_64.exe")" \
+            "/DSIGN=$(cygpath -w "$RUNNER_TEMP/sign.cmd")" \
+            "/DCOPYRIGHT=$(grep -m1 '^Copyright' LICENSE)" \
+            clients/app/installer.nsi
+
+          gzip -9 -c stage/one.exe > out/one-windows-x86_64.gz
+          gzip -9 -c stage/one-cli.exe > out/one-cli-windows-x86_64.gz
+          echo "$INPUTS" > out/one-windows-x86_64.inputs
+          echo "$INPUTS" > out/one-cli-windows-x86_64.inputs
+          echo "$INPUTS" > out/one-setup-windows-x86_64.inputs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-windows
+          path: out
+          retention-days: 1
+
+  build-macos:
+    needs: plan
+    if: needs.plan.outputs.run_macos == 'true'
+    runs-on: macos-26
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-client
+      - uses: mozilla-actions/sccache-action@v0.0.9
+      - name: Install rcodesign
+        run: |
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/rcodesign"
+      - name: Build and sign macOS binary
+        env:
+          RUSTC_WRAPPER: sccache
+          SCCACHE_GHA_ENABLED: "true"
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          INPUTS: ${{ needs.plan.outputs.macos_inputs }}
+        run: |
+          set -euo pipefail
+          cargo build --release -p one
+          mkdir -p out
+          work=$(umask 077 && mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+          bundle="$work/app.app"
+          cp -R clients/app/macos "$bundle"
+          mkdir -p "$bundle/Contents/MacOS"
+          cp target/release/one "$bundle/Contents/MacOS/one"
+          chmod +x "$bundle/Contents/MacOS/one"
+          printf '%s' "$DEVELOPER_ID_P12" | base64 -d > "$work/dev.p12"
+          printf '%s' "$DEVELOPER_ID_P12_PASSWORD" > "$work/dev.pw"
+          "$RUNNER_TEMP/rcodesign" sign --p12-file "$work/dev.p12" --p12-password-file "$work/dev.pw" \
+            --entitlements-xml-path clients/app/macos.entitlements "$bundle" >/dev/null
+          cmp -s "$bundle/Contents/_CodeSignature/CodeResources" clients/app/macos/Contents/_CodeSignature/CodeResources || {
+            echo "Signed bundle CodeResources differs from clients/app/macos/Contents/_CodeSignature/CodeResources" >&2
+            exit 1
+          }
+          gzip -9 -c "$bundle/Contents/MacOS/one" > out/one-macos-aarch64.gz
+          (cd clients/app/macos/Contents && find . -type f -size -64k -print0 | sort -z | \
+            xargs -0 -I{} sh -c 'printf "%s\t%s\n" "${1#./}" "$(base64 < "$1" | tr -d "\n")"' _ {}) \
+            | jq -Rn '[inputs | split("\t") | {key: .[0], value: .[1]}] | from_entries' > out/one-macos-aarch64.bundle
+          echo "$INPUTS" > out/one-macos-aarch64.inputs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-macos
+          path: out
+          retention-days: 1
+
+  build-android:
+    needs: plan
+    if: needs.plan.outputs.run_android == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-linux-android
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: android-client
+      - uses: actions/cache@v4
+        with:
+          path: ~/.gradle/caches
+          key: gradle-${{ hashFiles('clients/app/gen/android/**/*.gradle*', 'clients/app/gen/android/gradle/wrapper/gradle-wrapper.properties') }}
+          restore-keys: gradle-
+      - env:
+          INPUTS: ${{ needs.plan.outputs.android_inputs }}
+        run: |
+          set -euo pipefail
+          export NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}
+          (cd clients/app && cargo tauri android build --apk --target aarch64)
+          mkdir -p out
+          gzip -9 -c clients/app/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk > out/one-android-aarch64.gz
+          echo "$INPUTS" > out/one-android-aarch64.inputs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-android
+          path: out
+          retention-days: 1
+
+  build-ios:
+    needs: plan
+    if: needs.plan.outputs.run_ios == 'true'
+    runs-on: xcode-27
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+          fetch-depth: 0
+      - run: xcodebuild -version
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: aarch64-apple-ios
+          components: llvm-tools
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
+      - run: brew install xcodegen
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-client
+          cache-on-failure: true
+      - working-directory: clients/app
+        env:
+          APPLE_DEVELOPMENT_TEAM: X96JC3HCV7
+          ONE_BUILD: ${{ needs.plan.outputs.build }}
+        run: |
+          set -euo pipefail
+          gen/apple/generate
+          cargo tauri ios build --archive-only --no-sign
+          mkdir -p "$RUNNER_TEMP/Payload"
+          cp -R gen/apple/build/app_iOS.xcarchive/Products/Applications/*.app "$RUNNER_TEMP/Payload/"
+          (cd "$RUNNER_TEMP" && zip -qry iphone.zip Payload)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: client-ios
+          path: ${{ runner.temp }}/iphone.zip
+          retention-days: 1
+
+  publish-core:
+    needs: [plan, test-rust, build-linux, build-windows, build-macos, build-android]
+    if: |
+      always() &&
+      needs.plan.result == 'success' &&
+      needs.test-rust.result != 'failure' &&
+      needs.test-rust.result != 'cancelled' &&
+      (needs.build-linux.result == 'success' || needs.build-windows.result == 'success' || needs.build-macos.result == 'success' || needs.build-android.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: client-*
+          path: stage
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
+        run: |
+          dirs=()
+          for d in stage/client-linux stage/client-windows stage/client-macos stage/client-android; do
+            [[ -d $d ]] && dirs+=("$d")
+          done
+          bun tooling/release-lib.ts publish-release \
+            --build "${{ needs.plan.outputs.build }}" \
+            --commit "${{ needs.plan.outputs.commit }}" \
+            --part client \
+            "${dirs[@]}"
+
+  package-mac:
+    needs: [plan, publish-core]
+    if: needs.publish-core.result == 'success' && (needs.plan.outputs.run_macos == 'true' || inputs.force)
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.networks) }}
+    environment: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ssh-key: ${{ secrets.NETWORK_REPO_SSH_KEY }}
+          sparse-checkout: app
+          path: _network
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Install rcodesign and ImageMagick
+        run: |
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/rcodesign"
+          brew install imagemagick
+      - name: Build, sign, notarize DMG and publish
+        env:
+          ADDRESS: ${{ matrix.address }}
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          DEVELOPER_ID_P12_PASSWORD: ${{ secrets.DEVELOPER_ID_P12_PASSWORD }}
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
+        run: |
+          set -euo pipefail
+          work=$(umask 077 && mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
+          config=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.macos.conf.json ]] && echo _network/app/tauri.macos.conf.json))
+          name=$(jq -r '.productName // "The One App"' <<<"$config")
+          identifier=$(jq -r '.identifier // empty' <<<"$config")
+          command=$(jq -r '.mainBinaryName // "one"' <<<"$config")
+
+          one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/macos-aarch64.json?$(date +%s%N)" | jq -e .one)
+          build=$(jq -r .build <<<"$one")
+          published=$(bun tooling/release-lib.ts mcp "$ADDRESS" software-update_installers '{}')
+          if jq -e --arg b "$build" 'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == "mac" and ((.build | c) >= ($b | c)))' <<<"$published" >/dev/null && [[ ${{ inputs.force }} != true ]]; then
+            echo "mac: $name.dmg is $build already"
+            exit 0
+          fi
+
+          curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
+          shasum -a 256 -c <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
+
+          app="$work/stage/$name.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          gunzip -c "$work/one.gz" > "$app/Contents/MacOS/$command"
+          chmod +x "$app/Contents/MacOS/$command"
+          jq -nc --arg address "$ADDRESS" '{address: $address}' > "$app/Contents/Resources/network"
+
+          python3 -I - clients/app/macos/Contents/Info.plist "$app/Contents/Info.plist" "$name" "$identifier" "$command" <<'PY'
+          import plistlib, sys
+          source, to, name, identifier, command = sys.argv[1:]
+          with open(source, "rb") as f:
+              info = plistlib.load(f)
+          name = name or info["CFBundleName"]
+          identifier = identifier or info["CFBundleIdentifier"]
+          info = {k: v.replace("The One App", name) if isinstance(v, str) else v for k, v in info.items()}
+          info.update(CFBundleIdentifier=identifier, CFBundleExecutable=command, CFBundleIconFile="AppIcon.icns")
+          with open(to, "wb") as f:
+              plistlib.dump(info, f)
+          PY
+
+          if [[ -f _network/app/icons/icon.png ]]; then
+            magick _network/app/icons/icon.png -resize 824x824! "$work/body.png"
+            magick -size 824x824 xc:none -fill white -draw 'roundrectangle 0,0,823,823,185,185' "$work/mask.png"
+            magick "$work/body.png" "$work/mask.png" -compose DstIn -composite "$work/rounded.png"
+            magick "$work/rounded.png" \( +clone -background black -shadow 30x10+0+10 \) +swap -background none -layers merge +repage "$work/shadowed.png"
+            magick -size 1024x1024 xc:none "$work/shadowed.png" -geometry +80+90 -composite "$work/1024.png"
+            iconset="$work/AppIcon.iconset"
+            mkdir -p "$iconset"
+            for spec in "16:icon_16x16" "32:icon_16x16@2x" "32:icon_32x32" "64:icon_32x32@2x" "128:icon_128x128" "256:icon_128x128@2x" "256:icon_256x256" "512:icon_256x256@2x" "512:icon_512x512" "1024:icon_512x512@2x"; do
+              sz=${spec%%:*} fn=${spec#*:}
+              sips -z "$sz" "$sz" "$work/1024.png" --out "$iconset/$fn.png" >/dev/null
+            done
+            iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+          else
+            cp "clients/app/macos/Contents/Resources/The One App.icns" "$app/Contents/Resources/AppIcon.icns"
+          fi
+
+          printf '%s' "$DEVELOPER_ID_P12" | base64 -d > "$work/dev.p12"
+          printf '%s' "$DEVELOPER_ID_P12_PASSWORD" > "$work/dev.pw"
+          printf '%s' "$ASC_API_KEY_P8" > "$work/key.p8"
+          "$RUNNER_TEMP/rcodesign" encode-app-store-connect-api-key -o "$work/key.json" 2dac44a7-07fb-45f2-85a8-e7f63345f838 R49QVKSHMK "$work/key.p8" >/dev/null
+
+          sign() { "$RUNNER_TEMP/rcodesign" sign --p12-file "$work/dev.p12" --p12-password-file "$work/dev.pw" "$@" >/dev/null; }
+          notarise() { "$RUNNER_TEMP/rcodesign" notary-submit --api-key-file "$work/key.json" --wait --max-wait-seconds 1800 --staple "$1"; }
+
+          sign --code-signature-flags runtime --entitlements-xml-path clients/app/macos.entitlements "$app"
+          notarise "$app"
+
+          ln -s /Applications "$work/stage/Applications"
+          hdiutil create -volname "$name" -srcfolder "$work/stage" -ov -format UDZO "$work/$name.dmg" >/dev/null
+          sign "$work/$name.dmg"
+          notarise "$work/$name.dmg"
+
+          sha=$(shasum -a 256 "$work/$name.dmg" | cut -d' ' -f1)
+          args=$(jq -nc --arg name "$name.dmg" --arg build "$build" --arg sha "$sha" '{platform: "mac", name: $name, build: $build, sha256: $sha}')
+          bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$name.dmg" >/dev/null
+          echo "mac: published $name.dmg, $build"
+
+  package-windows:
+    needs: [plan, publish-core]
+    if: needs.publish-core.result == 'success' && (needs.plan.outputs.run_windows == 'true' || inputs.force)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.networks) }}
+    environment: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ssh-key: ${{ secrets.NETWORK_REPO_SSH_KEY }}
+          sparse-checkout: app
+          path: _network
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - name: Prepare NSIS and jsign
+        run: |
+          if [[ -d "/c/Program Files (x86)/NSIS" ]]; then
+            echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
+          elif ! command -v makensis >/dev/null; then
+            choco install nsis -y --no-progress
+            echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
+          fi
+          curl -fsSL -o "$RUNNER_TEMP/jsign.jar" "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
+      - name: Package, sign, and publish Windows installer
+        env:
+          ADDRESS: ${{ matrix.address }}
+          JSIGN_JAR: ${{ runner.temp }}/jsign.jar
+          ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
+          ARTIFACT_SIGNING_ACCOUNT: ${{ secrets.ARTIFACT_SIGNING_ACCOUNT }}
+          ARTIFACT_SIGNING_ENDPOINT: ${{ secrets.ARTIFACT_SIGNING_ENDPOINT }}
+          ARTIFACT_SIGNING_PROFILE: ${{ secrets.ARTIFACT_SIGNING_PROFILE }}
+          ARTIFACT_SIGNING_CLIENT_ID: ${{ secrets.ARTIFACT_SIGNING_CLIENT_ID }}
+          ARTIFACT_SIGNING_TENANT_ID: ${{ secrets.ARTIFACT_SIGNING_TENANT_ID }}
+          ARTIFACT_SIGNING_CLIENT_SECRET: ${{ secrets.ARTIFACT_SIGNING_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
+          windows=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.windows.conf.json ]] && echo _network/app/tauri.windows.conf.json))
+          name=$(jq -r '.productName // "The One App"' <<<"$windows")
+          cmd=$(jq -r '.mainBinaryName // "one"' <<<"$windows")
+
+          one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/windows-x86_64.json?$(date +%s%N)" | jq -e .one)
+          build=$(jq -r .build <<<"$one")
+          published=$(bun tooling/release-lib.ts mcp "$ADDRESS" software-update_installers '{}')
+          has_win=$(jq --arg b "$build" 'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == "windows" and ((.build | c) >= ($b | c))) and any(.installers[]; .platform == "windows-program" and ((.build | c) >= ($b | c)))' <<<"$published")
+          if [[ $has_win == true && ${{ inputs.force }} != true ]]; then
+            echo "windows: $name Setup.exe is $build already"
+            exit 0
+          fi
+
+          curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
+          sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
+          program="$work/$cmd.exe"
+          gunzip -c "$work/one.gz" > "$program"
+
+          jq -c --arg address "$ADDRESS" \
+            '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
+            <<<"$windows" > "$work/network"
+
+          named=("/DNETWORK=$(cygpath -w "$work/network")")
+          for define in NAME:productName IDENTIFIER:identifier COMMAND:mainBinaryName; do
+            value=$(jq -r ".${define#*:} // empty" <<<"$windows")
+            [[ -z $value ]] || named+=("/D${define%%:*}=$value")
+          done
+
+          icon=""
+          if [[ -f _network/app/icons/icon.png ]]; then
+            icon="$work/icon.ico"
+            magick _network/app/icons/icon.png -define icon:auto-resize=256,128,64,48,32,24,16 "$icon"
+            named+=("/DICON=$(cygpath -w "$icon")")
+          fi
+
+          ICON="$icon" NAME="$(jq -r '.productName // empty' <<<"$windows")" VERSION="${build%%+*}" bun tooling/windows-name "$program"
+          bun tooling/release-lib.ts windows-sign "$program"
+
+          cat > "$RUNNER_TEMP/sign.cmd" <<EOF
+          @echo off
+          bun "$(cygpath -w "$PWD/tooling/release-lib.ts")" windows-sign %*
+          EOF
+
+          setup="$work/$name Setup.exe"
+          makensis /V2 \
+            "/DVERSION=${build%%+*}" \
+            "/DPROGRAM=$(cygpath -w "$program")" \
+            "${named[@]}" \
+            "/DOUTFILE=$(cygpath -w "$setup")" \
+            "/DSIGN=$(cygpath -w "$RUNNER_TEMP/sign.cmd")" \
+            "/DCOPYRIGHT=$(grep -m1 '^Copyright' LICENSE)" \
+            clients/app/installer.nsi
+
+          prog_sha=$(sha256sum "$program" | cut -d' ' -f1)
+          prog_args=$(jq -nc --arg name "$cmd.exe" --arg build "$build" --arg sha "$prog_sha" '{platform: "windows-program", name: $name, build: $build, sha256: $sha}')
+          bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$prog_args" --upload "file=$program" >/dev/null
+
+          setup_args=$(jq -nc --arg name "$name Setup.exe" --arg build "$build" '{platform: "windows", name: $name, build: $build}')
+          bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$setup_args" --upload "file=$setup" >/dev/null
+          echo "windows: published $name Setup.exe and $cmd.exe, $build"
+
+  package-linux-android:
+    needs: [plan, publish-core]
+    if: needs.publish-core.result == 'success' && (needs.plan.outputs.run_linux == 'true' || needs.plan.outputs.run_android == 'true' || inputs.force)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.networks) }}
+    environment: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ssh-key: ${{ secrets.NETWORK_REPO_SSH_KEY }}
+          sparse-checkout: app
+          path: _network
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
+      - name: Install makeself, ImageMagick, and apktool
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq makeself imagemagick
+          curl -fsSL -o "$RUNNER_TEMP/apktool.jar" "https://github.com/iBotPeaches/Apktool/releases/download/v${APKTOOL_VERSION}/apktool_${APKTOOL_VERSION}.jar"
+      - name: Package and publish Linux and Android installers
+        env:
+          ADDRESS: ${{ matrix.address }}
+          ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          APKTOOL_JAR: ${{ runner.temp }}/apktool.jar
+          RUN_LINUX: ${{ needs.plan.outputs.run_linux }}
+          RUN_ANDROID: ${{ needs.plan.outputs.run_android }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          work=$(mktemp -d)
+          trap 'rm -rf "$work"' EXIT
+
+          config=$(cat _network/app/tauri.conf.json)
+          name=$(jq -r '.productName // "The One App"' <<<"$config")
+          default_id=$(jq -r .identifier clients/app/tauri.conf.json)
+          apple_id=$(jq -r '.identifier // empty' <<<"$config")
+          android_pkg=$(jq -s '.[0] * (.[1] // {}) | .identifier // "app.theone.client"' -r _network/app/tauri.conf.json $([[ -f _network/app/tauri.android.conf.json ]] && echo _network/app/tauri.android.conf.json))
+
+          bun tooling/release-lib.ts mcp "$ADDRESS" sign-in_set_network \
+            "$(jq -nc --arg a "X96JC3HCV7.${apple_id:-$default_id}" --arg p "$android_pkg" '{apple_app: $a, android_package: $p}')" >/dev/null
+
+          published=$(bun tooling/release-lib.ts mcp "$ADDRESS" software-update_installers '{}')
+          has_plat() {
+            jq -e --arg p "$1" --arg b "$2" \
+              'def c: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0; any(.installers[]; .platform == $p and ((.build | c) >= ($b | c)))' \
+              <<<"$published" >/dev/null
+          }
+
+          if [[ $RUN_LINUX == true || $FORCE == true ]]; then
+            linux=$(jq -s '.[0] * (.[1] // {})' _network/app/tauri.conf.json $([[ -f _network/app/tauri.linux.conf.json ]] && echo _network/app/tauri.linux.conf.json))
+            cmd=$(jq -r '.mainBinaryName // "one"' <<<"$linux")
+            one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/linux-x86_64.json?$(date +%s%N)" | jq -e .one)
+            build=$(jq -r .build <<<"$one")
+            file="$cmd-linux.run"
+            if has_plat linux "$build" && [[ $FORCE != true ]]; then
+              echo "linux: $file is $build already"
+            else
+              mkdir -p "$work/linux"
+              curl -fsSL -o "$work/one.gz" "$(jq -r .link.url <<<"$one")"
+              sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/one.gz"
+              gunzip -c "$work/one.gz" > "$work/linux/$cmd"
+              chmod +x "$work/linux/$cmd"
+              jq -c --arg address "$ADDRESS" \
+                '{address: $address, name: .productName, identifier, command: .mainBinaryName} | with_entries(select(.value != null))' \
+                <<<"$linux" > "$work/linux/network"
+              cp clients/app/install.sh "$work/linux/install"
+              makeself --quiet --nox11 --noprogress "$work/linux" "$work/$file" "$name" ./install "$cmd" \
+                "$(jq -r --arg d "$default_id" '.identifier // $d' <<<"$linux")"
+              args=$(jq -nc --arg name "$file" --arg build "$build" '{platform: "linux", name: $name, build: $build}')
+              bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$file" >/dev/null
+              echo "linux: published $file, $build"
+            fi
+          fi
+
+          if [[ $RUN_ANDROID == true || $FORCE == true ]]; then
+            one=$(curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/android-aarch64.json?$(date +%s%N)" | jq -e .one)
+            build=$(jq -r .build <<<"$one")
+            if has_plat android "$build" && [[ $FORCE != true ]]; then
+              echo "android: $name.apk is $build already"
+            else
+              curl -fsSL -o "$work/plain.apk.gz" "$(jq -r .link.url <<<"$one")"
+              sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$one")  $work/plain.apk.gz"
+              gunzip -c "$work/plain.apk.gz" > "$work/plain.apk"
+              tooling/android-apk _network/app "$work/plain.apk" "$work/$name.apk"
+              args=$(jq -nc --arg name "$name.apk" --arg build "$build" '{platform: "android", name: $name, build: $build}')
+              bun tooling/release-lib.ts mcp "$ADDRESS" software-update_publish_installer "$args" --upload "file=$work/$name.apk" >/dev/null
+              echo "android: published $name.apk, $build"
+            fi
+          fi
+
+  package-ios:
+    needs: [plan, test-rust, build-ios]
+    if: needs.plan.outputs.run_ios == 'true' && needs.build-ios.result == 'success'
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.networks) }}
+    environment: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ matrix.repo }}
+          ssh-key: ${{ secrets.NETWORK_REPO_SSH_KEY }}
+          sparse-checkout: app
+          path: _network
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: client-ios
+          path: ios-plain
+      - name: Install rcodesign and ImageMagick
+        run: |
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
+            | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
+          chmod +x "$RUNNER_TEMP/rcodesign"
+          brew install imagemagick
+      - name: Sign and upload to TestFlight
+        env:
+          RCODESIGN: ${{ runner.temp }}/rcodesign
+          ASC_API_KEY_P8: ${{ secrets.ASC_API_KEY_P8 }}
+          APPLE_DISTRIBUTION_P12_B64: ${{ secrets.APPLE_DISTRIBUTION_P12_B64 }}
+          APPLE_DISTRIBUTION_PASSWORD: ${{ secrets.APPLE_DISTRIBUTION_PASSWORD }}
+        run: |
+          bun tooling/release-lib.ts testflight \
+            --app-dir _network/app \
+            --iphone-zip ios-plain/iphone.zip \
+            --build "${{ needs.plan.outputs.build }}" \
+            --native-hash "${{ needs.plan.outputs.ios_native_inputs }}" \
+            ${{ inputs.force && '--force' || '' }}
+
+  record-ios:
+    needs: [plan, package-ios]
+    if: needs.plan.outputs.run_ios == 'true' && needs.package-ios.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
+        run: |
+          ios_json=$(jq -nc --arg b "${{ needs.plan.outputs.build }}" --arg i "${{ needs.plan.outputs.ios_native_inputs }}" '{native_inputs: $i, build: $b}')
+          bun tooling/release-lib.ts publish-release \
+            --build "${{ needs.plan.outputs.build }}" \
+            --commit "${{ needs.plan.outputs.commit }}" \
+            --part client \
+            --ios-inputs "$ios_json"
+
+  publish-feed:
+    needs: [plan, publish-core, package-mac, package-windows, package-linux-android]
+    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.plan.outputs.networks) }}
+    environment: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.plan.outputs.commit }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+      - env:
+          ONE_DEVICE_KEY: ${{ secrets.ONE_DEVICE_KEY }}
+          BUILD_SIGNING_KEY: ${{ secrets.BUILD_SIGNING_KEY }}
+        run: bun tooling/release-lib.ts publish-feed --address "${{ matrix.address }}"
+
+  verify-all:
+    needs:
+      - plan
+      - test-ts
+      - test-rust
+      - deploy-edge
+      - record-edge
+      - build-linux
+      - build-windows
+      - build-macos
+      - build-android
+      - build-ios
+      - publish-core
+      - package-mac
+      - package-windows
+      - package-linux-android
+      - package-ios
+      - record-ios
+      - publish-feed
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          NEEDS_JSON: ${{ toJson(needs) }}
+        run: |
+          failed=$(jq -r 'to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | "\(.key): \(.value.result)"' <<<"$NEEDS_JSON")
+          if [[ -n $failed ]]; then
+            echo "Release had failures:" >&2
+            echo "$failed" >&2
+            exit 1
+          fi
+          echo "All requested release jobs succeeded."

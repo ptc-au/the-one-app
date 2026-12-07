@@ -36,13 +36,18 @@ if [[ -n ${4:-} ]]; then
   keystore=$4
 else
   keystore=$work/release.p12
-  varlock printenv --path "$root" ANDROID_KEYSTORE_B64 | base64 -d >"$keystore"
-  ANDROID_KEYSTORE_PASSWORD=$(varlock printenv --path "$root" ANDROID_KEYSTORE_PASSWORD)
+  [[ -n ${ANDROID_KEYSTORE_B64:-} ]] || ANDROID_KEYSTORE_B64=$(varlock printenv --path "$root" ANDROID_KEYSTORE_B64)
+  [[ -n ${ANDROID_KEYSTORE_PASSWORD:-} ]] || ANDROID_KEYSTORE_PASSWORD=$(varlock printenv --path "$root" ANDROID_KEYSTORE_PASSWORD)
+  base64 -d <<<"$ANDROID_KEYSTORE_B64" >"$keystore"
 fi
 export ANDROID_KEYSTORE_PASSWORD
 
-git -C "$network" fetch -q origin main
-git -C "$network" archive origin/main app | tar -x -C "$work"
+if [[ -f $network/tauri.conf.json ]]; then
+  cp -R "$network" "$work/app"
+else
+  git -C "$network" fetch -q origin main
+  git -C "$network" archive origin/main app | tar -x -C "$work"
+fi
 config=$(jq -s '.[0] * (.[1] // {})' "$work/app/tauri.conf.json" $([[ -f $work/app/tauri.android.conf.json ]] && echo "$work/app/tauri.android.conf.json"))
 name=$(jq -r '.productName // empty' <<<"$config")
 id=$(jq -r '.identifier // "app.theone.client"' <<<"$config")
@@ -51,7 +56,7 @@ firebase=$(jq -ec --arg id "$id" '.project_info as $project | .client[] | select
   "$root/clients/app/gen/android/app/google-services.json") ||
   { echo "No Firebase app for $id in clients/app/gen/android/app/google-services.json: add one to the Firebase project with the release key's fingerprints" >&2 && exit 1; }
 
-apktool=(java -jar "$(mise -C "$root" which apktool.jar)")
+apktool=(java -jar "${APKTOOL_JAR:-$(mise -C "$root" which apktool.jar)}")
 # Its resources decoded, its code left as it is.
 "${apktool[@]}" d -q -f -s -o "$work/decoded" "$plain"
 FIREBASE=$firebase python3 -I - "$work/decoded" "$id" "$name" "$config" <<'EOF'
