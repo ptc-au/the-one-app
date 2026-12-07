@@ -252,3 +252,38 @@ export class Describer extends WorkerEntrypoint {
     return JSON.parse(one.describe(ns));
   }
 }
+
+/** Runs a stateless mixed function (device bindings + BLOBS/ASSETS, no DB) outside the Actor DO so calling it via
+ * `env.DEVICES.call` from inside the same Actor never re-enters or aborts the Actor's facet. */
+export class Runner extends WorkerEntrypoint {
+  async run({ name, args, subject, caller, address }, platform) {
+    if (address) one.network({ address });
+    const state = {
+      storage: null,
+      platform,
+      alarm: null,
+      name: subject ?? "network",
+      env: {},
+      blobs: new Map(),
+      nextBlob: 0,
+      record: null,
+      instance: () => {
+        throw new Error("DB is not available in a device-bound call");
+      },
+    };
+    return calls.run(state, async () => {
+      try {
+        const fn = ns[name];
+        if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${name}`);
+        const env = one.env(ns, ns.app?.name, subject, fn.kind === "query");
+        const waiting = [];
+        const ctx = one.context(subject, caller, waiting);
+        const value = await plain(await fn.handler(args, env, ctx));
+        for (const p of waiting) this.ctx.waitUntil(p);
+        return { value };
+      } catch (e) {
+        return { error: failure(e) };
+      }
+    });
+  }
+}

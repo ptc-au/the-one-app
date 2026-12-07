@@ -160,7 +160,12 @@ function span(item: Pushed): Reach | undefined {
       : a["one.servers"] !== undefined && record.error
         ? { start, end, error: record.error }
         : undefined;
-  const attributes = worker ? { "one.worker": worker } : {};
+  const attributes = {
+    ...(worker && { "one.worker": worker }),
+    ...(typeof a["one.app"] === "string" && { "one.app": a["one.app"] }),
+    ...(typeof a["one.for"] === "string" && { "one.for": a["one.for"] }),
+    ...(typeof a["one.device"] === "string" && { "one.device": a["one.device"] }),
+  };
   const logs = (context: Context) => {
     for (const { timestamp, level, message } of lines.filter(({ message }) => !message.some(telemetry))) {
       const number = severity[level] ?? SeverityNumber.INFO;

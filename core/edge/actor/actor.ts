@@ -14,6 +14,8 @@ import { forward } from "../origin.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
 import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
+import type { Built } from "../deploy/deploy.ts";
+import { callDeviceFunction, callDeviceTool, onDevice } from "./devices.ts";
 import { invokeEventHook, platformCall } from "../platform.ts";
 import FACET from "./facet.dynamic.js";
 
@@ -76,6 +78,16 @@ const dynamic = (modules: Record<string, string | { wasm: ArrayBuffer }>): Worke
   // It reaches the internet only through `env.FETCH`, the server's, which adds a Vault item's secret.
   globalOutbound: null,
 });
+
+/** The app's server code as its deploy kept it in the bucket (`deploy/code.ts`), else as a server built it (`one/built`). */
+async function builtModules(env: Env, app: string, whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
+  const owner = await ownerOf(env, app);
+  const code = owner ? (await listing(env, owner, app))?.code : undefined;
+  const files = owner && code ? await build(env, owner, app, code) : null;
+  if (files) return moduled(files);
+  const { files: served } = (await asked(env, "one/built", {}, whose)) as { files: Record<string, string> };
+  return moduled(Object.fromEntries(Object.entries(served).map(([path, base64]) => [path, Uint8Array.fromBase64(base64)])));
+}
 
 /** What the app `app`'s build `code` lists of itself, its manifest, tools and triggers, or why its code doesn't load. */
 export async function describe(env: Env, app: string, code: string, files: Record<string, Uint8Array>): Promise<{ app: Record<string, any>; tools: unknown[]; triggers: unknown[] }> {
@@ -237,7 +249,37 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       await recordTelemetry(this.env, records, over, owner);
       return { value: null };
     }
+    if (what === "devices.call") return { value: await this.#deviceCall(String(a.device ?? ""), String(a.tool ?? ""), a.args) };
     return platformCall(this.env, what, a, this.ctx.props, body, stream);
+  }
+
+  async #deviceCall(device: string, named: string, args: unknown): Promise<unknown> {
+    const built = await durable(this.env.DEPLOY, "network", (d) =>
+      (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
+    );
+    const def = built?.described?.tools.find((t) => t.export === named);
+    if (built && def) {
+      if (onDevice(built, def)) {
+        return callDeviceFunction(this.env, built, def.export, args ?? {}, device, this.ctx.props);
+      }
+      // Mixed function (uses both device bindings and BLOBS/ASSETS, no DB): run in a stateless Dynamic Worker entrypoint
+      // with `device` bound, avoiding re-entering the same AppActor DO.
+      const whose: Whose = { ...this.ctx.props, device };
+      const id = `${built.name}@${built.code}@${this.env.VERSION}`;
+      const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, built.name, whose)));
+      const address = this.env.ADDRESS ?? (await durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null));
+      const platform = (this.ctx.exports as unknown as { Platform(options: { props: Whose }): Fetcher }).Platform({ props: whose });
+      const runner = worker.getEntrypoint("Runner") as unknown as {
+        run(call: { name: string; args: unknown; subject: string | null; caller: Caller; address: string | null }, platform: Fetcher): Promise<Answer>;
+      };
+      const answer = await runner.run(
+        { name: def.export, args: args ?? {}, subject: whose.subject, caller: whose.caller ?? null, address },
+        platform,
+      );
+      if ("error" in answer) throw new Error(answer.error);
+      return answer.value;
+    }
+    return callDeviceTool(this.env, named, args ?? {}, device, this.ctx.props);
   }
 
   async #fetch(
@@ -413,6 +455,8 @@ export class AppActor extends DurableObject<Env> {
 
   /** A call of the app's function `call.export`, or, for the Actor `events/<subject>`, one of its events' operations. */
   async run(call: ActorCall): Promise<Answer> {
+    const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
+    console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
     if (call.name.startsWith("events/")) return this.#events(call);
     await this.#remember(call);
     const whose: Whose = {
@@ -457,6 +501,8 @@ export class AppActor extends DurableObject<Env> {
    * the snapshot back in its place.
    */
   async move(call: Move): Promise<Record<string, unknown>> {
+    const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
+    console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
     if (call.name.startsWith("events/")) return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
     await this.#remember(call);
     const whose = { app: call.app, subject: call.subject, actor: null };
@@ -536,11 +582,14 @@ export class AppActor extends DurableObject<Env> {
   async alarm(): Promise<void> {
     const kept = this.#kept ?? (await this.ctx.storage.get<{ app: string; subject: string }>("events"));
     if (kept) {
+      console.log(JSON.stringify({ telemetry: { attributes: { "one.app": kept.app, "one.for": kept.subject, "one.actor": `events/${kept.subject}` } } }));
       await this.#eventsOf().redeliver();
       return this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
     }
     const actor = await this.ctx.storage.get<Kept>("actor");
     if (!actor) return;
+    const subject = actor.name === "network" ? "network" : actor.subject;
+    console.log(JSON.stringify({ telemetry: { attributes: { "one.app": actor.app, ...(subject && { "one.for": subject }), "one.actor": actor.name } } }));
     // Leftover server timer Actors (`schedules/own/<app>/`) were copied before `actors_of` skipped them; `Schedules` DO owns Workers schedules now.
     if (actor.name === "schedules") {
       await this.ctx.storage.delete(["alarm", "alarm fails", "snapshot", "snapshot fails"]);
@@ -549,7 +598,6 @@ export class AppActor extends DurableObject<Env> {
     }
     const at = await this.#timers.app();
     if (at !== null && at <= Date.now()) {
-      const subject = actor.name === "network" ? "network" : actor.subject;
       const whose: Whose = { app: actor.app, subject, actor: null, caller: { kind: "housekeeping", permissions: [] }, prefix: actor.prefix };
       // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
       await this.ctx.storage.delete("alarm");
@@ -574,7 +622,7 @@ export class AppActor extends DurableObject<Env> {
         const delay = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(fails, 4));
         await this.ctx.storage.put("alarm fails", fails + 1);
         if ((await this.#timers.app()) === null) await this.#timers.setApp(Date.now() + delay);
-        console.log(JSON.stringify({ telemetry: { name: `${actor.app} alarm`, start: Date.now(), end: Date.now(), attributes: { "one.app": actor.app, "one.actor": actor.name, "one.outcome": "error" }, error: failed.slice(0, 1000) } }));
+        console.log(JSON.stringify({ telemetry: { name: `${actor.app} alarm`, start: Date.now(), end: Date.now(), attributes: { "one.app": actor.app, ...(subject && { "one.for": subject }), "one.actor": actor.name, "one.outcome": "error" }, error: failed.slice(0, 1000) } }));
       } else {
         await this.ctx.storage.delete("alarm fails");
       }
@@ -609,7 +657,7 @@ export class AppActor extends DurableObject<Env> {
     const worker = this.env.LOADER.get(id, async () => dynamic(await this.#built(app, whose)));
     // A facet runs the class it was first given until it's aborted: a new build starts it again, on the same SQLite.
     if (this.#running !== id) {
-      this.ctx.facets.abort(FACET_NAME, new Error(`${app} is now ${code}`));
+      if (this.#running !== undefined) this.ctx.facets.abort(FACET_NAME, new Error(`${app} is now ${code}`));
       this.#running = id;
       this.#envKeys = undefined;
     }
@@ -633,13 +681,8 @@ export class AppActor extends DurableObject<Env> {
   /** The app's server code as its deploy kept it in the bucket (`deploy/code.ts`), else as a server built it (`one/built`, for an app
    * whose build isn't kept yet): its bundle's modules, beside `one`, which a module imports by a name resolved from its own
    * folder (`server/`'s files are at the root, as `index.js`). */
-  async #built(app: string, whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
-    const owner = await ownerOf(this.env, app);
-    const code = owner ? (await listing(this.env, owner, app))?.code : undefined;
-    const files = owner && code ? await build(this.env, owner, app, code) : null;
-    if (files) return moduled(files);
-    const { files: served } = (await asked(this.env, "one/built", {}, whose)) as { files: Record<string, string> };
-    return moduled(Object.fromEntries(Object.entries(served).map(([path, base64]) => [path, Uint8Array.fromBase64(base64)])));
+  #built(app: string, whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
+    return builtModules(this.env, app, whose);
   }
 }
 

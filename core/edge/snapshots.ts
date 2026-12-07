@@ -75,7 +75,8 @@ export class Snapshots {
       await this.storage.put("snapshot fails", fails + 1);
       await this.storage.put("snapshot", Date.now() + delay);
       const message = error instanceof Error ? error.message : String(error);
-      console.log(JSON.stringify({ telemetry: { name: `${folder.app} snapshot`, start: Date.now(), end: Date.now(), attributes: { "one.app": folder.app, "one.actor": folder.name, "one.outcome": "error" }, error: message.slice(0, 1000) } }));
+      const subject = folder.name.replace(/^events\//, "");
+      console.log(JSON.stringify({ telemetry: { name: `${folder.app} snapshot`, start: Date.now(), end: Date.now(), attributes: { "one.app": folder.app, ...(subject && { "one.for": subject }), "one.actor": folder.name, "one.outcome": "error" }, error: message.slice(0, 1000) } }));
     } finally {
       await this.arm();
     }
