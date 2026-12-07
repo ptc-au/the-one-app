@@ -73,13 +73,22 @@ pub async fn run(client: &Client, parsed: Args) -> Result<ExitCode> {
     Ok(ExitCode::from(status?.code().unwrap_or(1).clamp(0, 255) as u8))
 }
 
-/// The handle's secret, spent: the Vault seals it to this device's key, for this handle alone.
+/// The handle's secret, spent: for cloud items the Vault seals it to this device's key; for device-tier items
+/// the Vault returns the device ciphertext envelope and this device decrypts it locally.
 async fn redeemed(client: &Client, handle: &str) -> Result<Vec<u8>> {
     let result = client.request("tools/call", json!({"name": "vault_redeem", "arguments": {"handle": handle}})).await?;
     if result["isError"] == true {
         return Err(refused(result["content"][0]["text"].as_str().unwrap_or("The Vault didn't hand it over.")));
     }
-    let sealed = result["structuredContent"]["sealed"].as_str().context("the Vault answered no sealed secret")?;
+    let structured = &result["structuredContent"];
+    if structured["tier"].as_str() == Some("device") {
+        let artifact = structured["artifact"].as_str().context("device handle missing artifact")?;
+        let field = structured["field"].as_str().context("device handle missing field")?;
+        let sealed = structured["sealed"].as_str().context("device handle missing sealed envelope")?;
+        let (value, _hosts) = encryption::open_vault_device_value(client, encryption::owner_of(artifact), artifact, field, sealed).await?;
+        return Ok(value.into_bytes());
+    }
+    let sealed = structured["sealed"].as_str().context("the Vault answered no sealed secret")?;
     let sealed = BASE64.decode(sealed.as_bytes()).context("the Vault's answer isn't base64")?;
     client::sealed::open(client.device_key(), &format!("one/vault/1/handle\n{handle}"), &sealed)
 }

@@ -39,12 +39,14 @@ in the bucket. They're the network's: only its owners use these tools.
 
 When the bucket or sign-in's D1 database is gone, the network is restored on any machine, with no network running:
 
-    one restore --from <destination> --to <empty bucket> --d1 sign-in.sql --recovery-key-from <file>
+    one restore --from <destination> --to <empty bucket> --d1 sign-in.sql --edge-secret-out edge.secrets --recovery-key-from <file>
 
 A destination or a bucket is a folder, or `https://<endpoint>/<bucket>[/<folder>]` with `--from-keys` or `--to-keys`
 naming a file of `ACCESS_KEY_ID=` and `SECRET_ACCESS_KEY=` lines. `--list` lists a destination's backups, and `--backup`
 picks one. `--d1 <file.sql>` verifies sign-in's edge-signed D1 snapshot (`network/own/sign-in/accounts.json`) against
 an owner's recovery key (`--recovery-key-from`, checked via `keys/chosen`) or `--edge-key <hex>` and writes SQL that
 recreates sign-in's D1 tables (`wrangler d1 execute network-sign-in --remote --file sign-in.sql` after migrations); a
-forged or unsigned snapshot is refused. Then a server is started on the bucket: the first one is the network's, and its
+forged or unsigned snapshot is refused. `--edge-secret-out <file>` (with `--recovery-key-from`) also unwraps the
+recovery-key-wrapped edge wrapping key (`network/own/sign-in/edge-secret.json`) to a mode-0600 file (`EDGE_SECRET=...`)
+for restoring `network-sign-in`'s Worker secret without losing Vault items. Then a server is started on the bucket: the first one is the network's, and its
 other servers are added again.

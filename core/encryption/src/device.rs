@@ -1,11 +1,14 @@
 //! What only a device does, which the crate's doc says. The runtime is built without it.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, bail};
 use client::{Client, Input, InputResolver};
-use data_encoding::BASE64;
+use data_encoding::{BASE64, BASE64URL_NOPAD, HEXLOWER};
 use futures_util::future::BoxFuture;
 use iroh_base::PublicKey;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 
 use crate::cipher::{self, Key};
 
@@ -17,7 +20,7 @@ pub struct Encrypts;
 
 impl InputResolver for Encrypts {
     fn formats(&self) -> &'static [&'static str] {
-        &["secret", "passkey-keys", "device-key"]
+        &["secret", "passkey-keys", "device-key", "vault-edge"]
     }
 
     fn resolve<'a>(&'a self, client: &'a Client, input: Input<'a>) -> BoxFuture<'a, Result<Option<String>>> {
@@ -27,6 +30,7 @@ impl InputResolver for Encrypts {
                 ("secret", Some(text)) => secret(client, app, says, text, subject).await?,
                 ("passkey-keys", None) => passkey_keys(client, app, says, inputs, subject).await?,
                 ("device-key", None) => device_key(client, inputs, subject).await?,
+                ("vault-edge", Some(text)) => vault_edge(client, inputs, text, subject).await?,
                 _ => return Ok(None),
             };
             Ok(Some(filled))
@@ -125,7 +129,49 @@ async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result
         let name = name.and_then(|device| device["name"].as_str()).map_or_else(client::name, str::to_owned);
         held(client, &key, &owner, &name, holds["check"].as_str().unwrap_or_default(), subject).await?;
     }
+    if holds["owner_x_wing"].is_null() {
+        let check = holds["check"].as_str().unwrap_or_default();
+        if !check.is_empty() {
+            let _ = store_owner_x_wing(client, &key, check, subject).await;
+        }
+    }
     Ok((key, owner))
+}
+
+/// Returns this device's copy of `subject`'s owner key (or the caller's own if `subject` is `None`).
+pub async fn owner_key(client: &Client, subject: Option<&str>) -> Result<(Key, String)> {
+    owner_key_of(client, subject).await
+}
+
+/// Publishes the owner's recovery X-Wing public key (derived deterministically from `key` and signed by `signer(key)`)
+/// to `encryption_store`. For `subject == Some("network")`, this also triggers the edge to wrap `EDGE_SECRET` to the
+/// network's recovery key and store `network/own/sign-in/edge-secret.json` in R2 for backups.
+async fn store_owner_x_wing(client: &Client, key: &Key, check: &str, subject: Option<&str>) -> Result<()> {
+    let x_wing = cipher::owner_x_wing(key);
+    let signer = cipher::signer(key).public().to_string();
+    tool_for(
+        client,
+        "encryption_store",
+        json!({ "owner_x_wing": { "check": check, "signer": signer, "x_wing": x_wing } }),
+        subject,
+    )
+    .await
+    .map(drop)
+}
+
+/// Ensures `subject`'s recovery X-Wing public key is published in `encryption_store` if this device holds `subject`'s key.
+pub async fn publish_owner_x_wing(client: &Client, subject: Option<&str>) -> Result<bool> {
+    let holds = tool_for(client, HOLDS, json!({}), subject).await?;
+    if !holds["owner_x_wing"].is_null() {
+        return Ok(false);
+    }
+    let Some(check) = holds["check"].as_str() else { return Ok(false) };
+    if holds["slot"].is_null() {
+        return Ok(false);
+    }
+    let (key, _) = opened(client, &holds, subject).await?;
+    store_owner_x_wing(client, &key, check, subject).await?;
+    Ok(true)
 }
 
 /// Whose an artifact is, by its name: `users/<name>`, `groups/<name>` or `network`.
@@ -163,10 +209,156 @@ pub async fn artifact_keys(client: &Client, artifact: &str) -> Result<(Vec<Key>,
 pub async fn rewrap(client: &Client) -> Result<()> {
     let holds = tool_for(client, HOLDS, json!({}), None).await?;
     let slot = holds["slot"].as_str().and_then(|slot| BASE64.decode(slot.as_bytes()).ok());
-    if slot.is_some_and(|slot| !cipher::is_x_wing(&slot)) {
-        owner_key_of(client, None).await?;
+    if slot.is_some_and(|slot| !cipher::is_x_wing(&slot)) || holds["owner_x_wing"].is_null() {
+        let _ = owner_key_of(client, None).await;
     }
+    // Also publish the network's recovery X-Wing key when this device holds it so `edge-secret.json` stays backed up.
+    let _ = publish_owner_x_wing(client, Some("network")).await;
     Ok(())
+}
+
+/// Seals a personal device-tier Vault field locally to the verified recipient devices + optional recovery key.
+/// Never sends plaintext to the edge; verifies every recipient device against `/sign-in/mine` and each X-Wing signature.
+pub async fn seal_vault_device_value(
+    client: &Client,
+    artifact: &str,
+    field: &str,
+    value: &str,
+    hosts: &[String],
+    recipients: &Value,
+    item_id: Option<&str>,
+) -> Result<Value> {
+    let me = client.device_key();
+    let my_pub = me.public();
+    let my_id = my_pub.to_string();
+    let my_x_wing = cipher::x_wing(me);
+    let allowed = client.network_devices().await?;
+
+    let mut device_list: Vec<(PublicKey, String)> = vec![(my_pub, my_x_wing)];
+    for entry in recipients["devices"].as_array().into_iter().flatten() {
+        let (Some(id), Some(x_wing)) = (entry["id"].as_str(), entry["x_wing"].as_str()) else { continue };
+        if id.eq_ignore_ascii_case(&my_id) {
+            continue;
+        }
+        if let Some(allowed) = &allowed
+            && !allowed.iter().any(|d| d.eq_ignore_ascii_case(id))
+        {
+            continue;
+        }
+        let Ok(pk) = id.parse::<PublicKey>() else { continue };
+        if cipher::x_wing_of(&pk, x_wing).is_ok() {
+            device_list.push((pk, x_wing.to_owned()));
+        }
+    }
+
+    let recovery_owned: Option<(PublicKey, String)> = (|| {
+        let rec = recipients.get("recovery")?;
+        let (signer_str, x_wing) = (rec["signer"].as_str()?, rec["x_wing"].as_str()?);
+        let signer_pk: PublicKey = signer_str.parse().ok()?;
+        cipher::x_wing_of_owner(&signer_pk, x_wing).ok()?;
+        Some((signer_pk, x_wing.to_owned()))
+    })();
+
+    let device_refs: Vec<(PublicKey, &str)> = device_list.iter().map(|(pk, xw)| (*pk, xw.as_str())).collect();
+    let recovery_ref = recovery_owned.as_ref().map(|(pk, xw)| (pk, xw.as_str()));
+    let plaintext = serde_json::to_vec(&json!({ "value": value, "hosts": hosts }))?;
+    let (ct, slots) = cipher::vault_device_seal(artifact, field, &plaintext, &device_refs, recovery_ref)?;
+    let length = value.chars().count();
+    let sha256 = HEXLOWER.encode(&Sha256::digest(value.as_bytes())[..4]);
+    let mut env = json!({
+        "v": 1,
+        "tier": "device",
+        "length": length,
+        "sha256": sha256,
+        "ct": ct,
+        "slots": slots,
+    });
+    if let Some(id) = item_id {
+        env["id"] = id.into();
+    }
+    Ok(env)
+}
+
+/// Opens a device-tier Vault ciphertext envelope locally using this device's key (or the owner's recovery key if present).
+/// Returns `(value, hosts)`.
+pub async fn open_vault_device_value(
+    client: &Client,
+    subject: Option<&str>,
+    artifact: &str,
+    field: &str,
+    envelope_raw: &str,
+) -> Result<(String, Vec<String>)> {
+    let parsed: Value = serde_json::from_str(envelope_raw).context("device-tier secret is not a valid JSON envelope")?;
+    let ct = parsed["ct"].as_str().context("device-tier envelope missing ct")?;
+    let slots_obj = parsed["slots"].as_object().context("device-tier envelope missing slots")?;
+    let slots: BTreeMap<String, String> = slots_obj
+        .iter()
+        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+        .collect();
+    let my_id = client.device_key().public().to_string();
+    let owner = if slots.contains_key(&my_id) {
+        None
+    } else if slots.contains_key("recovery") {
+        owner_key_of(client, subject).await.ok().map(|(k, _)| k)
+    } else {
+        None
+    };
+    let plain = cipher::vault_device_open(client.device_key(), owner.as_ref(), artifact, field, ct, &slots)?;
+    let decoded: Value = serde_json::from_slice(&plain).context("decrypted Vault payload is not JSON")?;
+    let value = decoded["value"].as_str().context("decrypted Vault payload missing value")?.to_owned();
+    let hosts = decoded["hosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    Ok((value, hosts))
+}
+
+/// Resolves `vault-edge` for `vault_set` (and `vault_answer`): seals device-tier secrets locally to the person's devices
+/// + optional recovery key, and seals cloud-tier or non-secret fields to the edge as before.
+async fn vault_edge(client: &Client, inputs: &Map<String, Value>, typed: &str, subject: Option<&str>) -> Result<String> {
+    if inputs.get("secret").and_then(Value::as_bool) == Some(false) {
+        return client.sealed_for_edge("one/edge/1", typed.as_bytes()).await;
+    }
+    let Some(item) = inputs.get("item").and_then(Value::as_str) else {
+        // `vault_answer` (no `item` field in inputs): agent/app requests default to cloud tier unless already device-sealed.
+        return client.sealed_for_edge("one/edge/1", typed.as_bytes()).await;
+    };
+    let field = inputs.get("field").and_then(Value::as_str).unwrap_or_default();
+    let mut rec_args = Map::new();
+    rec_args.insert("item".into(), item.into());
+    if let Some(hosts) = inputs.get("hosts") {
+        rec_args.insert("hosts".into(), hosts.clone());
+    }
+    if let Some(tier) = inputs.get("tier") {
+        rec_args.insert("tier".into(), tier.clone());
+    }
+    let Ok(recipients) = tool_for(client, "vault_recipients", Value::Object(rec_args), subject).await else {
+        return client.sealed_for_edge("one/edge/1", typed.as_bytes()).await;
+    };
+    if recipients["tier"].as_str() != Some("device") {
+        return client.sealed_for_edge("one/edge/1", typed.as_bytes()).await;
+    }
+    let owner = recipients["subject"].as_str().context("vault_recipients missing subject")?;
+    let item_id = match recipients["item"]["id"].as_str() {
+        Some(existing) => existing.to_owned(),
+        None => {
+            let random = cipher::owner();
+            BASE64URL_NOPAD.encode(&random.as_slice()[..9])
+        }
+    };
+    let artifact = format!("{owner}/made/vault/{item_id}");
+    let hosts: Vec<String> = recipients["hosts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let envelope = seal_vault_device_value(client, &artifact, field, typed, &hosts, &recipients, Some(&item_id)).await?;
+    Ok(envelope.to_string())
 }
 
 /// Keeps `key`, `owner`'s, encrypted to this device with its own X-Wing key, as `store` keeps what a passkey encrypted,

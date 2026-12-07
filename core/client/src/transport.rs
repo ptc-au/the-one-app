@@ -255,8 +255,15 @@ impl Client {
         Ok(Some(keys))
     }
 
+    /// Returns the authenticated list of this user's own device public keys from `/sign-in/mine`.
+    pub async fn network_devices(&self) -> Result<Option<Vec<String>>> {
+        let Some(network) = self.link().network else { return Ok(None) };
+        let theirs = network.mine(&self.key).await?.context("the network's edge doesn't know this device")?;
+        Ok(Some(theirs.devices.into_iter().collect()))
+    }
+
     /// Encrypts `data` to the edge's public X-Wing key from `/sign-in/mine`.
-    pub(crate) async fn sealed_for_edge(&self, about: &str, data: &[u8]) -> Result<String> {
+    pub async fn sealed_for_edge(&self, about: &str, data: &[u8]) -> Result<String> {
         let network = self.link().network.context("a network being built has no edge to encrypt to")?;
         let theirs = network.mine(&self.key).await?.context("the network's edge doesn't know this device")?;
         let (Some(edge), Some(x_wing)) = (theirs.edge, theirs.x_wing) else { bail!("the network's edge has no key to encrypt to yet") };

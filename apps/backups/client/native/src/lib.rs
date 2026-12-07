@@ -35,11 +35,13 @@ fn usage_error(message: impl Into<String>) -> anyhow::Error {
     anyhow::Error::new(UsageError(message.into()))
 }
 
-const USAGE: &str = "one restore --from <destination> [--to <bucket>] [--d1 <file.sql> (--edge-key <hex> | --recovery-key-from <file>)] [--backup <name>]\n\n\
+const USAGE: &str = "one restore --from <destination> [--to <bucket>] [--d1 <file.sql> (--edge-key <hex> | --recovery-key-from <file>)] [--edge-secret-out <file>] [--backup <name>]\n\n\
     Restores a whole network from a backup into an empty bucket, with no network running, or carries on with one that\n\
     was cut short, into the bucket it was restoring. With --d1 <file.sql>, verifies the edge's signed sign-in D1\n\
     snapshot (network/own/sign-in/accounts.json) against --edge-key or an owner's recovery key (--recovery-key-from)\n\
     and writes SQL that recreates sign-in's D1 tables (`wrangler d1 execute network-sign-in --remote --file <file.sql>`).\n\
+    With --edge-secret-out <file> and --recovery-key-from <file>, also unwraps the backed-up edge wrapping key\n\
+    (network/own/sign-in/edge-secret.json) and writes EDGE_SECRET=... (mode 0600, never printed) for Worker restore.\n\
     A destination or a bucket is a folder, or S3-compatible storage as https://<endpoint>/<bucket>[/<folder>], whose\n\
     keys are in the file --from-keys or --to-keys names, as ACCESS_KEY_ID=... and SECRET_ACCESS_KEY=... lines (the\n\
     presigner's `secrets` has them). --backup names one of the destination's backups, the newest if left out, and with\n\
@@ -48,6 +50,8 @@ const USAGE: &str = "one restore --from <destination> [--to <bucket>] [--d1 <fil
 /// Sign-in's D1 snapshot blob key, signing prefix, and non-secret durable tables/columns (`apps/sign-in/edge/auth.ts`).
 const SIGN_IN_SNAPSHOT: &str = "network/own/sign-in/accounts.json";
 const SNAPSHOT_PREFIX: &str = "one/sign-in/snapshot/1\n";
+const EDGE_SECRET_BACKUP: &str = "network/own/sign-in/edge-secret.json";
+const EDGE_SECRET_PREFIX: &str = "one/sign-in/edge-secret/1\n";
 const KEPT: &[(&str, &[&str])] = &[
     ("user", &["id", "name", "email", "emailVerified", "image", "createdAt", "updatedAt", "called", "was", "keyed", "googleSince"]),
     ("owner", &["userId", "createdAt"]),
@@ -376,6 +380,101 @@ async fn verify_and_render_d1(
     Ok((edge_hex, sql, counts))
 }
 
+#[derive(Deserialize)]
+struct EdgeSecretPayload {
+    version: u8,
+    edge: String,
+    check: String,
+    signer: String,
+    sha256: String,
+    sealed: String,
+}
+
+/// Verifies `network/own/sign-in/edge-secret.json` against `expected_edge` and unwraps `EDGE_SECRET` with the network's
+/// recovery key. Cryptographically checks that `HKDF-SHA256(secret, "one/edge-signs/1")` derives `expected_edge`.
+/// Returns `(secret_string, sha256_prefix_16)` without ever logging or printing the secret.
+async fn verify_and_unwrap_edge_secret(
+    from: &Destination,
+    blobs: &[Blob],
+    expected_edge: Option<&PublicKey>,
+    recovery_key_from: &str,
+) -> Result<(String, String, String)> {
+    let text = fs::read_to_string(recovery_key_from).with_context(|| format!("couldn't read {recovery_key_from}"))?;
+    let owner_key = encryption::cipher::recovered(text.trim())?;
+    let blob = blobs
+        .iter()
+        .find(|b| b.key == EDGE_SECRET_BACKUP)
+        .with_context(|| format!("This backup has no wrapped edge secret ({EDGE_SECRET_BACKUP})."))?;
+    let raw = fetch_blob(from, blob).await?;
+    let envelope: SnapshotEnvelope = serde_json::from_slice(&raw)
+        .context("network/own/sign-in/edge-secret.json is not a signed envelope")?;
+    if envelope.version != 1 {
+        bail!("Unsupported edge-secret backup version {}", envelope.version);
+    }
+    let edge_pub: PublicKey = envelope
+        .edge
+        .to_ascii_lowercase()
+        .parse()
+        .context("edge-secret.json has an invalid edge public key")?;
+    let edge_hex = edge_pub.to_string();
+    if let Some(expected) = expected_edge
+        && *expected != edge_pub
+    {
+        bail!(
+            "edge-secret.json edge key {}… does not match expected edge {}…",
+            &edge_hex[..8],
+            &expected.to_string()[..8]
+        );
+    }
+    let sig = parse_signature(&envelope.signature).context("edge-secret.json signature is malformed")?;
+    let signed_bytes = format!("{EDGE_SECRET_PREFIX}{}", envelope.payload);
+    edge_pub
+        .verify(signed_bytes.as_bytes(), &sig)
+        .context("edge-secret.json signature verification failed")?;
+
+    let inner: EdgeSecretPayload = serde_json::from_str(&envelope.payload).context("invalid edge-secret payload")?;
+    if inner.version != 1 || !inner.edge.eq_ignore_ascii_case(&edge_hex) {
+        bail!("edge-secret payload does not match its outer envelope");
+    }
+    let expected_check = encryption::cipher::check(&owner_key);
+    let expected_signer = encryption::cipher::signer(&owner_key).public().to_string();
+    if !inner.check.eq_ignore_ascii_case(&expected_check) || !inner.signer.eq_ignore_ascii_case(&expected_signer) {
+        bail!("That recovery key does not match the network key that wrapped edge-secret.json.");
+    }
+    let sealed_bytes = data_encoding::BASE64.decode(inner.sealed.as_bytes()).context("invalid base64 in edge-secret.json")?;
+    let about = format!("{EDGE_SECRET_PREFIX}{edge_hex}");
+    let secret_bytes = encryption::cipher::open_for_owner(&owner_key, &about, &sealed_bytes)?;
+    let secret_str = String::from_utf8(secret_bytes.to_vec()).context("unwrapped EDGE_SECRET is not UTF-8")?;
+    let derived_edge = encryption::cipher::edge_public_key_from_secret(&secret_str);
+    if derived_edge != edge_pub {
+        bail!("Unwrapped EDGE_SECRET does not derive the signed edge public key.");
+    }
+    let hash_hex = data_encoding::HEXLOWER.encode(&Sha256::digest(secret_str.as_bytes()));
+    let hash_prefix = hash_hex[..16].to_owned();
+    if !inner.sha256.eq_ignore_ascii_case(&hash_prefix) {
+        bail!("Unwrapped EDGE_SECRET hash did not match backup digest.");
+    }
+    Ok((secret_str, edge_hex, hash_prefix))
+}
+
+fn write_secret_file(path: &Path, contents: &str) -> Result<()> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+        file.write_all(contents.as_bytes())?;
+    }
+    #[cfg(not(unix))]
+    {
+        fs::write(path, contents)?;
+    }
+    Ok(())
+}
+
 /// `one restore`, with the words after it.
 pub async fn restore(args: &[String]) -> Result<String> {
     let mut flags = std::collections::HashMap::new();
@@ -383,7 +482,7 @@ pub async fn restore(args: &[String]) -> Result<String> {
     while let Some(word) = words.next() {
         match word.as_str() {
             "--list" => flags.insert("list", String::new()),
-            flag @ ("--from" | "--to" | "--backup" | "--from-keys" | "--to-keys" | "--d1" | "--edge-key" | "--recovery-key-from") => {
+            flag @ ("--from" | "--to" | "--backup" | "--from-keys" | "--to-keys" | "--d1" | "--edge-key" | "--recovery-key-from" | "--edge-secret-out") => {
                 flags.insert(&flag[2..], words.next().ok_or_else(|| usage_error(USAGE))?.clone())
             }
             _ => return Err(usage_error(USAGE)),
@@ -394,7 +493,7 @@ pub async fn restore(args: &[String]) -> Result<String> {
     if flags.contains_key("list") {
         return Ok(backups.iter().map(|name| name.trim_start_matches("backups/")).collect::<Vec<_>>().join("\n"));
     }
-    if !flags.contains_key("to") && !flags.contains_key("d1") {
+    if !flags.contains_key("to") && !flags.contains_key("d1") && !flags.contains_key("edge-secret-out") {
         return Err(usage_error(USAGE));
     }
 
@@ -407,8 +506,25 @@ pub async fn restore(args: &[String]) -> Result<String> {
     let listed: Listed = serde_json::from_slice(&listed).context("that backup's list of blobs isn't one")?;
 
     // Verify the sign-in D1 snapshot BEFORE writing anything to --to or --d1 so a forged snapshot fails cleanly.
-    let verified_d1 = if flags.contains_key("d1") || flags.contains_key("edge-key") || flags.contains_key("recovery-key-from") {
+    let verified_d1 = if flags.contains_key("d1") || flags.contains_key("edge-key") || (flags.contains_key("recovery-key-from") && !flags.contains_key("edge-secret-out")) {
         Some(verify_and_render_d1(&from, &listed.blobs, flags.get("edge-key"), flags.get("recovery-key-from")).await?)
+    } else {
+        None
+    };
+
+    let unwrapped_secret = if let Some(out) = flags.get("edge-secret-out") {
+        let rec = flags
+            .get("recovery-key-from")
+            .ok_or_else(|| usage_error("--edge-secret-out requires --recovery-key-from <file>"))?;
+        let expected_edge = match &verified_d1 {
+            Some((edge_hex, _, _)) => Some(edge_hex.parse::<PublicKey>()?),
+            None => match flags.get("edge-key") {
+                Some(k) => Some(k.trim().to_ascii_lowercase().parse::<PublicKey>().context("--edge-key is not a 64-hex Ed25519 public key")?),
+                None => None,
+            },
+        };
+        let (sec, edge_hex, hash_prefix) = verify_and_unwrap_edge_secret(&from, &listed.blobs, expected_edge.as_ref(), rec).await?;
+        Some((out.clone(), sec, edge_hex, hash_prefix))
     } else {
         None
     };
@@ -465,6 +581,16 @@ pub async fn restore(args: &[String]) -> Result<String> {
         } else {
             summary.push(format!("Verified sign-in D1 snapshot (edge {}…, {count_text}).", &edge_hex[..8]));
         }
+    }
+
+    if let Some((out, sec, edge_hex, hash_prefix)) = unwrapped_secret {
+        write_secret_file(Path::new(&out), &format!("EDGE_SECRET={sec}\n"))
+            .with_context(|| format!("couldn't write {out}"))?;
+        summary.push(format!(
+            "Verified and unwrapped EDGE_SECRET (edge {}…, sha256 {}…) to {out} (mode 0600). Apply to network-sign-in Worker with `wrangler secret put EDGE_SECRET` or `apps/sign-in/edge/secrets`.",
+            &edge_hex[..8],
+            hash_prefix
+        ));
     }
 
     Ok(summary.join("\n"))

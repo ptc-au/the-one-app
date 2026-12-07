@@ -201,9 +201,21 @@ impl Client {
         let inputs = request["params"]["arguments"].as_object_mut().expect("it was made one");
         for (name, says) in fills {
             if sealed_each(says) {
+                let vault_resolver = if tool == "vault_answer" {
+                    self.resolvers.iter().find(|resolver| resolver.formats().contains(&"vault-edge"))
+                } else {
+                    None
+                };
                 for value in inputs.get_mut(name).and_then(Value::as_object_mut).into_iter().flat_map(|given| given.values_mut()) {
                     if let Some(typed) = value.as_str() {
-                        *value = self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?.into();
+                        let sealed = match vault_resolver {
+                            Some(resolver) => {
+                                let input = Input { app, format: "vault-edge", says, typed: Some(typed), inputs: &Map::new(), subject };
+                                resolver.resolve(self, input).await?.unwrap_or(self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?)
+                            }
+                            None => self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?,
+                        };
+                        *value = sealed.into();
                     }
                 }
                 continue;
@@ -213,7 +225,19 @@ impl Client {
             let filled = match (format, typed) {
                 ("device", None) => Some(self.key.public().to_string()),
                 ("device-name", None) => Some(crate::name()),
-                ("edge", Some(typed)) => Some(self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?),
+                ("edge", Some(typed)) => {
+                    if tool == "vault_set"
+                        && let Some(resolver) = self.resolvers.iter().find(|r| r.formats().contains(&"vault-edge"))
+                    {
+                        let input = Input { app, format: "vault-edge", says, typed: Some(typed), inputs, subject };
+                        match resolver.resolve(self, input).await? {
+                            Some(val) => Some(val),
+                            None => Some(self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?),
+                        }
+                    } else {
+                        Some(self.sealed_for_edge("one/edge/1", typed.as_bytes()).await?)
+                    }
+                }
                 _ => match self.resolvers.iter().find(|resolver| resolver.formats().contains(&format)) {
                     Some(resolver) => {
                         let input = Input { app, format, says, typed, inputs, subject };

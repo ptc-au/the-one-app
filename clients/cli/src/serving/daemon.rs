@@ -15,6 +15,12 @@ pub async fn run(client: Arc<Client>) -> Result<()> {
     let program = program()?;
     #[cfg(target_os = "linux")]
     system::ready()?;
+    let rewrapping = client.clone();
+    tokio::spawn(async move {
+        if let Err(error) = encryption::rewrap(&rewrapping).await {
+            eprintln!("encryption rewrap failed: {error:#}");
+        }
+    });
     let ran = tokio::select! {
         () = stopped() => Ok(()),
         _ = keep_taking(&client) => Err(again(&program)),

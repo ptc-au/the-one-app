@@ -204,6 +204,11 @@ impl OnDevice {
             let sealed = self.device.sealed(&text("artifact"), &text("name"), &body.unwrap_or_default()).await?;
             return Ok(json!({ "value": null, "body": b64.encode(sealed) }));
         }
+        // Two-tier Vault device-side operations: secrets stay end-to-end encrypted to the owner's devices.
+        if let Some(op) = asked["what"].as_str().filter(|w| w.starts_with("vault.")) {
+            let value = self.vault_op(op, &asked["args"]).await?;
+            return Ok(json!({ "value": value }));
+        }
         let call = PlatformCall {
             app: asked["app"].as_str().unwrap_or_default().into(),
             subject: None,
@@ -215,6 +220,250 @@ impl OnDevice {
         let answer = self.device.given(call).map_err(|call| format!("this device has no {}", call.what))?;
         let (value, bytes) = answer.await?;
         Ok(json!({ "value": value, "body": bytes.map(|b| b64.encode(b)) }))
+    }
+
+    /// Executes device-tier Vault cryptographic operations locally on this device so plaintext never leaves the device.
+    async fn vault_op(&self, op: &str, args: &Value) -> Result<Value, String> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
+        let client = self.client.get().cloned().ok_or_else(|| refused("This device's client isn't open yet.".into()))?;
+        let text = |k: &str| args[k].as_str().unwrap_or_default().to_string();
+        match op {
+            "vault.seal_device" => {
+                let (artifact, field, transfer) = (text("artifact"), text("field"), text("transfer_sealed"));
+                let raw = b64.decode(&transfer).map_err(|e| refused(format!("Invalid transfer ciphertext: {e}")))?;
+                let about = format!("one/vault/2/migrate\n{artifact}\n{field}");
+                let plain_bytes = encryption::cipher::open(&self.device.key, &about, &raw)
+                    .map_err(|e| refused(format!("Couldn't open transfer secret on device: {e:#}")))?;
+                let value = String::from_utf8(plain_bytes.to_vec())
+                    .map_err(|_| refused("Vault field value is not valid UTF-8.".into()))?;
+                let hosts: Vec<String> = args["hosts"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_owned)
+                    .collect();
+                let env = encryption::seal_vault_device_value(&client, &artifact, &field, &value, &hosts, &args["recipients"], None)
+                    .await
+                    .map_err(|e| refused(format!("{e:#}")))?;
+                Ok(json!({ "sealed": env.to_string(), "length": env["length"], "sha256": env["sha256"] }))
+            }
+            "vault.reseal_cloud" => {
+                let (artifact, field, sealed) = (text("artifact"), text("field"), text("sealed"));
+                let subject = encryption::owner_of(&artifact);
+                let (value, hosts) = encryption::open_vault_device_value(&client, subject, &artifact, &field, &sealed)
+                    .await
+                    .map_err(|e| refused(format!("{e:#}")))?;
+                let payload = serde_json::to_vec(&json!({ "value": value, "hosts": hosts }))
+                    .map_err(|e| refused(e.to_string()))?;
+                let about = format!("one/vault/2/to-cloud\n{artifact}\n{field}");
+                let transfer = client.sealed_for_edge(&about, &payload).await.map_err(|e| refused(format!("{e:#}")))?;
+                Ok(json!({ "transfer_sealed": transfer }))
+            }
+            "vault.reseal_handle" => {
+                let (artifact, field, sealed) = (text("artifact"), text("field"), text("sealed"));
+                let subject = encryption::owner_of(&artifact);
+                let (value, _hosts) = encryption::open_vault_device_value(&client, subject, &artifact, &field, &sealed)
+                    .await
+                    .map_err(|e| refused(format!("{e:#}")))?;
+                let to_device: iroh::PublicKey = args["to"]["device"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .parse()
+                    .map_err(|_| refused("Invalid target device key.".into()))?;
+                let to_x_wing = args["to"]["x_wing"].as_str().unwrap_or_default();
+                let to_about = args["to"]["about"].as_str().unwrap_or_default();
+                let resealed = encryption::cipher::seal(&to_device, to_x_wing, to_about, value.as_bytes())
+                    .map_err(|e| refused(format!("{e:#}")))?;
+                Ok(json!({ "sealed": b64.encode(resealed) }))
+            }
+            "vault.device_fetch" => self.vault_device_fetch(&client, args).await,
+            _ => Err(refused(format!("Unsupported vault device op: {op}"))),
+        }
+    }
+
+    /// Executes a `vault_fetch` locally on this device for a device-tier item so secrets never leave the device.
+    async fn vault_device_fetch(&self, client: &client::Client, args: &Value) -> Result<Value, String> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let refused = |why: String| json!({ "name": "RefusedError", "message": why }).to_string();
+        let artifact = args["artifact"].as_str().unwrap_or_default();
+        let subject = encryption::owner_of(artifact);
+        let item_hosts: Vec<String> = args["hosts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+
+        let mut values = std::collections::BTreeMap::<String, String>::new();
+        let mut secret_hosts = std::collections::BTreeMap::<String, Vec<String>>::new();
+        for (name, given) in args["fields"].as_object().into_iter().flatten() {
+            if let Some(sealed) = given["sealed"].as_str() {
+                let (val, field_hosts) = encryption::open_vault_device_value(client, subject, artifact, name, sealed)
+                    .await
+                    .map_err(|e| refused(format!("{e:#}")))?;
+                let allowed_hosts = if field_hosts.is_empty() { item_hosts.clone() } else { field_hosts };
+                secret_hosts.insert(name.clone(), allowed_hosts);
+                values.insert(name.clone(), val);
+            } else if let Some(val) = given["value"].as_str() {
+                values.insert(name.clone(), val.to_owned());
+            }
+        }
+
+        let req = &args["request"];
+        let placeholder = regex::Regex::new(r"\{\{([A-Za-z0-9_]+)\}\}").map_err(|e| refused(e.to_string()))?;
+        let fill = |input: &str, encode: fn(&str) -> String| -> Result<(String, Vec<String>), String> {
+            let mut used = Vec::new();
+            let mut out = String::with_capacity(input.len());
+            let mut last = 0;
+            for cap in placeholder.captures_iter(input) {
+                let m = cap.get(0).ok_or_else(|| refused("regex match error".into()))?;
+                let field = cap.get(1).ok_or_else(|| refused("regex group error".into()))?.as_str();
+                let val = values.get(field).ok_or_else(|| refused(format!("It has no field named {field}.")))?;
+                used.push(field.to_owned());
+                out.push_str(&input[last..m.start()]);
+                out.push_str(&encode(val));
+                last = m.end();
+            }
+            out.push_str(&input[last..]);
+            Ok((out, used))
+        };
+
+        let raw_url = req["url"].as_str().unwrap_or_default();
+        let (filled_url, mut used_fields) = fill(raw_url, |v| {
+            url::form_urlencoded::byte_serialize(v.as_bytes()).collect::<String>()
+        })?;
+        let parsed_url = url::Url::parse(&filled_url).map_err(|_| refused("That isn't a web address.".into()))?;
+        if parsed_url.scheme() != "https" {
+            return Err(refused("A request goes to an https address.".into()));
+        }
+        if !parsed_url.username().is_empty() || parsed_url.password().is_some() {
+            return Err(refused("A request names nobody before its site.".into()));
+        }
+        let host = parsed_url.host_str().ok_or_else(|| refused("That isn't a web address.".into()))?;
+        let target_site = match parsed_url.port() {
+            Some(p) if p != 443 => format!("{host}:{p}"),
+            _ => host.to_owned(),
+        };
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        let mut is_json = false;
+        for (k, v) in req["headers"].as_object().into_iter().flatten() {
+            if k.eq_ignore_ascii_case("accept-encoding") {
+                continue;
+            }
+            let (fk, uk) = fill(k, str::to_owned)?;
+            let (fv, uv) = fill(v.as_str().unwrap_or_default(), str::to_owned)?;
+            used_fields.extend(uk);
+            used_fields.extend(uv);
+            if fk.eq_ignore_ascii_case("content-type") && fv.to_ascii_lowercase().contains("json") {
+                is_json = true;
+            }
+            let hk = reqwest::header::HeaderName::from_bytes(fk.as_bytes())
+                .map_err(|_| refused(format!("Invalid header name {fk}.")))?;
+            let hv = reqwest::header::HeaderValue::from_str(&fv)
+                .map_err(|_| refused(format!("The header {fk} can't hold that value.")))?;
+            headers.insert(hk, hv);
+        }
+        headers.insert(reqwest::header::ACCEPT_ENCODING, reqwest::header::HeaderValue::from_static("identity"));
+
+        let body_bytes: Option<Vec<u8>> = if let Some(b64_body) = req["body_base64"].as_str() {
+            Some(b64.decode(b64_body).map_err(|_| refused("Invalid body_base64.".into()))?)
+        } else if let Some(raw_body) = req["body"].as_str() {
+            let (fb, ub) = if is_json {
+                fill(raw_body, |v| {
+                    let s = serde_json::to_string(v).unwrap_or_default();
+                    s[1..s.len().saturating_sub(1)].to_owned()
+                })?
+            } else {
+                fill(raw_body, str::to_owned)?
+            };
+            used_fields.extend(ub);
+            Some(fb.into_bytes())
+        } else {
+            None
+        };
+
+        for field in &used_fields {
+            if let Some(allowed) = secret_hosts.get(field)
+                && !allowed.iter().any(|h| h == &target_site)
+            {
+                return Err(refused(format!(
+                    "{field} is used only with {}, and that's {target_site}.",
+                    if allowed.is_empty() { "no site".to_owned() } else { allowed.join(", ") }
+                )));
+            }
+        }
+
+        let method_str = req["method"].as_str().unwrap_or("GET").to_ascii_uppercase();
+        if !matches!(method_str.as_str(), "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD") {
+            return Err(refused("A request's method is GET, POST, PUT, PATCH, DELETE or HEAD.".into()));
+        }
+        let method = reqwest::Method::from_bytes(method_str.as_bytes()).map_err(|_| refused("Invalid HTTP method.".into()))?;
+        let timeout = std::time::Duration::from_secs(req["timeout"].as_u64().unwrap_or(15).clamp(1, 120));
+        let http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(timeout)
+            .build()
+            .map_err(|e| refused(format!("HTTP client error: {e}")))?;
+        let mut builder = http.request(method.clone(), parsed_url).headers(headers);
+        if !matches!(method, reqwest::Method::GET | reqwest::Method::HEAD)
+            && let Some(bytes) = body_bytes
+        {
+            builder = builder.body(bytes);
+        }
+        let response = builder.send().await.map_err(|_| refused(format!("{target_site} couldn't be reached.")))?;
+        let status = response.status().as_u16();
+        let resp_headers = response.headers().clone();
+        let resp_bytes = response.bytes().await.map_err(|e| refused(format!("Failed to read response: {e}")))?;
+
+        let secret_forms: Vec<String> = {
+            let mut forms = Vec::new();
+            for field in secret_hosts.keys() {
+                let Some(val) = values.get(field) else { continue };
+                if val.is_empty() {
+                    continue;
+                }
+                forms.push(val.clone());
+                if let Ok(json_s) = serde_json::to_string(val) {
+                    forms.push(json_s[1..json_s.len() - 1].to_owned());
+                }
+                forms.push(url::form_urlencoded::byte_serialize(val.as_bytes()).collect());
+                let std_b64 = b64.encode(val.as_bytes());
+                forms.push(std_b64.clone());
+                forms.push(std_b64.trim_end_matches('=').to_owned());
+                let url_b64 = std_b64.replace('+', "-").replace('/', "_");
+                forms.push(url_b64.clone());
+                forms.push(url_b64.trim_end_matches('=').to_owned());
+            }
+            forms.sort_by_key(|f| std::cmp::Reverse(f.len()));
+            forms.dedup();
+            forms
+        };
+        let blot = |mut s: String| -> String {
+            for form in &secret_forms {
+                if !form.is_empty() {
+                    s = s.replace(form, "[secret]");
+                }
+            }
+            s
+        };
+        let mut out_headers = serde_json::Map::new();
+        for (k, v) in resp_headers.iter() {
+            if let Ok(vs) = v.to_str() {
+                out_headers.insert(k.as_str().to_owned(), Value::String(blot(vs.to_owned())));
+            }
+        }
+        let mut out = json!({ "status": status, "headers": out_headers });
+        match std::str::from_utf8(&resp_bytes) {
+            Ok(text) => out["body"] = Value::String(blot(text.to_owned())),
+            Err(_) => out["body_base64"] = Value::String(b64.encode(&resp_bytes)),
+        }
+        Ok(out)
     }
 
     /// Runs `export` of `app`, one of its functions that runs on a device, at the code its server says, for whoever

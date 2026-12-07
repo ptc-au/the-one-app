@@ -24,6 +24,8 @@
 //! What each is encrypted for (the `for_` functions) a server says too, as what its app hands the runtime
 //! (`about`): the same text in both.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result, anyhow, bail};
 use chacha20poly1305::aead::{Aead, Generate, Payload};
 use chacha20poly1305::{Key as BlobKey, KeyInit, XChaCha20Poly1305, XNonce};
@@ -79,6 +81,139 @@ pub fn artifact(owner: &Key, artifact: &str, epochs: u32) -> Vec<Key> {
 /// The key an owner signs which servers open an artifact with, as each handover chooses them (`keys/chosen`).
 pub fn signer(owner: &Key) -> SecretKey {
     SecretKey::from_bytes(&derived(owner, "one/encryption/1/signer"))
+}
+
+/// Derives the sign-in edge's Ed25519 public key from its `EDGE_SECRET` string, matching `apps/sign-in/edge/signed.ts`'s `edgeKey()`.
+pub fn edge_public_key_from_secret(secret: &str) -> PublicKey {
+    let mut seed = Zeroizing::new([0u8; 32]);
+    Hkdf::<Sha256>::new(None, secret.as_bytes()).expand(b"one/edge-signs/1", seed.as_mut_slice()).expect("32 bytes fit");
+    SecretKey::from_bytes(&seed).public()
+}
+
+/// The X-Wing seed derived from an owner's recovery key, for wrapping secrets (such as `EDGE_SECRET` or personal
+/// device-tier Vault items) to the recovery key without exposing it.
+pub fn owner_x_wing_seed(owner: &Key) -> Key {
+    derived(owner, "one/encryption/1/owner-x-wing")
+}
+
+/// Domain prefix signed by `signer(owner)` over the owner's recovery X-Wing public key.
+fn owner_x_wing_signed(x_wing: &[u8]) -> Vec<u8> {
+    [b"one/encryption/1/owner-x-wing\n".as_slice(), x_wing].concat()
+}
+
+/// The owner's recovery X-Wing public key, signed by `signer(owner)`, in base64: 1216-byte public key + 64-byte Ed25519 signature.
+pub fn owner_x_wing(owner: &Key) -> String {
+    let public = x_wing_public(&owner_x_wing_seed(owner));
+    let signature = signer(owner).sign(&owner_x_wing_signed(&public));
+    BASE64.encode(&[public.as_slice(), &signature.to_bytes()].concat())
+}
+
+/// Verifies and deserializes an owner recovery X-Wing public key signed by `signer_pub`.
+pub fn x_wing_of_owner(signer_pub: &PublicKey, published: &str) -> Result<XWingKey> {
+    let not = || anyhow!("that isn't a recovery X-Wing key signed by {signer_pub}");
+    let bytes = BASE64.decode(published.as_bytes()).map_err(|_| not())?;
+    let (public, signature) = bytes.split_at_checked(XWingKey::size()).ok_or_else(not)?;
+    let signature = Signature::from_bytes(signature.try_into().map_err(|_| not())?);
+    signer_pub.verify(&owner_x_wing_signed(public), &signature).map_err(|_| not())?;
+    XWingKey::from_bytes(public).map_err(|_| not())
+}
+
+/// Encrypts `data` to an owner's verified recovery X-Wing public key for what `about` says.
+pub fn seal_for_owner(signer_pub: &PublicKey, published: &str, about: &str, data: &[u8]) -> Result<Vec<u8>> {
+    sealed(&x_wing_of_owner(signer_pub, published)?, about, data)
+}
+
+/// Opens data sealed to `owner_x_wing(owner)` for what `about` says.
+pub fn open_for_owner(owner: &Key, about: &str, sealed: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    let not = || anyhow!("This recovery key doesn't open that");
+    if !is_x_wing(sealed) {
+        return Err(not());
+    }
+    let (encapped, ct) = sealed[X_WING.len()..].split_at(XWingEncapped::size());
+    let own = <XWing as Kem>::PrivateKey::from_bytes(owner_x_wing_seed(owner).as_slice()).map_err(|_| not())?;
+    let encapped = XWingEncapped::from_bytes(encapped).map_err(|_| not())?;
+    hpke::single_shot_open::<AesGcm256, HkdfSha256, XWing>(&OpModeR::Base, &own, &encapped, about.as_bytes(), ct, b"")
+        .map(Zeroizing::new)
+        .map_err(|_| not())
+}
+
+/// AAD binding a device-tier Vault field ciphertext to its artifact and field name.
+pub fn vault_device_aad(artifact: &str, field: &str) -> String {
+    format!("one/vault/2/device\n{artifact}\n{field}")
+}
+
+/// HPKE info binding a device slot's wrapped DEK to its artifact, field, and target device.
+pub fn vault_slot_about(artifact: &str, field: &str, device: &str) -> String {
+    format!("one/vault/2/slot\n{artifact}\n{field}\n{device}")
+}
+
+/// HPKE info binding a recovery slot's wrapped DEK to its artifact and field.
+pub fn vault_recovery_about(artifact: &str, field: &str) -> String {
+    format!("one/vault/2/recovery\n{artifact}\n{field}")
+}
+
+/// Encrypts a personal device-tier Vault field payload using a random 32-byte DEK (XChaCha20-Poly1305)
+/// wrapped via X-Wing HPKE to each verified device plus an optional recovery X-Wing key.
+/// Returns `(ct_base64, slots_map)`.
+pub fn vault_device_seal(
+    artifact: &str,
+    field: &str,
+    plaintext: &[u8],
+    devices: &[(PublicKey, &str)],
+    recovery: Option<(&PublicKey, &str)>,
+) -> Result<(String, BTreeMap<String, String>)> {
+    if devices.is_empty() && recovery.is_none() {
+        bail!("No recipient device or recovery key to seal this secret to.");
+    }
+    let dek = owner();
+    let nonce = XNonce::generate();
+    let aad = vault_device_aad(artifact, field);
+    let cipher = XChaCha20Poly1305::new(dek.as_slice().try_into().expect("32 bytes"));
+    let encrypted = cipher
+        .encrypt(&nonce, Payload { msg: plaintext, aad: aad.as_bytes() })
+        .map_err(|_| anyhow!("couldn't encrypt device Vault field"))?;
+    let ct = BASE64.encode(&[nonce.as_slice(), &encrypted].concat());
+    let mut slots = BTreeMap::new();
+    for (dev_pub, dev_x_wing) in devices {
+        let dev_id = dev_pub.to_string();
+        let slot = seal(dev_pub, dev_x_wing, &vault_slot_about(artifact, field, &dev_id), dek.as_slice())?;
+        slots.insert(dev_id, BASE64.encode(&slot));
+    }
+    if let Some((signer_pub, rec_x_wing)) = recovery {
+        let slot = seal_for_owner(signer_pub, rec_x_wing, &vault_recovery_about(artifact, field), dek.as_slice())?;
+        slots.insert("recovery".to_owned(), BASE64.encode(&slot));
+    }
+    Ok((ct, slots))
+}
+
+/// Decrypts a device-tier Vault field envelope using this device's key (preferred) or the owner's recovery key.
+pub fn vault_device_open(
+    device: &SecretKey,
+    owner: Option<&Key>,
+    artifact: &str,
+    field: &str,
+    ct_b64: &str,
+    slots: &BTreeMap<String, String>,
+) -> Result<Zeroizing<Vec<u8>>> {
+    let dev_id = device.public().to_string();
+    let dek_bytes = if let Some(slot_b64) = slots.get(&dev_id) {
+        let slot = BASE64.decode(slot_b64.as_bytes()).context("invalid device slot base64")?;
+        open(device, &vault_slot_about(artifact, field, &dev_id), &slot)?
+    } else if let (Some(owner_key), Some(rec_b64)) = (owner, slots.get("recovery")) {
+        let slot = BASE64.decode(rec_b64.as_bytes()).context("invalid recovery slot base64")?;
+        open_for_owner(owner_key, &vault_recovery_about(artifact, field), &slot)?
+    } else {
+        bail!("This device doesn't have a key slot for that secret.");
+    };
+    let dek = key(&dek_bytes)?;
+    let raw = BASE64.decode(ct_b64.as_bytes()).context("invalid device Vault ciphertext base64")?;
+    let (nonce, ciphertext) = raw.split_at_checked(NONCE).context("device Vault ciphertext is too short")?;
+    let aad = vault_device_aad(artifact, field);
+    let cipher = XChaCha20Poly1305::new(dek.as_slice().try_into().expect("32 bytes"));
+    cipher
+        .decrypt(&XNonce::try_from(nonce).map_err(|_| anyhow!("invalid nonce"))?, Payload { msg: ciphertext, aad: aad.as_bytes() })
+        .map(Zeroizing::new)
+        .map_err(|_| anyhow!("device Vault ciphertext failed authentication"))
 }
 
 /// The key a device's notifications are encrypted to, from the device's own key. Its public half is what the device
@@ -275,3 +410,4 @@ pub fn decrypt(keys: &[Key], name: &str, blob: &[u8]) -> Result<Vec<u8>> {
         .decrypt(&XNonce::try_from(nonce).map_err(|_| not())?, Payload { msg: encrypted, aad: name.as_bytes() })
         .map_err(|_| not())
 }
+
