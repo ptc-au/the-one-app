@@ -347,8 +347,7 @@ export async function admits(env: Env, key: string, shown: string | null): Promi
   if (!(until !== undefined && until > Date.now())) return null;
   if (device !== key && !(await signedBy(device, attestation, `one/run/1\n${key}`))) return null;
   if (!(await signedBy(by, signature, `one/token/1\n${device}\n${list}\n${until}`))) return null;
-  // A server's, which signed tokens before the edge did, until the last it signed ends: an hour after its `one/token` went.
-  return by === (await edgeKey(env)) || (await servers(env, by)).includes(by) ? { until } : null;
+  return by === (await edgeKey(env)) ? { until } : null;
 }
 
 /** The edge's own key, which signs devices' tokens (`token` in `apps/sign-in/edge/signed.ts`): kept once known, as it never changes. */
