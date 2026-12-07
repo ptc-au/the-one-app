@@ -931,7 +931,7 @@ export async function untar(stream: ReadableStream<Uint8Array>, each: (path: str
 /**
  * Deletes from the account's registry the images of the Worker `name`'s repositories (its own and its apps') that neither
  * its live deployment nor the one before names (`unused`), as `wrangler containers images delete` does: each tag, then
- * Cloudflare's garbage collection of the layers (the account's limit is in `checks/assumptions.ts`, `registry-size`).
+ * Cloudflare's garbage collection of the layers.
  */
 async function pruned(api: Cloudflare, account: string, name: string, repositories: string[]) {
   const deployments = (await api.ask(`/accounts/${account}/workers/scripts/${name}/deployments`)).deployments as { versions: { version_id: string }[] }[];

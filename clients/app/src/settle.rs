@@ -1,7 +1,7 @@
 // @pure
 //! When the app asks again for what servers said changed, as a plain step function: it's handed that a server said
 //! anything changed, or that the time it asked to be woken at has come, and the time; whether to ask now comes out. The
-//! notice loop (`session`) does what it says, and `checks/settle.rs` runs it in every interleaving of messages and times.
+//! notice loop (`session`) does what it says.
 //!
 //! A server starting on a new build says anything changed of each app it loads, each saying a little more, which asking
 //! again for each listed the network's apps and had every view ask again as fast as the servers answered (PTC, 30 Nov:

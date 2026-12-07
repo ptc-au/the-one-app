@@ -11,8 +11,9 @@
 //   as a server does, into `build.zip`: `build.json`, its server code under `server/` and its page under `client/`.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { unzipSync, zipSync } from "fflate";
+import { join } from "node:path";
+import { zipSync } from "fflate";
+import { Refusal, unpack } from "./unpack.ts";
 
 const TOOLS = join(import.meta.dir, "..");
 /** The repo the core's apps are deployed from. */
@@ -21,9 +22,6 @@ const CORE = "https://github.com/ptc-au/the-one-app";
 const BYTES = ["-c", "core.autocrlf=false", "-c", "core.eol=lf"];
 /** How git is run for an untrusted app: over https alone, signed in as nobody. */
 const UNTRUSTED = ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "credential.helper="];
-
-/** Something wrong with the app or the repo, which the person is told. */
-class Refusal extends Error {}
 
 type Run = { code: number; out: Buffer; err: string };
 function run(command: string, args: string[], options: { cwd?: string; env?: Record<string, string> } = {}): Run {
@@ -157,23 +155,6 @@ function core(folder: string) {
     behind[name] = { source: CORE, ref: null, commit, path, root };
   }
   writeFileSync(join(folder, "behind.json"), JSON.stringify({ commit, behind }));
-}
-
-/**
- * Unpacks the zip `bytes` as the folder `into`. An entry that would land outside it (`../x`, an absolute path) refuses the
- * whole zip. A symlink entry is written as a plain file holding its target, since the zip library doesn't make links, so
- * nothing written here can point out of `into`.
- */
-function unpack(bytes: Uint8Array, into: string) {
-  const root = resolve(into);
-  for (const [path, data] of Object.entries(unzipSync(bytes))) {
-    const target = resolve(root, path);
-    const inside = relative(root, target);
-    if (isAbsolute(path) || inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Refusal(`its zip has "${path}", which is outside the app's folder.`);
-    if (path.endsWith("/")) continue;
-    mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, data);
-  }
 }
 
 /** Every file under `folder`, by its path from it. */

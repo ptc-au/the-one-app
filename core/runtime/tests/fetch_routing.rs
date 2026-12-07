@@ -4,7 +4,7 @@
 //!    and direct OAuth refresh with union of scopes (no edge hop).
 //! 3. Edge path: Ed25519 `one/ask/1` signature verification, `x-one-vault-refreshed` persistence and stripping.
 //!
-//! Run: `cargo test -p runtime --test fetch_routing`
+//! Run: `cargo test -p runtime`
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as B64;

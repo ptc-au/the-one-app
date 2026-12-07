@@ -214,7 +214,7 @@ const version = (await $`sh ${root}/tooling/version`.text()).trim();
     ? generateKeyPairSync("ed25519").privateKey
     : createPrivateKey({ key: Buffer.from(process.env.PAGE_SIGNING_KEY || (await $`varlock printenv --path ${root} PAGE_SIGNING_KEY`.text()).trim(), "base64"), format: "der", type: "pkcs8" });
   const signature = sign(null, said, key).toString("base64");
-  // Both in one file, as one request gets one build's file whole (`checks/assumptions.ts`, `asset-whole`): the app
+  // Both in one file, as one request gets one build's file whole (Workers static assets: https://developers.cloudflare.com/workers/static-assets/): the app
   // asking for the two as two files (`update.json` of the new build, its signature of the old) refused it.
   await Bun.write(`${web}/page/update.signed.json`, JSON.stringify({ update: said.toString(), signature }));
 }

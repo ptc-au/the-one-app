@@ -48,7 +48,3 @@ libc = "0.2"
 
 [dev-dependencies]
 stateright = "0.31"
-
-[[test]]
-name = "fetch_routing"
-path = "checks/fetch_routing.rs"

@@ -9,12 +9,13 @@ dirs=$(git rev-parse --path-format=absolute --git-dir --git-common-dir)
   exit 1
 }
 
-# No kept tests: a change is checked by whoever makes it, with a throwaway test that isn't committed. The renderer's
-# tests (clients/app/renderer/tests) and model checks (a checks/ folder) are the two kept.
-tests=$(git diff --cached --name-only --diff-filter=A | grep -E '(\.(test|spec)\.[cm]?[jt]sx?|_test\.(rs|go|py))$|(^|/)(tests?|__tests__)/' |
-  grep -vE '^clients/app/renderer/tests/|(^|/)checks/')
+# Only the highest-value invariant tests are kept (AGENTS.md): these are their places, one file each. A new test is a
+# deliberate change to this list, with the invariant it guards named in the file's first lines. Changes are otherwise
+# checked by whoever makes them, with a throwaway test that isn't committed. The renderer's own tests are kept too.
+kept='^(core/edge/deploy/(unpack|ship)\.test\.ts|core/edge/permissions/graph\.test\.ts|apps/backups/tests/run\.test\.ts|apps/sign-in/edge/wire\.test\.ts|apps/sign-in/edge/checks/[^/]+\.ts|core/edge/vault/checks/[^/]+\.ts|core/client/tests/[^/]+|core/runtime/tests/fetch_routing\.rs|clients/app/renderer/tests/.*)$'
+tests=$(git diff --cached --name-only --diff-filter=A | grep -E '(\.(test|spec)\.[cm]?[jt]sx?|_test\.(rs|go|py))$|(^|/)(tests?|__tests__|checks)/' | grep -vE "$kept")
 [ -z "$tests" ] || {
-  echo "These are tests, which aren't kept here: check your change with them, then leave them out of the commit (AGENTS.md):" >&2
+  echo "These are tests, and only the highest-value invariant tests are kept, in the places this hook lists (AGENTS.md). Check your change with them, then leave them out of the commit:" >&2
   echo "$tests" | sed 's/^/    /' >&2
   exit 1
 }

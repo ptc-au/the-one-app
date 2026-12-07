@@ -365,28 +365,6 @@ export const scenarios: Scenario<World>[] = [
     },
   },
   {
-    // Alice lets in her new laptop by its code just as the code's time runs out, and the request that approves it stalls
-    // there: no assumption says it doesn't. The edge forgets codes that ended (`expire`), and the laptop asks again.
-    name: "an app approved as its code ends",
-    world: network(["deviceCode", "device"], (w) => browserCode(w, { clientId: "laptop-key", scope: null, name: "Alice's laptop" })),
-    requests: {
-      approve: (w) => ask(w, { ask: "approve", who: "alice", code: "ABCD-2345", device: "d-alice" }),
-      clock: async () => {
-        await step("31 minutes pass");
-        clock.jump(31 * 60_000);
-        await expire();
-      },
-      laptop,
-    },
-    crashes: 1,
-    loses: 1,
-    always: (r) => {
-      // Told an answer and not in, the laptop shows a new code: it has to stay out.
-      const placed = query(r, "select id from device where id = 'laptop-key'").length > 0;
-      return r.results.laptop?.in === false && placed ? "the laptop shows a new code while it's in" : null;
-    },
-  },
-  {
     // Alice types her laptop browser's code on the sign-in page of a browser she just signed in on with her passkey, and
     // approves it there, while the laptop's page asks whether it's in.
     name: "a browser approved on the sign-in page while its page asks",

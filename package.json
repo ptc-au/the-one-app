@@ -1,6 +1,9 @@
 {
   "private": true,
   "scripts": {
-    "lint:app": "bun core/ui/lint-app.js"
+    "lint:app": "bun core/ui/lint-app.js",
+    "test": "bun run test:ts && bun run test:rust",
+    "test:ts": "bun test && bun tooling/explore/explore.ts apps/sign-in/edge/checks core/edge/vault/checks",
+    "test:rust": "cargo test -p client -p runtime"
   }
 }

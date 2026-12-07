@@ -1,7 +1,6 @@
 // @pure
 //! What a device does with the events it's subscribed to, as plain step functions: which wake-ups it sends its
-//! destinations, and when (`events.rs` polls and delivers; `checks/wakes.rs` runs these through every interleaving of
-//! polls, deliveries, restarts and the clock it allows).
+//! destinations, and when (`events.rs` polls and delivers).
 //!
 //! A wake-up never carries anyone's text: only the platform's sentence, with the event's name, where it happened and
 //! who it was by, as its app declares them, when, and its id, which an agent reads with `events_read`, where whether it

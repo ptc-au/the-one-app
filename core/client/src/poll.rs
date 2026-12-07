@@ -1,7 +1,6 @@
 // @pure
 //! What a device showing a code does with each answer its network's edge gives it as it waits to be let in, as a
-//! plain step function (`DeviceAuthorization::wait_for_approval` asks; `checks/poll.rs` runs it in every interleaving a network
-//! could give it).
+//! plain step function (`DeviceAuthorization::wait_for_approval` asks).
 use std::time::Duration;
 
 use serde_json::Value;

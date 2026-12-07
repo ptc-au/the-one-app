@@ -1,7 +1,7 @@
 // @pure
 //! A window's handover from the page it shows to its app's new version's (`Windows::reload`), as plain functions: the
 //! new page starts beside the one shown, which keeps running, both answered at once, until the new one is ready to take
-//! its place. `checks/handover.rs` runs them in every interleaving of what's asked, answered and done.
+//! its place.
 use std::time::Duration;
 
 /// How long a window's new page, or a new window's snapshot over its page, waits for its page to hear back from what it

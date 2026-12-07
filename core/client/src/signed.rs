@@ -6,7 +6,7 @@
 //! asks (`asks_for`, or the app's own rule), and only the first time (`Verdict::Asked`'s claim). A server holds none of those keys, so a
 //! hacked one can hold up, drop or pass on what its person asked, and forge or replay nothing. What a server does with
 //! nobody asking at that moment, as a scheduled job does, needs a grant its person made for it instead (`Grant`).
-//! Checked with a hacked server as the opponent in every interleaving by `checks/signed.rs`.
+//! Checked with a hacked server as the opponent in every interleaving by `tests/signed.rs`.
 use std::collections::BTreeSet;
 
 use serde::Deserialize;

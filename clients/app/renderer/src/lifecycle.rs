@@ -7,8 +7,7 @@
 //! it's frozen and `resume` before anything else as it's resumed, then what it was sent meanwhile, in order, so it
 //! catches up as its person comes back. A page in a call, or showing a live video, stays awake, as Chrome keeps a tab
 //! with a live WebRTC connection. A menu bar extra's page is seen while its icon is, as it holds what it holds open
-//! (a call, a person's presence) with its panel put away (`computer::menu_bar`). `checks/lifecycle.rs` runs these in
-//! every interleaving of what happens to a page.
+//! (a call, a person's presence) with its panel put away (`computer::menu_bar`).
 
 /// How long a page is hidden before it's frozen, as Chrome freezes a tab hidden for five minutes.
 pub const FREEZE_AFTER: u64 = 5 * 60_000;

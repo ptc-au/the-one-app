@@ -8,7 +8,7 @@
 //! A server tells of a change only once it knows a client reads it, so a view that reads something new and is
 //! answered before every server knows misses a change made meanwhile on a server that didn't yet: once every server
 //! has answered what it was told (`answered`), what's newly read is read again, as a client subscribes and then reads,
-//! so nothing changed before that is missed. Checked in every interleaving by `checks/watch.rs`.
+//! so nothing changed before that is missed.
 use std::collections::BTreeSet;
 
 /// What a client has said it reads, to every server it watches, and what it's saying now.

@@ -149,7 +149,7 @@ pub async fn update(client: &::client::Client, home: &Path) -> anyhow::Result<bo
     let web = ::client::web()?;
     let get = async |at: &str| -> anyhow::Result<Vec<u8>> { Ok(web.get(at).send().await?.error_for_status()?.bytes().await?.to_vec()) };
     // The page's `update.json` and its signature as one request gets them, where two requests across its edge's
-    // deploy got one build's `update.json` and another's signature (`asset-whole` in `core/edge/checks/assumptions.ts`).
+    // deploy got one build's `update.json` and another's signature (Workers static assets answer each file from one deployed version, but two requests may meet two versions: https://developers.cloudflare.com/workers/static-assets/).
     #[derive(Deserialize)]
     struct Signed {
         update: String,

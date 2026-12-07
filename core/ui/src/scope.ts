@@ -1,5 +1,4 @@
-// A mutation scope's queue, as a pure machine (`mutation` in mutation.ts drives it; core/ui/checks/mutation.ts runs it
-// through every order): TanStack Query's mutation `scope`, whose mutations run one at a time, in the order asked.
+// A mutation scope's queue, as a pure machine (`mutation` in mutation.ts drives it): TanStack Query's mutation `scope`, whose mutations run one at a time, in the order asked.
 
 /** A scope's writes: whether one is under way, and those waiting, first first. The order is the order of the clicks. */
 export type Scope = { running: boolean; waiting: number[] }

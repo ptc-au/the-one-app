@@ -1,6 +1,6 @@
 // The state every call of a page is in, as a pure machine: a request, a message (an answer, an error, its timer, the
 // device back online), the time and a random number in, the request after and what to do out. `call` in bridge.ts
-// drives it; core/ui/checks/request.ts runs it through every order of messages.
+// drives it.
 //
 //   loading ─► success
 //      │  └──► failed            (the error says asking again can't help, the deadline passed, or the budget is spent)

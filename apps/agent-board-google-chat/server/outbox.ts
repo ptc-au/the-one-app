@@ -1,9 +1,9 @@
 // What Google Chat should hold of an Agent Board message, beside what it does, and the one step that brings them closer:
-// plain functions of the outbox's row, with no I/O. Checked in every interleaving: `checks/outbox.ts`.
+// plain functions of the outbox's row, with no I/O.
 //
 // A row stays in the outbox until Chat holds what Agent Board says: its text (of which Chat holds the first part as
 // `sent`), or nothing once Agent Board deleted it. A send of one part says the same request ID every time it's tried,
-// so Google makes it once however often it's sent (`chat-create-request-id`, `checks/assumptions.ts`). A row a send was
+// so Google makes it once however often it's sent. A row a send was
 // ever tried for (`tried`) may be in Chat though its answer never came.
 
 /** Google Chat's limit on a message's text, in characters. */

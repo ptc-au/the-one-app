@@ -26,13 +26,16 @@ saying why. This is what they can't.
 - Check your change yourself, for whatever it could affect, with a throwaway test you don't commit. Whatever keeps
   state over time or talks to another part does all its I/O through `env` or `ctx`, and takes the time and random
   values from the Web APIs (`Date.now()`, `crypto`, timers). The runtime records each, so replay and the model checker
-  control them, and its check, a model checker, runs that real code through every interleaving of messages its
-  assumptions allow, with small bounds (`tooling/explore/`). Whoever changes that code runs its area's checks; nothing
-  runs them on push.
+  control them.
+- Only the highest-value invariant tests are kept: the ones that, broken, do real damage, in four kinds: auth and
+  revocation, the deploy sandbox's isolation, backup and restore, and what crosses the wire. They're the ecosystem's
+  own (`bun test`, `cargo test`, and `tooling/explore/` where a check needs every interleaving of messages), the suite
+  stays under 30 s, and there is no unit-test pyramid. It runs in `tooling/release` before publishing, never on push.
+  A new test says which invariant it guards, and its place is added to `.githooks/pre-commit` as a deliberate change.
 - What our code relies on from outside it (an OS, a browser, Cloudflare, a bucket, the network, or another part of
-  ours) is an environment assumption: a line in that area's `checks/assumptions`, with the link to the doc that makes
-  it. With no doc, it's the environment's nondeterministic choice, and the code must be right without it. A retry or a
-  sleep that hides one is a special case (above).
+  ours) is an environment assumption: a line in the `checks/assumptions` of the kept test that relies on it, with the
+  link to the doc that makes it. With no doc, it's the environment's nondeterministic choice, and the code must be
+  right without it. A retry or a sleep that hides one is a special case (above).
 - A number (a timeout, an interval, a retry, a cap) lives in our code only when we own that decision. Where the
   platform, the protocol, the OS or a library decides it, use theirs and handle its error when it's hit.
 - People use apps. The CLI and MCP are for their agents, even for the most technical person on a network, so never

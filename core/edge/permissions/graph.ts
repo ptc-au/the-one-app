@@ -1,6 +1,6 @@
 // Permissions' rules, as the network's relation tuples (`artifact`, `relation`, `who`) say them, over SQL alone: who is
 // in which group, who may do what to an artifact, and the steps of moving an artifact to another owner. Pure: nothing
-// here reads the time, a bucket or the network, so the model checker (`checks/permissions.ts`) runs this very code
+// here reads the time, a bucket or the network, so `graph.test.ts` runs this very code
 // (`permissions.ts` gives it a Durable Object's SQLite, `tools.ts` the I/O the tools need). The words and the tuples
 // are those of `core/runtime/src/serve/permissions.rs`, which this replaces on Workers.
 

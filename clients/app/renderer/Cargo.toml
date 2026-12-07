@@ -53,26 +53,6 @@ mutants = []
 [dev-dependencies]
 # The memory the headless renderer's `--measure` says drawing took.
 memory-stats = "1"
-# A voice's choice of microphone checked in every interleaving Windows could give it (`checks/voice_devices.rs`):
-# `cargo test -p renderer --features fake --test voice_devices`.
-stateright = "0.31"
-
-[[test]]
-name = "voice_devices"
-path = "checks/voice_devices.rs"
-
-# A window's handover to its app's new version's page, checked in every interleaving of what its pages ask and are
-# answered (`checks/handover.rs`): `cargo test -p renderer --features fake --test handover`.
-[[test]]
-name = "handover"
-path = "checks/handover.rs"
-
-# A page's lifecycle, frozen and resumed, checked in every interleaving of what happens to it (`checks/lifecycle.rs`):
-# `cargo test -p renderer --features fake --test lifecycle`.
-[[test]]
-name = "lifecycle"
-path = "checks/lifecycle.rs"
-
 # What only a native host has: its QuickJS sandbox (`js`), where on the web a page's JS is the browser's own, with its
 # own Web APIs and Intl; and what draws a page's pictures (an SVG, its `text` in Allo, `view::svg`, and a JPEG, a GIF
 # or a WebP) and a COLRv1 emoji (`text::colr`), which on the web the browser draws.

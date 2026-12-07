@@ -1,5 +1,4 @@
-// What a network's image registry at Cloudflare keeps after a deploy: only the images a Worker can still run. Pure, so
-// `checks/registry.ts` runs it.
+// What a network's image registry at Cloudflare keeps after a deploy: only the images a Worker can still run. Pure.
 
 /** The digest of an image's reference, `registry.cloudflare.com/<account>/<repository>@<digest>`. */
 export const digestOf = (reference: string) => reference.slice(reference.indexOf("@") + 1);

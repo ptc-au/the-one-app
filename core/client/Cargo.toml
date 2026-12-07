@@ -80,29 +80,7 @@ objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "
 jni = "0.21"
 ndk-context = "0.1"
 
-# The device's poll checked in every interleaving a network that loses, copies and reorders could give it (`checks/poll.rs`):
-# `cargo test -p client --test poll`.
+# What a device does with what a server asks, checked in every interleaving a hacked server could give it (`tests/`):
+# `cargo test -p client`.
 [dev-dependencies]
 stateright = "0.31"
-
-[[test]]
-name = "poll"
-path = "checks/poll.rs"
-
-# A device's wake-ups, checked in every interleaving of events, rounds, sends, refusals, stops and the clock
-# (`checks/wakes.rs`): `cargo test -p client --test wakes`.
-[[test]]
-name = "wakes"
-path = "checks/wakes.rs"
-
-# Which app's helper a Mac runs for what a server asks, with a hacked server as the opponent (`checks/helpers.rs`):
-# `cargo test -p client --test helpers`.
-[[test]]
-name = "helpers"
-path = "checks/helpers.rs"
-
-# What a device does with what a server asks of it, with a hacked server as the opponent (`checks/signed.rs`):
-# `cargo test -p client --test signed`.
-[[test]]
-name = "signed"
-path = "checks/signed.rs"

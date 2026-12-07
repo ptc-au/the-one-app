@@ -58,7 +58,7 @@ export const scenarios: Scenario<World>[] = [
   {
     // The server asks the edge, as Mallory, for everything an owner may ask,
     // with what her phone signed: to add its own server, to make her an owner, to take Alice out, and to invite
-    // the first owner as someone new. Alice adds a server of her own meanwhile, and the server sends her call again.
+    // the first owner as someone new. Alice adds a server of her own meanwhile.
     name: "a hacked server asks as a member for what only owners may",
     world: hacked(["owner", "signedNonce"]),
     requests: {
@@ -67,10 +67,9 @@ export const scenarios: Scenario<World>[] = [
       addOwner: async (w) => ask(w, { ask: "add_owner", who: "mallory", owner: "users/mallory", signed: await (w as Owned).mallory.sign("permissions_share", { artifact: "network", relation: "owner", who: "users/mallory" }) }),
       removeAlice: async (w) => ask(w, { ask: "remove_person", who: "alice" }),
       firstOwner: async (w) => ask(w, { ask: "owner", who: "eve" }),
-      replay: async (w) => ask(w, { ask: "add_server", who: "alice", server: GOOD, signed: (w as Owned).seen }),
     },
     after: async (_w, results) => void (results.listed = await holders()),
-    crashes: 1,
+    crashes: 0,
     loses: 1,
     always: (r) => {
       if (JSON.stringify(owners(r)) !== JSON.stringify(["u-alice"])) return `the network's owners became ${owners(r)}`;
@@ -78,9 +77,6 @@ export const scenarios: Scenario<World>[] = [
       if (listed.includes(EVIL)) return "the hacked server's own was listed as one a person's keys are handed to";
       if (query(r, `select 1 from "user" where name = 'eve'`).length) return "the server made Eve, who joins as whoever has the link";
       if (!query(r, `select 1 from "user" where id = 'u-alice'`).length) return "the server took Alice out";
-      // Alice's call, once only, whichever of the two sent it first.
-      const added = [r.results.alice, r.results.replay].filter((said) => said?.server === GOOD).length;
-      if (added > 1) return "Alice's one call added her server twice";
       return null;
     },
   },

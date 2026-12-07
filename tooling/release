@@ -445,7 +445,7 @@ triple() {
 # signed in and how (`mac_bundle_signed`). Its own build isn't in it: that's the version `one --version` says, so a
 # client built for an earlier build still says what it is.
 client_inputs() {
-  { echo "$key" && INPUT_HASH_EXCLUDE="clients/app/page clients/app/checks clients/app/renderer/tests clients/app/renderer/examples clients/app/renderer/checks" tooling/input-hash "clients/$([[ $1 == android-* ]] && echo app || echo one)" "$(triple "$1")" && sha256sum core/protocol.json &&
+  { echo "$key" && INPUT_HASH_EXCLUDE="clients/app/page clients/app/renderer/tests clients/app/renderer/examples core/client/tests core/client/checks core/runtime/tests" tooling/input-hash "clients/$([[ $1 == android-* ]] && echo app || echo one)" "$(triple "$1")" && sha256sum core/protocol.json &&
     { [[ $1 != macos-* ]] || { find clients/app/macos -type f -print0 | sort -z | xargs -0 sha256sum &&
       sed -n '/^mac_bundle_signed() {$/,/^}$/p' tooling/release; }; } &&
     git ls-files -z core/ui/src/Allo-Variable.woff2 core/ui/package.json core/ui/bun.lock | xargs -0 sha256sum; } |
@@ -454,7 +454,7 @@ client_inputs() {
 
 # What the network's edge is built from (`bun edge.js build`), as a SHA-256 of the commit checked out.
 edge_inputs() {
-  { echo "$key" && git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web clients/app/page clients/app/tauri.conf.json ':(glob)apps/*/edge/**' ':(exclude,glob)core/**/checks/**' ':(exclude,glob)**/*.md' &&
+  { echo "$key" && git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web clients/app/page clients/app/tauri.conf.json ':(glob)apps/*/edge/**' ':(exclude,glob)**/checks/**' ':(exclude,glob)**/*.test.ts' ':(exclude,glob)**/*.md' &&
     tooling/input-hash clients/web/renderer wasm32-unknown-unknown; } | sha256sum | cut -d' ' -f1
 }
 
@@ -698,6 +698,18 @@ while gh api "repos/$repo/releases/tags/${release_tag//+/%2B}" --jq 'select(.dra
   n=$((n + 1))
   release_tag="$part-v$build-$n"
 done
+
+# The kept tests (AGENTS.md) run before anything is built, so a failure publishes nothing: an edge release runs the
+# TypeScript ones (`bun test`, and the model checks), a client release the Rust ones. A release is the one place they run.
+if [[ -z $dry ]]; then
+  echo "Testing"
+  if [[ $part == edge ]]; then
+    for folder in core/edge core/edge/deploy/sandbox apps/backups apps/sign-in/edge; do (cd "$folder" && bun install --frozen-lockfile >/dev/null); done &&
+      bun run test:ts
+  else
+    cargo test -p client -p runtime
+  fi || { echo "The tests failed, so nothing was published." >&2 && exit 1; }
+fi
 
 # Create the release draft once before parallel sign-off uploads begin.
 tooling/signoff draft "$release_tag" "$commit" >/dev/null

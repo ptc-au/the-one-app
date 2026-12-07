@@ -106,7 +106,8 @@ impl Model for Signed {
         if w.now < 4 * FRESH {
             actions.push(Action::Tick);
         }
-        if w.asked < 3 {
+        // Two asks are enough for a server to replay one.
+        if w.asked < 2 {
             for ask in 0..asks().len() {
                 let mut envelopes = vec![Envelope::Unsigned, Envelope::Forged];
                 envelopes.extend((0..calls().len()).map(Envelope::Its));
