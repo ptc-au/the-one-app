@@ -10,7 +10,7 @@
 import { createEffect, createMemo, createProjection, createSignal, For, isPending, onCleanup, refresh, Show } from "solid-js"
 import { Button, call, canUsePasskeys, changed, client, component, defineVars, Icon, illustration, Image, Loading, Pressable, safeArea, ScrollView, Sheet, styles, Text, toast, tokens, type Element, View, visible } from "ui"
 import { Box, circle, Panel, type Part, rect, Shape, Words } from "./art.tsx"
-import { amazon, google, microsoft, stripe } from "./slides.tsx"
+import { amazon, google, microsoft, stripe } from "./marks.ts"
 import { network } from "./welcome.tsx"
 
 const drawn = illustration("Vault's pictures: the Vault's window and its rows, the lock and its passkey beside it, the rows smudged while it's locked, and the panel of what the server sees, as a picture of what isn't ours, drawn the same in light and dark", {
