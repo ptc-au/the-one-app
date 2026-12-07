@@ -88,9 +88,7 @@ impl Server {
     /// `apps_workers`: runs `app`'s code for `subject` on Workers, or back on the network's servers (`on`), for one of
     /// the network's owners.
     pub(super) async fn workers_tool(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<Value, String> {
-        if !who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a)) {
-            return Err(refused("Only the network's owners choose where its apps run"));
-        }
+        self.owns_network(who).await?;
         let (name, on) = (args["app"].as_str().unwrap_or_default(), args["on"] == true);
         let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
         if on && served.untrusted.is_some() {
@@ -133,9 +131,7 @@ impl Server {
     /// `on: false` goes back to it. A write this server's runtime logged while it copied is behind: it copies again,
     /// and says what's behind once it has switched.
     pub(super) async fn move_data_tool(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<Value, String> {
-        if !who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a)) {
-            return Err(refused("Only the network's owners move its apps' data"));
-        }
+        self.owns_network(who).await?;
         let name = args["app"].as_str().unwrap_or_default();
         let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
         let database = crate::bindings::DatabaseOf::of(&served.described["app"]).map_err(refused)?;
