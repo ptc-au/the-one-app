@@ -185,8 +185,9 @@ struct Sheet {
     group: wgpu::BindGroup,
 }
 
-/// A side of a page of tiles, in cells, each a tile with the pixel round it (`scene::TILE`): 2048 device pixels.
-const CELLS: u32 = 8;
+/// A side of a page of tiles, in cells, each a tile with the pixel round it (`scene::TILE`):
+/// 4×4 (1032×1032, ~4.3 MB) on phones to avoid large sparse tile pages, 8×8 (2064×2064, ~17 MB) on desktop.
+const CELLS: u32 = if cfg!(any(target_os = "ios", target_os = "android")) { 4 } else { 8 };
 const CELL: u32 = TILE + 2;
 
 /// The tiles pictures are drawn in (`scene::Tile`), by their ids, each in a cell of a page, as the atlas keeps glyphs:
@@ -217,7 +218,10 @@ struct Cell {
 }
 
 /// How many windows' worth of tiles a renderer keeps, those it no longer draws (a list scrolled away) among them.
-const TILE_WINDOWS: u32 = 4;
+const TILE_WINDOWS: u32 = if cfg!(any(target_os = "ios", target_os = "android")) { 1 } else { 4 };
+
+/// Default chunk size for `StagingBelt` uploads (256 KB on phones, 1 MB on desktop).
+const BELT_CHUNK: u64 = if cfg!(any(target_os = "ios", target_os = "android")) { 256 << 10 } else { 1 << 20 };
 
 impl Tiles {
     /// A page of tiles' texture and where `part` of tile `id` (in its pixels) is in it, past the pixel round it.
@@ -376,7 +380,7 @@ impl Renderer {
             alignment: u64::from(limits.min_uniform_buffer_offset_alignment),
             data: Vec::new(),
             buffer: None,
-            belt: wgpu::util::StagingBelt::new(context.device.clone(), 1 << 20),
+            belt: wgpu::util::StagingBelt::new(context.device.clone(), BELT_CHUNK),
             atlas,
             sampler,
             gamma: GammaParams { gamma_ratios: gamma_ratios(1.8), grayscale_enhanced_contrast: 1.0, pad: [0.0; 3] },
@@ -637,6 +641,10 @@ impl Renderer {
     /// tab's tiles.
     pub fn idle(&mut self) {
         self.tiles = Tiles::default();
+        self.belt = wgpu::util::StagingBelt::new(self.device.clone(), BELT_CHUNK);
+        if self.buffer.as_ref().is_some_and(|buffer| buffer.size() > BELT_CHUNK) {
+            self.buffer = None;
+        }
         for target in &mut self.targets {
             target.idle();
         }

@@ -296,10 +296,59 @@ impl Windows {
         for (id, part) in parts {
             self.input(id, part, if background { Input::SurfaceLost } else { Input::Surface });
         }
+        if background {
+            self.atlas.clear();
+            self.text.evicted(&self.atlas);
+            for window in self.windows.values_mut() {
+                window.scene = Default::default();
+                if matches!(window.cover, Cover::Gone) {
+                    window.picture = None;
+                }
+                if let Ok(screen) = &mut window.screen {
+                    screen.gpu_lost();
+                    screen.collect();
+                }
+                (window.dirty, window.unshown) = (true, true);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = self.context.device.poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(crate::render::renderer::HANG),
+            });
+            #[cfg(target_arch = "wasm32")]
+            let _ = self.context.device.poll(wgpu::PollType::Poll);
+        }
         for window in self.windows.values_mut() {
             (window.on_event)(Event::Background(background));
         }
         self.release_text();
+    }
+
+    /// Releases transient GPU and CPU caches in response to an OS memory warning
+    /// (such as iOS `UIApplicationDidReceiveMemoryWarningNotification`).
+    #[cfg(target_os = "ios")]
+    pub fn memory_warning(&mut self) {
+        for window in self.windows.values_mut() {
+            if let Some(renderer) = window.renderer.as_mut() {
+                renderer.idle();
+            }
+            if let Ok(screen) = &mut window.screen {
+                screen.collect();
+            }
+        }
+        if self.background {
+            self.atlas.clear();
+            self.text.evicted(&self.atlas);
+            for window in self.windows.values_mut() {
+                window.scene = Default::default();
+                if let Ok(screen) = &mut window.screen {
+                    screen.gpu_lost();
+                }
+                (window.dirty, window.unshown) = (true, true);
+            }
+        }
+        self.text.release();
+        let _ = self.context.device.poll(wgpu::PollType::Poll);
     }
 
     /// The app is active, as a phone's is once its system shows it (UIKit's `didBecomeActive`): each window on the

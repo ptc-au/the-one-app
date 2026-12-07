@@ -290,7 +290,11 @@ impl Pictures {
         self.sizes.clear();
         self.ready.clear();
         self.latest.clear();
+        self.copies.clear();
+        self.failed.clear();
         self.broken.clear();
+        self.looked_up.clear();
+        self.looking_up.clear();
     }
 
     /// An icon's path, drawn by `draw` in this frame the first time, as GPUI draws its paths in the frame: small, so a

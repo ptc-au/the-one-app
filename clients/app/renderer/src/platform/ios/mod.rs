@@ -17,21 +17,23 @@ mod a11y;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Mutex, Once, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use dispatch2::{DispatchQueue, DispatchTime};
-use objc2::rc::Retained;
+use objc2::rc::{Retained, autoreleasepool};
 use std::ffi::{CStr, CString, c_char, c_void};
 
 use objc2::runtime::{AnyClass, AnyObject, NSObjectProtocol};
 use objc2::{ClassType, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
-use objc2_core_foundation::CGAffineTransform;
+use objc2_core_foundation::{CGAffineTransform, CGSize};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSObject, NSRunLoop, NSRunLoopCommonModes, NSString};
 use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink, CAFrameRateRange, CAMetalLayer, kCACornerCurveContinuous};
 use objc2_ui_kit::{
     UIAccessibilityIsReduceMotionEnabled, UIAccessibilitySwitchControlStatusDidChangeNotification,
-    UIAccessibilityVoiceOverStatusDidChangeNotification, UIApplication, UIApplicationDidBecomeActiveNotification, UIApplicationState, UIPasteboard,
+    UIAccessibilityVoiceOverStatusDidChangeNotification, UIApplication, UIApplicationDidBecomeActiveNotification,
+    UIApplicationDidEnterBackgroundNotification, UIApplicationDidReceiveMemoryWarningNotification,
+    UIApplicationState, UIApplicationWillEnterForegroundNotification, UIPasteboard,
     UIKeyboardDidChangeFrameNotification, UIKeyboardDidHideNotification, UITraitCollection, UITraitEnvironment,
     UIColor, UIGestureRecognizer, UIGestureRecognizerState, UIScreen, UIUserInterfaceStyle, UIView, UIViewAutoresizing, UIViewController, UIWindow, UIWindowLevelNormal,
 };
@@ -67,6 +69,9 @@ static DARK: AtomicBool = AtomicBool::new(false);
 static APPEARANCE_CHANGED: AtomicBool = AtomicBool::new(false);
 /// Whether the app was active when last asked (`with_windows`): iOS launches it inactive, drawing before it shows it.
 static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Set on `UIApplicationDidEnterBackgroundNotification` and cleared on foreground/active.
+static BACKGROUNDED: AtomicBool = AtomicBool::new(false);
+static LIFECYCLE_OBSERVED: Once = Once::new();
 
 /// The windows' thread: the main thread, once the app has handed tao's event loop over (`attach`).
 pub fn start() -> anyhow::Result<super::Native> {
@@ -237,7 +242,8 @@ fn heard(windows: &mut Windows, id: WindowId, event: &WindowEvent<'_>) {
 /// is due. A call that comes while the windows are in use (UIKit
 /// calling back into a view as Rust changes it) is dropped.
 fn with_windows<R>(f: impl FnOnce(&mut Windows) -> R) -> Option<R> {
-    WINDOWS.with(|windows| {
+    autoreleasepool(|_| {
+        WINDOWS.with(|windows| {
         let mut windows = windows.try_borrow_mut().ok()?;
         if windows.is_none() {
             let started = Instant::now();
@@ -252,10 +258,25 @@ fn with_windows<R>(f: impl FnOnce(&mut Windows) -> R) -> Option<R> {
         }
         let windows = windows.as_mut().expect("made above");
         // In the background, where iOS launches the app for a Shortcut or it goes, Metal refuses its GPU work
-        // (`Windows::background`): iOS's own word on where it is, asked each turn.
+        // (`Windows::background`): observe UIKit's background/foreground/memory notifications once and also
+        // check `applicationState` each turn.
         if let Some(main) = MainThreadMarker::new() {
+            LIFECYCLE_OBSERVED.call_once(|| {
+                let observer: Retained<AppObserver> = unsafe { msg_send![AppObserver::alloc(main), init] };
+                let center = NSNotificationCenter::defaultCenter();
+                unsafe {
+                    center.addObserver_selector_name_object(observer.as_ref(), sel!(didEnterBackground:), Some(UIApplicationDidEnterBackgroundNotification), None);
+                    center.addObserver_selector_name_object(observer.as_ref(), sel!(willEnterForeground:), Some(UIApplicationWillEnterForegroundNotification), None);
+                    center.addObserver_selector_name_object(observer.as_ref(), sel!(didBecomeActive:), Some(UIApplicationDidBecomeActiveNotification), None);
+                    center.addObserver_selector_name_object(observer.as_ref(), sel!(memoryWarning:), Some(UIApplicationDidReceiveMemoryWarningNotification), None);
+                }
+                std::mem::forget(observer);
+            });
             let state = UIApplication::sharedApplication(main).applicationState();
-            windows.background(state == UIApplicationState::Background);
+            if state == UIApplicationState::Active {
+                BACKGROUNDED.store(false, Ordering::Relaxed);
+            }
+            windows.background(state == UIApplicationState::Background || BACKGROUNDED.load(Ordering::Relaxed));
             // Active, as it first shows and as it's back, what it presented while it wasn't is drawn again where it
             // shows: as it launches, inactive, iOS doesn't show what it presents yet.
             let active = state == UIApplicationState::Active;
@@ -337,6 +358,7 @@ fn with_windows<R>(f: impl FnOnce(&mut Windows) -> R) -> Option<R> {
         }
         schedule(windows.due());
         Some(result)
+        })
     })
 }
 
@@ -398,11 +420,10 @@ impl Display {
         let text_input = Plugin(unsafe { text_input_new(controller, id as *mut c_void, said) });
         let a11y = a11y::A11y::new(view as *mut c_void, id);
         // The keyboard came, went or changed: what it covers is read from the view's keyboard guide. A screen reader
-        // started or stopped: it's given the tree, or isn't. The app came back from the background: it draws again.
+        // started or stopped: it's given the tree, or isn't.
         let center = NSNotificationCenter::defaultCenter();
         for name in unsafe {
             [
-                UIApplicationDidBecomeActiveNotification,
                 UIKeyboardDidChangeFrameNotification,
                 UIKeyboardDidHideNotification,
                 UIAccessibilityVoiceOverStatusDidChangeNotification,
@@ -414,16 +435,35 @@ impl Display {
         // The root window, the Home Screen, is over the app's own (its page), under every app's window, as Android's is.
         let level = unsafe { UIWindowLevelNormal } + if options.root { 1.0 } else { 2.0 };
         unsafe { &*(window.ui_window() as *const UIWindow) }.setWindowLevel(level);
-        Ok(NativeWindow { window, card, layer, behind, a11y, text_input })
+        Ok(NativeWindow { a11y, text_input, card, behind, layer, window })
     }
 
     pub fn close(&self, native: &NativeWindow) {
-        native.window.set_visible(false);
+        native.clear_layer();
+        native.card.removeFromSuperview();
+        let center = NSNotificationCenter::defaultCenter();
+        unsafe { center.removeObserver(native.view().as_ref()) };
         IDS.with(|ids| ids.borrow_mut().remove(&native.window.id()));
         VIEWS.with(|views| views.borrow_mut().remove(&(native.window.ui_view() as usize)));
-        if let Some(behind) = &native.behind {
+        let ui_window = native.ui_window();
+        native.window.set_visible(false);
+        if let Some(behind) = &native.behind
+            && behind.windowScene().is_some()
+            && !behind.isHidden()
+        {
             behind.makeKeyWindow();
         }
+        // tao's iOS Window::drop never detaches a UIWindow from its UIWindowScene when other
+        // windows remain in the scene, so UIWindowScene retains every closed UIWindow (and its
+        // view hierarchy and CAMetalLayer) forever. Detach here so UIKit deallocates it on drop.
+        ui_window.setRootViewController(None);
+        if ui_window.windowScene().is_some_and(|scene| scene.windows().count() > 1) {
+            ui_window.setWindowScene(None);
+        }
+    }
+
+    pub fn surface_lost(&self, native: &NativeWindow) {
+        native.clear_layer();
     }
 
     pub fn show(&self, native: &NativeWindow) {
@@ -460,6 +500,7 @@ impl Display {
     pub fn summon(&self, _: &NativeWindow, _: &crate::platform::Places, _: Size<Pixels>, _: Option<crate::geometry::Bounds<f32>>) {}
     /// Hides the window, as a root window is while the page over it shows an app (`Windows::hide`); `show` shows it.
     pub fn put_away(&self, native: &NativeWindow, _: bool) {
+        native.clear_contents();
         native.window.set_visible(false);
     }
     /// A part of a panel's page as a window of its own: which a phone has none of.
@@ -552,14 +593,14 @@ impl Display {
 
 /// A tao window, the view over its own that it draws in and that view's layer, the CAMetalLayer wgpu draws into, the
 /// window that had the keyboard before it, and its screen reader's bridge, which reads its text input plugin's view, so
-/// goes first.
+/// goes first. `window` drops last so `a11y`, `text_input`, and `card` tear down while the UIView and UIWindow live.
 pub struct NativeWindow {
-    window: tao::window::Window,
-    card: Retained<UIView>,
-    layer: usize,
-    behind: Option<Retained<UIWindow>>,
     a11y: a11y::A11y,
     text_input: Plugin,
+    card: Retained<UIView>,
+    behind: Option<Retained<UIWindow>>,
+    layer: usize,
+    window: tao::window::Window,
 }
 
 /// A window as `Display::arrange` would place it, which a phone's never does.
@@ -589,6 +630,26 @@ impl NativeWindow {
 
     fn view(&self) -> &UIView {
         unsafe { &*(self.window.ui_view() as *const UIView) }
+    }
+
+    /// Drops CAMetalLayer's backing IOSurface drawables and presented image immediately; wgpu-hal's
+    /// Metal `Surface::unconfigure` is a no-op, so without this the layer retains its 3 drawables.
+    fn clear_layer(&self) {
+        if let Ok(layer) = self.card.layer().downcast::<CAMetalLayer>() {
+            layer.setDrawableSize(CGSize::new(0.0, 0.0));
+            unsafe {
+                let _: () = msg_send![&*layer, setContents: std::ptr::null::<AnyObject>()];
+                let _: () = msg_send![&*layer, setDevice: std::ptr::null::<AnyObject>()];
+            }
+        }
+    }
+
+    /// Releases the layer's last presented IOSurface without detaching its Metal device.
+    fn clear_contents(&self) {
+        let layer = self.card.layer();
+        unsafe {
+            let _: () = msg_send![&*layer, setContents: std::ptr::null::<AnyObject>()];
+        }
     }
 
     /// Moves what it draws `across` its window, which is see-through, so the app's own window shows where it's moved
@@ -646,6 +707,43 @@ impl NativeWindow {
         Edges { top: points(top), right: points(right), bottom: points(bottom).max(keyboard), left: points(left) }
     }
 }
+
+define_class!(
+    // SAFETY: NSObject has no subclassing requirements, and `AppObserver` doesn't implement `Drop`.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "OneAppLifecycleObserver"]
+    struct AppObserver;
+
+    unsafe impl NSObjectProtocol for AppObserver {}
+
+    impl AppObserver {
+        #[unsafe(method(didEnterBackground:))]
+        fn did_enter_background(&self, _: &NSNotification) {
+            BACKGROUNDED.store(true, Ordering::Relaxed);
+            if with_windows(|windows| windows.background(true)).is_none() {
+                wake();
+            }
+        }
+
+        #[unsafe(method(willEnterForeground:))]
+        fn will_enter_foreground(&self, _: &NSNotification) {
+            BACKGROUNDED.store(false, Ordering::Relaxed);
+            wake();
+        }
+
+        #[unsafe(method(didBecomeActive:))]
+        fn did_become_active(&self, _: &NSNotification) {
+            BACKGROUNDED.store(false, Ordering::Relaxed);
+            wake();
+        }
+
+        #[unsafe(method(memoryWarning:))]
+        fn memory_warning(&self, _: &NSNotification) {
+            with_windows(|windows| windows.memory_warning());
+        }
+    }
+);
 
 define_class!(
     // SAFETY: NSObject has no subclassing requirements, and `Ticker` doesn't implement `Drop`.

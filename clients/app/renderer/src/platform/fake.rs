@@ -440,6 +440,8 @@ impl Display {
         self.wrong.take()
     }
 
+    pub fn surface_lost(&self, _: &NativeWindow) {}
+
     pub fn put_away(&self, window: &NativeWindow, _: bool) {
         window.shown.set(false);
     }

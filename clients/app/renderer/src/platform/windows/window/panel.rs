@@ -69,6 +69,8 @@ impl Display {
     }
 
     /// Puts a panel away, its parts with it, and with `give_back`, brings the window that was in front before it back.
+    pub fn surface_lost(&self, _: &NativeWindow) {}
+
     pub fn put_away(&self, window: &NativeWindow, give_back: bool) {
         unsafe {
             for part in window.state.parts.borrow().iter() {

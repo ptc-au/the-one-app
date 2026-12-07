@@ -317,7 +317,12 @@ void* text_input_new(UIViewController* controller, void* context, TextInputSend 
 
 void text_input_free(void* input) {
   TextInput* text_input = (__bridge_transfer TextInput*)input;
+  if (@available(iOS 17.0, *)) {
+    [text_input.loupe invalidate];
+    text_input.loupe = nil;
+  }
   [text_input.plugin reset];
+  text_input.plugin.viewController = nil;
 }
 
 // A method call of Flutter's text input channel, with its arguments as JSON.

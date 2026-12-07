@@ -74,6 +74,9 @@ impl Windows {
                 if let Some(renderer) = window.renderer.take() {
                     renderer.destroy();
                 }
+                for part in &window.parts {
+                    self.display.surface_lost(&part.native);
+                }
                 return;
             }
             // Told before its page is there, as its window opens.

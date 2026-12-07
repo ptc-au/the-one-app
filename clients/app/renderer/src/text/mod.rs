@@ -302,9 +302,15 @@ impl TextSystem {
         }
     }
 
-    /// Lets go of every text it shaped (`lines`), which is shaped again as it's asked for.
+    /// Lets go of every text it shaped (`lines`), pending glyph bitmaps, and scaler caches;
+    /// each is rebuilt on demand when asked for again.
     pub fn release(&mut self) {
         self.shaped = HashMap::new();
+        self.pending = Default::default();
+        self.scaler = ScaleContext::new();
+        if self.raster_bounds.is_empty() {
+            self.raster_bounds = Default::default();
+        }
     }
 
     /// `text` set in `style`, or in `runs` where it's given them (a text with texts in it), wrapped to `width` (none:

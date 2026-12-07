@@ -530,6 +530,8 @@ impl Display {
     }
 
     /// Puts a panel away, and with `give_back`, makes the window that had the keyboard before it active again.
+    pub fn surface_lost(&self, _: &NativeWindow) {}
+
     pub fn put_away(&self, window: &NativeWindow, give_back: bool) {
         self.shown.borrow_mut().remove(&window.x_window);
         let parts: Vec<xproto::Window> = self.parts.borrow().iter().filter(|(_, (panel, _))| *panel == window.x_window).map(|(part, _)| *part).collect();

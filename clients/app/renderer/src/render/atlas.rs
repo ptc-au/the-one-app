@@ -159,6 +159,23 @@ impl Atlas {
         self.0.lock().made
     }
 
+    /// Drops every atlas texture and cached tile (for example when entering the background on iOS).
+    /// Callers must also invoke `TextSystem::evicted` and `Screen::gpu_lost` so the next frame
+    /// re-uploads any visible glyphs and images.
+    pub fn clear(&self) {
+        let mut state = self.0.lock();
+        let had_textures = state.storage.textures().next().is_some();
+        state.storage.monochrome_textures.clear();
+        state.storage.polychrome_textures.clear();
+        state.tiles_by_key.clear();
+        state.uploads.clear();
+        state.over = false;
+        if had_textures {
+            state.made += 1;
+            state.generation += 1;
+        }
+    }
+
     /// The widest and tallest a tile can be: its GPU's largest texture.
     pub(crate) fn largest(&self) -> i32 {
         self.0.lock().max_texture_size

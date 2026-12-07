@@ -612,6 +612,14 @@ impl Screen {
         self.js.memory() + self.frames.values().map(|child| child.screen.js_memory()).sum::<usize>()
     }
 
+    /// Triggers immediate garbage collection on this page's JS runtime and its child frames.
+    pub fn collect(&mut self) {
+        self.js.collect();
+        for child in self.frames.values_mut() {
+            child.screen.collect();
+        }
+    }
+
     /// Why its app's module didn't run, once it's known it didn't.
     pub fn didnt_start(&self) -> Option<&str> {
         self.started.as_ref()?.as_ref().err().map(String::as_str)

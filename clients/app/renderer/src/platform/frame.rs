@@ -62,9 +62,30 @@ impl Windows {
     /// moved draws nothing), a pull let go just before a refresh drew its first step for that refresh, and the loop's
     /// own clock its next for the refresh after: a frame held, at 120 Hz. Or its GPU hasn't finished its last frame
     /// (`Renderer::working`), which WebGL2's says only as it's asked on a tick.
+    /// Whether a phone's root window (Home Screen) is completely covered by a settled opaque app window.
+    fn root_covered(&self) -> bool {
+        #[cfg(any(target_os = "android", target_os = "ios", feature = "fake"))]
+        {
+            self.on_phone()
+                && self.windows.values().any(|other| {
+                    !other.root
+                        && !other.panel
+                        && other.on_screen()
+                        && other.drawn
+                        && other.pull.is_none()
+                        && other.slide.is_none()
+                        && other.hint.is_none()
+                        && matches!(other.cover, Cover::Gone)
+                })
+        }
+        #[cfg(not(any(target_os = "android", target_os = "ios", feature = "fake")))]
+        false
+    }
+
     pub(super) fn framing(&self) -> bool {
+        let covered = self.root_covered();
         self.check.as_ref().is_some_and(conformance::Check::moving)
-            || self.windows.values().any(|window| window.on_screen() && (window.moving || window.working() || window.slide.is_some() || window.hint.is_some() || window.pull.as_ref().is_some_and(|pull| pull.pulling() || pull.springing()) || matches!(window.cover, Cover::Fading(..)) || window.screen.as_ref().is_ok_and(Screen::framing)))
+            || self.windows.values().any(|window| !(covered && window.root) && window.on_screen() && (window.moving || window.working() || window.slide.is_some() || window.hint.is_some() || window.pull.as_ref().is_some_and(|pull| pull.pulling() || pull.springing()) || matches!(window.cover, Cover::Fading(..)) || window.screen.as_ref().is_ok_and(Screen::framing)))
     }
 
     /// Whether a frame is wanted: the loop asked for the display's next as it last turned, something moves, or a window
@@ -72,7 +93,8 @@ impl Windows {
     /// next (`turned`). Asked for and never begun, what the person did waited for it (`overdue`) for good: a tap on a
     /// Settings row whose key took a while never opened it.
     fn drawing(&self) -> bool {
-        self.clock.asked() || self.framing() || self.windows.values().any(|window| window.dirty && window.on_screen())
+        let covered = self.root_covered();
+        self.clock.asked() || self.framing() || self.windows.values().any(|window| !(covered && window.root) && window.dirty && window.on_screen())
     }
 
     /// Makes what draws again, on a new GPU device, where the one it drew with was lost, as a browser makes a lost
@@ -339,6 +361,7 @@ impl Windows {
         let mut held = false;
         #[cfg(any(target_os = "android", target_os = "ios", feature = "fake"))]
         let phone = self.on_phone();
+        let root_covered = self.root_covered();
         for window in self.windows.values_mut() {
             // A new window shows at once, its page covered (`Cover`) by its snapshot until its page has heard back from
             // what it asked, or has waited long enough, or with no snapshot by its canvas, until its page is ready or a
@@ -431,6 +454,17 @@ impl Windows {
             }
             // Hidden (`hide`), it's drawn again as it shows, where a frame would make again the images it let go of.
             if window.hidden {
+                continue;
+            }
+            // On a phone, the root window sits completely behind a settled opaque app window:
+            // release its transient renderer caches and skip redrawing while covered, keeping its
+            // last presented surface intact so swipe-home is immediate.
+            if root_covered && window.root {
+                if let Some(renderer) = window.renderer.as_mut()
+                    && renderer.idle_in().is_some()
+                {
+                    renderer.idle();
+                }
                 continue;
             }
             if let Some(shows) = window.shows
