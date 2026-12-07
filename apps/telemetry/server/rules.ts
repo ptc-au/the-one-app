@@ -357,8 +357,6 @@ export async function evaluate(
   arriving: readonly [number, string] | null,
   options?: { force?: boolean },
 ) {
-  // Where the edge can't be told, it's told at the next evaluation.
-  await env.EVENTS.subscribed("alert_firing").catch((error) => console.warn(`The edge wasn't told who's subscribed to alerts: ${error?.message ?? error}`));
   const at = now();
   const force = options?.force ?? false;
   const instances = Object.groupBy(
