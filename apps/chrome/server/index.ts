@@ -69,7 +69,7 @@ export const app = defineApp({
 export const about = query({
   internal: true,
   args: { type: "object" },
-  handler: async (_args, env: Env<"CHROME">): Promise<About> => ({ lacks: (await env.CHROME.version()) === null ? "Google Chrome isn't installed" : null }),
+  handler: async (_args, env: Env<"CHROME">): Promise<About> => ({ lacks: (await env.CHROME.version()) ? null : "Google Chrome isn't installed" }),
 });
 
 /** The browsers with a folder here. */
