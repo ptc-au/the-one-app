@@ -2,7 +2,9 @@
 //! without asking, as Chrome and VS Code update and start again: the network's only channel is its dev channel, where
 //! its person sees each change as soon as it's live. Its servers tell it as the network's update moves
 //! (`notifications/one/update`, `core/runtime/src/serve/presence.rs`), with the latest build of each `one` and the
-//! build of the edge, which serves the page; it asks as it opens, as it reconnects, as a window comes on screen, and
+//! build of the edge, which serves the page; a computer's app that isn't its network's server takes its builds from the
+//! network's update feed (`apps/software-update`), a plain GET that needs no sign-in or server up, so the notice is only
+//! a hint to look now. It asks as it opens, as it reconnects, as a window comes on screen, and
 //! every five minutes while it runs, whatever its windows are doing, for what it missed, at most once a minute: a
 //! server that couldn't reach it forgets it watches, and one that wrote into a
 //! connection that had gone said it was sent, so a notice alone can be missed for good. A computer's app also hears
@@ -249,6 +251,8 @@ async fn take(latest: &str) {
     {
         let _one = TAKING.lock().await;
         if !PROGRAM.load(Ordering::Relaxed) {
+            // A newer build is there, as the network's update feed says, or its servers (`cli::serving::latest_program`).
+            report("one.client.update.found", json!({"one.build.latest": latest}));
             let Ok(views) = crate::views() else { return };
             if let Err(error) = cli::serving::take_latest(&views.client).await {
                 return report("one.client.update.failed", json!({"one.build.latest": latest, "error": format!("{error:#}")}));
