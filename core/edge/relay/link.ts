@@ -52,6 +52,12 @@ export class DeviceLink extends DurableObject<Env> {
   /** The call each caller's id is, while it's open. */
   #ids = new Map<string, { id: number; socket: WebSocket }>();
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    // A client pings down its link as iroh's do (`link.rs`), to know a socket that went quiet without closing is gone: the runtime answers, without waking this.
+    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
   /** The run of a client on this device opens its WebSocket here (`relay.ts`'s `/relay/link`), good until its token ends. */
   async fetch(request: globalThis.Request) {
     const [client, server] = Object.values(new WebSocketPair());
