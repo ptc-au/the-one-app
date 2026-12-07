@@ -53,7 +53,7 @@ behind. `tooling/testflight` is how a build is finished; this is what it and the
   widget extension has an App ID of its own, `<identifier>.widgets`, which needs the same group and an App Store
   profile made after, or `tooling/testflight` leaves the widgets out.
 - A development profile's `aps-environment` is `development` and an App Store one's `production`. The network's edge
-  sends to one of APNs's two, the sandbox with `APNS_SANDBOX=1` (`apps/notifications/edge/README.md`), so a phone is
+  sends to one of APNs's two, the sandbox with `APNS_SANDBOX=1` (`core/edge/notifications/README.md`), so a phone is
   woken only where its build matches it.
 - The phone is paired with the Mac: `xcrun devicectl list devices` names it.
 

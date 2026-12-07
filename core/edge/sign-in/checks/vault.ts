@@ -1,6 +1,6 @@
-// Model check for Vault secret opening (`vaultOpened` and `keysOpened` in `apps/sign-in/edge/signed.ts`)
+// Model check for Vault secret opening (`vaultOpened` and `keysOpened` in `core/edge/sign-in/signed.ts`)
 // against a compromised server holding all sealed fields and observed signatures:
-//   bun tooling/explore/explore.ts apps/sign-in/edge/checks/vault.ts
+//   bun tooling/explore/explore.ts core/edge/sign-in/checks/vault.ts
 // Opens Alice's secret only for a fresh call signed by Alice's device or browser/assistant, or a `vault_use` grant;
 // opens grandfathered `vaultWaiting` items with `unproven`; opens `network` items for a non-owner member with
 // `NOT_AN_OWNER` and `signer` so callers can enforce `signer.who === subject`; refuses all other unsigned calls;

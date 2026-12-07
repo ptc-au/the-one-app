@@ -20,7 +20,7 @@ export const FRAME = 1024 * 1024;
 
 /** What a Worker asks a device: either a binding call `what` of `app` (`shell.run`, or `function.call` for a placed
  * function), or a built-in device `tool` (`events_switch`), with `args`, and the `signed` grant the call is made on
- * (`attest` in `apps/sign-in/edge/signed.ts`), which the device checks (omitted for housekeeping, which checks grants).
+ * (`attest` in `core/edge/sign-in/signed.ts`), which the device checks (omitted for housekeeping, which checks grants).
  * `timeout` is how long its caller waits, in ms, which the device holds the call to (`_meta.timeout`). `id` is the
  * caller's own, which cancels it. */
 export type Asked = { id: string; app: string; what: string; tool?: string; args?: unknown; signed?: unknown; timeout?: number };

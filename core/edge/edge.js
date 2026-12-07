@@ -18,8 +18,8 @@
 // record and certificate, as the name is on a zone of the account it's deployed to.
 //
 // That's the edge's Worker (`wrangler.jsonc`, `edge.ts`), with the web client's files (`clients/web`) as its assets,
-// the network's Cloudflare server's (`server/`), and each app's edge function: an app that has one holds an
-// ordinary Worker in the folder `edge` of its own (`apps/<name>/edge`), with a `wrangler.jsonc` and a `package.json` that names the first part of each path it
+// the network's Cloudflare server's (`server/`), and each part: an ordinary Worker in a folder of `core/edge` (`sign-in`, `software-update`, `notifications`,
+// `telemetry`), or in the folder `edge` of an app (`apps/<name>/edge`), with a `wrangler.jsonc` and a `package.json` that names the first part of each path it
 // answers (`"paths": ["mcp"]`). The edge's list of them is made here. A part is built in `target/edge-dev-<port>/<name>`
 // or `target/edge-deploy/<name>`, a copy as deep in the repo as the folder it's of, so nothing that building leaves behind
 // is among its app's files, and what it reaches in the repo by a path from itself it still reaches. A deploy never
@@ -137,7 +137,7 @@ await $`bun install --frozen-lockfile && bun build sw.js --format iife --minify 
 // none of them again, and one opening it for the first time waits for one of each, not each module as the one before
 // it imports it. A local network's is built the same, as it starts, so a bug of a minified page shows there as it does
 // where it's deployed (a minifier writes `300ms` as `.3s`). The network's logo stays at `/Logo.png`, which Sign-In
-// answers with the network's own (`apps/sign-in/edge/worker.ts`), and XState's UMD build sets its global as a classic script does, which the page's modules read (`XState`), rather
+// answers with the network's own (`core/edge/sign-in/worker.ts`), and XState's UMD build sets its global as a classic script does, which the page's modules read (`XState`), rather
 // than being taken for a CommonJS module, which sets none.
 {
   const built = await Bun.build({
@@ -256,11 +256,15 @@ const workers = [];
 let who = null;
 /** What the edge is bound to beside each part: an entrypoint of a part, by the binding's name. */
 const entrypoints = [];
-for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`)) {
-  const app = dirname(dirname(config));
+// The platform's own parts are these folders of `core/edge` (the deployer, beside them, is deployed on its own), and an app's is its `edge` folder. Each is three levels below the repo's root, as its copy is.
+const sources = [
+  ...["sign-in", "software-update", "notifications", "telemetry"].map((app) => ({ app, from: `${here}/${app}` })),
+  ...[...new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`)].map((config) => ({ app: dirname(dirname(config)), from: `${root}/apps/${dirname(config)}` })),
+];
+for (const { app, from } of sources) {
   const part = `${built}/${app}`;
   // A running edge has each part's config as it wrote it (`--live`), which `pages` leaves as it is.
-  cpSync(`${root}/apps/${dirname(config)}`, part, { recursive: true, filter: (from) => what !== "pages" || basename(from) !== "wrangler.jsonc" });
+  cpSync(from, part, { recursive: true, filter: (file) => what !== "pages" || basename(file) !== "wrangler.jsonc" });
   const about = await Bun.file(`${part}/package.json`).json();
   await $`bun install --frozen-lockfile`.cwd(part).quiet();
   if (about.scripts?.build) await $`bun run build`.cwd(part).quiet();
@@ -279,7 +283,7 @@ for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`))
     who = { app, binding: "WHO", service: worker.name, entrypoint: "Who" };
   }
   // A local network is one being built, which its parts know from this alone, never from what a server says: there a
-  // server acts as whoever a client says, and signing in asks no passkey (`apps/sign-in/edge/auth.ts`).
+  // server acts as whoever a client says, and signing in asks no passkey (`core/edge/sign-in/auth.ts`).
   if (what === "dev") worker.vars = { ...worker.vars, BUILDING: true };
   worker.services = [
     ...(worker.services ?? []),
@@ -391,5 +395,8 @@ if (what === "build") process.exit(0);
 // which only it holds, such as the edge's keys to the bucket and an app's part's to an outside service, as a network's
 // first deploy needs them. A build never has them.
 if (existsSync(`${here}/secrets`)) cpSync(`${here}/secrets`, `${out}/workers/${edge.name}/secrets`);
-for (const { app, worker } of workers) if (existsSync(`${root}/apps/${app}/edge/secrets`)) cpSync(`${root}/apps/${app}/edge/secrets`, `${out}/workers/${worker.name}/secrets`);
+for (const { app, worker } of workers) {
+  const secrets = `${sources.find((source) => source.app === app).from}/secrets`;
+  if (existsSync(secrets)) cpSync(secrets, `${out}/workers/${worker.name}/secrets`);
+}
 process.exit(await Bun.spawn(["bun", "deploy.js", at.href, ...rest.slice(1)], { cwd: out, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited);

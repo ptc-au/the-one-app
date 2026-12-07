@@ -27,8 +27,8 @@ const EXCEPT = {
   "core/ui/src/styled-components/states.tsx:warnSymbol": [GLYPH, "a symbol beside words that say it"],
   "core/ui/src/styled-components/actions.tsx:destructiveGlyph": [GLYPH, "a symbol beside the action's words"],
   "core/ui/src/styled-components/sign-in.tsx:warns": [GLYPH, "a warning's symbol, beside its words in the label's colour"],
-  "apps/sign-in/edge/page/page.tsx:warns": [GLYPH, "a warning's symbol, beside its words in the label's colour"],
-  "apps/sign-in/edge/page/page.tsx:done": [GLYPH, "a check symbol on green, as big as a title"],
+  "core/edge/sign-in/page/page.tsx:warns": [GLYPH, "a warning's symbol, beside its words in the label's colour"],
+  "core/edge/sign-in/page/page.tsx:done": [GLYPH, "a check symbol on green, as big as a title"],
   "core/ui/src/styled-components/widget.tsx:warn": [GLYPH, "a widget's warning tone colours its symbols, bars and gauges; its words are the label's (`plain`)"],
 }
 

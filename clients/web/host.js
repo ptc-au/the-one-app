@@ -783,7 +783,7 @@ async function registerPush() {
 // A notification tapped while a window of this address is open opens its app here (`sw.js`).
 navigator.serviceWorker?.addEventListener("message", ({ data }) => data?.open && emit("open", data.open))
 // Safari puts the web client on an iPhone's Home Screen as an app of its own, which a push reaches, by its manifest,
-// which names it as the network is named (`apps/sign-in/edge/worker.ts`), as the edge names its tab (`core/edge/web/web.ts`).
+// which names it as the network is named (`core/edge/sign-in/worker.ts`), as the edge names its tab (`core/edge/web/web.ts`).
 document.head.append(Object.assign(document.createElement("link"), { rel: "manifest", href: "manifest.webmanifest" }))
 
 /// What a browser can't do, as it's said where it's asked.

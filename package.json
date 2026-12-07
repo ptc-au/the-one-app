@@ -3,7 +3,7 @@
   "scripts": {
     "lint:app": "core/ui/node_modules/.bin/tsc --pretty false -p",
     "test": "bun run test:ts && bun run test:rust",
-    "test:ts": "bun test && bun tooling/explore/explore.ts apps/sign-in/edge/checks core/edge/vault/checks",
+    "test:ts": "bun test && bun tooling/explore/explore.ts core/edge/sign-in/checks core/edge/vault/checks",
     "test:rust": "cargo test -p client -p runtime"
   }
 }

@@ -20,7 +20,7 @@ declare global {
   }
 }
 
-/** Someone signed in to the network, as the part that signs people in says (`Who` in `apps/sign-in/edge`). */
+/** Someone signed in to the network, as the part that signs people in says (`Who` in `core/edge/sign-in`). */
 type Signed = { device: string; who: string; cookies?: string[] };
 
 /** What the page offers, as the app's `installers` says it (`server/software_update.ex`). */

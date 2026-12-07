@@ -13,5 +13,5 @@
     "resolveJsonModule": true
   },
   "include": ["*.ts", "*/*.ts"],
-  "exclude": ["checks", "**/*.test.ts"]
+  "exclude": ["checks", "**/*.test.ts", "sign-in", "software-update", "notifications", "telemetry"]
 }

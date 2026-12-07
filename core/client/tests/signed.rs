@@ -4,7 +4,7 @@
 //! (`client::signed::decide`) and its claim store, which every run of the device shares, is a set that only one claim of
 //! a name gets into (`claim-exclusive` in `assumptions.rs`). The person's device signs calls as they ask, which the
 //! server is passed, or the edge signs them for their browser, saying whose they are; the edge lists that device as theirs and a grant for one tool, which the server can't
-//! change (`apps/sign-in/edge/signed.ts`). The device's clock moves on.
+//! change (`core/edge/sign-in/signed.ts`). The device's clock moves on.
 //!
 //! Whatever the server does, the device does a tool only where its person asked for that very thing within `FRESH` of
 //! then and it hasn't done it for that call before, or where their grant covers it, or it only says what the device is

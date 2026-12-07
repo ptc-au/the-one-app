@@ -60,7 +60,7 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Grant**: a signed permission (such as `vault_use`) authorizing a specific call or background job to use a protected
   capability without a live tap on the user's device.
 - **Edge**: the network's always-on Cloudflare Workers runtime at the network's address: the MCP front door (`/mcp`, `/llms.txt`, `/skills`, `/apps`, `/link`, `/webhooks`), app Actors and Dynamic Workers, core services (Permissions, Encryption, Vault, Soft Delete), Deploy, Schedules, DeviceLink WebSockets (`/relay/link`), the updater and deployer, the web client's static assets, and each app's edge Worker.
-- **Edge function**: a part of an app that runs as its own Cloudflare Worker bound to the edge, for web routes or external callbacks (such as sign-in, software-update, notifications, containers, or telemetry).
+- **Edge function**: a part of an app that runs as its own Cloudflare Worker bound to the edge, for web routes or external callbacks (such as containers). The platform's own Workers of this kind (sign-in, software-update, notifications, telemetry) are core, in `core/edge/<name>`, with their apps' screens and tools staying apps.
 - **One Core**: the platform layer every app stands on: blobs, Actors/databases, Dynamic Worker isolation, Vault/encryption, telemetry, and the JS interface apps are written against (`one`). Small on purpose, and it works with no apps. Avoid: the core.
 - **Package**: one piece built and released separately: the edge, a client, or an app.
 - **App hook**: a moment an app can be called at (`onHook`), such as a lifecycle event or telemetry export. Each states

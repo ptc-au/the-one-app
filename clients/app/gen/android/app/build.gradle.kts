@@ -53,7 +53,7 @@ android {
     // An app's native window, drawn by the renderer crate: its view, and Flutter's keyboard bridge.
     sourceSets["main"].java.srcDir("../../../renderer/android/src/main/java")
     // The paths of the network's links that finish in the browser, which the edge says to iOS (`Links.kt`).
-    sourceSets["main"].assets.srcDir("../../../../../apps/sign-in/edge/links")
+    sourceSets["main"].assets.srcDir("../../../../../core/edge/sign-in/links")
 }
 
 kotlin {

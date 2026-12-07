@@ -1,12 +1,12 @@
 //! A device that shows a code, asking its network's edge for the answer, checked with Stateright in every interleaving a
 //! network that loses, copies and reorders messages could give it. What the device does with an answer is its real
 //! code (`client::heard`); then it asks whether it's in, as `Client::admit` does, and is in, or shows a new code. The
-//! edge is part of the environment, bound only by its assumptions (`apps/sign-in/edge/checks/assumptions.ts`,
+//! edge is part of the environment, bound only by its assumptions (`core/edge/sign-in/checks/assumptions.ts`,
 //! checked by that edge's own checks):
 //!
 //! - a code is answered approved, denied or expired once, then forgotten, so an ask after that finds none (`expired_token`);
 //! - it makes the device its person's in the same change that approves its code (`answer` in
-//!   `apps/sign-in/edge/auth.ts`, one D1 batch), so a code is approved only for a device that's placed;
+//!   `core/edge/sign-in/auth.ts`, one D1 batch), so a code is approved only for a device that's placed;
 //! - it may say slow down to any ask (RFC 8628 §3.5).
 //!
 //! `cargo test -p client --test poll`.

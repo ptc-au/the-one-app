@@ -7,7 +7,7 @@
     "download"
   ],
   "scripts": {
-    "build": "bun ../../../core/ui/dist/build/app.js \"$PWD/page\" \"$PWD/files/download/page\" apps/software-update/edge/page",
+    "build": "bun ../../../core/ui/dist/build/app.js \"$PWD/page\" \"$PWD/files/download/page\" core/edge/software-update/page",
     "typecheck": "tsc"
   },
   "dependencies": {

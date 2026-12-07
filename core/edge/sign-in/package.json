@@ -14,7 +14,7 @@
   ],
   "who": true,
   "scripts": {
-    "build": "(cd ../../../apps/sign-in/client && bun install --frozen-lockfile) && bun ../../../core/ui/dist/build/app.js \"$PWD/page\" \"$PWD/files/sign-in\" apps/sign-in/edge/page && cp ../../../icons/Logo.png ../../../icons/favicon.ico ../../../icons/apple-touch-icon.png files/",
+    "build": "(cd ../../../apps/sign-in/client && bun install --frozen-lockfile) && bun ../../../core/ui/dist/build/app.js \"$PWD/page\" \"$PWD/files/sign-in\" core/edge/sign-in/page && cp ../../../icons/Logo.png ../../../icons/favicon.ico ../../../icons/apple-touch-icon.png files/",
     "typecheck": "tsc && tsc -p page",
     "generate": "bun generate.ts"
   },

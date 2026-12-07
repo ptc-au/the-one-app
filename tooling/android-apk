@@ -18,7 +18,7 @@
 # These go in with apktool. Its address (`address`) goes in as its `assets/network`, read as the app starts (`bundled`
 # in core/client). It's aligned and signed with the platform's Android release key, which signs every network's APK
 # and each update after, as Android takes an update only signed as the app it replaces (`ANDROID_KEYSTORE_B64` and
-# `ANDROID_KEYSTORE_PASSWORD` in `.env.schema`, resolved via `varlock`; `ANDROID_KEYS` in apps/sign-in/edge/wrangler.jsonc names
+# `ANDROID_KEYSTORE_PASSWORD` in `.env.schema`, resolved via `varlock`; `ANDROID_KEYS` in core/edge/sign-in/wrangler.jsonc names
 # it), or with the keystore given, whose password is ANDROID_KEYSTORE_PASSWORD (the Android SDK's debug keystore's is
 # `android`):
 #

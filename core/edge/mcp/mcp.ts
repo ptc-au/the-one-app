@@ -6,7 +6,7 @@
 //
 // One of the network's own devices signs what it asks with its key, which is checked here. Anyone else has signed in,
 // and who they are is the app's to say that signs people in: it's bound here as WHO, by `edge.js`, and asked
-// `who(request)` (`apps/sign-in/edge/worker.ts`). With no such app, only devices signing with their key come in.
+// `who(request)` (`core/edge/sign-in/worker.ts`). With no such app, only devices signing with their key come in.
 import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
@@ -41,7 +41,7 @@ declare global {
     WHO?: {
       who(request: Request): Promise<Who | { refused: Response }>;
       device(origin: string, device: string): Promise<Who | null>;
-      /** The network's owners (`users/<name>`), and each person's app devices (`apps/sign-in/edge/worker.ts`). */
+      /** The network's owners (`users/<name>`), and each person's app devices (`core/edge/sign-in/worker.ts`). */
       owners?(): Promise<string[]>;
       devices?(user?: string): Promise<{ id: string; who: string; name: string; command: string | null }[]>;
       /** A tool call the browser or assistant `device`, which is `who`'s, makes, signed for it (`client::signed`). */
@@ -53,7 +53,7 @@ declare global {
       environmentOpened?(name: string, sealed: string): Promise<string | null>;
       /** How long the network's Cloudflare server stays on with no call, in minutes, as its owner chose, or `null` (`server/decide.ts`). */
       sleepAfter?(): Promise<number | null>;
-      /** Encryption & Vault operations on Sign-In's edge keys (`apps/sign-in/edge/worker.ts`). */
+      /** Encryption & Vault operations on Sign-In's edge keys (`core/edge/sign-in/worker.ts`). */
       machine?(): Promise<{ edge: string; x_wing: string }>;
       secretOpened?(sealed: string, server: string, published: string, signed: unknown, owner: string): Promise<{ sealed: string; unproven?: string; signer?: import("../vault/fetch.ts").Signer } | { error: string }>;
       vaultOpened?(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<import("../vault/fetch.ts").OpenedResult>;
@@ -789,7 +789,7 @@ function mismatched(headers: Headers, call: Call) {
 /**
  * The `traceparent` of this request's span, as W3C's Trace Context has it: under `parent`, the client's, which it
  * sends in `_meta` as MCP has it or as a header, if any. It's emitted in a log line read by the telemetry edge Worker
- * (`apps/telemetry/edge/worker.ts`), and carried to the server.
+ * (`core/edge/telemetry/worker.ts`), and carried to the server.
  */
 function traced(parent: unknown) {
   const random = (bytes: number) => hex.encode(randomBytes(bytes));

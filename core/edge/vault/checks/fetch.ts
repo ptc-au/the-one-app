@@ -112,7 +112,7 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
           return { error: `That isn't ${field} of that item, sealed to this edge.` };
         }
         const owner = artifact.split("/made/vault/")[0];
-        // As `asking` in `apps/sign-in/edge/signed.ts` has it.
+        // As `asking` in `core/edge/sign-in/signed.ts` has it.
         let why: string | null = null;
         let said: { signer?: { who: string; device: string }; uses?: unknown[]; call?: string } = {};
         if (signed === undefined || signed === null) {

@@ -1,5 +1,5 @@
 // Signing in, by a code, an invitation, a phone code or a passkey, checked in every interleaving its D1 statements could run: `bun tooling/explore/explore.ts
-// apps/sign-in/edge/checks/qr.ts`. Each scenario runs `auth.ts` as it is, on a D1 database made by `migrations/`,
+// core/edge/sign-in/checks/qr.ts`. Each scenario runs `auth.ts` as it is, on a D1 database made by `migrations/`,
 // with fakes for what the Worker's bindings do. What the environment may and may not do is `assumptions.ts`.
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { betterAuth } from "better-auth";

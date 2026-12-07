@@ -14,6 +14,8 @@ __pycache__/
 # edge writes them (the web client and each app's edge function are built in target/)
 .wrangler/
 /core/edge/secrets
+/core/edge/*/secrets
+/core/edge/*/files/
 /apps/*/edge/secrets
 /apps/*/edge/files/
 # Where the web client was built before 19 Nov 2026, which checkouts made before then still have.

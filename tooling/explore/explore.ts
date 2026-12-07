@@ -11,7 +11,7 @@
 // (`late`), each heard by the caller as an error; or it's done twice, the copy at any later step (`twice`). An answer
 // that's merely slow is any interleaving in which other steps go first, which every run tries.
 //
-//   bun tooling/explore/explore.ts apps/sign-in/edge/checks [more folders or checks…]
+//   bun tooling/explore/explore.ts core/edge/sign-in/checks [more folders or checks…]
 //
 // It shares each scenario's interleavings among as many worker threads as the machine has cores, or `EXPLORE_THREADS`.
 // `EXPLORE_SIMULATE=<runs>` runs a quick pass instead, as TLC's `-simulate num=<runs>` does: that many interleavings of

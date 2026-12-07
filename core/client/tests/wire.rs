@@ -1,6 +1,6 @@
 //! Wire invariant: a call a device signs is one the network's edge accepts, and the other way round. `signed_call.json`
 //! is what a device with a fixed key signs (`one/signed/1`, then the call's JSON, as `rpc.rs` signs a request) and what
-//! the edge signs for a browser; `apps/sign-in/edge/wire.test.ts` checks the same file against the edge's code. If either
+//! the edge signs for a browser; `core/edge/sign-in/wire.test.ts` checks the same file against the edge's code. If either
 //! side changes what it signs or reads, one of the two tests fails.
 use client::signed::{Asked, SIGNED, asked};
 use iroh::{PublicKey, SecretKey};

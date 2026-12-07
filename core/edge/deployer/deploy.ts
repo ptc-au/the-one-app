@@ -131,7 +131,7 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
     return back(error instanceof Error ? error.message : String(error));
   }
   // What the network's Workers did is sent to the part that keeps it by Cloudflare's Logpush, a minute's worth at a time,
-  // to its path at the network's address (`apps/telemetry/edge/worker.ts`): one job for the account.
+  // to its path at the network's address (`core/edge/telemetry/worker.ts`): one job for the account.
   if (workers.some(({ kind }) => kind === "logpush"))
     await timed("logpush", () => logpushed(api, plan, at)).catch(unfinishedBy(unfinished, "The Logpush job isn't made (the network's Cloudflare token needs Account › Logs › Edit)"));
   for (const part of workers.filter(({ containers }) => containers)) await timed(`prune ${part.name}'s images`, () => pruned(api, plan.account.id, part.name, [part.name])).catch(unfinishedBy(unfinished, `${part.name}'s images aren't pruned`));

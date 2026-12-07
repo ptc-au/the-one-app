@@ -33,13 +33,13 @@ pub const ASSUMPTIONS: &[Assumption] = &[
     },
     Assumption {
         id: "edge-lists-only-what-people-made",
-        says: "A person's device is placed on their list only by the sign-in page or a code they let in from a device of theirs, each signed or seen by them (`apps/sign-in/edge`), which runs on Cloudflare, not on a network's server.",
+        says: "A person's device is placed on their list only by the sign-in page or a code they let in from a device of theirs, each signed or seen by them (`core/edge/sign-in`), which runs on Cloudflare, not on a network's server.",
         doc: "https://developers.cloudflare.com/workers/reference/security-model/",
         rules_out: "a hacked server adding its own key as one of a person's devices",
     },
     Assumption {
         id: "edge-signs-only-whose-it-knows",
-        says: "The edge signs a browser's or an assistant's call for the person whose session or token it is (`apps/sign-in/edge/signed.ts`), with a key from its database's secret, which Cloudflare holds and no network server reads.",
+        says: "The edge signs a browser's or an assistant's call for the person whose session or token it is (`core/edge/sign-in/signed.ts`), with a key from its database's secret, which Cloudflare holds and no network server reads.",
         doc: "https://developers.cloudflare.com/d1/reference/data-security/",
         rules_out: "a hacked server signing a call as a person's browser",
     },
@@ -57,7 +57,7 @@ pub const ASSUMPTIONS: &[Assumption] = &[
     },
     Assumption {
         id: "edge-servers-list",
-        says: "The network's servers a person's keys are handed to are the ones the edge's Sign-In keeps in its database (`servers` in `apps/sign-in/edge/signed.ts`), which grows only for an owner whose device signed `add_server`, and which the device reads from the edge over TLS (`edge-tls`); Sign-In and its database run on Cloudflare, not on a network's server, which may hold the bucket's keys and so its list.",
+        says: "The network's servers a person's keys are handed to are the ones the edge's Sign-In keeps in its database (`servers` in `core/edge/sign-in/signed.ts`), which grows only for an owner whose device signed `add_server`, and which the device reads from the edge over TLS (`edge-tls`); Sign-In and its database run on Cloudflare, not on a network's server, which may hold the bucket's keys and so its list.",
         doc: "https://developers.cloudflare.com/d1/reference/data-security/",
         rules_out: "a hacked server putting a server of its own on the list a device hands its person's keys to (`encryption::chosen`)",
     },

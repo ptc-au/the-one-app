@@ -201,7 +201,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - run: |
-          for folder in core/edge core/edge/deploy/job apps/backups apps/sign-in/edge; do
+          for folder in core/edge core/edge/deploy/job apps/backups core/edge/sign-in; do
             (cd "$folder" && bun install --frozen-lockfile)
           done
           bun run test:ts

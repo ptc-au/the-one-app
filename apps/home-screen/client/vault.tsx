@@ -300,7 +300,7 @@ export function VaultStep(props: { kind: VaultStepKind; width: number; height: n
     try {
       const { device } = security
       // Someone who joined with Google has no passkey yet: Add Passkey's link makes one, and goes on to make their key
-      // and let this device hold it (`unlock` in its link, `apps/sign-in/edge/page/page.tsx`).
+      // and let this device hold it (`unlock` in its link, `core/edge/sign-in/page/page.tsx`).
       const [passkeys, { addPasskey, unlockWithPasskey }] = await Promise.all([setUp() ? json<{ passkeys: unknown[] }>("sign-in_devices").then((mine) => mine.passkeys.length) : 1, component("sign-in", "with-passkey"), device && call("encryption_ask", {})])
       setAsked(true)
       await (passkeys ? unlockWithPasskey(device ? { device } : {}) : addPasskey({ unlock: device ?? "" }))

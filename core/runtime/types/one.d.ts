@@ -138,7 +138,7 @@ export type Caller =
       /**
        * The program the call came from, by the name it gives (MCP's `clientInfo.name`: `one-app`, `one-web`, `one-cli`),
        * whether it came over the web, and what its device signed for it, which the network's edge checks before it lets
-       * the call act as its person (`apps/sign-in/edge/signed.ts`). A name is only what the program says.
+       * the call act as its person (`core/edge/sign-in/signed.ts`). A name is only what the program says.
        */
       readonly client?: { readonly name: string; readonly web: boolean; readonly signed?: JsonObject };
     }

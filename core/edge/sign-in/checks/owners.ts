@@ -1,5 +1,5 @@
 // Who owns the network, against a hacked server that holds the bucket's keys, checked in every interleaving its D1
-// statements could run: `bun tooling/explore/explore.ts apps/sign-in/edge/checks/owners.ts`. The server writes the
+// statements could run: `bun tooling/explore/explore.ts core/edge/sign-in/checks/owners.ts`. The server writes the
 // bucket's list of servers as it likes (`network/servers`), and anything else there, which the edge doesn't read for
 // who owns the network, and asks the edge anything, as anyone, passing on whatever a device signed that it saw. Mallory is in the network with a phone of her own, as anyone invited is, and
 // signs whatever the server wants. Alice owns it. Only what Alice's phone signed may make anyone an owner or put a
