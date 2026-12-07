@@ -2,6 +2,8 @@
 // which the edge reaches through its `SANDBOXES` binding, with the tools an app is built with (`sandbox/job.ts`, and what
 // `edge.js` packs in `deploy-tools.tgz`) and git. One sandbox, kept warm between deploys (it's stopped after `IDLE` of none, and
 // its tools are put in again as it starts), builds one app at a time. What each step makes is read back as files.
+// An untrusted app (one from the App Store or another outside repo) is built in a sandbox of its own, removed when it's done,
+// so it can't see what another build left, or leave anything for the next.
 
 const SANDBOX = "deploy";
 /** How long the build sandbox stays up with no work (Cloudflare's `sleepAfter`). Short, because it bills by the minute while up and deploys come in bursts. */
@@ -26,13 +28,16 @@ const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toSt
 /** A job's folder in the sandbox, and what runs in it. */
 export class Job {
   readonly folder: string;
-  constructor(private env: Env, id: string) {
+  readonly #sandbox: string;
+  /** With `fresh`, the job gets a sandbox of its own, which `remove` takes away. */
+  constructor(private env: Env, id: string, fresh = false) {
     this.folder = `/workspace/jobs/${id}`;
+    this.#sandbox = fresh ? `${SANDBOX}-${id}` : SANDBOX;
   }
 
   #ask(what: string, a: Record<string, unknown> = {}) {
     if (!this.env.SANDBOXES) throw new Error("the build sandbox isn't bound");
-    return this.env.SANDBOXES.ask(SANDBOX, what, { idle: IDLE, ...a }).then((answer) => {
+    return this.env.SANDBOXES.ask(this.#sandbox, what, { idle: IDLE, ...a }).then((answer) => {
       if (typeof answer.refused === "string") throw new Error(`the sandbox: ${answer.refused}`);
       return answer;
     });
@@ -83,7 +88,7 @@ export class Job {
   /** A file of the job's folder, or `null` where it has none. */
   async read(name: string): Promise<Uint8Array | null> {
     if (!this.env.SANDBOXES) throw new Error("the build sandbox isn't bound");
-    const got = await this.env.SANDBOXES.ask(SANDBOX, "read", { path: `${this.folder}/${name}`, limit: LIMIT, idle: IDLE });
+    const got = await this.env.SANDBOXES.ask(this.#sandbox, "read", { path: `${this.folder}/${name}`, limit: LIMIT, idle: IDLE });
     if (typeof got.refused === "string") return /no such file|ENOENT/i.test(got.refused) ? null : fail(got.refused);
     return Uint8Array.fromBase64(got.data);
   }
@@ -98,6 +103,11 @@ export class Job {
   /** Removes the job's folder, which holds a clone and a build. */
   async clear(): Promise<void> {
     await this.exec(`rm -rf ${this.folder}`).catch(() => {});
+  }
+
+  /** Stops the sandbox and forgets it, its files gone: for a job made `fresh`. */
+  async remove(): Promise<void> {
+    await this.#ask("remove");
   }
 }
 

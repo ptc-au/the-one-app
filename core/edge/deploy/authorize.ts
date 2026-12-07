@@ -161,14 +161,15 @@ export async function deployTool(env: Env, name: string, inputs: Json, who: Whos
     throw refused(`There's an app named ${name} here already. Add it from the App Store, or give this one another name.`);
   }
   const trusted = store ? false : source !== undefined ? repo !== null || subject === "network" || subject.startsWith("groups/") : existing?.trusted !== false;
-  if (!store) {
-    const why = repo
+  // The App Store is open to everyone in the network (it builds untrusted, in a sandbox of its own): the person must be one of its users.
+  const why = store
+    ? await reaches(env, actor, "viewer", "network")
+    : repo
       ? await reaches(env, actor, "editor", repo)
       : existing === null
         ? await reaches(env, actor, "owner", subject)
         : await reaches(env, actor, "editor", `${subject}/apps/${name}`);
-    if (why) throw refused(why);
-  }
+  if (why) throw refused(why);
   if (!source) throw refused(`${name} wasn't deployed: give the git repo and commit it's at (from).`);
   await ship(env, subject, name, from, source, trusted, false, who);
   return deployedAnswer(env, name, trusted);

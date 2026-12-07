@@ -116,7 +116,8 @@ async function finish(env: Env, job: Job, resolve: Resolve, deploy: Deploy, sour
 
 /** `deploy` and `apps_update`: builds the app and lists it in the bucket. */
 export async function deploy(env: Env, listed: Listed, tools: Uint8Array, call: Deploy): Promise<{ code: string; commit: string }> {
-  const job = new Job(env, crypto.randomUUID());
+  // An untrusted app is built in a sandbox of its own, taken away after.
+  const job = new Job(env, crypto.randomUUID(), !call.trusted);
   await job.start();
   await job.tools(tools);
   await job.make();
@@ -128,7 +129,8 @@ export async function deploy(env: Env, listed: Listed, tools: Uint8Array, call: 
     }
     return await finish(env, job, kept_(env, listed), call, source);
   } finally {
-    await job.clear();
+    if (call.trusted) await job.clear();
+    else await job.remove().catch((error) => console.error(`${call.name}'s build sandbox wasn't removed: ${(error as Error).message}`));
   }
 }
 

@@ -11,7 +11,7 @@
 //   as a server does, into `build.zip`: `build.json`, its server code under `server/` and its page under `client/`.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { unzipSync, zipSync } from "fflate";
 
 const TOOLS = join(import.meta.dir, "..");
@@ -159,12 +159,20 @@ function core(folder: string) {
   writeFileSync(join(folder, "behind.json"), JSON.stringify({ commit, behind }));
 }
 
-/** Unpacks the zip `bytes` as the folder `into`. */
+/**
+ * Unpacks the zip `bytes` as the folder `into`. An entry that would land outside it (`../x`, an absolute path) refuses the
+ * whole zip. A symlink entry is written as a plain file holding its target, since the zip library doesn't make links, so
+ * nothing written here can point out of `into`.
+ */
 function unpack(bytes: Uint8Array, into: string) {
+  const root = resolve(into);
   for (const [path, data] of Object.entries(unzipSync(bytes))) {
+    const target = resolve(root, path);
+    const inside = relative(root, target);
+    if (isAbsolute(path) || inside === "" || inside.startsWith("..") || isAbsolute(inside)) throw new Refusal(`its zip has "${path}", which is outside the app's folder.`);
     if (path.endsWith("/")) continue;
-    mkdirSync(dirname(join(into, path)), { recursive: true });
-    writeFileSync(join(into, path), data);
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, data);
   }
 }
 
