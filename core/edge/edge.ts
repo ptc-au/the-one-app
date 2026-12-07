@@ -23,6 +23,8 @@ export { DeviceLink } from "./relay/link.ts";
 export { Seen } from "./mcp/seen.ts";
 export { AppActor, Platform } from "./actor/actor.ts";
 export { Encryption } from "./encryption/keeper.ts";
+export { Permissions } from "./permissions/permissions.ts";
+export { SoftDelete } from "./soft-delete/soft-delete.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {

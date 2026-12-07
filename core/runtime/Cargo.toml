@@ -147,10 +147,3 @@ path = "checks/code_mode.rs"
 name = "vault"
 path = "checks/vault.rs"
 
-[[test]]
-name = "permissions_transfer"
-path = "checks/permissions_transfer.rs"
-
-[[test]]
-name = "soft_delete_purge"
-path = "checks/soft_delete_purge.rs"

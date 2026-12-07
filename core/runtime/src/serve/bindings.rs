@@ -44,7 +44,7 @@ impl Held {
 pub fn answers(what: &str) -> bool {
     ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit", "events.subscribed"].contains(&what)
-        || ["network.active", "network.firstOwner", "network.program", "devices.owner", "apps.deploy"].contains(&what)
+        || ["network.active", "network.firstOwner", "network.setOwner", "permissions.transferHooked", "core.ownsNamespace", "network.program", "devices.owner", "apps.deploy"].contains(&what)
 }
 
 /// The network's own housekeeping, which a moment no person asked for is hooked as.
@@ -78,6 +78,18 @@ impl Server {
             }
             "runtime.app" => self.runtime_app(text("name")),
             "network.firstOwner" => self.network_owner().await?,
+            // What Permissions on Workers asks of this server: the edge's owners, which it tells on the person's own signature,
+            // and whether an app says what it made may move (`core/edge/permissions/tools.ts`).
+            "network.setOwner" => {
+                let mut by = who.clone();
+                if args["signed"].is_object() {
+                    by.caller["client"]["signed"] = args["signed"].clone();
+                }
+                self.set_owner(text("change"), text("owner"), &by).await?;
+                Value::Null
+            }
+            "core.ownsNamespace" => json!(super::tools::owns_namespace(text("name"))),
+            "permissions.transferHooked" => json!(self.transfer_hooked(text("app"), text("owner")).await),
             "network.program" => self.network_program().await?,
             "runtime.wall" if self.here(&args["server"]) => {
                 json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() })

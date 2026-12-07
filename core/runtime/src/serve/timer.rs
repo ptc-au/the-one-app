@@ -214,7 +214,7 @@ impl Server {
                 }
                 let res = match name {
                     "encryption" => me.rt.block_on(me.encryption_checking("network", None)).map(|_| ()),
-                    "soft-delete" => me.rt.block_on(me.soft_delete_expire_all()).map(|_| ()),
+                    "soft-delete" => me.rt.block_on(me.soft_delete_expire_all()),
                     _ => Ok(()),
                 };
                 if let Err(why) = res {

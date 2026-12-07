@@ -1,0 +1,94 @@
+// Permissions on Workers (all-Workers step 5): the network's relation tuples in a Durable Object's SQLite, one for the
+// network (`env.PERMISSIONS`, named `network`), with the rules and tools of `serve/permissions.rs` (`graph.ts`,
+// `tools.ts`). The network's servers still decide who may call what and ask it for each check (`/network/service`,
+// `service.ts`); what it can't do here, the apps and hooks, it asks of a server back (`one/platform`), as an app's Actor
+// on Workers does (`actor/actor.ts`). Its data is the network's `permissions` database from the bucket
+// (`network/own/permissions/`), which `apps_move_data permissions` copies in byte for byte (`actor/move.js`).
+import { DurableObject } from "cloudflare:workers";
+import { takeMove } from "../actor/move.js";
+import { asked } from "../actor/actor.ts";
+import * as bucket from "../bucket.ts";
+import { Refused, SCHEMA, groupsOf, may, usersWith, type Principal, type Row } from "./graph.ts";
+import { ensureOwner, reach, renamed, tool, type Host } from "./tools.ts";
+
+/** A call of the service, as a server passes it (`POST /network/service`). */
+export type ServiceCall = { service: string; tool: string; args: Record<string, unknown>; subject: string | null; caller: Principal["caller"] };
+
+/** What it answers: the value, or why not, as a server wraps an app's failure. */
+export type Answer = { value: unknown } | { error: string };
+
+/** Why a tool failed, as a server says it: a refusal as `RefusedError`, what a server said as it said it. */
+const failure = (error: unknown) => (error instanceof Refused ? JSON.stringify({ name: "RefusedError", message: error.message }) : error instanceof Error ? error.message : String(error));
+
+export class Permissions extends DurableObject<Env> {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    ctx.blockConcurrencyWhile(async () => this.#migrate());
+  }
+
+  /** Runs the migrations it hasn't, in order, as the server's runtime does by `pragma user_version`, which a Durable
+   * Object's SQL doesn't take: how many ran is in `migrations_ran` (`actor/facet.dynamic.js`, which `data move` writes too). */
+  #migrate() {
+    const { sql } = this.ctx.storage;
+    sql.exec("create table if not exists migrations_ran (ran integer not null)");
+    const ran = (sql.exec("select ran from migrations_ran").toArray()[0]?.ran as number | undefined) ?? 0;
+    if (ran >= SCHEMA.length) return;
+    this.ctx.storage.transactionSync(() => {
+      for (const migration of SCHEMA.slice(ran)) sql.exec(migration);
+      sql.exec("delete from migrations_ran");
+      sql.exec("insert into migrations_ran values (?)", SCHEMA.length);
+    });
+  }
+
+  #host(): Host {
+    const { storage } = this.ctx;
+    const sql = { exec: (query: string, ...params: unknown[]): Row[] => storage.sql.exec(query, ...(params as SqlStorageValue[])).toArray() };
+    return {
+      transaction: (work) => storage.transactionSync(() => work(sql)),
+      bucket: { list: (prefix) => bucket.list(this.env, prefix), moved: (from, to) => bucket.moved(this.env, from, to) },
+      platform: async (what, args, who) => (await asked(this.env, "one/platform", { what, args }, { app: "permissions", subject: who.subject, actor: who.actor })).value,
+    };
+  }
+
+  /** Whether `who` is `relation` of `artifact`, as the tuples say, or why not in a server's words (`Server::reaches`). */
+  async reach(who: string, relation: string, artifact: string): Promise<{ refused: string | null }> {
+    return { refused: await reach(this.#host(), who, relation, artifact) };
+  }
+
+  /** Whether `who` is `relation` of `artifact`: the tuples alone, with nothing of where it's moved (`may`). */
+  may(who: string, relation: string, artifact: string): boolean {
+    return this.#host().transaction((sql) => may(sql, who, relation, artifact));
+  }
+
+  /** The groups `who` is in, among them those they're in by another's. */
+  groupsOf(who: string): string[] {
+    return this.#host().transaction((sql) => groupsOf(sql, who));
+  }
+
+  /** The users who are `relation` of `artifact`, as `permissions_users` lists them (and `"everyone"` where it's theirs). */
+  usersWith(artifact: string, relation: string): string[] {
+    return this.#host().transaction((sql) => usersWith(sql, artifact, relation));
+  }
+
+  /** A service call of a server: one of the 14 `permissions_*` tools, or `reach`, `groups_of`, `ensure_owner`, `renamed`. */
+  async run({ tool: name, args, subject, caller }: ServiceCall): Promise<Answer> {
+    const host = this.#host();
+    const who: Principal = { actor: caller?.kind === "person" ? (caller.user ?? null) : caller?.kind === "link" ? (caller.link ?? null) : null, subject, caller };
+    try {
+      switch (name) {
+        case "reach": return { value: await this.reach(String(args.who), String(args.relation), String(args.artifact)) };
+        case "groups_of": return { value: this.groupsOf(String(args.who)) };
+        case "ensure_owner": return { value: await ensureOwner(host, String(args.who)) ?? null };
+        case "renamed": return { value: renamed(host, String(args.old), String(args.to)) ?? null };
+        default: return { value: await tool(host, name, args, who) };
+      }
+    } catch (error) {
+      return { error: failure(error) };
+    }
+  }
+
+  /** A message of a move of the database from the bucket (`apps_move_data permissions`), which `takeMove` takes in. */
+  move(message: unknown): Promise<Record<string, unknown>> {
+    return takeMove(this.ctx.storage, message);
+  }
+}

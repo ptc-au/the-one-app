@@ -22,8 +22,9 @@ pub(super) const KEY: &str = "network/workers";
 pub type Workers = BTreeSet<String>;
 
 /// The network's own services that run on Workers, which `apps_move_data` takes by name as an app's, and lists in the same
-/// record: Encryption's bookkeeping (`core/edge/encryption/keeper.ts`), a Durable Object for each subject.
-pub(super) const SERVICES: [&str; 1] = ["encryption"];
+/// record: Encryption's bookkeeping (`core/edge/encryption/keeper.ts`), a Durable Object for each subject, and Permissions
+/// and Soft Delete (`core/edge/permissions/`, `core/edge/soft-delete/`), one for the network.
+pub(super) const SERVICES: [&str; 3] = ["encryption", "permissions", "soft-delete"];
 
 /// What `apps_move_data` and `apps_snapshot` act on: an app, with its build, or a service of the network's own (`SERVICES`).
 struct Target {

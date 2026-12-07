@@ -10,7 +10,7 @@ import { presence } from "./relay/common.ts";
 import { durable } from "./durable.ts";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
-import type { ServiceCall } from "./encryption/keeper.ts";
+import { isService, service } from "./service.ts";
 import type { ActorCall, Move } from "./actor/actor.ts";
 import { problem } from "./status.ts";
 
@@ -92,11 +92,9 @@ export default {
     // of its owner's database there (`apps_move_data`).
     if ((pathname === "/network/service" || pathname === "/network/service/move") && request.method === "POST") {
       if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers run its services");
-      const call: ServiceCall & { service: string; message?: unknown } = JSON.parse(body);
-      if (call.service !== "encryption") return problem(404, `The network's edge has no service ${call.service}`);
-      const answer = await durable(env.ENCRYPTION, call.subject ?? "network", (service) => (pathname.endsWith("/move") ? service.move(call.message) : service.run(call)), {
-        repeat: false,
-      }).catch((error: Error) => ({ error: JSON.stringify({ name: "Error", message: `${call.service} on Workers failed: ${error.message}` }), failed: error.message }));
+      const call: { service: string; subject: string | null; message?: unknown } = JSON.parse(body);
+      if (!isService(call.service)) return problem(404, `The network's edge has no service ${call.service}`);
+      const answer = await service(env, pathname.endsWith("/move"), { ...call, service: call.service });
       return Response.json(answer);
     }
     return problem(404, "The network's active server is at /network/server");
@@ -278,7 +276,7 @@ export async function writeBlob(env: Env, key: string, body: string, tag: string
 }
 
 /** A blob's address in the bucket, each part of its key as it is, so the bucket reads no `%2F` in one as a `/`. */
-const blob = (env: Env, key: string) => `${env.BUCKET}/${key.split("/").map(encodeURIComponent).join("/")}`;
+export const blob = (env: Env, key: string) => `${env.BUCKET}/${key.split("/").map(encodeURIComponent).join("/")}`;
 
 /** What a token admits: a server's, for as long as it's on its list (`{}`), and a device's, until a time. */
 type Admitted = { until?: number }
@@ -385,6 +383,6 @@ async function read(env: Env): Promise<string[] | null> {
 
 /** One client for the isolate, which keeps the signing key it derives for each day. */
 let client: AwsClient | undefined;
-function bucket({ ACCESS_KEY_ID: accessKeyId, SECRET_ACCESS_KEY: secretAccessKey }: Env) {
+export function bucket({ ACCESS_KEY_ID: accessKeyId, SECRET_ACCESS_KEY: secretAccessKey }: Env) {
   return (client ??= new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" }));
 }

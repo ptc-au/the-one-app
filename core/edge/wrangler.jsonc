@@ -15,7 +15,7 @@
   // `core/runtime/js/one.js`), as text.
   "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html", "**/*.dynamic.js"] }],
   // The network's updater (`updater/updater.ts`), which takes a deploy's code once it's idle, or after 5 seconds where it's busy; and
-  // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); who's here (`relay/presence.ts`), and each device's link, down which a Worker calls a binding only the device has (`relay/link.ts`).
+  // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); who's here (`relay/presence.ts`), each device's link, down which a Worker calls a binding only the device has (`relay/link.ts`), and the network's own services (`encryption/keeper.ts`, `permissions/permissions.ts`, `soft-delete/soft-delete.ts`).
   "durable_objects": {
     "bindings": [
       { "name": "UPDATER", "class_name": "NetworkUpdater" },
@@ -24,7 +24,9 @@
       { "name": "ACTORS", "class_name": "AppActor" },
       { "name": "RELAY", "class_name": "Relay" },
       { "name": "LINK", "class_name": "DeviceLink" },
-      { "name": "ENCRYPTION", "class_name": "Encryption" }
+      { "name": "ENCRYPTION", "class_name": "Encryption" },
+      { "name": "PERMISSIONS", "class_name": "Permissions" },
+      { "name": "SOFT_DELETE", "class_name": "SoftDelete" }
     ],
     "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
   },
@@ -38,7 +40,8 @@
     { "tag": "v7", "new_sqlite_classes": ["AppActor"] },
     { "tag": "v8", "new_sqlite_classes": ["Relay"] },
     { "tag": "v9", "new_sqlite_classes": ["DeviceLink"] },
-    { "tag": "v10", "new_sqlite_classes": ["Encryption"] }
+    { "tag": "v10", "new_sqlite_classes": ["Encryption"] },
+    { "tag": "v11", "new_sqlite_classes": ["Permissions", "SoftDelete"] }
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
