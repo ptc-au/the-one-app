@@ -558,25 +558,42 @@ export class AppActor extends DurableObject<Env> {
     }
     const actor = await this.ctx.storage.get<Kept>("actor");
     if (!actor) return;
+    // Leftover server timer Actors (`schedules/own/<app>/`) were copied before `actors_of` skipped them; `Schedules` DO owns Workers schedules now.
+    if (actor.name === "schedules") {
+      await this.ctx.storage.delete(["alarm", "alarm fails", "snapshot", "snapshot fails"]);
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
     const at = await this.#timers.app();
     if (at !== null && at <= Date.now()) {
       const subject = actor.name === "network" ? "network" : actor.subject;
       const whose: Whose = { app: actor.app, subject, actor: null, prefix: actor.prefix };
       // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
       await this.ctx.storage.delete("alarm");
-      const facet = this.#facet(actor.app, actor.code, whose);
-      const [env, address] = await Promise.all([
-        this.#env(facet),
-        this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
-      ]);
-      const answer = await facet.runAlarm({ subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
-      await this.#timers.snapshots.changed();
-      // Reset an idle facet after each alarm so cumulative subrequests across repeated alarms never exhaust the facet's budget.
-      if (this.#inFlight === 0) this.#resetFacet(`${actor.app} alarm cycle reset`);
-      if ("error" in answer) {
-        // Its failure is tried again, as Workers tries a Durable Object's failed alarm.
-        if ((await this.#timers.app()) === null) await this.#timers.setApp(at);
-        throw new Error(`${actor.app}'s alarm failed: ${answer.error}`);
+      let failed: string | null = null;
+      try {
+        const facet = this.#facet(actor.app, actor.code, whose);
+        const [env, address] = await Promise.all([
+          this.#env(facet),
+          this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
+        ]);
+        const answer = await facet.runAlarm({ subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
+        await this.#timers.snapshots.changed();
+        // Reset an idle facet after each alarm so cumulative subrequests across repeated alarms never exhaust the facet's budget.
+        if (this.#inFlight === 0) this.#resetFacet(`${actor.app} alarm cycle reset`);
+        if ("error" in answer) failed = answer.error;
+      } catch (error) {
+        failed = error instanceof Error ? error.message : String(error);
+      }
+      if (failed !== null) {
+        // Back off into the future rather than re-arming a past timestamp or throwing into a tight retry loop.
+        const fails = (await this.ctx.storage.get<number>("alarm fails")) ?? 0;
+        const delay = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(fails, 4));
+        await this.ctx.storage.put("alarm fails", fails + 1);
+        if ((await this.#timers.app()) === null) await this.#timers.setApp(Date.now() + delay);
+        console.log(JSON.stringify({ telemetry: { name: `${actor.app} alarm`, start: Date.now(), end: Date.now(), attributes: { "one.app": actor.app, "one.actor": actor.name, "one.outcome": "error" }, error: failed.slice(0, 1000) } }));
+      } else {
+        await this.ctx.storage.delete("alarm fails");
       }
     }
     await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers)));

@@ -59,7 +59,7 @@ export class Snapshots {
     else await this.storage.setAlarm(Math.min(...wanted));
   }
 
-  /** Takes the snapshot if it's due: from the object's alarm. Where it fails the alarm throws, and is tried again. */
+  /** Takes the snapshot if it's due: from the object's alarm. Failures back off into the future instead of re-arming a past time in a tight loop. */
   async run(env: Env, dump: () => Promise<Dump>): Promise<void> {
     const due = await this.storage.get<number>("snapshot");
     const folder = await this.storage.get<Folder>("folder");
@@ -68,9 +68,14 @@ export class Snapshots {
     await this.storage.delete("snapshot");
     try {
       await keep(env, folder, dump);
+      await this.storage.delete("snapshot fails");
     } catch (error) {
-      await this.storage.put("snapshot", due);
-      throw error;
+      const fails = (await this.storage.get<number>("snapshot fails")) ?? 0;
+      const delay = Math.min(EVERY, 60_000 * 2 ** Math.min(fails, 6));
+      await this.storage.put("snapshot fails", fails + 1);
+      await this.storage.put("snapshot", Date.now() + delay);
+      const message = error instanceof Error ? error.message : String(error);
+      console.log(JSON.stringify({ telemetry: { name: `${folder.app} snapshot`, start: Date.now(), end: Date.now(), attributes: { "one.app": folder.app, "one.actor": folder.name, "one.outcome": "error" }, error: message.slice(0, 1000) } }));
     } finally {
       await this.arm();
     }

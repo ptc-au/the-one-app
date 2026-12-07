@@ -191,7 +191,8 @@ impl Server {
             return Ok((Target { name: served.name.clone(), code: Some(served.code.clone()) }, vec![actor(&served, Some(subject))]));
         }
         let found = tokio::task::spawn_blocking(move || export::actors(&*bucket, "")).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
-        let names = found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).map(String::from).collect();
+        // A `schedules` folder beside an app's Actors is the server timer's DB, not an app Actor (`Schedules` DO owns Workers schedules).
+        let names = found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).filter(|actor| *actor != "schedules").map(String::from).collect();
         Ok((Target { name: served.name.clone(), code: Some(served.code.clone()) }, names))
     }
 
