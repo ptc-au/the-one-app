@@ -124,7 +124,7 @@ export const assumptions = [
     id: "container-fetch",
     says: "`getTcpPort(port).fetch(request)` on a running Container passes a request, a WebSocket upgrade too, to what listens at `port` on the container's address, not its loopback, and rejects where the Container isn't running or nothing listens at `port` yet.",
     doc: "https://developers.cloudflare.com/durable-objects/api/container/#gettcpport",
-    rulesOut: "the edge's call to the Cloudflare server being lost with no word: `Server.fetch` answers 530 for a rejection, so `forward` holds the call and tries again (`origin.ts`), as for a tunnel with no replica, and the server listens on `0.0.0.0` before its apps load",
+    rulesOut: "the edge's call to the Cloudflare server being lost with no word: `Server.fetch` answers 204 (`one-server: none`) for a rejection so `origin` falls through to the tunnel (530 if empty) and `forward` holds the call and tries again (`origin.ts`), and the server listens on `0.0.0.0` before its apps load",
   },
   {
     id: "container-images",

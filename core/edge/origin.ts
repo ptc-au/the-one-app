@@ -84,7 +84,7 @@ export async function inside(env: Env, request: globalThis.Request): Promise<Res
     return null;
   });
   if (!answer) return null;
-  if (answer.status !== 530) return answer;
+  if (answer.headers.get("one-server") !== "none") return answer;
   await answer.body?.cancel();
   return null;
 }

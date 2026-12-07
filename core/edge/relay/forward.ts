@@ -4,10 +4,12 @@
 // One object for the network: a device's socket stays open and hibernates between frames, and a datagram one device
 // sends to another is passed on to the other's socket as it comes, with only its frame type and key changed.
 //
-// A device reaches it at `/relay?relay=edge` (`relay.ts`), where iroh's client dials `/relay` of the relay URL it's
-// given, with the query kept. Whoever connects proves it holds its endpoint's key by iroh's challenge, and the network
-// admits it by the token it shows (`admits`), as the network's own relay does (`/relay/admits`), so a datagram goes only
-// between the network's own, which are also the devices that say here which are connected (`Presence.relayed`).
+// A device reaches it at `/relay` (or `/relay?relay=edge` for clients that list both relay URLs). Whoever connects
+// proves it holds its endpoint's key by iroh's challenge, and the network admits it by the token it shows (`admits`),
+// so a datagram goes only between the network's own, which are also the devices that say here which are connected
+// (`Presence.relayed`). Sockets are keyed by `(endpoint, slot)` where `slot` is the `relay` query param, so a client
+// whose RelayMap lists both `/relay` and `/relay?relay=edge` can hold both without kicking itself off, while datagrams
+// cross slots whenever a peer is only on the other URL.
 import { DurableObject } from "cloudflare:workers";
 import { blake3 } from "@noble/hashes/blake3.js";
 import { hex } from "../ask.ts";
@@ -39,8 +41,8 @@ const PEERS = 30;
 
 /** What a socket's attachment keeps through hibernation: where its handshake is, and who it is once it's through. */
 type Attached =
-  | { state: "challenge"; challenge: string; token: string | null; version: 1 | 2 }
-  | { state: "open"; key: string; device: string | null; tools: boolean | undefined; until: number | undefined; version: 1 | 2; peers: string[] };
+  | { state: "challenge"; challenge: string; token: string | null; version: 1 | 2; slot?: string }
+  | { state: "open"; key: string; device: string | null; tools: boolean | undefined; until: number | undefined; version: 1 | 2; slot?: string; peers: string[] };
 
 const frame = (type: number, ...parts: Uint8Array[]) => {
   const out = new Uint8Array(1 + parts.reduce((total, part) => total + part.length, 0));
@@ -57,8 +59,8 @@ const frame = (type: number, ...parts: Uint8Array[]) => {
 const signed = (challenge: Uint8Array) => blake3(challenge, { context: new TextEncoder().encode("iroh-relay handshake v1 challenge signature") });
 
 export class Relay extends DurableObject<Env> {
-  /** The open sockets by their endpoint's key, made again from their attachments as this wakes. */
-  open: Map<string, WebSocket> | undefined;
+  /** The open sockets by their endpoint's key and relay query slot, made again from their attachments as this wakes. */
+  open: Map<string, Map<string, WebSocket>> | undefined;
   /** When each socket last said anything, since this woke. */
   heard = new WeakMap<WebSocket, number>();
 
@@ -67,12 +69,13 @@ export class Relay extends DurableObject<Env> {
     const version = offered.includes("iroh-relay-v2") ? 2 : offered.includes("iroh-relay-v1") ? 1 : 0;
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket" || !version) return new Response("The relay is spoken over a WebSocket, as iroh-relay-v1 or v2", { status: 426 });
     const url = new URL(request.url);
+    const slot = url.searchParams.get("relay") ?? "";
     const bearer = /^Bearer (.+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
     const token = bearer ?? url.searchParams.get("token");
     const { 0: client, 1: server } = new WebSocketPair();
     this.ctx.acceptWebSocket(server);
     const challenge = crypto.getRandomValues(new Uint8Array(16));
-    server.serializeAttachment({ state: "challenge", challenge: hex.encode(challenge), token, version } satisfies Attached);
+    server.serializeAttachment({ state: "challenge", challenge: hex.encode(challenge), token, version, slot } satisfies Attached);
     server.send(frame(SERVER_CHALLENGE, challenge));
     return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": `iroh-relay-v${version}` } });
   }
@@ -89,8 +92,11 @@ export class Relay extends DurableObject<Env> {
       case CLIENT_TO_RELAY_DATAGRAM_BATCH: {
         if (bytes.length < 1 + 32 + 1) return socket.close(1002, "A datagram frame is too short");
         const to = hex.encode(bytes.subarray(1, 33));
-        const peer = (await this.sockets()).get(to);
-        if (!peer || peer.readyState !== WebSocket.OPEN) return;
+        const bySlot = (await this.sockets()).get(to);
+        const slot = attached.slot ?? "edge";
+        const isOpen = (s?: WebSocket) => (s?.readyState === WebSocket.OPEN ? s : undefined);
+        const peer = isOpen(bySlot?.get(slot)) ?? [...(bySlot?.values() ?? [])].find(isOpen);
+        if (!peer) return;
         // The frame is passed on as it came, with its type and whom it's from: ECN, segment size and contents as they are.
         const out = bytes.slice();
         out[0] = bytes[0] === CLIENT_TO_RELAY_DATAGRAM ? RELAY_TO_CLIENT_DATAGRAM : RELAY_TO_CLIENT_DATAGRAM_BATCH;
@@ -130,18 +136,21 @@ export class Relay extends DurableObject<Env> {
     // A run of a client is for the device its token names, and a server for itself, which isn't a device.
     const shown = (attached.token ?? "").split(".");
     const device = admitted.until === undefined ? null : (shown[1] ?? endpoint);
-    const tools = admitted.until === undefined ? undefined : shown[3] === "tools";
+    const tools = admitted.until === undefined || shown[3] === undefined ? undefined : shown[3] === "tools";
+    const slot = attached.slot ?? "edge";
     const sockets = await this.sockets();
-    const before = sockets.get(endpoint);
+    let bySlot = sockets.get(endpoint);
+    if (!bySlot) sockets.set(endpoint, (bySlot = new Map()));
+    const before = bySlot.get(slot);
     if (before && before !== socket) {
-      // Another connection holds this key: it's told so, and ends, as iroh's relay does.
+      // Another connection holds this key on the same relay URL: it's told so, and ends, as iroh's relay does.
       const was = before.deserializeAttachment() as Attached;
       if (was.state === "open" && was.version === 2) before.send(frame(STATUS, new Uint8Array([SAME_ENDPOINT_ID_CONNECTED])));
-      sockets.delete(endpoint);
+      bySlot.delete(slot);
       before.close(1000, "Another endpoint connected with the same endpoint id");
     }
-    socket.serializeAttachment({ state: "open", key: endpoint, device, tools, until: admitted.until, version: attached.version, peers: [] } satisfies Attached);
-    sockets.set(endpoint, socket);
+    socket.serializeAttachment({ state: "open", key: endpoint, device, tools, until: admitted.until, version: attached.version, slot, peers: [] } satisfies Attached);
+    bySlot.set(slot, socket);
     socket.send(frame(SERVER_CONFIRMS_AUTH));
     // In Telemetry as a span of its own: who connects, so a device that's relayed here is told from one that isn't.
     console.log(JSON.stringify({ telemetry: { name: "edge relay connected", start: Date.now(), end: Date.now(), attributes: { "one.run": endpoint, ...(device && { "one.device": device }) } } }));
@@ -156,28 +165,40 @@ export class Relay extends DurableObject<Env> {
     await this.gone(socket);
   }
 
-  /** `socket` ended: whoever it sent to is told it's gone, and the network's `Presence` is told who's connected. */
+  /** `socket` ended: whoever it sent to is told it's gone once no slot remains open, and the network's `Presence` is told who's connected. */
   async gone(socket: WebSocket) {
     const attached = socket.deserializeAttachment() as Attached | null;
     if (attached?.state !== "open") return;
+    const slot = attached.slot ?? "edge";
     const sockets = await this.sockets();
-    if (sockets.get(attached.key) === socket) sockets.delete(attached.key);
+    const bySlot = sockets.get(attached.key);
+    if (bySlot?.get(slot) === socket) bySlot.delete(slot);
     else return;
-    const gone = frame(ENDPOINT_GONE, hex.decode(attached.key));
-    for (const peer of attached.peers) {
-      const other = sockets.get(peer);
-      if (other?.readyState === WebSocket.OPEN) other.send(gone);
+    if (bySlot.size === 0) {
+      sockets.delete(attached.key);
+      const gone = frame(ENDPOINT_GONE, hex.decode(attached.key));
+      for (const peer of attached.peers) {
+        const peerSlots = sockets.get(peer);
+        if (!peerSlots) continue;
+        for (const other of peerSlots.values()) {
+          if (other.readyState === WebSocket.OPEN) other.send(gone);
+        }
+      }
     }
     await this.report();
   }
 
-  /** The open sockets by their endpoint's key. */
+  /** The open sockets by their endpoint's key and relay query slot. */
   async sockets() {
     if (!this.open) {
       this.open = new Map();
       for (const socket of this.ctx.getWebSockets()) {
         const attached = socket.deserializeAttachment() as Attached | null;
-        if (attached?.state === "open" && socket.readyState === WebSocket.OPEN) this.open.set(attached.key, socket);
+        if (attached?.state === "open" && socket.readyState === WebSocket.OPEN) {
+          let bySlot = this.open.get(attached.key);
+          if (!bySlot) this.open.set(attached.key, (bySlot = new Map()));
+          bySlot.set(attached.slot ?? "edge", socket);
+        }
       }
     }
     return this.open;
@@ -192,11 +213,13 @@ export class Relay extends DurableObject<Env> {
   /** The devices connected here, by the runs of each that answers its own tools, as a server says what its relay has (`Presence.connected`). */
   async report() {
     const devices: Record<string, string[]> = {};
-    for (const [key, socket] of await this.sockets()) {
+    for (const [key, bySlot] of await this.sockets()) {
+      const socket = [...bySlot.values()].find((s) => s.readyState === WebSocket.OPEN);
+      if (!socket) continue;
       const attached = socket.deserializeAttachment() as Attached;
       if (attached.state !== "open" || attached.device === null) continue;
       const runs = (devices[attached.device] ??= []);
-      if (attached.tools !== false) runs.push(key);
+      if (attached.tools !== false && !runs.includes(key)) runs.push(key);
     }
     await durable(this.env.PRESENCE, "network", (presence) => presence.relayed(devices));
   }

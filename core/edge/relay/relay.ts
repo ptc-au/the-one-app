@@ -1,6 +1,5 @@
-// The edge's side of the network's relay, which one of the network's servers runs
-// (`core/runtime/src/serve/tunnel.rs`): it says who's
-// here (`Presence`), whom the relay admits (`/relay/admits`), and passes the relay's own paths on to its tunnel.
+// The edge's side of the network's relay: it says who's here (`Presence`), whom the relay admits (`/relay/admits`),
+// and serves `/ping` and `/relay` through the edge's Durable Object relay (`forward.ts`).
 //
 // A server says what it is here over its WebSocket as that changes (`/presence`), and Update Now (`/relay/update`) and a
 // build published (`/relay/released`) are told to the network's updater (`updater/updater.ts`).
@@ -9,7 +8,6 @@
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
 import { isKey, unsigned, verifiedKey } from "../ask.ts";
 import type { Subscription } from "./presence.ts";
-import { inside, reached } from "../origin.ts";
 import { admits, servers } from "../network.ts";
 import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
@@ -48,22 +46,10 @@ export default {
     if (url.pathname === "/relay/subscriptions") return handleSubscriptions(env, request);
     if (url.pathname === "/relay/event") return handleEvent(env, request);
     if (url.pathname === "/relay/environment") return handleEnvironment(env, request);
-    // The relay itself, and iroh's probe of how far away it is, are the network server's that runs it, at the relay's
-    // tunnel (`core/runtime/src/serve/tunnel.rs`), or in the Cloudflare server's container where it runs it
-    // (`origin.ts`'s `inside`): passed on as they are, a WebSocket's frames too, which the edge
-    // doesn't touch.
-    // `?relay=edge` is the edge's own relay (`forward.ts`), a Durable Object, which iroh's client reaches as it keeps the
-    // query of the relay URL it's given.
-    if (url.searchParams.get("relay") === "edge") {
-      if (url.pathname === "/ping") return new Response(null, { headers: { "access-control-allow-origin": "*" } });
-      if (url.pathname === "/relay") return durable(env.RELAY, "network", (relay) => relay.fetch(request), { repeat: false });
-    }
-    if (url.pathname === "/relay" || url.pathname === "/ping") {
-      // Who's asking, so a client that connects again and again names itself: all the edge knows of one before iroh's own handshake.
-      const attributes = Object.fromEntries(Object.entries({ "user_agent.original": request.headers.get("user-agent")?.slice(0, 200), "client.address": request.headers.get("cf-connecting-ip") }).filter(([, value]) => value));
-      console.log(JSON.stringify({ telemetry: { attributes } }));
-      return reached(env, url.pathname === "/relay" ? "relay" : "ping", (await inside(env, request)) ?? (await fetch(new Request(`${env.RELAY_ORIGIN}${url.pathname}${url.search}`, request))));
-    }
+    // The network's relay (`forward.ts`), a Durable Object: every client (whether it asks `/relay` or `/relay?relay=edge`)
+    // connects here, so `/ping` and `/relay` never depend on a server or its tunnel being up.
+    if (url.pathname === "/ping") return new Response(null, { headers: { "access-control-allow-origin": "*" } });
+    if (url.pathname === "/relay") return durable(env.RELAY, "network", (relay) => relay.fetch(request), { repeat: false });
     return refuse(404, "The relay is at /relay");
   },
 } satisfies ExportedHandler<Env>;

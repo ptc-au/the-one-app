@@ -2,8 +2,8 @@
 // in a Cloudflare Container, for when none of the others is on, as when the one machine they run on is off. Its
 // Durable Object (`Server`) starts it and stops it as `decide.ts` says: while it's used, as a call finds no server
 // or the network's timed jobs are due, and not while another server is ready. It's no replica of the network's tunnel, as
-// the network's other servers are: the edge passes its calls (`origin.ts`), and the relay's (`relay/relay.ts`) where it
-// runs the relay, to the ports of its container as its `fetch()` does (`fetch`), and holds calls meanwhile it's off.
+// the network's other servers are: the edge passes its calls (`origin.ts`) to its container's origin port as its
+// `fetch()` does (`fetch`), and holds calls meanwhile it's off.
 // Its server listens before its apps load (`core/runtime/src/bin/serve.rs`), so the first call it's passed waits for them.
 //
 // It's a server as any other is (`image/entrypoint.sh`): the first time, it joins the network as one given the network's
@@ -71,13 +71,11 @@ const INSTANCE = { vcpu: 4, memoryMib: 3072, diskMb: 4000 };
  */
 const WARMS = 4;
 /**
- * The ports its server listens at in its container, which `fetch` passes the edge's requests to: what it answers the edge
- * at, and the network's relay where it runs it. Its server has them fixed (`CLOUDFLARE_ORIGIN_PORT` in
- * `core/runtime/src/serve/presence.rs`), not from its environment: a container started before a release keeps its
+ * The port its server listens at in its container, which `fetch` passes the edge's requests to (`CLOUDFLARE_ORIGIN_PORT`
+ * in `core/runtime/src/serve/presence.rs`), not from its environment: a container started before a release keeps its
  * environment while its server takes that release's build.
  */
 const ORIGIN = 8080;
-const RELAY = 8081;
 /** The server's `ONE_HOME` in its image (`image/Dockerfile`), named here as what's run in it is given none of its environment. */
 const HOME = "/data/home";
 /** What's kept of a joined server, from its `ONE_HOME`, as a gzipped tar in base64, once its record says it's active. */
@@ -119,17 +117,16 @@ export class Server extends DurableObject<ServerEnv> {
   }
 
   /**
-   * What its server answers the edge's `request` (`origin.ts`, `relay/relay.ts`), at its container's port: the relay's for
-   * the relay's own paths, its origin's for every other. Cloudflare's 530, as a tunnel with no replica answers, where
-   * it doesn't run, its server isn't listening yet or it doesn't run the relay, or it answers 503, as it does stopping
-   * or stepped aside for another server (`Server::refuses`), which the edge's call then asks of the network's tunnel.
+   * What its server answers the edge's `request` (`origin.ts`), at its container's origin port. Answers 204 with
+   * `one-server: none` where the container doesn't run, its server isn't listening yet, or it answers 503 (stopping or
+   * stepped aside for another server, `Server::refuses`), so the edge asks the network's tunnel instead without
+   * recording a 5xx on this Worker.
    */
   async fetch(request: Request) {
-    const none = () => new Response(null, { status: 530 });
+    const none = () => new Response(null, { status: 204, headers: { "one-server": "none" } });
     if (!this.container.running) return none();
     const url = new URL(request.url);
-    const relay = url.pathname === "/relay" || url.pathname === "/ping";
-    const answer = await this.container.getTcpPort(relay ? RELAY : ORIGIN).fetch(new Request(new URL(`${url.pathname}${url.search}`, "http://container"), request)).catch(() => null);
+    const answer = await this.container.getTcpPort(ORIGIN).fetch(new Request(new URL(`${url.pathname}${url.search}`, "http://container"), request)).catch(() => null);
     if (answer?.status !== 503) return answer ?? none();
     await answer.body?.cancel();
     return none();
