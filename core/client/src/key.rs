@@ -32,7 +32,8 @@ const SERVICE: &str = "app.theone.client.key";
 /// lock makes the key and the other then reads it.
 pub fn key(home: &Path) -> Result<SecretKey> {
     fs::create_dir_all(home)?;
-    let lock = fs::OpenOptions::new().create(true).append(true).open(home.join("key.lock")).context("couldn't open key.lock")?;
+    // Opened for writing, as Windows locks only a file it can write.
+    let lock = fs::OpenOptions::new().create(true).write(true).truncate(false).open(home.join("key.lock")).context("couldn't open key.lock")?;
     lock.lock().context("couldn't lock key.lock")?;
     let file = home.join("key");
     let from_file = read(&file)?;
