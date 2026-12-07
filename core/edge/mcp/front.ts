@@ -3,7 +3,7 @@
 import tools from "../../runtime/src/serve/tools.json";
 import { durable } from "../durable.ts";
 import { signedBy } from "../ask.ts";
-import { forward, step } from "../origin.ts";
+import { step } from "../origin.ts";
 import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
@@ -473,23 +473,7 @@ function span(_env: Env, input: Input, app: string, tool: string, who: Principal
   step(input.traceparent, `${app} ${tool}`, began, { "one.app": app, "one.tool": tool, "one.for": isLink(who.actor) ? "link" : who.subject, "one.outcome": outcome }, error);
 }
 
-function notifyChanged(env: Env, input: Input, app: string, changes: unknown, who: Principal, agentFiles: boolean, ownNetwork: boolean) {
-  if (Array.isArray(changes) && changes.length === 0) return;
-  const message = JSON.stringify({
-    jsonrpc: "2.0",
-    method: "notifications/one/changed",
-    params: {
-      app,
-      ...(Array.isArray(changes) && { changes }),
-      subject: who.subject,
-      actor: who.actor,
-      agent_files: agentFiles,
-      own_network: ownNetwork,
-    },
-  });
-  const told = forward(env, message, 0, undefined, "notification").catch(() => {});
-  input.ctx?.waitUntil(told);
-}
+function notifyChanged(_env: Env, _input: Input, _app: string, _changes: unknown, _who: Principal, _agentFiles: boolean, _ownNetwork: boolean) {}
 
 function changed(env: Env, input: Input, app: Built, def: Tool, who: Principal) {
   if (def.kind !== "mutation") return;

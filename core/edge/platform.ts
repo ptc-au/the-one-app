@@ -343,7 +343,7 @@ export async function callCoreService(env: Env, app: "permissions" | "soft-delet
     } else if (!who.subject) {
       throw refused("A Vault is someone's: this call is nobody's.");
     }
-    delete cleanArgs.browser;
+    if (tool !== "oauth_callback") delete cleanArgs.browser;
     if (VAULT_CALLING.includes(tool) && !vaultAppOf(caller) && caller.kind === "person" && caller.agent !== true) {
       const calling = (await appsCall(env, "sign-in", "calling_device", {}, { ...who, caller: { ...caller, app: "vault" } }, "vault")) as Record<string, unknown>;
       caller = { ...caller, calling: { screen: calling?.screen === true, cli: calling?.cli === true } };

@@ -5,7 +5,8 @@
 // for those. A server doesn't ask it for the bucket: each holds credentials for its network's bucket itself and sends
 // S3's conditional requests (`If-Match`, `If-None-Match`) to it directly, as `core/runtime/src/database/bucket.rs` does.
 import { WorkerEntrypoint } from "cloudflare:workers";
-import { forward, notify } from "./origin.ts";
+import { front } from "./mcp/front.ts";
+import { originOf } from "./platform.ts";
 import { presence } from "./relay/common.ts";
 import { durable } from "./durable.ts";
 import { AwsClient } from "aws4fetch";
@@ -154,11 +155,19 @@ export function networkOf(env: Env) {
 async function forwardTraced(env: Env, message: string) {
   const start = Date.now();
   const call = JSON.parse(message);
-  const parent: string | undefined = call.params?._meta?.traceparent;
+  const meta = call.params?._meta ?? {};
+  const parent: string | undefined = meta.traceparent;
   const traceparent = `00-${TRACE.exec(parent ?? "")?.[1] ?? hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
   try {
-    const forwarded = await forward(env, JSON.stringify({ ...call, params: { ...call.params, _meta: { ...call.params?._meta, traceparent } } }));
-    return "answer" in forwarded ? forwarded : null;
+    const from =
+      typeof meta.link === "string"
+        ? { link: meta.link }
+        : typeof meta.device === "string"
+          ? { device: meta.device, user: (await env.WHO?.device(await originOf(env), meta.device))?.who ?? null }
+          : null;
+    if (!from) return null;
+    const answer = await front(env, { call: { id: call.id, method: call.method, params: call.params }, from, meta, traceparent, message });
+    return answer !== null ? { answer } : null;
   } finally {
     console.log(JSON.stringify({ telemetry: { traceparent, parent, start, end: Date.now() } }));
   }
@@ -206,10 +215,8 @@ export class Network extends WorkerEntrypoint<Env> {
     return forwardTraced(this.env, message);
   }
 
-  /** Tells the network's servers `message`, a JSON-RPC notification (`origin.ts`). */
-  notify(message: string): Promise<void> {
-    return notify(this.env, message);
-  }
+  /** No-op: network servers are gone. */
+  async notify(_message: string): Promise<void> {}
 
   /** Whether each of `keys`, servers' and devices', is here (`Presence`), or `null` for one never seen. */
   presence(keys: string[]) {

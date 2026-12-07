@@ -9,7 +9,6 @@ import { platformCall, vaultApps } from "../platform.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
 import { durable } from "../durable.ts";
-import { forward } from "../origin.ts";
 import * as bucket from "../bucket.ts";
 import { ask, Refused } from "./secrets.ts";
 import { Failure, SCHEMA, refused, statusError, type Sql } from "./items.ts";
@@ -83,10 +82,7 @@ export class Vault extends DurableObject<Env> {
         return answer.value;
       },
       reach: async (who, relation, artifact) => (await durable(env.PERMISSIONS, "network", (p) => p.reach(who, relation, artifact))).refused,
-      changed: () => {
-        const message = JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/changed", params: { app: "vault", subject } });
-        this.ctx.waitUntil(forward(env, message, 0, undefined, "notification").catch(() => {}));
-      },
+      changed: () => {},
       address: env.ADDRESS ?? null,
     };
   }

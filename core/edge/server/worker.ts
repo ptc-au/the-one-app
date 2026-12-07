@@ -167,60 +167,8 @@ export class Server extends DurableObject<ServerEnv> {
    */
   async consider() {
     const { container } = this;
-    const { storage } = this.ctx;
-    const mine = await storage.get<string>("key");
-    // Asked in one call, tunnel first, as where the tunnel has no replica `Presence` takes the servers it lost as gone.
-    // Asked while it runs too: aside, it's no replica (`core/runtime/src/serve/tunnel.rs`), so the tunnel losing
-    // the server it stepped aside for is seen. Disposed of once it's copied, so the call ends as it answers.
-    using looked = await durable(this.env.PRESENCE, "network", (presence) => presence.looked());
-    const { tunnel, unserved, servers: listed, sleepAfter, restarting } = looked;
-    const servers = listed.filter((key) => key !== mine);
-    const here: Record<string, Presence | null> = Object.fromEntries(Object.entries(looked.presence));
-    const was = await storage.get<number>(["started", "slept", "served", "starting"]);
-    const kept: Kept = { started: was.get("started") ?? null, slept: was.get("slept") ?? null, served: was.get("served") ?? null, starting: was.get("starting") ?? null };
-    const { act, kept: keep, why, next } = decide(
-      {
-        now: Date.now(),
-        running: container.running,
-        up: !!mine && here[mine]?.server_daemon_status === "running",
-        ready: servers.some((key) => here[key]?.server_ready),
-        // One the network's update has restarting onto its build is back within seconds.
-        restarting: restarting !== null && servers.includes(restarting),
-        unserved,
-        tunnel,
-        called: (mine && here[mine]?.last_call) || null,
-        alarms: listed.flatMap((key) => (here[key]?.alarm ? [here[key].alarm] : [])),
-        idle: sleepAfter ?? IDLE,
-      },
-      kept,
-    );
-    await storage.put(Object.fromEntries(Object.entries(keep).filter(([, at]) => at !== null)));
-    await storage.delete(Object.entries(keep).filter(([, at]) => at === null).map(([name]) => name));
-    if (act === "start") await this.start(why);
-    if (act === "stop") await this.stop(why);
-    if (container.running && act !== "stop") {
-      // Each look, not only as it starts the container: one it finds running may have none (6 Dec, PTC: for 3.5 h
-      // around deploys, GreptimeDB's "error sending request for url (http://10.0.0.9/start)"). The intercept is where
-      // its server reaches the apps' containers (`apps.ts`), by this Worker's own entrypoint, which the edge's shared
-      // type of `ctx.exports` doesn't know of.
-      await container.setInactivityTimeout(INACTIVE);
-      await container.interceptOutboundHttp(APPS, (this.ctx.exports as unknown as { Apps: Fetcher }).Apps);
-      await this.keep();
-      // What its start said, while its server isn't ready: a container's own output reaches no Logpush, so a start
-      // that fails before the server is up is read here (`image/entrypoint.sh`).
-      if (mine && !here[mine]?.server_ready) console.log(JSON.stringify({ server: "starting", said: await this.said(`tail -n 10 ${HOME}/../start.log`) }));
-    }
-    if (next !== null) await storage.setAlarm(next);
-    else await storage.deleteAlarm();
-    // An image's first start in a place takes Cloudflare 5 to 10 s, and a start after it on a machine that has it 0.1 s
-    // (PTC, 4 Dec: 4.9 s for a 2 MB image, 7.4 s for this one's 141 MB, then 64 to 87 ms), and a deploy
-    // gives the server a new image with each release. So each one it's given is started at once by `WARMS` objects of
-    // their own, where the server's first start after a release took 6 to 10 s while calls waited.
-    const image = container.images.server;
-    if (image !== (await storage.get<string>("warmed"))) {
-      await storage.put("warmed", image);
-      for (let at = 0; at < WARMS; at++) this.ctx.waitUntil(object(this.env, (server) => server.warm(image), `warm ${at}`));
-    }
+    if (container.running) await this.stop("servers are retiring");
+    await this.ctx.storage.deleteAlarm();
   }
 
   /** Starts `image` with nothing run in it, and waits till it has ended, so its place has it for the server's start. */

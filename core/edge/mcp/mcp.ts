@@ -11,7 +11,7 @@ import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import type { Request as Asked } from "../server/decide.ts";
-import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
+import type { Forwarded } from "../origin.ts";
 import { keepDevice, networkApp, readBlob } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
@@ -316,9 +316,7 @@ async function listen(request: Request, env: Env) {
   if (!request.headers.get("accept")?.includes("text/event-stream")) return new Response(null, { status: 405, headers: { allow: "POST" } });
   const who = await signedIn(request, env);
   if ("refused" in who) return who.refused;
-  const listening = await listened(env, request.signal);
-  if (!listening.ok || !listening.body) return refuse(503, "None of this network's servers is on. Try again in a minute.", Code.UNAVAILABLE, "NO_SERVER_ANSWERED");
-  return withCookies(new Response(listening.body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" } }), who.cookies);
+  return withCookies(new Response(null, { status: 204 }), who.cookies);
 }
 
 /** Where the page an assistant shows asks the network itself (`pages`): its apps' address, then `/mcp`. */
@@ -573,20 +571,15 @@ async function forward(
   // Client telemetry batches (`notifications/one/measured`) are stamped with the verified user and device and forwarded
   // straight to the telemetry pipeline at the edge, so they land without touching any server.
   if (call.method === "notifications/one/measured") {
-    const pipelined = await pipelineMeasured(env, call.params as Record<string, unknown> | undefined, from).catch(() => false);
-    if (pipelined) return new Response(null, { status: 202 });
+    await pipelineMeasured(env, call.params as Record<string, unknown> | undefined, from).catch(() => false);
+    return new Response(null, { status: 202 });
   }
+  if (notification) return new Response(null, { status: 202 });
   const background = "device" in from && meta.background === true;
-  // Whether the call is held for a server, which its progress says (`streamed`).
   const held = { waiting: false };
-  const server = () =>
-    notification
-      ? relayed(env, message, 0, client?.signal, "notification", client?.by)
-      : background
-        ? relayed(env, message, 0, client?.signal, "background", client?.by)
-        : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by, () => (held.waiting = true));
-  // Answer on the edge front door first (including background polls and cache refreshes); only fall back to a server if unhandled.
-  const forwarded: Promise<Forwarded> = notification || "webhook" in from ? server() : fronted(env, call, from, { ...meta, ...(mode && { mode }) }, traceparent, client, message).then((answer) => (answer === null ? server() : { answer }));
+  const forwarded: Promise<Forwarded> = fronted(env, call, from as { device: string } | { link: string }, { ...meta, ...(mode && { mode }) }, traceparent, client, message).then((answer) => ({
+    answer: answer ?? JSON.stringify(shape.error(call.id, -32601, `Method not found: ${call.method}`)),
+  }));
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
@@ -856,17 +849,9 @@ function withCookies(answer: Response, cookies: string[] = []) {
  * Versioned (`<app>@<version>`) files are immutable and cached in `caches.default` per user and in the browser.
  */
 async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
-  return served(request, env, url, ctx).catch((error: Error) => {
-    console.log(JSON.stringify({ apps: "a page's file failed", path: url.pathname.split("/").slice(3).join("/"), error: String(error?.stack ?? error) }));
-    throw error;
-  });
-}
-
-async function served(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
   const [session, host, named, ...path] = url.pathname.slice("/apps/".length).split("/");
   // An address with no app in it (`/apps/<session>/<host>`) is nothing to read.
   if (!named) {
-    console.log(JSON.stringify({ apps: "a page asked for a file with no app in its address", path: url.pathname.split("/").slice(3).join("/"), referer: request.headers.get("referer")?.replace(/\/apps\/[^/]+/, "/apps/<session>") ?? null }));
     return problem(404, `There's nothing at ${url.pathname.split("/").slice(3).join("/")}`, {}, { "access-control-allow-origin": "*" });
   }
   const [app, pinned] = named.split("@");
