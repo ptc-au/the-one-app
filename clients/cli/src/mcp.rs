@@ -109,6 +109,11 @@ pub async fn serve(client: Arc<Client>, code: bool, newer: impl Future<Output = 
             if kept.is_some() {
                 request["params"]["_meta"]["background"] = json!(true);
             }
+            // What was kept is the answer, at once, with nothing waiting on a network that may be gone: HTTP's
+            // stale-while-revalidate. The ask goes on behind it and keeps what the server says.
+            if let Some(kept) = &kept {
+                let _ = lines.send(json!({"jsonrpc": "2.0", "id": request["id"], "result": kept}).to_string().into_bytes());
+            }
             let message = if request.is_object() { request.to_string() } else { message };
             let progress = !request["params"]["_meta"]["progressToken"].is_null();
             let notified = |line: &[u8]| drop(progress.then(|| lines.send(line.to_vec())));
@@ -116,16 +121,28 @@ pub async fn serve(client: Arc<Client>, code: bool, newer: impl Future<Output = 
             let page = request["method"] == "resources/read" && request["params"]["uri"].as_str().is_some_and(|uri| uri.starts_with("ui://one/"));
             let asked = if page { client.ask_edge(message.as_bytes()).await } else { client.ask_notified(message.as_bytes(), notified).await };
             let answered = asked.as_deref().ok().and_then(|response| serde_json::from_slice::<Value>(response).ok()).filter(|response| response.get("result").is_some());
-            let response = match (asked, discovery) {
-                (Ok(response), true) if answered.is_some() => {
-                    let _ = client.keep(&method, &kept_by(&request), &answered.expect("it's answered")["result"]);
+            let response = match (asked, kept) {
+                (_, Some(kept)) => {
+                    // A list that changed is told to the client, as MCP's `list_changed` has it.
+                    if let Some(answered) = answered.filter(|answered| answered["result"] != kept) {
+                        let _ = client.keep(&method, &kept_by(&request), &answered["result"]);
+                        match method.strip_suffix("/list") {
+                            Some(list) if ["tools", "resources", "prompts"].contains(&list) => {
+                                json!({"jsonrpc": "2.0", "method": format!("notifications/{list}/list_changed")}).to_string().into_bytes()
+                            }
+                            _ => Vec::new(),
+                        }
+                    } else {
+                        Vec::new()
+                    }
+                }
+                (Ok(response), None) => {
+                    if discovery && let Some(answered) = answered {
+                        let _ = client.keep(&method, &kept_by(&request), &answered["result"]);
+                    }
                     response
                 }
-                (_, true) if let Some(kept) = kept => {
-                    json!({"jsonrpc": "2.0", "id": request["id"], "result": kept}).to_string().into_bytes()
-                }
-                (Ok(response), _) => response,
-                (Err(error), _) => refusal(&message, &error),
+                (Err(error), None) => refusal(&message, &error),
             };
             if !response.is_empty() {
                 let _ = lines.send(response);

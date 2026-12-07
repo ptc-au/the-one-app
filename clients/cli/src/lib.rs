@@ -327,6 +327,20 @@ pub(crate) fn answered(client: &Client, result: &Value) -> Result<ExitCode> {
 pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode> {
     let (words, flags) = args.split_at(args.iter().take_while(|arg| !arg.starts_with("--")).count());
     let name = words.join("_");
+    let help = flags.iter().any(|flag| flag == "--help");
+    // A tool in the list kept from last time is called at once, with no round trip to ask for the list first. If the
+    // call fails, the list is asked for again, so a tool whose inputs changed is right the next time.
+    let kept = client.cached("tools/list", &json!({}));
+    let kept = kept.as_ref().and_then(|listed| listed["tools"].as_array()?.iter().find(|tool| tool["name"] == name.as_str()));
+    if let Some(tool) = kept.filter(|_| !help) {
+        let called = call(client, tool, &name, flags).await;
+        if !matches!(called, Ok(ExitCode::SUCCESS)) {
+            if let Err(error) = client.fresh("tools/list", &json!({}), false).await {
+                client.report(json!({"name": "one.client.cache", "error": format!("{error:#}")}));
+            }
+        }
+        return called;
+    }
     let (listed, listed_result) = match client.fresh("tools/list", &json!({}), false).await {
         Ok(listed) => (listed, Ok(())),
         Err(error) => (client.cached("tools/list", &json!({})).unwrap_or_default(), Err(error)),
@@ -334,13 +348,10 @@ pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode
     let tools = listed["tools"].as_array().map(Vec::as_slice).unwrap_or_default();
 
     match tools.iter().find(|tool| tool["name"] == name.as_str()) {
-        Some(tool) if flags.iter().any(|flag| flag == "--help") => usage(tool),
+        Some(tool) if help => usage(tool),
         Some(tool) => {
             listed_result?;
-            let task = flags.iter().any(|flag| flag == "--task");
-            let flags: Vec<String> = flags.iter().filter(|flag| *flag != "--task").cloned().collect();
-            let inputs = inputs(client, tool, &flags).await?;
-            return tasks::call(client, &name, inputs, task).await;
+            return call(client, tool, &name, flags).await;
         }
         None => {
             let within: Vec<&Value> = tools
@@ -403,6 +414,14 @@ pub(crate) async fn command(client: &Client, args: &[String]) -> Result<ExitCode
         }
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Calls `tool`, which is called `name`, with the inputs `flags` give.
+async fn call(client: &Client, tool: &Value, name: &str, flags: &[String]) -> Result<ExitCode> {
+    let task = flags.iter().any(|flag| flag == "--task");
+    let flags: Vec<String> = flags.iter().filter(|flag| *flag != "--task").cloned().collect();
+    let inputs = inputs(client, tool, &flags).await?;
+    tasks::call(client, name, inputs, task).await
 }
 
 /// A skill's text as this program's person reads it: the network's apps say `one` where they mean the command, as every
