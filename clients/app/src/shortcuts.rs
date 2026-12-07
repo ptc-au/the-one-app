@@ -47,6 +47,26 @@ pub fn listed(listed: &Value) -> Vec<Shortcut> {
     shortcuts
 }
 
+/// `shortcuts` with each icon as a `data:` address: a server lists an app's icon by the address of a file it keeps
+/// (`ui://icons/<sha256>/...`), which is read here. One that can't be read leaves its app out.
+pub async fn with_icons(shortcuts: Vec<Shortcut>) -> Vec<Shortcut> {
+    use data_encoding::BASE64;
+    let mut kept = Vec::new();
+    for mut shortcut in shortcuts {
+        if !shortcut.icon.starts_with("data:") {
+            match crate::hosts::file_raw(&shortcut.icon).await {
+                Ok((kind, bytes)) => shortcut.icon = format!("data:{kind};base64,{}", BASE64.encode(&bytes)),
+                Err(error) => {
+                    eprintln!("{}'s icon didn't load: {error}", shortcut.entrypoint);
+                    continue;
+                }
+            }
+        }
+        kept.push(shortcut);
+    }
+    kept
+}
+
 /// What the device has, once it's had any: the last `keep` it took.
 static KEPT: Mutex<Option<Vec<Shortcut>>> = Mutex::new(None);
 

@@ -22,6 +22,7 @@ pub(crate) async fn apps(subject: Option<String>) -> Result<Value, String> {
     if subject.is_none() {
         let shortcuts = shortcuts::listed(&listed);
         spawn(async move {
+            let shortcuts = shortcuts::with_icons(shortcuts).await;
             let _ = tokio::task::spawn_blocking(move || shortcuts::keep(shortcuts)).await;
         });
     }
