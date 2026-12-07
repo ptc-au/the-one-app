@@ -32,7 +32,7 @@ export class Snapshots {
   /** Remembers whose database it is, for a snapshot its alarm takes. */
   async remember(folder: Folder): Promise<void> {
     const was = await this.storage.get<Folder>("folder");
-    if (was?.prefix !== folder.prefix || was.name !== folder.name || was.app !== folder.app) await this.storage.put("folder", folder);
+    if (was === undefined || was.prefix !== folder.prefix || was.name !== folder.name || was.app !== folder.app) await this.storage.put("folder", folder);
   }
 
   /** The database changed: a snapshot is due once it's waited, unless one is already due. */

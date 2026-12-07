@@ -123,7 +123,7 @@ impl Server {
         let address = self.config.address.clone().ok_or_else(|| failed("This network has no edge".into()))?;
         let secret = self.secret().map_err(failed)?;
         let body = json!({
-            "app": app, "code": "events", "name": format!("events/{subject}"), "export": op, "args": args,
+            "app": app, "code": "events", "name": format!("events/{subject}"), "prefix": self.config.prefix, "export": op, "args": args,
             "subject": who.subject, "caller": who.caller,
         })
         .to_string();
