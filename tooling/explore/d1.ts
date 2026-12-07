@@ -7,8 +7,6 @@
 // the model checker's network may lose it, lose its answer, hold it up or send it twice (`ask`), which the Worker hears as
 // D1's error.
 import { Database } from "bun:sqlite";
-import { readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
 import { actor, alive, ask, Unanswered, type Touches } from "./explore.ts";
 
 const table = (sql: string) => /\b(?:from|into|update)\s+"?(\w+)"?/i.exec(sql)?.[1] ?? "?";
@@ -30,10 +28,9 @@ async function sent<T>(label: string, answer: () => T, reads: boolean, touches: 
   }
 }
 
-export function d1(migrations: string, contended: Iterable<string>) {
+export function d1(statements: readonly string[], contended: Iterable<string>) {
   const sqlite = new Database(":memory:");
-  for (const name of readdirSync(migrations).filter((name) => name.endsWith(".sql")).sort()) sqlite.exec(readFileSync(join(migrations, name), "utf8"));
-  // D1 enforces foreign keys (https://developers.cloudflare.com/d1/sql-api/foreign-keys/); SQLite only when asked.
+  for (const sql of statements) sqlite.exec(sql);
   sqlite.exec("PRAGMA foreign_keys = ON");
   const steps = new Set(contended);
   // What a statement touches: each table it names, and each table a foreign key or a trigger ties to one of those, as

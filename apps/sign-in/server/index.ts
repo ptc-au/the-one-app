@@ -1110,26 +1110,6 @@ export const renamed = onHook({
   },
 });
 
-// A server that put itself on the network's list, as one given the network's keys does as it first starts, is told to
-// the network's owners, who take it off in Devices where it isn't theirs.
-export const joined = onHook({
-  hook: "joined",
-  handler: async (about: { server?: string; by?: string }, env: Env<"APPS" | "NETWORK">) => {
-    if (!about.server || about.server !== about.by) return null;
-    const server = (await env.NETWORK.servers()).find(({ key }) => key === about.server);
-    const called = server?.name ?? "A new server";
-    for (const to of await owners(env))
-      await env.APPS.call("notifications", "send", {
-        title: `${called} joined`,
-        text: "It runs the network's apps now. Open Devices to remove it, if it isn't yours.",
-        to,
-        section: "devices",
-        critical: true,
-      });
-    return null;
-  },
-});
-
 /**
  * How the network's first owner is named where it says who runs it: the name they go by, or the one they're
  * `users/<name>` by, markdown's special characters escaped, since it's written into words that are.

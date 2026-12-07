@@ -4,10 +4,10 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { betterAuth } from "better-auth";
 import { serializeSignedCookie } from "better-call";
-import { join } from "node:path";
 import { clock, step } from "../../../../tooling/explore/explore.ts";
 import { d1 } from "../../../../tooling/explore/d1.ts";
 import type { Run, Scenario } from "../../../../tooling/explore/explore.ts";
+import { INITIAL_STATEMENTS } from "../schema.ts";
 
 /** The edge's `Network`, as a world starts with it: Alice owns the network, which has no servers. */
 const NETWORK = { verifiedKey: async (_url: string, _headers: unknown, body: string) => new URLSearchParams(body).get("client_id"), servers: async () => [] as string[], addServer: async (_key: string) => {}, notify: async () => {}, presence: async () => ({ [Symbol.dispose]: () => {} }) };
@@ -22,13 +22,12 @@ Bun.plugin({
 // What a Worker says to Telemetry (`traced.ts`) goes nowhere here.
 const log = console.log;
 console.log = (...said: unknown[]) => void (typeof said[0] === "string" && said[0].startsWith('{"telemetry"') ? null : log(...said));
-const { options, asked, expire } = await import("../auth.ts");
+const { options, asked, expire, useDatabase } = await import("../auth.ts");
 const { SIGNED } = await import("../signed.ts");
 
 const ORIGIN = "https://net.example";
 const SECRET = "x".repeat(32);
 const DEVICE_CODE = "only-the-browser-knows";
-const MIGRATIONS = join(import.meta.dir, "..", "migrations");
 
 /** Where the sign-in page's requests come from, and what it sends Better Auth (`post`). */
 const ADDRESS = "203.0.113.7";
@@ -74,10 +73,10 @@ function own(blobs: Map<string, { data: string }>, contended: string[]) {
 /** A network with Alice and Mallory in it, each with a phone, and whatever `seed` adds, its statements on `contended` tables steps. */
 export function network(contended: string[], seed: (w: World) => Promise<void> = async () => {}) {
   return async (): Promise<World> => {
-    const db = d1(MIGRATIONS, contended);
+    const db = d1(INITIAL_STATEMENTS, contended);
     // The network's picture is kept, as the edge's first ten minutes made it (`pictures`).
     const blobs = new Map([["pictures/network", { data: "{}" }]]);
-    env.DB = db;
+    useDatabase(() => db as unknown as D1Database);
     env.EDGE_SECRET = SECRET;
     env.OWN = own(blobs, contended);
     env.NETWORK = { ...NETWORK };

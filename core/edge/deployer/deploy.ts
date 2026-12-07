@@ -43,7 +43,6 @@ interface Built {
   name: string;
   kind: "logpush" | "part" | "edge" | "deployer";
   tag: string;
-  d1: string[];
   /** Whether it has sandboxes' images to copy to the account's registry (`partImages`). */
   containers: boolean;
 }
@@ -308,22 +307,9 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   const durable = [...(config.durable_objects?.bindings ?? []), ...(bindings.durable_objects ?? [])];
   const missing = (script?: string) => script !== undefined && script !== name && !there.includes(script);
   const without = durable.some(({ script_name }) => missing(script_name)) || (config.services ?? []).some(({ service }: { service: string }) => missing(service));
-  const d1 = await databases(api, account, config.d1_databases ?? []);
-  // Ensure `network-sign-in` holds `EDGE_SECRET` as a Worker secret so D1 loss never bricks Vault items.
-  // Reuses the existing D1 `secret` row on migration so nothing needs re-sealing; generates a fresh 32-byte hex secret on brand-new networks.
+  // Ensure `network-sign-in` holds `EDGE_SECRET` as a Worker secret on brand-new networks.
   if (name === "network-sign-in" && !secrets.EDGE_SECRET && !(live?.secrets ?? []).includes("EDGE_SECRET")) {
-    let existing: string | undefined;
-    if (d1[0]) {
-      const res = await api
-        .ask<{ results?: { secret?: string }[] }[]>(`/accounts/${account}/d1/database/${d1[0].id}/query`, {
-          method: "POST",
-          body: JSON.stringify({ sql: "SELECT secret FROM secret LIMIT 1" }),
-        })
-        .catch(() => null);
-      const found = res?.[0]?.results?.[0]?.secret;
-      if (typeof found === "string" && found.length >= 32) existing = found;
-    }
-    secrets.EDGE_SECRET = existing ?? bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+    secrets.EDGE_SECRET = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   }
   const migrations = await migrationsFor(api, account, name, config.migrations ?? []);
   if (containers) await prepared(api, account, containers);
@@ -339,7 +325,6 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
       ...durable.filter(({ script_name }) => !missing(script_name)).map(({ name, class_name, script_name }) => ({ name, type: "durable_object_namespace", class_name, ...(script_name && { script_name }) })),
       ...(config.workflows ?? []).map(({ binding, name, class_name, script_name }: Record<string, string>) => ({ type: "workflow", name: binding, workflow_name: name, class_name, ...(script_name && { script_name }) })),
       ...(config.services ?? []).filter(({ service }: { service: string }) => !missing(service)).map(({ binding, service, entrypoint, props }: Record<string, unknown>) => ({ name: binding, type: "service", service, ...(entrypoint ? { entrypoint } : {}), ...(props ? { props } : {}) })),
-      ...d1.map(({ binding, id }) => ({ name: binding, type: "d1", id })),
       ...(config.pipelines ?? []).map(({ binding, stream, pipeline }: Record<string, string>) => ({ name: binding, type: "pipelines", ...(stream ? { stream } : { pipeline }) })),
       ...pipelineBindings,
       ...(config.images ? [{ name: config.images.binding, type: "images" }] : []),
@@ -382,13 +367,11 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   if (containers && (await applications(api, account, name, containers)) && !again) return uploaded(deploy, api, plan, worker, there, true);
   // Its Workflows, as Wrangler makes them once the script that runs them is up: a binding names one, and doesn't make it.
   for (const { name: workflow, class_name, script_name } of config.workflows ?? []) await workflowMade(api, account, { name: workflow, class_name, script_name: script_name ?? name });
-  // A part's D1 databases are made what they should be by their migrations, as Wrangler applies them, once it's deployed.
-  for (const database of d1) await migrated(api, account, database, files, folder);
   return { deployed: true, without };
 }
 
 /** The config keys this deploys, which are all a Worker of the edge has: one with more is refused rather than deployed without it. */
-const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "d1_databases", "pipelines", "images", "version_metadata", "assets", "containers", "exports", "worker_loaders", "artifacts", "r2_buckets"]);
+const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "pipelines", "images", "version_metadata", "assets", "containers", "exports", "worker_loaders", "artifacts", "r2_buckets"]);
 function checkConfig(name: string, config: Record<string, unknown>) {
   const unknown = Object.keys(config).filter((key) => !KNOWN.has(key));
   if (unknown.length) throw new Error(`${name}'s config has ${unknown.join(", ")}, which the deploy doesn't upload: add it to \`deployer/deploy.ts\``);
@@ -418,33 +401,6 @@ async function migrationsFor(api: Cloudflare, account: string, name: string, con
   const at = configured.findIndex(({ tag }) => tag === on);
   if (at === configured.length - 1) return undefined;
   return { old_tag: on, new_tag: newTag, steps: steps(at + 1) };
-}
-
-/** A part's D1 databases, each by its id, made where the account has none of its name, as Wrangler makes them. */
-async function databases(api: Cloudflare, account: string, configured: { binding: string; database_name: string; database_id?: string; migrations_dir?: string }[]) {
-  return Promise.all(
-    configured.map(async ({ binding, database_name, database_id, migrations_dir }) => {
-      const id = database_id ?? (await api.ask(`/accounts/${account}/d1/database?name=${encodeURIComponent(database_name)}`)).find((database: { name: string }) => database.name === database_name)?.uuid ?? (await api.ask(`/accounts/${account}/d1/database`, { method: "POST", body: JSON.stringify({ name: database_name }) })).uuid;
-      return { binding, id: id as string, migrations: migrations_dir };
-    }),
-  );
-}
-
-/** Applies the migrations `database` hasn't had yet, in order, each with its record in `d1_migrations`, as Wrangler's `d1 migrations apply` does. */
-async function migrated(api: Cloudflare, account: string, database: { binding: string; id: string; migrations?: string }, files: Map<string, Uint8Array>, folder: string) {
-  if (!database.migrations) return;
-  const query = (sql: string) => api.ask(`/accounts/${account}/d1/database/${database.id}/query`, { method: "POST", body: JSON.stringify({ sql }) });
-  await query("CREATE TABLE IF NOT EXISTS d1_migrations(id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL);");
-  const applied = new Set(((await query("SELECT name FROM d1_migrations ORDER BY id"))[0]?.results ?? []).map(({ name }: { name: string }) => name));
-  const prefix = `${folder}${database.migrations}/`;
-  const pending = [...files.keys()].filter((path) => path.startsWith(prefix) && path.endsWith(".sql")).sort();
-  for (const path of pending) {
-    const file = path.slice(prefix.length);
-    if (applied.has(file)) continue;
-    await query(`${decoded(files.get(path))}\nINSERT INTO d1_migrations (name) values ('${file.replaceAll("'", "''")}');`).catch((error: Error) => {
-      throw new Error(`${database.binding}'s migration ${file} didn't apply: ${error.message}`);
-    });
-  }
 }
 
 /**

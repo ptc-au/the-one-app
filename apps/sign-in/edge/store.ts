@@ -23,7 +23,7 @@ import {
   type Ask,
   type Auth,
 } from "./auth.ts";
-import { SCHEMA, TABLES } from "./schema.ts";
+import { SCHEMA } from "./schema.ts";
 import {
   attest,
   environmentOpened,
@@ -197,7 +197,6 @@ export class SignIn extends DurableObject<Cloudflare.Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.#migrate();
       await this.#snapshots.remember({ prefix: "", name: "network", app: "sign-in" });
-      await this.#migrateFromD1();
     });
   }
 
@@ -213,42 +212,6 @@ export class SignIn extends DurableObject<Cloudflare.Env> {
       sql.exec("delete from migrations_ran");
       sql.exec("insert into migrations_ran values (?)", SCHEMA.length);
     });
-  }
-
-  /** One-time atomic copy from the legacy D1 database when first waking up on a live network. */
-  async #migrateFromD1() {
-    if (!this.env.DB) return;
-    if (await this.ctx.storage.get<number>("migrated_from_d1")) return;
-    const { sql } = this.ctx.storage;
-    const existingUsers = Number(sql.exec('select count(*) as n from "user"').one().n);
-    if (existingUsers > 0) {
-      await this.ctx.storage.put("migrated_from_d1", Date.now());
-      return;
-    }
-    const batch = await this.env.DB.batch(TABLES.map((table) => this.env.DB!.prepare(`select * from "${table}"`)));
-    const counts: Record<string, number> = {};
-    let total = 0;
-    this.ctx.storage.transactionSync(() => {
-      sql.exec("pragma defer_foreign_keys = on");
-      for (let i = 0; i < TABLES.length; i++) {
-        const table = TABLES[i];
-        const rows = batch[i].results as Record<string, unknown>[];
-        counts[table] = rows.length;
-        total += rows.length;
-        if (!rows.length) continue;
-        const allowed = new Set(sql.exec("select name from pragma_table_info(?)", table).toArray().map((c) => String(c.name)));
-        for (const row of rows) {
-          const cols = Object.keys(row).filter((c) => allowed.has(c));
-          if (!cols.length) continue;
-          const colSql = cols.map((c) => `"${c}"`).join(", ");
-          const qs = cols.map(() => "?").join(", ");
-          sql.exec(`insert or replace into "${table}" (${colSql}) values (${qs})`, ...cols.map((c) => param(row[c])));
-        }
-      }
-    });
-    await this.ctx.storage.put("migrated_from_d1", Date.now());
-    if (total > 0) await this.#snapshots.changed();
-    console.log(JSON.stringify({ sign_in_d1_migration: { total, counts } }));
   }
 
   /** Local dev fallback secret stored in DO KV (never in SQLite, so never dumped to R2 snapshots). */

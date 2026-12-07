@@ -3,7 +3,7 @@
 //     bun wrangler-deploy.ts https://<host> <built-folder> [--force] [--allow-downgrade] [--dry-run] [--edge-inputs <sha>]
 //
 // Requires CLOUDFLARE_API_TOKEN in the environment with access to the network's zone/account.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 
 const here = import.meta.dir;
@@ -36,7 +36,6 @@ interface BuiltWorker {
   name: string;
   kind: "logpush" | "part" | "edge" | "deployer";
   tag: string;
-  d1: string[];
   containers: boolean;
 }
 
@@ -149,8 +148,7 @@ if (!bucket) {
   throw new Error(`Could not determine R2 bucket for ${at.host}; set CLOUDFLARE_R2_BUCKET for initial bootstrap`);
 }
 
-// Discover D1 databases and telemetry pipeline streams on this account once.
-const d1List = await cf<Array<{ name: string; uuid: string }>>(`/accounts/${account}/d1/database`);
+// Discover telemetry pipeline streams on this account once.
 const streams = await cf<Array<{ name: string; id: string }>>(`/accounts/${account}/pipelines/v1/streams`).catch(() => []);
 
 let deployedCount = 0;
@@ -170,20 +168,6 @@ for (const worker of workers) {
   if (worker.kind === "edge") {
     config.vars = { ...config.vars, ADDRESS: at.origin, ...(edgeInputs ? { INPUTS: edgeInputs } : {}) };
     config.routes = [{ pattern: at.hostname, custom_domain: true }];
-  }
-
-  if (Array.isArray(config.d1_databases)) {
-    config.d1_databases = await Promise.all(
-      config.d1_databases.map(async (db: { binding: string; database_name: string; database_id?: string; migrations_dir?: string }) => {
-        const found = db.database_id ?? d1List.find((d) => d.name === db.database_name)?.uuid;
-        if (found) return { ...db, database_id: found };
-        const created = await cf<{ uuid: string }>(`/accounts/${account}/d1/database`, {
-          method: "POST",
-          body: JSON.stringify({ name: db.database_name }),
-        });
-        return { ...db, database_id: created.uuid };
-      }),
-    );
   }
 
   if (worker.kind === "logpush") {
@@ -256,16 +240,6 @@ for (const worker of workers) {
   }
   await runWrangler(deployArgs, account);
   deployedCount++;
-
-  if (!dryRun && Array.isArray(config.d1_databases)) {
-    for (const db of config.d1_databases) {
-      if (!db.migrations_dir) continue;
-      const migPath = resolve(dir, db.migrations_dir);
-      if (!existsSync(migPath)) continue;
-      console.log(`Applying D1 migrations for ${worker.name} (${db.binding})`);
-      await runWrangler(["d1", "migrations", "apply", db.binding, "--remote", "-c", deployConfigPath], account);
-    }
-  }
 }
 
 if (dryRun) {

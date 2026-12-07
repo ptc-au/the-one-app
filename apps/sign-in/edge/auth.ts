@@ -28,7 +28,6 @@ declare global {
   namespace Cloudflare {
     /** Its bindings: its database and page, and what the edge gives every app's part (`core/edge/edge.js`). */
     interface Env {
-      DB?: D1Database;
       SIGN_IN: DurableObjectNamespace<import("./store.ts").SignIn>;
       R2: R2Bucket;
       ASSETS: Fetcher;
@@ -84,7 +83,10 @@ export function useLocalSecret(get: () => Promise<string>) {
 }
 
 /** Database handle with statement tracing (`traced.ts`). */
-export const DB = traced(() => (activeDb ? activeDb() : env.DB!));
+export const DB = traced(() => {
+  if (!activeDb) throw new Error("Sign-In database is only available inside the SignIn Durable Object");
+  return activeDb();
+});
 
 /** What of Better Auth's database adapter is used here, whatever options it was made with. */
 type Adapter = Pick<DBAdapter, "findMany" | "findOne" | "create" | "update" | "delete" | "deleteMany" | "incrementOne">;
@@ -242,8 +244,6 @@ export const browserDevice = (session: string) => sha256(`browser\n${session}`);
 export async function secret() {
   if (env.EDGE_SECRET) return env.EDGE_SECRET;
   if (localSecretProvider) return localSecretProvider();
-  const kept = await DB.prepare("select secret from secret").first<{ secret: string }>().catch(() => null);
-  if (kept) return kept.secret;
   throw new Error("The sign-in Worker has no EDGE_SECRET set");
 }
 

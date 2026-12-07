@@ -3,31 +3,6 @@
 // Does NOT include a `secret` table: the edge root secret lives in the `EDGE_SECRET` Worker secret
 // (or DO KV storage in local dev) so SQLite snapshots in R2 never contain plaintext wrapping keys.
 
-export const TABLES = [
-  "user",
-  "owner",
-  "session",
-  "account",
-  "verification",
-  "jwks",
-  "passkey",
-  "oauthClient",
-  "oauthResource",
-  "oauthClientResource",
-  "oauthRefreshToken",
-  "oauthAccessToken",
-  "oauthConsent",
-  "oauthClientAssertion",
-  "deviceCode",
-  "device",
-  "invite",
-  "rateLimit",
-  "setting",
-  "signedNonce",
-  "grant",
-  "vaultWaiting",
-] as const;
-
 export const INITIAL_STATEMENTS: readonly string[] = [
   `CREATE TABLE IF NOT EXISTS "user" ("id" text not null primary key, "name" text not null, "email" text not null unique, "emailVerified" integer not null, "image" text, "createdAt" date not null, "updatedAt" date not null, "called" text, "was" text, "keyed" text, "googleSince" date)`,
   `CREATE TABLE IF NOT EXISTS "session" ("id" text not null primary key, "expiresAt" date not null, "token" text not null unique, "createdAt" date not null, "updatedAt" date not null, "ipAddress" text, "userAgent" text, "userId" text not null references "user" ("id") on delete cascade, "passkey" text, "codeFrom" text, "setup" integer)`,

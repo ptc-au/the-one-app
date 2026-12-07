@@ -296,17 +296,8 @@ await Bun.write(`${built}/deployer.jsonc`, JSON.stringify(deployer, null, 2));
 const deployerConfig = relative(here, `${built}/deployer.jsonc`);
 
 const wrangler = (...args) => Bun.spawn(["bun", "x", "wrangler", ...args], { cwd: here, env: process.env, stdio: ["inherit", "inherit", "inherit"] }).exited;
-// A part's D1 databases are made what they should be by their migrations (`migrations_dir`), as Wrangler applies
-// them, never as the part answers a request: the local ones before `dev` starts, where it keeps them, and Cloudflare's
-// as it's deployed (`deployer/deploy.ts`).
-const migrate = async (/** @type {{worker: any}} */ { worker }, /** @type {string} */ deployed, /** @type {string[]} */ where) => {
-  for (const { binding, migrations_dir } of worker.d1_databases ?? []) {
-    const failed = migrations_dir && (await wrangler("d1", "migrations", "apply", binding, "-c", deployed, ...where));
-    if (failed) process.exit(failed);
-  }
-};
 // Each Worker bundled as Wrangler bundles it as it deploys (`--dry-run --outdir`), in `<out>/workers/<its name>`, with a
-// config that runs that bundle as it is, beside its assets and its D1 migrations.
+// config that runs that bundle as it is, beside its assets.
 const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /** @type {any} */ worker, /** @type {string} */ kind, /** @type {string} */ from) => {
   const at = `${out}/workers/${worker.name}`;
   await $`bun x wrangler deploy --dry-run --outdir ${at}/bundle -c ${config}`.cwd(here).quiet();
@@ -318,13 +309,6 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
     if (kind !== "edge") cpSync(resolve(from, worker.assets.directory), `${at}/assets`, { recursive: true });
     shipped.assets = { ...worker.assets, directory: kind === "edge" ? "../../web" : "assets" };
   }
-  const d1 = [];
-  shipped.d1_databases = worker.d1_databases?.map((database) => {
-    if (!database.migrations_dir) return database;
-    d1.push(database.binding);
-    cpSync(resolve(from, database.migrations_dir), `${at}/migrations/${database.binding}`, { recursive: true });
-    return { ...database, migrations_dir: `migrations/${database.binding}` };
-  });
   // Its sandboxes' images, which its package says by class and folder (`containers`) and `tooling/publish-images`
   // publishes: named as published, for the deploy to copy to the account's registry. A local network has none.
   const images = existsSync(`${from}/package.json`) ? (await Bun.file(`${from}/package.json`).json()).containers : undefined;
@@ -333,7 +317,7 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
   // as Cloudflare replaces no running container's (`apps/containers/edge/worker.ts`).
   if (shipped.containers) shipped.vars = { ...shipped.vars, IMAGES: Object.fromEntries(shipped.containers.map(({ class_name, image }) => [class_name, image.hash.slice(0, 16)])) };
   await Bun.write(`${at}/wrangler.jsonc`, JSON.stringify(shipped, null, 2));
-  return { at, shipped, d1 };
+  return { at, shipped };
 };
 // Each Worker, with its config as written here, what it is, and the folder it's built from: the parts, then the edge,
 // and the Cloudflare server, which is bound to the edge, when it's built to be deployed.
@@ -346,14 +330,9 @@ const all = [...each, [edgeConfig, full, "edge", built]];
 if (what === "dev") {
   const live = rest.includes("--live");
   const args = rest.filter((arg) => arg !== "--live");
-  const kept = args.indexOf("--persist-to");
-  const migrated = (async () => {
-    for (const [at, part] of workers.entries()) await migrate(part, partConfigs[at], ["--local", ...(kept >= 0 ? args.slice(kept, kept + 2) : [])]);
-  })();
   const configs = live
     ? [edgeConfig, ...partConfigs]
     : (await Promise.all(all.map((worker) => bundle(built, ...worker)))).map(({ at }) => `${at}/wrangler.jsonc`).reverse();
-  await migrated;
   process.exit(await wrangler("dev", ...configs.flatMap((config) => ["-c", config]), ...args));
 }
 // What's deployed is built from those, each tagged, and the order they're deployed in (`deployer/deploy.ts`): a Worker after
@@ -367,12 +346,12 @@ const bundled = await Bun.build({ entrypoints: [`${here}/deploy.js`], target: "b
 if (!bundled.success) throw new AggregateError(bundled.logs, "The deploy didn't bundle");
 const listed = [];
 const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /** @type {string} */ kind, /** @type {string} */ from) => {
-  const { at, shipped, d1 } = await bundle(out, config, worker, kind, from);
+  const { at, shipped } = await bundle(out, config, worker, kind, from);
   // It's tagged with a hash of its bundle and config, as the build Wrangler would upload, so a deploy leaves a Worker
   // it changes nothing of as it is.
   const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(shipped));
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
-  listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), d1, containers: Boolean(shipped.containers) });
+  listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), containers: Boolean(shipped.containers) });
 };
 for (const worker of [...all, [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
 await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
