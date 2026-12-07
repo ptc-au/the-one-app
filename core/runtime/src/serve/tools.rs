@@ -412,9 +412,13 @@ fn opened() -> String {
 }
 
 impl Server {
-    /// Whether whoever asked may act for the network as an owner of it, as the apps that validate `reach` say.
+    /// Whether whoever asked may act for the network as an owner of it: one the server is configured with is, without
+    /// asking Permissions, whose own data is what `apps_move_data` brings to Workers, and any other as its tuples say.
     pub(super) async fn owns_network(&self, who: &Principal) -> Result<(), String> {
         let actor = who.actor.as_deref().unwrap_or("network");
+        if self.config.owners.iter().any(|o| o == actor) {
+            return Ok(());
+        }
         self.reaches(actor, "owner", "network").await
     }
 
