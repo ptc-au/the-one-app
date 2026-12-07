@@ -51,7 +51,6 @@ interface Home {
 }
 
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse);
-const src = (icon: string) => icon.replace(/^ui:\/\/([^/]+)\/([^/]+)\//, "../../$1@$2/");
 const and = (words: string[]) => new Intl.ListFormat("en", { type: "conjunction" }).format(words);
 const said = (app: string, tool: string) => {
   const words = tool.replace(`${app}_`, "").replaceAll("_", " ");
@@ -80,7 +79,7 @@ function Tile(props: { listed: { readonly title?: string; readonly name?: string
   return (
     <Pressable role={props.onPress ? "button" : undefined} aria-label={props.onPress ? name() : undefined} onPress={props.onPress} style={[look.tile, props.fills && look.fills]}>
       <Show when={props.listed.icon} fallback={<View style={[look.icon, look.blank]} />}>
-        <Image src={src(props.listed.icon!)} alt="" style={look.icon} />
+        <Image src={props.listed.icon!} alt="" style={look.icon} />
       </Show>
       <Text aria-hidden={props.onPress ? "true" : undefined} style={look.name}>{name()}</Text>
     </Pressable>
@@ -310,7 +309,7 @@ function Page(props: { listed: Listed }) {
     <View style={look.page}>
       <View style={look.top}>
         <Show when={props.listed.icon} fallback={<View style={[look.largeIcon, look.blank]} />}>
-          <Image src={src(props.listed.icon!)} alt="" style={look.largeIcon} />
+          <Image src={props.listed.icon!} alt="" style={look.largeIcon} />
         </Show>
         <View style={look.about}>
           <View style={look.titles}>

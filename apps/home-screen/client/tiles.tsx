@@ -2,7 +2,7 @@
 // and the ⊖ that takes one off.
 import { createEffect, createProjection, createSignal, onSettled, refresh, Show, untrack } from "solid-js"
 import { Badge, call, changed, Errored, Icon, Image, Loading, Pressable, Text, type Laid, type Layout, type Located, type Rect, type Styles, View, visible, idle, Widget } from "ui"
-import { type Widget as WidgetItem, src } from "./types.ts"
+import type { Widget as WidgetItem } from "./types.ts"
 import { corner } from "./layout.ts"
 import { looks } from "./looks.ts"
 import { type Holds } from "./holds.ts"
@@ -104,7 +104,7 @@ export function Tile(props: { name: string; icon: string | null; size: number; s
 /// An app's icon, or a blank square where it has none, so one app without one never stops the Home Screen.
 export const AppIcon = (props: { icon: string | null; style: Styles }) => (
   <Show when={props.icon} fallback={<View style={[props.style, looks.blankIcon]} />}>
-    {(icon) => <Image src={src(icon())} alt="" style={props.style} />}
+    {(icon) => <Image src={icon()} alt="" style={props.style} />}
   </Show>
 )
 

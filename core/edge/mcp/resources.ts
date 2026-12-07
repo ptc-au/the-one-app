@@ -38,17 +38,10 @@ async function library(env: Env): Promise<{ code: string; files: [string, string
 const listings = new Map<string, Json[]>();
 const LISTINGS_MAX = 200;
 
-/** The address of an app's icon, the file `path` among its source's: `ui://icons/<sha256>/icon.<ext>`, named for what's in it. */
-async function icon(source: Files | null, path: string): Promise<string | null> {
-  if (path.includes("..")) return null;
-  const data = source?.[path];
-  return data ? `ui://icons/${await sha256(data)}/icon.${path.split(".").pop() ?? "svg"}` : null;
-}
-
 /** The files of the source an app was deployed from. */
-async function sourceOf(env: Env, app: Built): Promise<Files | null> {
+async function sourceOf(env: Env, app: Built, only?: string): Promise<Files | null> {
   const zip = await stored(env, `${kept(app.owner, app.name, app.code)}source.zip`);
-  return zip ? unzipSync(zip) : null;
+  return zip ? (only ? unzipSync(zip, { filter: (f) => f.name === only }) : unzipSync(zip)) : null;
 }
 
 async function listed(env: Env, app: Built, runtime: number | null): Promise<Json[]> {
@@ -61,8 +54,7 @@ async function listed(env: Env, app: Built, runtime: number | null): Promise<Jso
     if (path === "client/index.html") {
       const meta: Json = { trusted: app.trusted, runtimeVersion: runtime };
       if (typeof first?.category === "string") meta.category = first.category;
-      const source = typeof app.described?.app.icon === "string" ? await sourceOf(env, app) : null;
-      const src = typeof app.described?.app.icon === "string" ? await icon(source, app.described.app.icon) : null;
+      const src = app.icon ?? null;
       out.push({ uri, name: app.described?.app.title, mimeType: kind(path), icons: src ? [{ src }] : [], _meta: meta });
     } else {
       out.push({ uri, name: path, mimeType: kind(path).replace(";profile=mcp-app", ""), _meta: { sha256: await sha256(files[path]!) } });
@@ -109,14 +101,11 @@ const base64 = (data: Uint8Array) => {
 /** What's at `uri`, of the UI library or of an app that runs for whoever asks (`apps`), or `null` where there's nothing. */
 export async function read(env: Env, uri: string, apps: Built[]): Promise<Json | null> {
   if (uri.startsWith("ui://icons/")) {
-    const named = uri.slice("ui://icons/".length);
-    for (const app of apps) {
-      const path = app.described?.app.icon;
-      if (typeof path !== "string") continue;
-      const source = await sourceOf(env, app);
-      if ((await icon(source, path))?.slice("ui://icons/".length) === named) return contents(uri, source![path]!, path);
-    }
-    return null;
+    const app = apps.find((a) => a.icon === uri);
+    const path = app?.described?.app.icon;
+    if (!app || typeof path !== "string" || path.includes("..")) return null;
+    const data = (await sourceOf(env, app, path))?.[path];
+    return data ? contents(uri, data, path) : null;
   }
   const rest = uri.startsWith("ui://") ? uri.slice("ui://".length) : null;
   if (rest === null) return null;
@@ -133,6 +122,6 @@ export async function read(env: Env, uri: string, apps: Built[]): Promise<Json |
   const served = apps.find((a) => a.name === app && a.ui === ui && a.trusted);
   if (!served || !path.startsWith("client/")) return null;
   const files = await build(env, served.owner, served.name, served.code);
-  const data = files?.[path] ?? (await sourceOf(env, served))?.[path];
+  const data = files?.[path] ?? (await sourceOf(env, served, path))?.[path];
   return data ? contents(uri, data, path) : null;
 }

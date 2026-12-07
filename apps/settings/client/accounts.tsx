@@ -22,6 +22,7 @@ const look = styles({
   tile: { width: tokens.grid[8], height: tokens.grid[8], borderRadius: tokens.radius.icon },
   small: { width: tokens.grid[4], height: tokens.grid[4], borderRadius: tokens.radius.icon },
   inline: { flexDirection: "row", alignItems: "center", gap: tokens.grid[1], minWidth: 0 },
+  usedBy: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: tokens.grid[1], minWidth: 0 },
   /// A dot that says something needs its person.
   dot: { width: tokens.grid[2], height: tokens.grid[2], flexShrink: 0, borderRadius: tokens.radius.full, backgroundColor: tokens.colour.orange },
 })
@@ -628,7 +629,7 @@ function AddSheet(props: Shown) {
   return (
     <Sheet heading={section() ? `Add ${titled(section()!.replace(/s$/, ""))}` : ""} open={!!section()} onClose={shut}>
       <List each={types()} keyed={(type) => type.id}>
-        {(type) => <Row start={<Image src={type().icon ?? ""} alt="" style={look.tile} />} heading={titled(type().name)} onPress={() => (shut(), create(type(), props))} />}
+        {(type) => <Row start={<Show when={type().icon}>{(icon) => <Image src={icon()} alt="" style={look.tile} />}</Show>} heading={titled(type().name)} onPress={() => (shut(), create(type(), props))} />}
       </List>
     </Sheet>
   )
@@ -863,22 +864,18 @@ function Fix(props: { item: Item }) {
 /// Whether an item has an action that fixes it.
 const fixable = (item: Item) => item.status?.state === "needs_action" && !!item.status.action
 
-/// Where a client reads an icon the server gave as `ui://icons/<sha256>/…`: beside this page's own files.
-const src = (icon: string) => icon.replace(/^ui:\/\/([^/]+)\/([^/]+)\//, "../../$1@$2/")
-
-/// A password's or key's grey line: what it is, and who uses it, each app by its icon and name, or agents. The row draws
-/// it inside a `Text`, so each app's `View` is a run of it and its `gap` does nothing: the spaces are in the words.
+// Password/key subtitle: field kind and which apps or agents have access.
 function UsedBy(props: { item: Item }) {
   const apps = () => props.item.access.filter((who) => who !== "agents" && who !== "commands").map((name) => contents.apps.find((app) => app.name === name) ?? { name, title: name, icon: null })
   const what = () => props.item.fields.find((field) => field.secret)?.name
   return (
-    <View style={look.inline}>
-      <Text>{[what() && label(what()!), apps().length ? "used by " : props.item.access.some((who) => who === "agents" || who === "commands") ? "agents may use it" : "used by nothing yet"].filter(Boolean).join(" · ")}</Text>
+    <View style={look.usedBy}>
+      <Text>{[what() && label(what()!), apps().length ? "used by" : props.item.access.some((who) => who === "agents" || who === "commands") ? "agents may use it" : "used by nothing yet"].filter(Boolean).join(" · ")}</Text>
       <For each={apps()}>
         {(app, at) => (
           <View style={look.inline}>
-            <Show when={app.icon}>{(icon) => <Image src={src(icon())} alt="" style={look.small} />}</Show>
-            <Text>{`${app.title}${at() < apps().length - 1 ? ", " : ""}`}</Text>
+            <Show when={app.icon}>{(icon) => <Image src={icon()} alt="" style={look.small} />}</Show>
+            <Text>{`${app.title}${at() < apps().length - 1 ? "," : ""}`}</Text>
           </View>
         )}
       </For>
@@ -907,7 +904,7 @@ function Banner(props: { request: Request } & Shown) {
   return (
     <List>
       <Row
-        start={<Show when={icon()}>{(icon) => <Image src={src(icon())} alt="" style={look.tile} />}</Show>}
+        start={<Show when={icon()}>{(icon) => <Image src={icon()} alt="" style={look.tile} />}</Show>}
         heading={`${asker(props.request)} asks for ${props.request.title}`}
         text={props.request.why ?? undefined}
         action={

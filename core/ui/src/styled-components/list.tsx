@@ -355,6 +355,18 @@ type RowProps = {
   chevron?: boolean
 }
 
+function RowText(props: { style: Parameters<typeof Text>[0]["style"]; children?: JSX.Element }) {
+  const inside = children(() => props.children)
+  const isText = (part: unknown) =>
+    typeof part === "string" || typeof part === "number" || (part != null && typeof part === "object" && ((part as { type?: string }).type === "text" || (part as { type?: string }).type === "raw-text"))
+  const words = () => inside.toArray().every(isText)
+  return (
+    <Show when={words()} fallback={<View style={props.style}>{inside()}</View>}>
+      <Text style={props.style}>{inside()}</Text>
+    </Show>
+  )
+}
+
 /// `<Row heading="Remove Device…" destructive onPress={remove} />` is a row that does something destructive, its
 /// heading red, as iOS's Settings has one at the foot of a page.
 /// `<Row heading="sam/notes" badge={<Badge variant="outline">Private</Badge>} text="Packing lists" meta="Pushed 2m ago" />`: a row
@@ -431,7 +443,7 @@ export function Row(props: RowProps): JSX.Element {
             </View>
           )}
         </Show>
-        <Show when={props.text}>{(text) => <Text style={[look.text, beside() && look.flatText, !plain && !touch() && look.groupedText]}>{text()}</Text>}</Show>
+        <Show when={props.text}>{(text) => <RowText style={[look.text, beside() && look.flatText, !plain && !touch() && look.groupedText]}>{text()}</RowText>}</Show>
         <Show when={props.meta}>{(meta) => <Text style={look.meta}>{meta()}</Text>}</Show>
       </View>
       <Show when={props.end || (props.hover && !touch())}>

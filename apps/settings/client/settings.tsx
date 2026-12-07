@@ -34,7 +34,6 @@ interface AppRow {
 
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse);
 const GROUPS = ["you", "network", "general", "system"] as const;
-const src = (icon: string) => icon.replace(/^ui:\/\/([^/]+)\/([^/]+)\//, "../../$1@$2/");
 const beside = () => viewport().width >= 768;
 
 const look = styles({
@@ -98,7 +97,7 @@ function setOpen(id?: string) {
 }
 
 function Tile(props: { icon: string | null; small?: boolean }) {
-  return <Show when={props.icon}>{(icon) => <Image src={src(icon())} alt="" style={props.small ? look.small : look.icon} />}</Show>;
+  return <Show when={props.icon}>{(icon) => <Image src={icon()} alt="" style={props.small ? look.small : look.icon} />}</Show>;
 }
 
 function Groups(props: { in: Added["in"]; device?: string; kind?: string; server?: string; services?: string[]; app?: string; inputs?: object; show?: (inputs?: object) => void }) {

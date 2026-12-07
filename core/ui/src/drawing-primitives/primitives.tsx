@@ -83,10 +83,14 @@ const text = primitive("text")
 /// `onPress` is a link in its words. An app's words are always in a `Text` or in a UI library component that takes them.
 export const Text: typeof Page.Text = (props) => text(renamed(props, ["onPress", "tabIndex", "style"], { style: (it) => focusable(it, true), onClick: (it) => it.onPress, tabindex: (it) => it.tabIndex }))
 
-/// `<Image src="icon.svg" alt="" style={look.icon} />`: a picture, from a `data:` address or the app's
-/// own files, named by `alt`, scaled to fit its box. `srcDark` is the one where the window is dark, as a `<picture>`'s
-/// `<source media="(prefers-color-scheme: dark)">` is.
-export const Image: typeof Page.Image = primitive("image")
+const image = primitive("image")
+// Resolve `ui://<app>/<version>/<path>` (app icons, settings section icons) beside the current app's files.
+const resource = (value?: string) => value?.replace(/^ui:\/\/([^/]+)\/([^/]+)\//, "../../$1@$2/")
+/// `<Image src="icon.svg" alt="" style={look.icon} />`: a picture, from a `data:` address, a `ui://` resource,
+/// or the app's own files, named by `alt`, scaled to fit its box. `srcDark` is the one where the window is dark,
+/// as a `<picture>`'s `<source media="(prefers-color-scheme: dark)">` is.
+export const Image: typeof Page.Image = (props) =>
+  image(renamed(props, ["src", "srcDark"], { src: (it) => resource(it.src), srcDark: (it) => resource(it.srcDark) }))
 
 /** The `viewBox` of the `Svg` a path is in. */
 const ViewBox = createContext<() => string>(() => "0 0 24 24")

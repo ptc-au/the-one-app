@@ -2780,7 +2780,7 @@
          "string",
          "null"
         ],
-        "description": "The app's icon, a data: address"
+        "description": "ui://icons/<sha256>/icon.<ext>"
        },
        "trusted": {
         "type": "boolean",

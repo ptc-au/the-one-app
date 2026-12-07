@@ -8,7 +8,7 @@ import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, onDevice, pickOnlineDevice } from "../actor/devices.ts";
-import { DEVICE_EVENTS, eventsEmit, originOf, ownerOfApp, reaches, Viewer } from "../platform.ts";
+import { DEVICE_EVENTS, eventsEmit, originOf, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
 import { core } from "./core.ts";
@@ -198,7 +198,9 @@ export async function front(env: Env, input: Input): Promise<string | null> {
     case "resources/list":
       return JSON.stringify(mcp.reply(call.id, { resources: await resources.list(env, await seeing(env, who)) }));
     case "resources/read": {
-      const contents = await resources.read(env, String(call.params?.uri ?? ""), await seeing(env, who));
+      const uri = String(call.params?.uri ?? "");
+      // App Store icons are shown for store apps before the user adds them to their library.
+      const contents = await resources.read(env, uri, await seeing(env, who, uri.startsWith("ui://icons/")));
       return JSON.stringify(contents ? mcp.reply(call.id, { contents: [contents] }) : mcp.error(call.id, -32002, "There's no such resource."));
     }
     case "tools/call":
@@ -232,11 +234,11 @@ async function tasks(env: Env, input: Input, who: Principal, link: boolean): Pro
   return JSON.stringify(mcp.error(call.id, -32602, "Failed to retrieve task: Task not found"));
 }
 
-/** Deployed apps visible to `who`. */
-async function seeing(env: Env, who: Principal): Promise<Built[]> {
+/** Deployed apps visible to `who` (plus App Store apps when `includeStore` is set for icon reads). */
+async function seeing(env: Env, who: Principal, includeStore = false): Promise<Built[]> {
   const { apps } = await deployedApps(env);
   const viewer = new Viewer(env, who.subject);
-  return (await Promise.all(apps.map(async (app) => ((await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
+  return (await Promise.all(apps.map(async (app) => ((includeStore && stored(app)) || (await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
 }
 
 /** `tools/list`: One Core's tools plus every visible app's tools and screen routes. */
