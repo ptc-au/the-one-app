@@ -1,12 +1,16 @@
-//! A device's host of an app's functions, in QuickJS (rquickjs), the engine the renderer runs an app's screens in, with
-//! the Web APIs AWS's LLRT implements on it and `one.js` (`js/one.js`) over the primitives a device gives (`js/device.js`):
-//! `fetch`, `call` (the device's own bindings, `crate::device::Device::given`, and `env.IMAGES`), a timer, bytes, the time and
-//! randomness. It gives no `sql`, `alarm` or `actor` of the network's Actors, and nothing of what only a server gives:
-//! a function that reaches one fails at its first ask with `ELSEWHERE`, which its caller hands on to where it's placed.
+//! Device-side QuickJS runtime (`rquickjs`) for app functions placed on a user's machine.
 //!
-//! One thread runs it all, each app (a version of it) in a runtime of its own, as a thread of the V8 runtime (`node`) runs
-//! its isolate. What waits (a request, a command, a timer) is a task on the thread's own tokio runtime, which tells the
-//! loop what it got, and the loop settles the promise that asked for it. A call ends once its function has answered.
+//! Runs a single QuickJS thread hosting one `AsyncRuntime` per loaded app version. Async host work
+//! (`fetch`, device bindings via `Device::given`, `env.IMAGES`, timers) executes off-thread on the
+//! thread's tokio runtime and settles JS promises via `Command::Settle`.
+//!
+//! Safety bounds per app/call:
+//! - Per-call JS CPU budget (`CPU_BUDGET`) enforced via `set_interrupt_handler` across turns so a
+//!   tight loop in one app cannot freeze other device tools on the shared thread.
+//! - Microtask-drain cap (`MAX_MICROTASKS`) per turn so an endless promise chain cannot spin forever.
+//! - Per-call `HostBlob` scoping (`Kept`) so blobs free as soon as their call ends, even while
+//!   `setInterval` timers or other calls remain active.
+//! - `clearTimeout`/`clearInterval` abort the underlying `tokio::time::sleep` task immediately.
 use crate::bindings::PlatformCall;
 use crate::device::Device;
 use anyhow::{Context as _, Result};
@@ -15,76 +19,219 @@ use futures_lite::future::block_on;
 use rquickjs::function::This;
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
-use rquickjs::{AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Function, Module, Object, Persistent, TypedArray, Value};
+use rquickjs::{AsyncContext, AsyncRuntime, CatchResultExt, Ctx, Exception, Function, Module, Object, Persistent, TypedArray, Value};
 use serde_json::{Value as Json, json};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
-/// `one.js` and the device's side of it (`device.js`), as modules of the host's own.
+/// Built-in runtime modules exposed under the `one:` scheme.
 const ONE: &str = include_str!("../js/one.js");
 const DEVICE: &str = include_str!("../js/device.js");
 
-/// What an app may use of memory and stack: for one that runs away, not a budget.
+/// Memory and stack caps per app runtime to stop runaway allocations.
 const MEMORY: usize = 512 << 20;
 const STACK: usize = 1 << 20;
 
-/// How long an idle app runtime stays loaded before being dropped to reclaim memory.
-const IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+/// Drop an idle app runtime after 60 seconds with no active calls or pending asks.
+const IDLE: Duration = Duration::from_secs(60);
 
-/// The bytes an app's code keeps in the host (`blob`, `read`, `size` in `device.js`), by id, until nothing of it runs.
+/// Maximum JS CPU time a single call (or module load) may spend on the shared QuickJS thread.
+/// Telemetry (72h `one-edge` spans) shows fastest device calls complete in 150–600 ms total
+/// wall-clock (network + native I/O included) and `remote-shell run` p50 is 1.4 s / p95 is 5.6 s;
+/// because I/O (`SHELL`, `FILES`, `DESKTOP`, `IMAGES`, `FETCH`) runs off-thread on tokio, pure JS
+/// CPU per call is a few milliseconds. A 5 s CPU budget leaves ample headroom for heavy JSON or
+/// cold TypeScript compilation on loaded laptops/phones while keeping worst-case stalls well below
+/// RPC timeouts.
+const CPU_BUDGET: Duration = Duration::from_secs(5);
+
+/// Maximum QuickJS microtasks drained in a single turn before failing the app as stuck.
+const MAX_MICROTASKS: usize = 10_000;
+
+/// Per-runtime interrupt deadline shared lock-free with QuickJS's interrupt handler.
+struct Budget {
+    epoch: Instant,
+    /// Nanoseconds since `epoch`, or `0` when disarmed.
+    deadline_ns: AtomicU64,
+    tripped: AtomicBool,
+}
+
+impl Budget {
+    fn new() -> Self {
+        Self { epoch: Instant::now(), deadline_ns: AtomicU64::new(0), tripped: AtomicBool::new(false) }
+    }
+
+    fn arm(&self, remaining: Duration) -> Instant {
+        let now = Instant::now();
+        let now_ns = u64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(u64::MAX);
+        let add_ns = u64::try_from(remaining.as_nanos()).unwrap_or(u64::MAX);
+        let deadline = now_ns.saturating_add(add_ns).max(1);
+        self.tripped.store(false, Ordering::Relaxed);
+        self.deadline_ns.store(deadline, Ordering::Relaxed);
+        now
+    }
+
+    fn disarm(&self) {
+        self.deadline_ns.store(0, Ordering::Relaxed);
+    }
+
+    fn check(&self) -> bool {
+        let deadline = self.deadline_ns.load(Ordering::Relaxed);
+        if deadline == 0 {
+            return false;
+        }
+        let now_ns = u64::try_from(self.epoch.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        if now_ns >= deadline {
+            self.tripped.store(true, Ordering::Relaxed);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn tripped(&self) -> bool {
+        self.tripped.load(Ordering::Relaxed)
+    }
+}
+
+/// RAII guard that arms `Budget` for one JS turn and always disarms it on exit.
+struct BudgetGuard<'a> {
+    budget: &'a Budget,
+    started: Instant,
+}
+
+impl<'a> BudgetGuard<'a> {
+    fn arm(budget: &'a Budget, remaining: Duration) -> Self {
+        let started = budget.arm(remaining);
+        Self { budget, started }
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.started.elapsed()
+    }
+}
+
+impl Drop for BudgetGuard<'_> {
+    fn drop(&mut self) {
+        self.budget.disarm();
+    }
+}
+
+/// Host-managed byte buffers (`HostBlob`), scoped to each call's id so they free when that call ends.
 #[derive(Default)]
 struct Kept {
     next: u64,
     by_id: HashMap<u64, Bytes>,
+    by_call: HashMap<Option<u64>, Vec<u64>>,
 }
 
 impl Kept {
-    fn put(&mut self, bytes: Bytes) -> u64 {
+    fn put(&mut self, call: Option<u64>, bytes: Bytes) -> u64 {
         self.next += 1;
-        self.by_id.insert(self.next, bytes);
-        self.next
+        let id = self.next;
+        self.by_id.insert(id, bytes);
+        self.by_call.entry(call).or_default().push(id);
+        id
+    }
+
+    fn release(&mut self, id: u64) {
+        self.by_id.remove(&id);
+    }
+
+    fn release_call(&mut self, call: u64) {
+        if let Some(ids) = self.by_call.remove(&Some(call)) {
+            for id in ids {
+                self.by_id.remove(&id);
+            }
+        }
+    }
+
+    fn clear_unscoped(&mut self) {
+        if let Some(ids) = self.by_call.remove(&None) {
+            for id in ids {
+                self.by_id.remove(&id);
+            }
+        }
+    }
+
+    fn clear(&mut self) {
+        self.by_id.clear();
+        self.by_call.clear();
     }
 }
 
-/// What an app's function answers: its value as JSON text, or why it failed (`failure` in `device.js`).
+/// Aborts its tokio task when dropped (on timer clear or app eviction).
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Pending async host operation (`fetch`, `call`, `sleep`).
+struct Ask {
+    resolve: Persistent<Function<'static>>,
+    reject: Persistent<Function<'static>>,
+    call: Option<u64>,
+    is_sleep: bool,
+    _abort: AbortOnDrop,
+}
+
+enum SettleError {
+    CpuBudget,
+    MicrotaskLimit,
+    Exception(String),
+}
+
+fn cpu_budget_error(app: &str) -> String {
+    format!("app '{app}' exceeded its QuickJS CPU budget of {} ms", CPU_BUDGET.as_millis())
+}
+
+fn microtask_limit_error(app: &str) -> String {
+    format!("app '{app}' exceeded the QuickJS microtask limit ({MAX_MICROTASKS} pending jobs per turn)")
+}
+
+/// Result of a device-side app call: JSON value on success, or JSON-encoded error details.
 pub type Answer = Result<Json, String>;
 
 enum Command {
     Load { app: String, files: BTreeMap<String, Vec<u8>>, entry: String, done: oneshot::Sender<Result<String>> },
     Loaded { app: String, reply: oneshot::Sender<bool> },
     Call { app: String, export: String, args: Json, subject: Option<String>, caller: Option<Json>, reply: oneshot::Sender<Option<Answer>> },
-    /// What a binding an app waited on got: its value, and the bytes it came with.
+    /// Completion of an off-thread host ask (`fetch`, `call`, or `sleep`).
     Settle { generation: u64, id: u64, got: Result<(Json, Option<Bytes>), String> },
 }
 
-/// A device's QuickJS host, started as an app's function is first asked for.
+/// Handle to the single background QuickJS runtime thread.
 pub struct Quick {
     tx: mpsc::UnboundedSender<Command>,
 }
 
 impl Quick {
-    /// Starts its thread. `device` answers the device's own bindings, and `said` is what `env.DEVICE` says (`Device::said`).
+    /// Starts the QuickJS thread. `device` handles device-only bindings.
     pub fn start(device: Arc<Device>) -> Quick {
         let (tx, rx) = mpsc::unbounded_channel();
         let own = tx.clone();
         std::thread::Builder::new()
             .name("quickjs".into())
             .spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a runtime");
+                let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio runtime for quickjs");
                 rt.block_on(run(device, own, rx));
             })
-            .expect("a thread starts");
+            .expect("quickjs thread starts");
         Quick { tx }
     }
 
-    /// Loads `app`'s version: its manifest, tools and triggers, as JSON (`describe` in `js/one.js`).
+    /// Loads `app` and returns its JSON manifest (`describe` in `js/one.js`).
     pub async fn load(&self, app: &str, files: BTreeMap<String, Vec<u8>>, entry: &str) -> Result<String> {
         let (done, wait) = oneshot::channel();
         let _ = self.tx.send(Command::Load { app: app.into(), files, entry: entry.into(), done });
-        wait.await.context("its thread stopped")?
+        wait.await.context("quickjs thread stopped")?
     }
 
     /// Returns whether `app` currently has a live runtime loaded.
@@ -94,8 +241,8 @@ impl Quick {
         wait.await.unwrap_or(false)
     }
 
-    /// Runs `export` of `app` as the version last loaded, for `subject`, as `caller` (`one.d.ts`'s `Caller`).
-    /// Returns `None` if `app` is not currently loaded (e.g. evicted after being idle).
+    /// Invokes `export` on the currently loaded version of `app`.
+    /// Returns `None` if `app` is not loaded (for example, after idle eviction or budget eviction).
     pub fn call(
         &self,
         app: &str,
@@ -113,32 +260,60 @@ impl Quick {
             caller: caller.cloned(),
             reply,
         });
-        async move { wait.await.unwrap_or_else(|_| Some(Err("its thread stopped".to_string()))) }
+        async move { wait.await.unwrap_or_else(|_| Some(Err("quickjs thread stopped".to_string()))) }
     }
 }
 
-/// One loaded version of an app: its runtime, and what it waits on.
+/// One loaded version of an app: its QuickJS runtime, in-flight calls, and pending asks.
+/// Field order ensures JS `Persistent` handles in `asks` drop before `context` and `runtime`.
 struct App {
-    /// Its callbacks, which hold its context's values, drop before its runtime.
-    asks: Rc<RefCell<HashMap<u64, (Persistent<Function<'static>>, Persistent<Function<'static>>)>>>,
+    name: String,
+    asks: Rc<RefCell<HashMap<u64, Ask>>>,
     calls: Rc<RefCell<HashMap<u64, oneshot::Sender<Option<Answer>>>>>,
+    /// Active calls (including `waitUntil` phase) mapped to cumulative JS CPU time spent so far.
+    live_calls: Rc<RefCell<HashMap<u64, Duration>>>,
+    /// Call currently running JS on the QuickJS thread, used to scope blobs and asks.
+    active_call: Rc<Cell<Option<u64>>>,
     blobs: Rc<RefCell<Kept>>,
+    budget: Arc<Budget>,
     last_used: tokio::time::Instant,
     context: AsyncContext,
     runtime: AsyncRuntime,
 }
 
-/// The message of what a device doesn't give, as `one.js` says it, for a binding this host has no primitive of.
+impl App {
+    fn is_idle(&self) -> bool {
+        self.calls.borrow().is_empty() && self.live_calls.borrow().is_empty() && self.asks.borrow().is_empty()
+    }
+}
+
+/// StatusError payload for bindings not available on a device host.
 fn elsewhere(what: &str) -> String {
     json!({ "name": "StatusError", "code": "failed_precondition", "reason": "ELSEWHERE", "message": format!("This device has no {what}: a function that reaches it is placed where it is (its placement).") })
         .to_string()
+}
+
+/// Fails all in-flight calls for `generation` with `message` and evicts its runtime so the
+/// shared QuickJS thread stays healthy for other apps and reloads cleanly on the next call.
+fn fail_and_evict(apps: &mut HashMap<u64, App>, current: &mut HashMap<String, u64>, generation: u64, message: String) {
+    let error = json!({ "name": "Error", "message": message }).to_string();
+    if let Some(loaded) = apps.remove(&generation) {
+        for (_, reply) in loaded.calls.borrow_mut().drain() {
+            let _ = reply.send(Some(Err(error.clone())));
+        }
+        // Clear callbacks (aborting pending tasks) and blobs before the runtime drops.
+        loaded.asks.borrow_mut().clear();
+        loaded.blobs.borrow_mut().clear();
+        loaded.live_calls.borrow_mut().clear();
+    }
+    current.retain(|_, g| *g != generation);
 }
 
 async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: mpsc::UnboundedReceiver<Command>) {
     let mut apps: HashMap<u64, App> = HashMap::new();
     let mut current: HashMap<String, u64> = HashMap::new();
     let mut generations = 0u64;
-    let mut sweep = tokio::time::interval(std::time::Duration::from_secs(15));
+    let mut sweep = tokio::time::interval(Duration::from_secs(15));
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         let command = tokio::select! {
@@ -151,9 +326,7 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                 let expired: Vec<u64> = apps
                     .iter()
                     .filter(|(g, a)| {
-                        a.calls.borrow().is_empty()
-                            && a.asks.borrow().is_empty()
-                            && (current.values().all(|c| c != *g) || now.saturating_duration_since(a.last_used) >= IDLE)
+                        a.is_idle() && (current.values().all(|c| c != *g) || now.saturating_duration_since(a.last_used) >= IDLE)
                     })
                     .map(|(g, _)| *g)
                     .collect();
@@ -172,7 +345,7 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                     apps.insert(generations, loaded);
                     if let Some(old) = current.insert(app, generations) {
                         // Drop a replaced version once it has no in-flight calls or pending host asks.
-                        if apps.get(&old).is_some_and(|old| old.calls.borrow().is_empty() && old.asks.borrow().is_empty()) {
+                        if apps.get(&old).is_some_and(App::is_idle) {
                             apps.remove(&old);
                         }
                     }
@@ -184,54 +357,168 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
                 let _ = reply.send(loaded);
             }
             Command::Call { app, export, args, subject, caller, reply } => {
-                let Some(loaded) = current.get(&app).and_then(|g| apps.get_mut(g)) else {
+                let Some(&generation) = current.get(&app) else {
+                    let _ = reply.send(None);
+                    continue;
+                };
+                let Some(loaded) = apps.get_mut(&generation) else {
                     let _ = reply.send(None);
                     continue;
                 };
                 loaded.last_used = tokio::time::Instant::now();
-                static IDS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                let id = IDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                static IDS: AtomicU64 = AtomicU64::new(1);
+                let id = IDS.fetch_add(1, Ordering::Relaxed);
                 loaded.calls.borrow_mut().insert(id, reply);
+                loaded.live_calls.borrow_mut().insert(id, Duration::ZERO);
                 let caller = caller.map(|c| c.to_string()).unwrap_or_default();
-                let sent = block_on(loaded.context.with(|ctx| -> Result<()> {
-                    let device: Object = ctx.eval("globalThis[Symbol.for('one.device')]").map_err(|e| anyhow::anyhow!("{e}"))?;
-                    let call: Function = device.get("call").map_err(|e| anyhow::anyhow!("{e}"))?;
-                    call.call::<_, ()>((This(device), id as f64, app, export, args.to_string(), subject, caller)).catch(&ctx).map_err(|e| anyhow::anyhow!("{e}"))
-                }));
-                if let Err(why) = sent
-                    && let Some(reply) = loaded.calls.borrow_mut().remove(&id)
-                {
-                    let _ = reply.send(Some(Err(json!({ "name": "Error", "message": format!("{why:#}") }).to_string())));
+
+                let (sent, settled, tripped, elapsed) = {
+                    loaded.active_call.set(Some(id));
+                    let guard = BudgetGuard::arm(&loaded.budget, CPU_BUDGET);
+                    let sent = block_on(loaded.context.with(|ctx| -> Result<()> {
+                        let device: Object = ctx.eval("globalThis[Symbol.for('one.device')]").map_err(|e| anyhow::anyhow!("{e}"))?;
+                        let call: Function = device.get("call").map_err(|e| anyhow::anyhow!("{e}"))?;
+                        call.call::<_, ()>((This(device), id as f64, app.clone(), export, args.to_string(), subject, caller))
+                            .catch(&ctx)
+                            .map_err(|e| anyhow::anyhow!("{e}"))
+                    }));
+                    let settled = if sent.is_ok() && !loaded.budget.tripped() { settle(loaded) } else { Ok(()) };
+                    let tripped = loaded.budget.tripped();
+                    let elapsed = guard.elapsed();
+                    drop(guard);
+                    loaded.active_call.set(None);
+                    (sent, settled, tripped, elapsed)
+                };
+
+                if tripped || matches!(settled, Err(SettleError::CpuBudget)) {
+                    fail_and_evict(&mut apps, &mut current, generation, cpu_budget_error(&app));
+                    continue;
                 }
-                settle(loaded);
+                if matches!(settled, Err(SettleError::MicrotaskLimit)) {
+                    fail_and_evict(&mut apps, &mut current, generation, microtask_limit_error(&app));
+                    continue;
+                }
+                if let Err(why) = sent {
+                    loaded.live_calls.borrow_mut().remove(&id);
+                    loaded.blobs.borrow_mut().release_call(id);
+                    if let Some(reply) = loaded.calls.borrow_mut().remove(&id) {
+                        let _ = reply.send(Some(Err(json!({ "name": "Error", "message": format!("{why:#}") }).to_string())));
+                    }
+                    maybe_gc(loaded);
+                    continue;
+                }
+                if let Err(SettleError::Exception(msg)) = settled {
+                    eprintln!("quickjs: uncaught job error in {app}: {msg}");
+                    fail_and_evict(&mut apps, &mut current, generation, format!("app '{app}' failed in QuickJS: {msg}"));
+                    continue;
+                }
+                let exceeded = {
+                    let mut live = loaded.live_calls.borrow_mut();
+                    if let Some(used) = live.get_mut(&id) {
+                        *used += elapsed;
+                        *used >= CPU_BUDGET
+                    } else {
+                        false
+                    }
+                };
+                if exceeded {
+                    fail_and_evict(&mut apps, &mut current, generation, cpu_budget_error(&app));
+                    continue;
+                }
+                maybe_gc(loaded);
             }
             Command::Settle { generation, id, got } => {
                 let Some(loaded) = apps.get_mut(&generation) else { continue };
-                let Some((resolve, reject)) = loaded.asks.borrow_mut().remove(&id) else { continue };
+                let Some(ask) = loaded.asks.borrow_mut().remove(&id) else { continue };
                 loaded.last_used = tokio::time::Instant::now();
-                let told = block_on(loaded.context.with(|ctx| -> rquickjs::Result<()> {
-                    match got {
-                        Ok((mut value, bytes)) => {
-                            if let Some(bytes) = bytes {
-                                let blob = loaded.blobs.borrow_mut().put(bytes);
-                                if let Some(value) = value.as_object_mut() {
-                                    value.insert("blob".into(), json!(blob));
-                                } else if value.is_null() {
-                                    value = json!({ "blob": blob });
-                                }
-                            }
-                            let text = if value.is_null() { String::new() } else { value.to_string() };
-                            resolve.restore(&ctx)?.call::<_, ()>((text,))
-                        }
-                        Err(why) => reject.restore(&ctx)?.call::<_, ()>((why,)),
+                let owner = ask.call.filter(|c| loaded.live_calls.borrow().contains_key(c));
+                let remaining = match owner {
+                    Some(c) => {
+                        let used = loaded.live_calls.borrow().get(&c).copied().unwrap_or(Duration::ZERO);
+                        CPU_BUDGET.saturating_sub(used)
                     }
-                }));
-                if let Err(why) = told {
-                    eprintln!("quickjs: couldn't tell {generation}'s call of what it got: {why}");
+                    None => CPU_BUDGET,
+                };
+                if remaining.is_zero() {
+                    let app_name = loaded.name.clone();
+                    fail_and_evict(&mut apps, &mut current, generation, cpu_budget_error(&app_name));
+                    continue;
                 }
-                settle(loaded);
+
+                let (told, settled, tripped, elapsed) = {
+                    loaded.active_call.set(owner);
+                    let guard = BudgetGuard::arm(&loaded.budget, remaining);
+                    let told = block_on(loaded.context.with(|ctx| -> rquickjs::Result<()> {
+                        match got {
+                            Ok((mut value, bytes)) => {
+                                if let Some(bytes) = bytes {
+                                    let blob = loaded.blobs.borrow_mut().put(owner, bytes);
+                                    if let Some(value) = value.as_object_mut() {
+                                        value.insert("blob".into(), json!(blob));
+                                    } else if value.is_null() {
+                                        value = json!({ "blob": blob });
+                                    }
+                                }
+                                let text = if value.is_null() { String::new() } else { value.to_string() };
+                                ask.resolve.restore(&ctx)?.call::<_, ()>((text,))
+                            }
+                            Err(why) => ask.reject.restore(&ctx)?.call::<_, ()>((why,)),
+                        }
+                    }));
+                    let settled = if told.is_ok() && !loaded.budget.tripped() { settle(loaded) } else { Ok(()) };
+                    let tripped = loaded.budget.tripped();
+                    let elapsed = guard.elapsed();
+                    drop(guard);
+                    loaded.active_call.set(None);
+                    (told, settled, tripped, elapsed)
+                };
+
+                if tripped || matches!(settled, Err(SettleError::CpuBudget)) {
+                    let app_name = loaded.name.clone();
+                    fail_and_evict(&mut apps, &mut current, generation, cpu_budget_error(&app_name));
+                    continue;
+                }
+                if matches!(settled, Err(SettleError::MicrotaskLimit)) {
+                    let app_name = loaded.name.clone();
+                    fail_and_evict(&mut apps, &mut current, generation, microtask_limit_error(&app_name));
+                    continue;
+                }
+                if let Err(why) = told {
+                    eprintln!("quickjs: failed to settle ask {id} in {}: {why}", loaded.name);
+                    if let Some(c) = owner {
+                        loaded.live_calls.borrow_mut().remove(&c);
+                        loaded.blobs.borrow_mut().release_call(c);
+                        if let Some(reply) = loaded.calls.borrow_mut().remove(&c) {
+                            let _ = reply.send(Some(Err(json!({ "name": "Error", "message": format!("{why}") }).to_string())));
+                        }
+                    }
+                } else if let Err(SettleError::Exception(msg)) = settled {
+                    let app_name = loaded.name.clone();
+                    eprintln!("quickjs: uncaught job error in {app_name}: {msg}");
+                    fail_and_evict(&mut apps, &mut current, generation, format!("app '{app_name}' failed in QuickJS: {msg}"));
+                    continue;
+                } else if let Some(c) = owner {
+                    let exceeded = {
+                        let mut live = loaded.live_calls.borrow_mut();
+                        if let Some(used) = live.get_mut(&c) {
+                            *used += elapsed;
+                            *used >= CPU_BUDGET
+                        } else {
+                            false
+                        }
+                    };
+                    if exceeded {
+                        let app_name = loaded.name.clone();
+                        fail_and_evict(&mut apps, &mut current, generation, cpu_budget_error(&app_name));
+                        continue;
+                    }
+                } else if loaded.asks.borrow().values().all(|a| a.call.is_some() || a.is_sleep) {
+                    loaded.blobs.borrow_mut().clear_unscoped();
+                }
+
+                maybe_gc(loaded);
                 // Drop a replaced version once its remaining work finishes.
-                if current.values().all(|g| *g != generation) && apps.get(&generation).is_some_and(|a| a.calls.borrow().is_empty() && a.asks.borrow().is_empty()) {
+                if current.values().all(|g| *g != generation) && apps.get(&generation).is_some_and(App::is_idle) {
                     apps.remove(&generation);
                 }
             }
@@ -239,74 +526,133 @@ async fn run(device: Arc<Device>, own: mpsc::UnboundedSender<Command>, mut rx: m
     }
 }
 
-/// Drains pending QuickJS jobs, clears temporary host blobs, and runs GC when idle.
-fn settle(app: &App) {
-    while block_on(app.runtime.execute_pending_job()).unwrap_or(false) {}
-    if app.calls.borrow().is_empty() && app.asks.borrow().is_empty() {
-        app.blobs.borrow_mut().by_id.clear();
+/// Drains pending QuickJS microtasks up to `MAX_MICROTASKS`, stopping on CPU budget or uncaught errors.
+fn settle(app: &App) -> Result<(), SettleError> {
+    let mut drained = 0usize;
+    loop {
+        match block_on(app.runtime.execute_pending_job()) {
+            Ok(true) => {
+                drained += 1;
+                if app.budget.tripped() {
+                    return Err(SettleError::CpuBudget);
+                }
+                if drained >= MAX_MICROTASKS {
+                    return Err(SettleError::MicrotaskLimit);
+                }
+            }
+            Ok(false) => return Ok(()),
+            Err(err) => {
+                if app.budget.tripped() {
+                    return Err(SettleError::CpuBudget);
+                }
+                let message = block_on(err.0.with(|ctx| rquickjs::CaughtError::from_error(&ctx, rquickjs::Error::Exception).to_string()));
+                return Err(SettleError::Exception(message));
+            }
+        }
+    }
+}
+
+/// Runs QuickJS GC and clears any leftover unscoped blobs once an app has no active work.
+fn maybe_gc(app: &App) {
+    if app.is_idle() {
+        app.blobs.borrow_mut().clear();
         block_on(app.runtime.run_gc());
     }
 }
 
-/// Makes a runtime of `app`'s version, loads its module and describes it.
+/// Creates an isolated QuickJS runtime for `app`, imports its module, and returns its manifest.
 fn start(device: &Arc<Device>, own: &mpsc::UnboundedSender<Command>, generation: u64, app: &str, files: BTreeMap<String, Vec<u8>>, entry: &str) -> Result<(App, String)> {
     let runtime = AsyncRuntime::new()?;
+    let budget = Arc::new(Budget::new());
+    let check = budget.clone();
     let source_files = Arc::new(std::sync::Mutex::new(files));
     block_on(async {
         runtime.set_memory_limit(MEMORY).await;
         runtime.set_max_stack_size(STACK).await;
         runtime.set_loader(Resolve, Modules { files: source_files.clone() }).await;
+        runtime.set_interrupt_handler(Some(Box::new(move || check.check()))).await;
     });
     let context = block_on(AsyncContext::full(&runtime))?;
-    let loaded = App { asks: Rc::default(), calls: Rc::default(), blobs: Rc::default(), last_used: tokio::time::Instant::now(), context, runtime };
+    let loaded = App {
+        name: app.to_string(),
+        asks: Rc::default(),
+        calls: Rc::default(),
+        live_calls: Rc::default(),
+        active_call: Rc::new(Cell::new(None)),
+        blobs: Rc::default(),
+        budget,
+        last_used: tokio::time::Instant::now(),
+        context,
+        runtime,
+    };
     let said = json!({ "device": device.said() }).to_string();
     let why = |e: rquickjs::CaughtError| anyhow::anyhow!("{e}");
-    // Its modules run until they wait; what they threw is in their promises.
-    let imports = block_on(loaded.context.with(|ctx| -> Result<_> {
-        let host = host(&ctx, device, own, generation, app, &loaded).map_err(|e| anyhow::anyhow!("{e}"))?;
-        ctx.globals().set("__host", host).map_err(|e| anyhow::anyhow!("{e}"))?;
-        web(&ctx).catch(&ctx).map_err(why)?;
-        let device = Module::import(&ctx, "one:device.js").catch(&ctx).map_err(why)?;
-        let app = Module::import(&ctx, format!("app:{entry}")).catch(&ctx).map_err(why)?;
-        Ok((Persistent::save(&ctx, device), Persistent::save(&ctx, app)))
-    }))?;
-    settle(&loaded);
-    // Free uncompressed source files once modules are loaded and compiled.
-    source_files.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    let described = block_on(loaded.context.with(|ctx| -> Result<String> {
-        let mut namespace = None;
-        for (name, promise) in [("device.js", imports.0), (entry, imports.1)] {
-            match promise.restore(&ctx).map_err(|e| anyhow::anyhow!("{e}"))?.result::<Value>() {
-                Some(Err(error)) => return Err(anyhow::anyhow!("{name}: {}", rquickjs::CaughtError::from_error(&ctx, error))),
-                None => anyhow::bail!("{name} didn't finish loading"),
-                Some(Ok(loaded)) => namespace = Some(loaded),
-            }
+
+    let described = {
+        let _guard = BudgetGuard::arm(&loaded.budget, CPU_BUDGET);
+        // Import host and app modules; top-level rejections surface in the returned promises.
+        let imports = block_on(loaded.context.with(|ctx| -> Result<_> {
+            let host = host(&ctx, device, own, generation, app, &loaded).map_err(|e| anyhow::anyhow!("{e}"))?;
+            ctx.globals().set("__host", host).map_err(|e| anyhow::anyhow!("{e}"))?;
+            web(&ctx).catch(&ctx).map_err(why)?;
+            let device = Module::import(&ctx, "one:device.js").catch(&ctx).map_err(why)?;
+            let app = Module::import(&ctx, format!("app:{entry}")).catch(&ctx).map_err(why)?;
+            Ok((Persistent::save(&ctx, device), Persistent::save(&ctx, app)))
+        }));
+        // Free uncompressed source files once modules are loaded and compiled.
+        source_files.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        if loaded.budget.tripped() {
+            anyhow::bail!("{} while loading", cpu_budget_error(app));
         }
-        let namespace = namespace.context("its module")?;
-        let device: Object = ctx.eval("globalThis[Symbol.for('one.device')]").map_err(|e| anyhow::anyhow!("{e}"))?;
-        let network: Function = device.get("network").map_err(|e| anyhow::anyhow!("{e}"))?;
-        network.call::<_, ()>((This(device.clone()), said)).catch(&ctx).map_err(why)?;
-        let load: Function = device.get("load").map_err(|e| anyhow::anyhow!("{e}"))?;
-        load.call::<_, String>((This(device), app, namespace)).catch(&ctx).map_err(why)
-    }))?;
+        let imports = imports?;
+        match settle(&loaded) {
+            Ok(()) => {}
+            Err(SettleError::CpuBudget) => anyhow::bail!("{} while loading", cpu_budget_error(app)),
+            Err(SettleError::MicrotaskLimit) => anyhow::bail!("{} while loading", microtask_limit_error(app)),
+            Err(SettleError::Exception(msg)) => anyhow::bail!("app '{app}' failed while loading: {msg}"),
+        }
+        let described = block_on(loaded.context.with(|ctx| -> Result<String> {
+            let mut namespace = None;
+            for (name, promise) in [("device.js", imports.0), (entry, imports.1)] {
+                match promise.restore(&ctx).map_err(|e| anyhow::anyhow!("{e}"))?.result::<Value>() {
+                    Some(Err(error)) => return Err(anyhow::anyhow!("{name}: {}", rquickjs::CaughtError::from_error(&ctx, error))),
+                    None => anyhow::bail!("{name} didn't finish loading"),
+                    Some(Ok(loaded)) => namespace = Some(loaded),
+                }
+            }
+            let namespace = namespace.context("app module namespace missing")?;
+            let device: Object = ctx.eval("globalThis[Symbol.for('one.device')]").map_err(|e| anyhow::anyhow!("{e}"))?;
+            let network: Function = device.get("network").map_err(|e| anyhow::anyhow!("{e}"))?;
+            network.call::<_, ()>((This(device.clone()), said)).catch(&ctx).map_err(why)?;
+            let load: Function = device.get("load").map_err(|e| anyhow::anyhow!("{e}"))?;
+            load.call::<_, String>((This(device), app, namespace)).catch(&ctx).map_err(why)
+        }));
+        if loaded.budget.tripped() {
+            anyhow::bail!("{} while loading", cpu_budget_error(app));
+        }
+        described?
+    };
+
     block_on(loaded.runtime.run_gc());
     Ok((loaded, described))
 }
 
-/// What `device.js` asks of its host: what waits (`ask`), the bytes it keeps, its log, and the end of a call (`done`).
+/// Installs the `__host` bridge object consumed by `device.js`.
 fn host<'js>(ctx: &Ctx<'js>, device: &Arc<Device>, own: &mpsc::UnboundedSender<Command>, generation: u64, app: &str, loaded: &App) -> rquickjs::Result<Object<'js>> {
-    let (asks, calls, blobs) = (&loaded.asks, &loaded.calls, &loaded.blobs);
+    let (asks, calls, live_calls, active_call, blobs) = (&loaded.asks, &loaded.calls, &loaded.live_calls, &loaded.active_call, &loaded.blobs);
     let host = Object::new(ctx.clone())?;
     let next = Rc::new(Cell::new(1u64));
     {
-        let (device, own, asks, blobs, app) = (device.clone(), own.clone(), asks.clone(), blobs.clone(), app.to_string());
+        let (device, own, asks, live_calls, active_call, blobs, app) =
+            (device.clone(), own.clone(), asks.clone(), live_calls.clone(), active_call.clone(), blobs.clone(), app.to_string());
         host.set(
             "ask",
-            Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String, args: String, resolve: Function<'js>, reject: Function<'js>| {
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, name: String, args: String, resolve: Function<'js>, reject: Function<'js>| -> rquickjs::Result<f64> {
+                let args: Json = serde_json::from_str(&args).map_err(|e| Exception::throw_message(&ctx, &format!("invalid host ask args: {e}")))?;
                 let id = next.get();
                 next.set(id + 1);
-                asks.borrow_mut().insert(id, (Persistent::save(&ctx, resolve), Persistent::save(&ctx, reject)));
-                let args: Json = serde_json::from_str(&args).unwrap_or(Json::Null);
+                let call = active_call.get().filter(|c| live_calls.borrow().contains_key(c));
+                let is_sleep = name == "sleep";
                 let held = |args: &Json| {
                     let kept = blobs.borrow();
                     ::images::referenced_blobs(args).into_iter().filter_map(|b| kept.by_id.get(&b).map(|bytes| (b, bytes.clone()))).collect::<HashMap<u64, Bytes>>()
@@ -318,47 +664,93 @@ fn host<'js>(ctx: &Ctx<'js>, device: &Arc<Device>, own: &mpsc::UnboundedSender<C
                     other => Work::Unknown(other.to_owned()),
                 };
                 let (device, own, app) = (device.clone(), own.clone(), app.clone());
-                tokio::spawn(async move {
+                let handle = tokio::spawn(async move {
                     let got = work.run(&device, &app).await;
                     let _ = own.send(Command::Settle { generation, id, got });
                 });
+                asks.borrow_mut().insert(
+                    id,
+                    Ask {
+                        resolve: Persistent::save(&ctx, resolve),
+                        reject: Persistent::save(&ctx, reject),
+                        call,
+                        is_sleep,
+                        _abort: AbortOnDrop(handle.abort_handle()),
+                    },
+                );
+                Ok(id as f64)
             }),
         )?;
     }
     {
-        let blobs = blobs.clone();
+        let asks = asks.clone();
+        host.set(
+            "cancel",
+            Function::new(ctx.clone(), move |id: f64| {
+                // Removing the Ask drops it, which aborts the underlying tokio task.
+                asks.borrow_mut().remove(&(id as u64));
+            }),
+        )?;
+    }
+    {
+        let (blobs, live_calls, active_call) = (blobs.clone(), live_calls.clone(), active_call.clone());
         host.set(
             "blob",
-            Function::new(ctx.clone(), move |bytes: TypedArray<'js, u8>| {
-                // SAFETY: the bytes are read before anything else of this context runs.
-                let copied = Bytes::copy_from_slice(unsafe { bytes.as_bytes() }.unwrap_or_default());
-                blobs.borrow_mut().put(copied) as f64
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, bytes: TypedArray<'js, u8>| -> rquickjs::Result<f64> {
+                // SAFETY: bytes are copied immediately before any other JS in this context runs.
+                let slice = unsafe { bytes.as_bytes() }.ok_or_else(|| Exception::throw_type(&ctx, "detached ArrayBuffer"))?;
+                let copied = Bytes::copy_from_slice(slice);
+                let call = active_call.get().filter(|c| live_calls.borrow().contains_key(c));
+                Ok(blobs.borrow_mut().put(call, copied) as f64)
             }),
         )?;
     }
     {
-        let (blobs, sizes) = (blobs.clone(), blobs.clone());
+        let (blobs, sizes, release) = (blobs.clone(), blobs.clone(), blobs.clone());
         host.set(
             "read",
             Function::new(ctx.clone(), move |ctx: Ctx<'js>, id: f64, at: f64, len: f64| -> rquickjs::Result<TypedArray<'js, u8>> {
-                let blobs = blobs.borrow();
-                let bytes = blobs.by_id.get(&(id as u64)).ok_or_else(|| rquickjs::Exception::throw_message(&ctx, "that blob isn't kept any more"))?;
-                let (from, to) = ((at as usize).min(bytes.len()), (at as usize).saturating_add(len as usize).min(bytes.len()));
-                TypedArray::new(ctx, bytes[from..to].to_vec())
+                let slice = {
+                    let blobs = blobs.borrow();
+                    let bytes = blobs.by_id.get(&(id as u64)).ok_or_else(|| Exception::throw_message(&ctx, "blob has already been released"))?;
+                    let start = (at.max(0.0) as usize).min(bytes.len());
+                    let end = start.saturating_add(len.max(0.0) as usize).min(bytes.len());
+                    bytes[start..end].to_vec()
+                };
+                TypedArray::new(ctx, slice)
             }),
         )?;
         host.set("size", Function::new(ctx.clone(), move |id: f64| sizes.borrow().by_id.get(&(id as u64)).map_or(0.0, |b| b.len() as f64)))?;
+        host.set("release", Function::new(ctx.clone(), move |id: f64| release.borrow_mut().release(id as u64)))?;
     }
     let app = app.to_string();
     host.set("log", Function::new(ctx.clone(), move |level: String, line: String| eprintln!("{app} {level}: {line}")))?;
-    let calls = calls.clone();
-    host.set(
-        "done",
-        Function::new(ctx.clone(), move |id: f64, ok: bool, json: String| {
-            let Some(reply) = calls.borrow_mut().remove(&(id as u64)) else { return };
-            let _ = reply.send(Some(if ok { serde_json::from_str(&json).map_err(|e| e.to_string()) } else { Err(json) }));
-        }),
-    )?;
+    {
+        let (calls, live_calls, blobs) = (calls.clone(), live_calls.clone(), blobs.clone());
+        host.set(
+            "done",
+            Function::new(ctx.clone(), move |id: f64, ok: bool, json: String, release_now: bool| {
+                let id = id as u64;
+                if release_now {
+                    live_calls.borrow_mut().remove(&id);
+                    blobs.borrow_mut().release_call(id);
+                }
+                let Some(reply) = calls.borrow_mut().remove(&id) else { return };
+                let _ = reply.send(Some(if ok { serde_json::from_str(&json).map_err(|e| e.to_string()) } else { Err(json) }));
+            }),
+        )?;
+    }
+    {
+        let (live_calls, blobs) = (live_calls.clone(), blobs.clone());
+        host.set(
+            "releaseCall",
+            Function::new(ctx.clone(), move |id: f64| {
+                let id = id as u64;
+                live_calls.borrow_mut().remove(&id);
+                blobs.borrow_mut().release_call(id);
+            }),
+        )?;
+    }
     Ok(host)
 }
 
@@ -388,8 +780,7 @@ impl Work {
                 Ok((head, Some(bytes)))
             }
             Work::Call(what, args, blobs) if what == "images" => {
-                let run = tokio::task::spawn_blocking(move || ::images::run(&args, &blobs)).await.map_err(|e| format!("images task failed: {e}"))?;
-                run
+                tokio::task::spawn_blocking(move || ::images::run(&args, &blobs)).await.map_err(|e| format!("images task failed: {e}"))?
             }
             Work::Call(what, args, blobs) => {
                 let body = args["blob"].as_u64().and_then(|b| blobs.get(&b).cloned());

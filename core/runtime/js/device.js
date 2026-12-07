@@ -1,27 +1,33 @@
-// The device's host of the `one` package, in QuickJS (`src/quick.rs`): the Web APIs an app's code has beyond LLRT's, the
-// primitives `one.js` builds `env` over as a device gives them, and the functions the host calls to describe an app and
-// to run a function of it. A device gives no `sql`, `alarm` or `actor` of the network's Actors, so a function that reaches
-// one fails at its first ask with ELSEWHERE (`one.js`'s `reachable`), as a Worker's does for a device's.
+// Device-side host for the `one` package in QuickJS (`src/quick.rs`).
+// Wires up `one.js` bindings over device primitives (`fetch`, `call`, `sleep`, blobs, timers)
+// and exposes load/call entry points on `globalThis[Symbol.for("one.device")]`.
 //
-// The host's own is `__host`: `ask(name, json, resolve, reject)` starts what waits (`fetch`, `call`, `sleep`) and settles
-// it by its callbacks with JSON, `blob(bytes)`, `read(id, at, len)` and `size(id)` keep bytes, `log(level, text)`, and
-// `done(id, ok, json)` ends a call.
+// Host bridge (`__host`):
+// - `ask(name, json, resolve, reject)` -> askId: starts async work (`fetch`, `call`, `sleep`).
+// - `cancel(askId)`: cancels a pending ask and aborts its underlying tokio task.
+// - `blob(bytes)`, `read(id, at, len)`, `size(id)`, `release(id)`: per-call host-managed blobs.
+// - `log(level, text)`: forwards console output to stderr.
+// - `done(id, ok, json, releaseNow)` / `releaseCall(id)`: finishes a call and releases its blobs.
 import * as one from "./one.js";
 
 const host = globalThis.__host;
 delete globalThis.__host;
 
-const ask = (name, args) =>
-  new Promise((resolve, reject) =>
-    host.ask(
+const askId = (name, args) => {
+  let id;
+  const promise = new Promise((resolve, reject) => {
+    id = host.ask(
       name,
       JSON.stringify(args ?? null),
       (answer) => resolve(answer === "" ? undefined : JSON.parse(answer)),
       (why) => reject(one.errorFrom(why)),
-    ),
-  );
+    );
+  });
+  return { id, promise };
+};
+const ask = (name, args) => askId(name, args).promise;
 
-// What QuickJS lacks of ES2026's.
+// ES2026 base64 helpers missing in QuickJS.
 Uint8Array.fromBase64 ??= (text) => {
   const binary = atob(text);
   return Uint8Array.from(binary, (c) => c.charCodeAt(0));
@@ -53,31 +59,47 @@ one.install(
     },
     read: (id, at, len) => host.read(id, at, len),
     size: (id) => host.size(id),
+    release: (id) => host.release(id),
   },
   () => null,
 );
 
-// Timers go through the sleep primitive, and end with the process.
+// Timers backed by host sleep tasks; clearing aborts the underlying tokio::time::sleep task.
 let nextTimer = 1;
 const timers = new Map();
 globalThis.setTimeout = (callback, ms = 0, ...args) => {
   const id = nextTimer++;
-  timers.set(id, true);
-  ask("sleep", ms).then(() => {
+  const { id: sleepId, promise } = askId("sleep", Math.max(0, Number(ms) || 0));
+  timers.set(id, sleepId);
+  promise.then(() => {
     if (timers.delete(id)) callback(...args);
   });
   return id;
 };
-globalThis.clearTimeout = (id) => void timers.delete(id);
+globalThis.clearTimeout = (id) => {
+  const sleepId = timers.get(id);
+  if (sleepId === undefined) return;
+  timers.delete(id);
+  host.cancel(sleepId);
+};
 globalThis.setInterval = (callback, ms = 0, ...args) => {
   const id = nextTimer++;
-  timers.set(id, true);
-  const tick = () =>
-    ask("sleep", ms).then(() => {
+  const delay = Math.max(0, Number(ms) || 0);
+  const tick = () => {
+    const { id: sleepId, promise } = askId("sleep", delay);
+    timers.set(id, sleepId);
+    promise.then(() => {
       if (!timers.has(id)) return;
-      callback(...args);
-      tick();
+      let ok = false;
+      try {
+        callback(...args);
+        ok = true;
+      } finally {
+        if (ok && timers.has(id)) tick();
+        else timers.delete(id);
+      }
     });
+  };
   tick();
   return id;
 };
@@ -216,20 +238,22 @@ globalThis[Symbol.for("one.device")] = {
     apps.set(app, ns);
     return one.describe(ns);
   },
-  /** Runs `member` of `app` for `subject`, and ends call `id` with its answer or why it failed (`__host.done`). */
+  /** Runs `member` of `app` for `subject`, finishing call `id` and releasing its host blobs. */
   call(id, app, member, args, subject, caller) {
     (async () => {
       const ns = apps.get(app);
       const fn = ns?.[member];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
-      // A function placed where this host isn't is handed on, before any of its code runs.
+      // Hand off functions placed elsewhere before running any app code.
       if (!one.serves(fn, one.here())) throw one.elsewhere(`${member} is placed on the ${fn.placement}, not this device`);
       subject ??= null;
       const env = one.env(ns, app, subject, fn.kind === "query");
       const waiting = [];
       const answer = await one.plain(await fn.handler(JSON.parse(args), env, one.context(subject, caller === "" ? null : JSON.parse(caller), waiting)));
-      host.done(id, true, JSON.stringify(answer ?? null));
+      host.done(id, true, JSON.stringify(answer ?? null), waiting.length === 0);
       while (waiting.length) await Promise.allSettled(waiting.splice(0));
-    })().catch((e) => host.done(id, false, failure(e)));
+    })()
+      .catch((e) => host.done(id, false, failure(e), true))
+      .finally(() => host.releaseCall(id));
   },
 };
