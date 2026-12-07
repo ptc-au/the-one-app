@@ -7,6 +7,7 @@
 //! `start /b …`) doesn't hold the call open and runs on after it. Only where the command itself outlives its timeout
 //! is its process group stopped, and on Windows, which has none, its tree.
 use crate::bindings::{PlatformAnswer, PlatformCall};
+use client::native::Native;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use std::io::{Read, Seek, SeekFrom};
@@ -17,14 +18,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The most of each of what a command prints that's given back: its end, where errors usually are.
 const MOST: u64 = 64 * 1024;
-
-/// What of the device goes beyond its files and shell: its native windows (`inspector.call`, the renderer's inspector
-/// protocol), its Chrome over the DevTools Protocol (`chrome.*`), its screen through Cua Driver (`desktop.*`) and a
-/// phone's through Android's AccessibilityService (`accessibility.*`), as `one.d.ts` says each (`crate::native`). A call
-/// is the binding's `what` and its args, with a request's body; its answer is a platform call's.
-pub trait Native: Send + Sync {
-    fn call(&self, call: PlatformCall) -> BoxFuture<'static, PlatformAnswer>;
-}
 
 /// The device a runtime runs on: its key, which the Vault seals secrets to; its name; the folder its apps' own
 /// folders are in; and what the program it's built into gives (`Native`).

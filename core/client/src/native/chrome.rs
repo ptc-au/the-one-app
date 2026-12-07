@@ -3,7 +3,7 @@
 //! `one.d.ts` says. A browser's folder is `<apps folder>/<app>/browsers/<session>`, whose `profile` is its user data
 //! dir. It runs as the person on their computer, so there's no wall: the computer is theirs. Its cookies travel as
 //! DevTools gives them (`cookies.json`), as Chrome's own file is encrypted with a key of this computer's.
-use crate::bindings::{PlatformAnswer, PlatformCall};
+use super::{PlatformAnswer, PlatformCall};
 use futures::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use std::collections::HashMap;

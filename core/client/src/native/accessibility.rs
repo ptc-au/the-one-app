@@ -1,7 +1,7 @@
 //! `env.ACCESSIBILITY`: an Android phone's screen, as the app's accessibility service
 //! (`clients/app/gen/android/.../ComputerUse.kt`, which its person turns on in Settings → Accessibility) sees and touches
 //! it, called over JNI. Anywhere else a device has no such screen.
-use crate::bindings::{PlatformAnswer, PlatformCall};
+use super::{PlatformAnswer, PlatformCall};
 use serde_json::json;
 
 fn refused(why: impl Into<String>) -> String {
@@ -140,7 +140,7 @@ mod android {
     /// Rust's has the system's.
     fn with<T>(run: impl FnOnce(&mut JNIEnv, &JClass, &JObject) -> jni::errors::Result<T>) -> Result<T> {
         static CLASS: OnceLock<GlobalRef> = OnceLock::new();
-        let (vm, context) = client::android_context();
+        let (vm, context) = crate::android_context();
         let vm = unsafe { JavaVM::from_raw(vm.cast()) }?;
         let mut env = vm.attach_current_thread()?;
         let context = unsafe { JObject::from_raw(context.cast()) };

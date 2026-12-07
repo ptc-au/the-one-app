@@ -1,5 +1,5 @@
 //! `env.DESKTOP`: a computer's own screen, Cua Driver (github.com/trycua/cua, MIT), the version pinned here,
-//! downloaded from its release and checked, run over MCP's stdio transport (`client::stdio`) in its person's session.
+//! downloaded from its release and checked, run over MCP's stdio transport (`crate::stdio`) in its person's session.
 //! `call` is one of Cua Driver's tools by its own name, and `stream` streams the screen.
 //!
 //! Cua Driver counts a session's later x and y by its last screenshot, so each kind of call has a session of its own,
@@ -17,9 +17,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use crate::bindings::{PlatformAnswer, PlatformCall};
+use super::{PlatformAnswer, PlatformCall};
 use anyhow::{Context, Result, bail};
-use client::stdio::Server;
+use crate::stdio::Server;
 use serde_json::{Map, Value, json};
 use tokio::process::Command;
 use tokio::sync::Mutex;
@@ -158,7 +158,7 @@ async fn driver(folder: &std::path::Path) -> Result<PathBuf> {
         std::fs::create_dir_all(folder)?;
         let url =
             format!("https://github.com/trycua/cua/releases/download/cua-driver-rs-v{CUA}/cua-driver-rs-{CUA}-{file}");
-        let archive = client::web()?.get(&url).send().await?.error_for_status()?.bytes().await?;
+        let archive = crate::web()?.get(&url).send().await?.error_for_status()?.bytes().await?;
         let got: String = <sha2::Sha256 as sha2::Digest>::digest(&archive).iter().map(|b| format!("{b:02x}")).collect();
         if got != *sha {
             bail!("Cua Driver from {url} isn't the build it should be: its SHA-256 isn't {sha}");
@@ -204,7 +204,7 @@ async fn started(program: &std::path::Path, folder: &std::path::Path) -> Result<
     let within = folder.join(format!("helper-{sha}"));
     if !within.exists() {
         std::fs::create_dir_all(folder)?;
-        let body = client::web()?.get(url).send().await?.error_for_status()?.bytes().await?;
+        let body = crate::web()?.get(url).send().await?.error_for_status()?.bytes().await?;
         let got: String = <sha2::Sha256 as sha2::Digest>::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
         if got != sha {
             bail!("{url} isn't Computer Use's helper: its SHA-256 isn't {sha}");
@@ -235,13 +235,13 @@ async fn started(program: &std::path::Path, folder: &std::path::Path) -> Result<
 /// goes. Gives the SDP answer.
 async fn stream(folder: &std::path::Path, request: &Value) -> Result<String> {
     std::fs::create_dir_all(folder)?;
-    let target = client::target();
+    let target = crate::target();
     let sender = &request["sender"][&target];
     let (url, sha) = (sender["url"].as_str(), sender["sha256"].as_str());
     let (Some(url), Some(sha)) = (url, sha) else { bail!("WebRTC has no sender for {target}") };
     let program = folder.join(format!("stream-{sha}{}", std::env::consts::EXE_SUFFIX));
     if !program.exists() {
-        let body = client::web()?.get(url).send().await?.error_for_status()?.bytes().await?;
+        let body = crate::web()?.get(url).send().await?.error_for_status()?.bytes().await?;
         let got: String = <sha2::Sha256 as sha2::Digest>::digest(&body).iter().map(|b| format!("{b:02x}")).collect();
         if got != sha {
             bail!("{url} isn't the file expected");

@@ -1612,11 +1612,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "bytes",
  "data-encoding",
  "dirs",
  "dispatch2",
  "ed25519-dalek 3.0.0",
  "fastrand",
+ "futures",
  "futures-util",
  "gethostname",
  "hkdf 0.13.0",
@@ -1647,6 +1649,7 @@ dependencies = [
  "stateright",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "windows-sys 0.61.2",
 ]
 
@@ -9631,7 +9634,6 @@ dependencies = [
  "client",
  "croner",
  "dashmap",
- "data-encoding",
  "deno_core",
  "deno_crypto",
  "deno_error",
@@ -9648,7 +9650,6 @@ dependencies = [
  "hmac 0.12.1",
  "images",
  "iroh",
- "jni 0.21.1",
  "libc",
  "md-5",
  "mime_guess",

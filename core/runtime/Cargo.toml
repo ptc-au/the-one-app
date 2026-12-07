@@ -80,11 +80,6 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 sd-notify = "0.5"
 
-# An Android phone's screen is its accessibility service, which `env.ACCESSIBILITY` calls over JNI (`src/native/accessibility.rs`).
-[target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
-data-encoding = "2"
-
 # DrumBrake, V8's interpreter for WebAssembly on a phone, needs pointer compression, which rusty_v8 has no prebuilt iOS
 # for: `.github/workflows/v8-ios.yml` builds it, `tooling/rusty-v8-ios` fetches it. Other targets keep the prebuilt.
 [target.'cfg(target_os = "ios")'.dependencies]

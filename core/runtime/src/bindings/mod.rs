@@ -63,23 +63,7 @@ impl DatabaseOf {
     }
 }
 
-/// A binding the server that runs the runtime gives, which the runtime alone can't: `env.APPS`, `env.BLOBS`,
-/// `env.HOOKS`, `env.DEVICES`, `env.NETWORK.servers()`, `ctx.owns` and a Vault item's `env.FETCH`.
-pub struct PlatformCall {
-    /// The app whose code asks.
-    pub app: String,
-    pub subject: Option<String>,
-    /// Who made the call, as JSON (`one.d.ts`'s `Caller`).
-    pub caller: Option<String>,
-    /// Which binding: `apps.call`, `blobs.get`, `fetch` and so on.
-    pub what: String,
-    pub args: Value,
-    /// A request's or a blob's body, from the host.
-    pub body: Option<bytes::Bytes>,
-}
-
-/// Its answer, and bytes kept in the host as a blob for the task (`blob` in the answer names it).
-pub type PlatformAnswer = Result<(Value, Option<bytes::Bytes>), String>;
+pub use client::native::{PlatformAnswer, PlatformCall};
 
 pub trait Platform: Send + Sync {
     fn call(&self, call: PlatformCall) -> futures::future::BoxFuture<'static, PlatformAnswer>;

@@ -1,7 +1,7 @@
 //! `env.INSPECTOR`: the renderer's inspector protocol for this device's native windows (`clients/app/renderer/src/inspect.rs`).
 //! The windows are the One App's own, drawn by its process, so the program that has them gives `Windows`, and this
 //! turns an op into the protocol's request and its reply into what the binding says: the answer, and the pictures it took.
-use crate::bindings::{PlatformAnswer, PlatformCall};
+use super::{PlatformAnswer, PlatformCall};
 use futures::future::BoxFuture;
 use serde_json::{Map, Value, json};
 

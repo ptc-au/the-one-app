@@ -35,6 +35,7 @@ pub mod signed;
 pub mod serve;
 mod state;
 pub mod status;
+pub mod native;
 pub mod stdio;
 pub mod system;
 mod telemetry;

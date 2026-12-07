@@ -12,7 +12,6 @@ pub mod device;
 pub mod engine;
 pub mod mcp;
 pub mod modules;
-pub mod native;
 pub mod node;
 pub mod pool;
 pub mod scheduler;
