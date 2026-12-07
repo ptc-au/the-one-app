@@ -66,7 +66,7 @@ export const app = defineApp({
   icon: "client/security.svg",
   // Its data is the network's people and devices, which its edge function keeps for everyone.
   own: "network",
-  // Nothing looks into it as it runs (`server-debug`): what it's given and keeps are what people sign in with.
+  // What it's given and keeps are what people sign in with.
   sensitive: true,
   requires: { notifications: "to tell the network's owners" },
   events: [

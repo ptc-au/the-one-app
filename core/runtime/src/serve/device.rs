@@ -101,7 +101,7 @@ impl OnDevice {
             client: None,
             commit: String::new(),
             from: Value::Null,
-            untrusted: None,
+            trusted: true,
             listed: Default::default(),
             repo: Default::default(),
         }))

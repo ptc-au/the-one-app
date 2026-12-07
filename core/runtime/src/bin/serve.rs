@@ -58,7 +58,6 @@ fn main() -> Result<()> {
     if flags.contains_key("check") {
         let exe = std::env::current_exe()?;
         runtime::apps::Tools::given(&exe, flag("runtime").map(Into::into), flag("ui").map(Into::into)).install()?;
-        anyhow::ensure!(exe.with_file_name("isolate").is_file(), "isolate isn't beside serve");
         let build = std::env::var("ONE_BUILD").context("ONE_BUILD says which build this is")?;
         println!("{}", Said::Checked { build });
         return Ok(());
@@ -102,7 +101,6 @@ fn main() -> Result<()> {
         outside,
         name: given("name", "ONE_NAME").unwrap_or_else(|| "runtime".into()),
         threads,
-        isolate: std::env::current_exe()?.with_file_name("isolate"),
     };
     // The key it answers by, which an owner puts on the network's list of servers (`one add_server --key`).
     eprintln!("server {}", config.key);

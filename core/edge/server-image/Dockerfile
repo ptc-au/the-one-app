@@ -7,11 +7,10 @@
 # as everything in it is the core's public release; each network's deploy copies it into its own account's registry
 # (`../deployer/deploy.ts`). Nothing in it is a network's: its identity and keys are handed to it as it
 # starts (`entrypoint.sh`). Ubuntu 24.04 has the glibc (2.35 or newer) and OpenSSL 3 the server's builds need. What a
-# server runs beside One Core is only what's on it: Git for apps from git, and bubblewrap and prlimit for untrusted apps
-# (`apps/sandbox`).
+# server runs beside One Core is only what's on it: Git for apps from git.
 FROM ubuntu:24.04
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl jq git bubblewrap util-linux tzdata \
+ && apt-get install -y --no-install-recommends ca-certificates curl jq git tzdata \
  && rm -rf /var/lib/apt/lists/*
 # What it's called where its owner approves it and among the network's servers, where `one` reads a Linux machine's name.
 RUN echo 'PRETTY_HOSTNAME="Cloudflare server"' >/etc/machine-info

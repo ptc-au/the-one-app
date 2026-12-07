@@ -6,7 +6,6 @@ pub mod edge;
 pub mod fetch;
 pub mod program;
 pub mod push;
-pub mod runtime;
 pub mod telemetry;
 
 use crate::engine::{ActorKey, Got, Shared};
@@ -258,62 +257,6 @@ fn killed() -> JsErrorBox {
     JsErrorBox::generic("killed")
 }
 
-/// Checks whether an untrusted app's declared `permissions` (`one.d.ts` `Permission`) cover a binding call.
-/// Returns `Ok(())` when allowed or `Err(reason)` when refused. Trusted apps are unlimited and skip this check.
-pub fn check_permission(permissions: &[String], name: &str, args: &Value) -> Result<(), String> {
-    let has = |needed: &str| permissions.iter().any(|p| p == needed);
-    match name {
-        "sleep" | "images" => Ok(()),
-        "fetch" => {
-            if let Some(vault) = args["vault"].as_str() {
-                let needed = format!("vault:{vault}");
-                if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
-            } else {
-                let raw = args["url"].as_str().ok_or_else(|| "fetch needs a url".to_string())?;
-                let parsed = url::Url::parse(raw).map_err(|e| format!("invalid fetch url: {e}"))?;
-                let host = parsed.host_str().ok_or_else(|| "fetch url has no host".to_string())?;
-                let needed = format!("fetch:{host}");
-                if has(&needed) || has("fetch:*") {
-                    Ok(())
-                } else {
-                    Err(format!("{needed} isn't among this app's permissions"))
-                }
-            }
-        }
-        "ai" => has("ai").then_some(()).ok_or_else(|| "ai isn't among this app's permissions".into()),
-        "notify" => has("notify").then_some(()).ok_or_else(|| "notify isn't among this app's permissions".into()),
-        "apps" => {
-            let app = args["app"].as_str().ok_or_else(|| "apps.call needs an app".to_string())?;
-            let tool = args["tool"].as_str();
-            let broad = format!("app:{app}");
-            let exact = tool.map(|t| format!("app:{app}:{t}"));
-            if has(&broad) || exact.as_deref().is_some_and(has) {
-                Ok(())
-            } else {
-                let needed = exact.unwrap_or(broad);
-                Err(format!("{needed} isn't among this app's permissions"))
-            }
-        }
-        "event" => {
-            let ev = args["event"].as_str().ok_or_else(|| "event needs a name".to_string())?;
-            let needed = format!("event:{ev}");
-            if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
-        }
-        "hook" => {
-            let hook = args["hook"].as_str().ok_or_else(|| "hook needs a name".to_string())?;
-            let needed = format!("hook:{hook}");
-            if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
-        }
-        "artifact" => {
-            let mode = args["mode"].as_str().ok_or_else(|| "artifact needs a mode".to_string())?;
-            let art = args["name"].as_str().ok_or_else(|| "artifact needs a name".to_string())?;
-            let needed = format!("artifact:{mode}:{art}");
-            if has(&needed) { Ok(()) } else { Err(format!("{needed} isn't among this app's permissions")) }
-        }
-        _ => Err(format!("{name} isn't among this app's permissions")),
-    }
-}
-
 /// A request, its body from a blob in the host or a string; the response's body is kept in the host as a blob, and
 /// the task reads it in parts. Dropping the future closes the request.
 pub(crate) async fn fetch(
@@ -387,34 +330,14 @@ pub fn op_binding(
     #[serde] args: serde_json::Value,
 ) -> Result<f64, JsErrorBox> {
     let host = host(state);
-    let (app_name, permissions, forward) = {
+    let app_name = {
         let h = host.borrow();
         let running = h.tasks.get(&task).ok_or_else(killed)?;
-        let perms = h.permissions.get(&running.app).and_then(|p| p.clone());
-        (running.app_name.clone(), perms, h.forward.clone())
+        running.app_name.clone()
     };
-    if let Some(perms) = &permissions {
-        check_permission(perms, &name, &args).map_err(JsErrorBox::generic)?;
-    }
     let (h, n, a) = (host.clone(), name.clone(), args.clone());
     let work = async move {
         let (host, name, args) = (h, n, a);
-        // An untrusted app's process asks its host, with its bytes over the pipe.
-        if let Some(forward) = forward.filter(|_| name != "sleep" && name != "images") {
-            let mut args = args.clone();
-            if let Some(b) = args["blob"].as_u64().and_then(|b| host.borrow().blobs.get(b)) {
-                args["body"] = json!(crate::untrusted::hex(&b));
-            }
-            return match forward.call(app_name.clone(), name.clone(), args).await {
-                Got::Value(mut v) if name == "fetch" => {
-                    let body = crate::untrusted::unhex(v["body"].as_str().unwrap_or_default());
-                    v["body"] = Value::Null;
-                    v["blob"] = json!(host.borrow().blobs.put(task, body.into()));
-                    Got::Value(v)
-                }
-                got => got,
-            };
-        }
         // A Vault item's fetch, and what only the server gives, go to the platform the server runs.
         if name == "platform" || (name == "fetch" && args.get("vault").is_some_and(Value::is_string)) {
             let (platform, call) = {
@@ -604,12 +527,11 @@ pub fn op_actor(
     #[buffer(copy)] args: Vec<u8>,
 ) -> Result<f64, JsErrorBox> {
     let host = host(state);
-    let (forward, from_actor, answered, actor_waits, subject, caller) = {
+    let (from_actor, answered, actor_waits, subject, caller) = {
         let h = host.borrow();
         let running = h.tasks.get(&task).ok_or_else(killed)?;
         let (subject, caller) = (running.log.subject.clone(), running.caller.clone());
         (
-            h.forward.is_some(),
             running.actor.clone(),
             h.answers.as_ref().is_some_and(|a| a.answers("actor")),
             h.actor_waits.clone(),
@@ -617,9 +539,6 @@ pub fn op_actor(
             caller,
         )
     };
-    if forward {
-        return Err(JsErrorBox::generic("an untrusted app reaches no actor"));
-    }
     let record = json!({ "actor": [to.app, to.class, to.name], "method": method });
     if answered {
         return ask(&host, task, "actor", record, async { Got::Failed("the model checker answers it".into()) });

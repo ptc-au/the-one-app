@@ -146,7 +146,7 @@ process state. `byLink: true` lets a sharing link's holder call a function.
 `permissions` runs once for each subject with data, as that subject. One with `permissions` is housekeeping: it runs
 once, with no subject, and the network's owners see what it may reach.
 
-An untrusted app runs on servers only, in its own process, and reaches only what its functions' `permissions` declare.
+An untrusted app runs in its own Dynamic Worker isolate and reaches only what its functions' `permissions` declare.
 
 ## Screens
 

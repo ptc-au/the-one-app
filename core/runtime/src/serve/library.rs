@@ -27,7 +27,7 @@ impl Served {
     /// network and untrusted, so it runs only where an App Library has it. The network's own apps are trusted
     /// (`Server::trusted`), so an untrusted one of the network's is one of these.
     pub fn stored(&self) -> bool {
-        self.owner == "network" && self.untrusted.is_some()
+        self.owner == "network" && !self.trusted
     }
 
     /// Whether it's in `owner`'s App Library: deployed for them, but for one from the App Store, or added for them.

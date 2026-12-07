@@ -1,11 +1,8 @@
-//! What a server gives the ops apps beyond `platform`'s: its runtime's view of the calls (`env.RUNTIME`), its
-//! environment's names, the app's container (`env.CONTAINER`), its telemetry (`env.TELEMETRY`), the push services
-//! (`env.PUSH`), whose a device is (`env.DEVICES.owner`), which server the edge names active (`env.NETWORK.active`), and
-//! deploying an app from a repo (`env.APPS.deploy`).
+//! What a server gives the ops apps beyond `platform`'s: its environment's names, the app's container (`env.CONTAINER`),
+//! its telemetry (`env.TELEMETRY`), the push services (`env.PUSH`), whose a device is (`env.DEVICES.owner`), which
+//! server the edge names active (`env.NETWORK.active`), and deploying an app from a repo (`env.APPS.deploy`).
 use super::{Principal, Server};
-use crate::bindings::{
-    PlatformAnswer, PlatformCall, container::Containers, edge, push, runtime::Observe, telemetry,
-};
+use crate::bindings::{PlatformAnswer, PlatformCall, container::Containers, edge, push, telemetry};
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -13,7 +10,6 @@ use std::sync::Arc;
 
 /// What this server holds for these bindings.
 pub struct Held {
-    pub observe: Arc<Observe>,
     pub containers: Containers,
     /// Who reaches what, as kept (`reach`).
     pub reach: super::reach::Kept,
@@ -28,7 +24,6 @@ pub struct Held {
 impl Held {
     pub fn new(key: &str, bucket: Arc<crate::database::bucket::S3Bucket>) -> Self {
         Self {
-            observe: Arc::default(),
             containers: Containers::new(key, bucket),
             reach: Default::default(),
             edge: Default::default(),
@@ -40,7 +35,7 @@ impl Held {
 
 /// The bindings this module answers.
 pub fn answers(what: &str) -> bool {
-    ["runtime.", "container.", "telemetry.", "push.", "webhooks."].iter().any(|p| what.starts_with(p))
+    ["container.", "telemetry.", "push.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit", "events.subscribed"].contains(&what)
         || ["network.active", "network.firstOwner", "network.setOwner", "permissions.transferHooked", "core.ownsNamespace", "network.program", "devices.owner", "apps.deploy"].contains(&what)
 }
@@ -62,8 +57,6 @@ impl Server {
     pub(super) async fn bindings(self: &Arc<Self>, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
         let args = &call.args;
         let text = |k: &str| args[k].as_str().unwrap_or_default();
-        let number = |k: &str, or: u64| args[k].as_u64().unwrap_or(or);
-        let observe = &self.held.observe;
         let answer = match call.what.as_str() {
             "network.active" => match &*self.active.lock().unwrap() {
                 Some((key, epoch)) => json!({ "key": key, "epoch": epoch }),
@@ -74,7 +67,6 @@ impl Server {
                 self.deploy_tool(text("name"), &json!({ "from": args["from"], "new": true }), who).await?;
                 Value::Null
             }
-            "runtime.app" => self.runtime_app(text("name")),
             "network.firstOwner" => self.network_owner().await?,
             // What Permissions on Workers asks of this server: the edge's owners, which it tells on the person's own signature,
             // and whether an app says what it made may move (`core/edge/permissions/tools.ts`).
@@ -89,46 +81,6 @@ impl Server {
             "core.ownsNamespace" => json!(super::tools::owns_namespace(text("name"))),
             "permissions.transferHooked" => json!(self.transfer_hooked(text("app"), text("owner")).await),
             "network.program" => self.network_program().await?,
-            "runtime.wall" if self.here(&args["server"]) => {
-                json!({ "server": self.config.key, "lacks": crate::untrusted::lacks() })
-            }
-            what if what.starts_with("runtime.") && !self.here(&args["server"]) => {
-                return self.elsewhere(call, who).await;
-            }
-            "runtime.isolates" => {
-                let heaps = self.node.heaps().await;
-                let (app, subject) = (text("app"), text("subject"));
-                let databases = self.databases(app, subject);
-                let found = observe.isolates(app, subject, text("sort"), number("top", 20) as usize, &heaps, databases);
-                self.on_server(found)
-            }
-            "runtime.follow" => {
-                let (minutes, lines, wait) =
-                    (number("minutes", 10), number("lines", 1000) as usize, number("wait", 10));
-                let stop = args["stop"] == true;
-                let found =
-                    observe.follow(text("app"), text("subject"), text("follower"), minutes, lines, wait, stop).await;
-                self.on_server(found)
-            }
-            "runtime.trace" => {
-                if !["server/index.ts", "server/index"].contains(&text("module")) {
-                    let why = format!(
-                        "{} isn't a module the runtime calls by name: an app runs as one bundle of its server/index.ts, so only that module's exported functions are traced",
-                        text("module")
-                    );
-                    return Err(refused(why));
-                }
-                let found = observe
-                    .trace(
-                        text("app"),
-                        text("subject"),
-                        args["function"].as_str(),
-                        number("calls", 10) as u32,
-                        number("seconds", 20),
-                    )
-                    .await;
-                self.on_server(found.map_err(refused)?)
-            }
             "container.start" => {
                 let served = self.served(&call.app).ok_or_else(|| format!("{} isn't served here", call.app))?;
                 let env: BTreeMap<String, String> = args["env"]
@@ -209,51 +161,9 @@ impl Server {
         Ok((answer, None))
     }
 
-    /// Whether `server` (a name or key, or none) is this one.
-    fn here(&self, server: &Value) -> bool {
-        server.as_str().is_none_or(|s| s == self.config.key)
-    }
-
-    fn on_server(&self, mut found: Value) -> Value {
-        found["server"] = json!(self.config.key);
-        found
-    }
-
     /// This server's key, kept in its work folder as its endpoint's (`iroh`), which it signs what it asks the edge with.
     pub(super) fn secret(&self) -> Result<::iroh::SecretKey, String> {
         client::key(&self.config.work.join("key")).map_err(|e| format!("{e:#}"))
-    }
-
-    /// `env.RUNTIME.app`: the app of that name this server serves, one of a name whoever's it is.
-    fn runtime_app(&self, name: &str) -> Value {
-        let Some(app) = self.served(name) else { return Value::Null };
-        json!({
-            "artifact": format!("{}/apps/{name}", app.owner),
-            "build": format!("{}.1", app.commit),
-            "trusted": app.untrusted.is_none(),
-            "sensitive": app.described["app"]["sensitive"] == true,
-        })
-    }
-
-    /// The databases of `app` this server holds for `subject`, by the file each is kept in.
-    fn databases(&self, app: &str, subject: &str) -> Vec<Value> {
-        self.actors
-            .held()
-            .into_iter()
-            .filter(|id| id.app == app && id.key.trim_end_matches('/') == subject)
-            .map(|id| {
-                let folder =
-                    self.actors.data_dir.join(format!("{}_{}", id.key.trim_end_matches('/').replace('/', "_"), id.app));
-                let size = std::fs::read_dir(&folder)
-                    .into_iter()
-                    .flatten()
-                    .flatten()
-                    .filter_map(|e| e.metadata().ok())
-                    .map(|m| m.len())
-                    .sum::<u64>();
-                json!({ "subject": subject, "holder": self.config.key, "size": size })
-            })
-            .collect()
     }
 
     fn first_owner(&self) -> &str {
@@ -572,76 +482,5 @@ impl Server {
             None if status == 200 => Ok(()),
             None => Err(edge::refusal(status, &answer)),
         }
-    }
-}
-
-impl Server {
-    /// What another of the network's servers' runtime answers (`env.RUNTIME` naming `server`), asked over iroh
-    /// (`one/runtime`) as this call's.
-    async fn elsewhere(&self, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
-        let key = call.args["server"].as_str().unwrap_or_default().to_string();
-        let bucket = self.config.bucket.clone();
-        let at = key.clone();
-        let address = tokio::task::spawn_blocking(move || {
-            let read = |k: &str| bucket.read(k).ok().flatten().map(|(b, _)| b);
-            let listed: Vec<String> =
-                read("network/servers").and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
-            listed
-                .contains(&at)
-                .then(|| read(&format!("servers/{at}/address")))
-                .flatten()
-                .and_then(|b| serde_json::from_slice::<::iroh::EndpointAddr>(&b).ok())
-        })
-        .await
-        .map_err(|e| e.to_string())?;
-        let Some(address) = address else { return Err(refused(format!("{key} isn't one of the network's servers"))) };
-        let reached = self.reach(&key, &address).await.map_err(refused)?;
-        let message = json!({
-            "jsonrpc": "2.0", "id": 1, "method": "one/runtime",
-            "params": { "app": call.app, "what": call.what, "args": call.args, "_meta": { "actor": who.actor, "subject": who.subject } },
-        });
-        let answer = reached
-            .ask(message.to_string().as_bytes(), |_| {})
-            .await
-            .map_err(|e| refused(format!("{key} can't be reached: {e:?}")))?;
-        let answer: Value = serde_json::from_slice(&answer).map_err(|e| e.to_string())?;
-        match answer["error"]["message"].as_str() {
-            Some(why) => Err(refused(format!("{key} didn't answer: {why}"))),
-            None => Ok((answer["result"].clone(), None)),
-        }
-    }
-
-    /// `one/runtime` from another of the network's servers, `from`: what this runtime answers its `env.RUNTIME`.
-    pub(super) async fn runtime_for(self: &Arc<Self>, from: &str, params: &Value) -> Result<Value, String> {
-        let bucket = self.config.bucket.clone();
-        let listed = tokio::task::spawn_blocking(move || bucket.read("network/servers").ok().flatten())
-            .await
-            .map_err(|e| e.to_string())?
-            .and_then(|(b, _)| serde_json::from_slice::<Vec<String>>(&b).ok())
-            .unwrap_or_default();
-        if !listed.iter().any(|k| k == from) {
-            return Err("Only the network's servers ask what its runtime runs".into());
-        }
-        let what = params["what"].as_str().unwrap_or_default();
-        if !what.starts_with("runtime.") {
-            return Err(format!("{what} isn't asked of another server"));
-        }
-        let meta = &params["_meta"];
-        let who = Principal {
-            actor: meta["actor"].as_str().map(String::from),
-            subject: meta["subject"].as_str().map(String::from),
-            caller: json!({ "kind": "housekeeping", "permissions": [] }),
-        };
-        let mut args = params["args"].clone();
-        args["server"] = Value::Null;
-        let call = PlatformCall {
-            app: params["app"].as_str().unwrap_or_default().into(),
-            subject: who.subject.clone(),
-            caller: None,
-            what: what.into(),
-            args,
-            body: None,
-        };
-        self.bindings(&call, &who).await.map(|(value, _)| value)
     }
 }

@@ -174,8 +174,8 @@ impl Server {
             return Ok((target, found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).filter(kept).map(String::from).collect()));
         }
         let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
-        if served.untrusted.is_some() {
-            return Err(refused(format!("{name} is untrusted, and runs in its own sandbox on a server")));
+        if !served.trusted {
+            return Err(refused(format!("{name} is untrusted, and runs in its own Dynamic Worker isolate")));
         }
         let database = crate::bindings::DatabaseOf::of(&served.described["app"]).map_err(refused)?;
         if database.encrypted.is_some() {

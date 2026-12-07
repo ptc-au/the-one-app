@@ -226,7 +226,7 @@ impl Server {
                     "for": whose,
                     "app": format!("{}/apps/{app}", served.owner),
                     "commit": from["commit"],
-                    "trusted": served.untrusted.is_none(),
+                    "trusted": served.trusted,
                     "requires": requires(served),
                     "platform": { "state": "runs", "why": null },
                     "from": from,

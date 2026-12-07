@@ -814,7 +814,7 @@ impl Server {
             let m = &app.described["app"];
             let title = m["title"].as_str().map(String::from);
             let icon = self.file(app, m["icon"].as_str()).as_str().map(String::from);
-            let trusted = app.untrusted.is_none();
+            let trusted = app.trusted;
             let part = &parts[name];
             let entries: Vec<&Value> = match part {
                 Value::Array(a) => a.iter().collect(),

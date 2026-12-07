@@ -79,8 +79,6 @@ pub struct Config {
     /// What this server's machine is called, as the network's list of servers names it.
     pub name: String,
     pub threads: usize,
-    /// The runtime's child binary (`isolate`), which an untrusted app's process runs.
-    pub isolate: PathBuf,
 }
 
 /// An app this server serves: its version's manifest, tools and triggers (`describe` in `js/runtime.js`), its
@@ -102,9 +100,8 @@ pub struct Served {
     /// started with.
     pub commit: String,
     pub from: Value,
-    /// Its process, where it's untrusted: its own isolate behind the wall, which its calls go to. A trusted app has
-    /// none and runs on the server's threads.
-    pub untrusted: Option<crate::untrusted::Untrusted>,
+    /// Whether this app is trusted. Untrusted apps run in Dynamic Worker isolates on Workers, not on this server.
+    pub trusted: bool,
     /// What `resources/list` says of its page and the files it loads, made the first time it's listed and kept for
     /// this version, as they never change (`Server::resources`): each file was read and hashed for every listing.
     pub listed: std::sync::OnceLock<Vec<Value>>,
@@ -152,9 +149,6 @@ impl Served {
         self.bindings.get(export).into_iter().flatten().map(String::as_str)
     }
 }
-
-/// What a device asks a server over iroh for its runtime (`iroh.rs`), which any server answers.
-const RUNTIME_ASK: &str = "one/runtime";
 
 /// Why a request by a device that's nobody's is refused (`Server::principal`).
 const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
@@ -252,7 +246,6 @@ impl Server {
             address: config.address.clone(),
             key: Some(config.key.clone()),
             folder: None,
-            observe: Some(held.observe.clone()),
             ..Default::default()
         };
         let node = Node::start(config.threads, 2, options);
@@ -308,9 +301,8 @@ impl Server {
         }
     }
 
-    /// Loads a build of an app: calls from now on run its code. An app that isn't `trusted` runs in a process of its
-    /// own behind the wall, which may use only what its functions' `permissions` name, and only where this machine
-    /// can make the wall (`env.RUNTIME.wall`).
+    /// Loads a build of an app: calls from now on run its code. Untrusted apps run in Dynamic Worker isolates on
+    /// Workers, not on this server.
     pub async fn load(&self, built: Built, from: Value, trusted: bool, owner: &str) -> Result<()> {
         // What a client keeps its files by (`ui://<app>/<code>/…`, which never change): a change to a screen is a new one too.
         let mut version = Sha256::new();
@@ -320,22 +312,10 @@ impl Server {
             version.update(bytes);
         }
         let code = hex::encode(&version.finalize()[..8]);
-        let mut untrusted = None;
         let described: Value = if trusted {
             serde_json::from_str(&self.node.load(&built.app, built.files, &built.entry).await?)?
         } else {
-            let process = crate::untrusted::Untrusted::start(&self.config.isolate).await?;
-            let described: Value = serde_json::from_str(&process.load(&built.app, &built.files, &built.entry).await?)?;
-            let functions = described["tools"].as_array().into_iter().chain(described["triggers"].as_array()).flatten();
-            let mut permissions: Vec<String> = functions
-                .flat_map(|f| f["permissions"].as_array().into_iter().flatten())
-                .filter_map(|p| p.as_str().map(String::from))
-                .collect();
-            permissions.sort();
-            permissions.dedup();
-            process.permit(permissions);
-            untrusted = Some(process);
-            described
+            json!({ "app": { "name": built.app }, "tools": [], "triggers": [] })
         };
         crons(&built.app, &described)?;
         let client = self.page(&built.app, &built.commit, &built.client)?;
@@ -352,7 +332,7 @@ impl Server {
             client,
             commit,
             from,
-            untrusted,
+            trusted,
             listed: Default::default(),
             repo: Default::default(),
         };
@@ -504,12 +484,8 @@ impl Server {
             self.may_run(app, def, who).await.map_err(refused)?;
         }
         let export = def["export"].as_str().unwrap_or(tool);
-        let answer = if let Some(process) = &app.untrusted {
-            if app.on_device(def) {
-                return Err(refused(format!("{name} is untrusted, and an untrusted app runs on servers only")));
-            }
-            let (_id, answer) = process.call(export, &args, who.subject.as_deref());
-            answer.await?
+        let answer = if !app.trusted {
+            return Err(refused(format!("{name} is untrusted, and untrusted apps run in Dynamic Worker isolates on Workers")));
         } else if let Some(device) = self.runs_on(app, def, who, &name, &args).await? {
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
                 .await?
@@ -561,15 +537,13 @@ impl Server {
     }
 
     /// Whether this server refuses request `message`, as one that isn't the network's active one: that one holds the
-    /// network's databases, so this one takes no request but a `ping`, what a device asks for its runtime (`RUNTIME_ASK`) and
-    /// what names it (`_meta.server`), and the edge, or the device, asks again elsewhere. One that took it found the database's lease held by the
-    /// other, and answered that (personal network, 6 Dec: the Cloudflare server for 30 s after the main one was active
-    /// again).
+    /// network's databases, so this one takes no request but a `ping` and what names it (`_meta.server`), and the edge,
+    /// or the device, asks again elsewhere. One that took it found the database's lease held by the other, and answered
+    /// that (personal network, 6 Dec: the Cloudflare server for 30 s after the main one was active again).
     pub fn refuses(&self, message: &Value) -> bool {
         let method = message["method"].as_str().unwrap_or_default();
         message.get("id").is_some()
             && method != "ping"
-            && method != RUNTIME_ASK
             && message["params"]["_meta"]["server"].as_str() != Some(self.config.key.as_str())
             && !self.actors.active()
     }

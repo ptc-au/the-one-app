@@ -93,7 +93,7 @@ fn listed(app: &super::Served, library: &Library) -> Vec<Value> {
         if path == "client/index.html" {
             // Every app's page is written with the UI library alone, so a native host with its runtime version
             // draws it itself, as One Core's entrypoints say (`runtime_version`); a phone opens it no other way.
-            let mut meta = json!({ "trusted": app.untrusted.is_none(), "runtimeVersion": library.runtime_version });
+            let mut meta = json!({ "trusted": app.trusted, "runtimeVersion": library.runtime_version });
             if let Some(category) = first.and_then(|r| r.category.clone()) {
                 meta["category"] = json!(category);
             }

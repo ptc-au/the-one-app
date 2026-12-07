@@ -258,7 +258,7 @@ impl Server {
         let mut viewer = self.viewer(who.subject.as_deref());
         let mut apps = vec![];
         for app in all {
-            if app.untrusted.is_none() && Box::pin(viewer.sees(&app)).await.is_some() {
+            if app.trusted && Box::pin(viewer.sees(&app)).await.is_some() {
                 apps.push(app);
             }
         }
@@ -401,7 +401,7 @@ impl Server {
                 json!({
                     "name": app.name, "app": format!("{}/apps/{}", app.owner, app.name), "for": whose,
                     "title": m["title"], "subtitle": m["subtitle"], "category": m["category"],
-                    "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": app.untrusted.is_none(),
+                    "icon": self.file(app, m["icon"].as_str()), "code": app.code, "trusted": app.trusted,
                     "settings": settings, "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "hooks": answered_hooks(app), "library": app.in_library(owner, added), "store": app.stored(),
                 })
@@ -423,7 +423,7 @@ impl Server {
                     "category": m["category"], "icon": self.file(app, m["icon"].as_str()),
                     "entrypoints": self.entrypoints(app), "widgets": self.widgets(app),
                     "tools": app.exposed().filter_map(|t| t["name"].as_str().or(t["export"].as_str())).collect::<Vec<_>>(),
-                    "trusted": app.untrusted.is_none(), "requires": m["requires"].as_object().cloned().unwrap_or_default(),
+                    "trusted": app.trusted, "requires": m["requires"].as_object().cloned().unwrap_or_default(),
                     "runsFor": [app.owner], "from": app.from, "store": app.stored(),
                 })
             })

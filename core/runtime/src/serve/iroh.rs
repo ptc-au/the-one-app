@@ -134,12 +134,6 @@ impl Server {
         }
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message["method"].as_str().unwrap_or_default().to_string();
-        if method == super::RUNTIME_ASK {
-            return Some(match self.runtime_for(&from.to_string(), &message["params"]).await {
-                Ok(answer) => super::mcp::reply(&id, answer),
-                Err(why) => super::mcp::error(&id, -32000, &why),
-            });
-        }
         if method != "notifications/one/watch" {
             return self.handle(&message, false).await;
         }

@@ -681,7 +681,7 @@ impl Server {
         let caller = app_of(who).map(String::from);
 
         let where_used = if let Some(ref c) = caller {
-            let trusted = self.served(c).is_some_and(|s| s.untrusted.is_none());
+            let trusted = self.served(c).is_some_and(|s| s.trusted);
             if !trusted {
                 return Err(refused("A handle's secret is handed only to a trusted app's code, which runs a command with it."));
             }

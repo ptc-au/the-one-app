@@ -35,7 +35,7 @@
 # about 20 s, with no server built or restarted. A server's code is the rest, and a release
 # of servers has the edge at its build too (`edge_with_server`), as the edge's deploy puts the build's server image in the Cloudflare server.
 #
-# A server is the runtime (`core/runtime`), which needs nothing else on its machine: its binaries `serve` and `isolate`
+# A server is the runtime (`core/runtime`), which needs nothing else on its machine: its binary `serve`
 # in `v8/`, built for glibc 2.35 (Ubuntu 22.04) or newer, with the Bun it builds apps with (`v8/bun`),
 # its bundler (`v8/bundle`), route lister (`v8/check`), code mode's interpreter, bundled (`v8/codemode.js`), the UI
 # library (`ui/`). `runtime` is the file naming
@@ -812,8 +812,8 @@ assemble() {
   if [[ -z ${runtime_of[$kind]} ]]; then
     # The runtime's binaries for that machine, for glibc 2.35 or newer.
     rustup target add "$(triple "$kind")" >/dev/null
-    cargo zigbuild --release --quiet --target "$(triple "$kind").2.35" -p runtime --bin serve --bin isolate
-    cp "$target/$(triple "$kind")/release"/{serve,isolate} "$release/v8/"
+    cargo zigbuild --release --quiet --target "$(triple "$kind").2.35" -p runtime --bin serve
+    cp "$target/$(triple "$kind")/release/serve" "$release/v8/"
     # The Bun the runtime runs (`v8/bun`) and its tools installed for that machine, so a server installs nothing at start.
     read -r bun_url bun_sum <<<"$(bun_line "$kind")"
     unzip -p "$(fetched "$bun_url" "$(basename "$bun_url")" "$bun_sum")" "${bunzip%.zip}/bun" >"$release/v8/bun"
@@ -825,7 +825,7 @@ assemble() {
     echo "${inputs_of[$kind]}" >"$out/server-runtime-$kind.inputs"
     # The tools' `node_modules` are for that machine (esbuild's binary), so they're here and not in the code.
     {
-      (cd "$release" && printf '%s\0' ./runtime ./v8/serve ./v8/isolate ./v8/bun &&
+      (cd "$release" && printf '%s\0' ./runtime ./v8/serve ./v8/bun &&
        find ./v8/bundle/node_modules ./v8/check/node_modules ./ui/build/node_modules \( -type f -o -type l \) -print0) |
         tar -czf "$out/server-runtime-$kind.tar.gz" -C "$release" --null --no-recursion -T -
     } &

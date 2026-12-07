@@ -3,15 +3,14 @@ name: adding-apps
 description: Read before adding an app from a git repo someone else wrote (`one deploy <git url>`), or updating one (`one apps update`). It says how to check it for the person first.
 ---
 
-An app from a git repo is code someone else wrote. Trusted, its server code runs on a server acting for whoever
-it's for (a person's own, else their group's, else the network's) with everything that server can reach: its
-files, the network, the person's other apps' tools and the Vault items it asks for. An untrusted app runs in a
-sandbox instead, a VM of its own on any of the network's servers, and reaches only its own data, what it's
-shared, and the tools of the apps its `requires/0` names, and no website. A stranger's app, deployed
-for a person, runs this way: trust is by where it comes from, and an app an owner of the network or a group adds from
-a git URL, or one of the network's own repos, is trusted. Say so when it can't run that way (deploying it says why). Either way, you check it for them, as a colleague would before running a stranger's
-script, and add it only once they say yes: the sandbox limits where its data can go, not what it does with what
-it's given.
+An app from a git repo is code someone else wrote. Trusted, its server code runs with everything the network can
+reach: the person's other apps' tools and the Vault items it asks for. An untrusted app runs in a Dynamic Worker
+isolate of its own instead, reaching only its own data, what it's shared, and the tools of the apps its `requires/0`
+names, and no website. A stranger's app, deployed for a person, runs this way: trust is by where it comes from, and an
+app an owner of the network or a group adds from a git URL, or one of the network's own repos, is trusted. Say so when
+it can't run that way (deploying it says why). Either way, you check it for them, as a colleague would before running a
+stranger's script, and add it only once they say yes: isolation limits where its data can go, not what it does with
+what it's given.
 
 Anyone may add one to the network's App Store instead (`one deploy <git url> --store true`): it's built once, for
 the network, untrusted, and runs only for whoever adds it to an App Library (`one library add`), so it's in front of no

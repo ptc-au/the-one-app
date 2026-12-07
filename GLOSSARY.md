@@ -60,9 +60,8 @@ An app's own words are defined in that app's `SKILL.md`.
   icon, Cmd-Tab entry and menu bar while sharing the One App's single network client over IPC. Its title bar names its
   app, by its icon and name. In code, a native window.
 - **Trusted**, **Untrusted**: where an app comes from says which. One from a repo in the network, or that an owner
-  added from outside it, is trusted; any other is untrusted. A trusted app runs in a V8 isolate inside the server's
-  runtime. An untrusted app runs in its own V8 isolate in a separate OS process under bubblewrap, with no network, no
-  machine writes, and access only to bindings its declared `permissions` name. Avoid: sandboxed, sandbox mode.
+  added from outside it, is trusted; any other is untrusted. An untrusted app runs in its own Dynamic Worker isolate,
+  with access only to bindings its declared `permissions` name. Avoid: sandboxed, sandbox mode.
 - **Widget**: what an app shows on a Home Screen page at a glance. The app returns a layout from a fixed list of parts,
   in a phone's own sizes, and each client draws it. So one widget shows in the client, on a phone's own home screen, and
   to an agent as text. A control in one calls a tool.

@@ -28,7 +28,6 @@ import {
   op_blob_make,
   op_blob_read,
   op_blob_size,
-  op_console,
   op_environment,
   op_random,
   op_random_bytes,
@@ -352,11 +351,7 @@ const globals = {
   structuredClone: messagePort.structuredClone,
   atob: base64.atob,
   btoa: base64.btoa,
-  // What a call says goes to whoever follows its app (`env.RUNTIME.follow`), and is printed.
-  console: new console.Console((msg, level) => {
-    const t = core.getAsyncContext();
-    op_console(typeof t === "number" ? t : 0, level, msg);
-  }),
+  console: new console.Console((msg, level) => core.print(msg, level > 1)),
   setTimeout,
   clearTimeout,
   setInterval,

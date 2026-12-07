@@ -111,16 +111,6 @@ pub struct Outgoing {
     pub guard: Option<Arc<WaitGuard>>,
 }
 
-/// Where an untrusted app's bindings go: to the host, over its pipe (or a test double), carrying the calling app.
-pub trait Forward {
-    fn call(
-        &self,
-        app: String,
-        name: String,
-        args: serde_json::Value,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Got>>>;
-}
-
 /// A started task.
 pub struct Running {
     pub app: App,
@@ -149,15 +139,12 @@ pub struct Host {
     pub replied: Vec<(Task, Result<Vec<u8>, String>)>,
     pub outgoing: Vec<Outgoing>,
     pub apps: HashMap<String, App>,
-    /// Declared permissions per app: `None` (or absent) = trusted/unlimited; `Some(perms)` = untrusted.
-    pub permissions: HashMap<App, Option<Vec<String>>>,
     pub table: Arc<Table>,
     pub actor_waits: Arc<ActorWaits>,
     pub blobs: Blobs,
     pub client: reqwest::Client,
     /// The database Actors this server holds (`src/actor`).
     pub actors: Option<Arc<crate::actor::ActorHost>>,
-    pub forward: Option<Rc<dyn Forward>>,
     /// Each loaded version's app, files and entry, to load it again in a new isolate or a worker's.
     pub files: HashMap<Code, Loaded>,
     /// Each app's database: whose it is and its migrations, from its manifest.
@@ -169,8 +156,6 @@ pub struct Host {
     pub unkept: Vec<(Task, String)>,
     /// What the server gives that the runtime doesn't: `env.APPS`, `env.BLOBS`, a Vault item's `env.FETCH` and more.
     pub platform: Option<Arc<dyn bindings::Platform>>,
-    /// What `env.RUNTIME` sees of the calls.
-    pub observe: Option<Arc<bindings::runtime::Observe>>,
     /// What answers every task's bindings in place of the host, where something does (the model checker).
     pub answers: Option<Rc<dyn bindings::Answers>>,
 }
@@ -197,7 +182,6 @@ deno_core::extension!(
         bindings::op_replied,
         bindings::op_sql,
         bindings::op_alarm,
-        bindings::runtime::op_console,
         bindings::op_environment,
         crate::pool::op_worker_post,
         crate::pool::op_worker_cancel,
@@ -250,8 +234,6 @@ pub struct Options {
     pub key: Option<String>,
     /// Where each app's folder on this server is (`env.PROGRAM.folder`), by its name.
     pub folder: Option<String>,
-    /// What `env.RUNTIME` sees of the calls.
-    pub observe: Option<Arc<bindings::runtime::Observe>>,
 }
 
 impl Default for Options {
@@ -270,7 +252,6 @@ impl Default for Options {
             device: None,
             key: None,
             folder: None,
-            observe: None,
         }
     }
 }
@@ -487,19 +468,16 @@ impl Engine {
             replied: vec![],
             outgoing: vec![],
             apps: HashMap::new(),
-            permissions: HashMap::new(),
             table: options.table.clone(),
             actor_waits: options.actor_waits.clone(),
             blobs: Blobs::default(),
             client: reqwest::Client::new(),
             actors: options.actors.clone(),
-            forward: None,
             files: HashMap::new(),
             databases: HashMap::new(),
             open: None,
             unkept: vec![],
             platform: options.platform.clone(),
-            observe: options.observe.clone(),
             answers: None,
         }));
         let oom = Arc::new(AtomicBool::new(false));
@@ -610,12 +588,6 @@ impl Engine {
         *host.apps.entry(name.to_string()).or_insert(next)
     }
 
-    /// Sets an app's declared permissions (`Some(perms)` for untrusted apps; `None` for trusted/unlimited apps).
-    pub fn set_permissions(&mut self, name: &str, permissions: Option<Vec<String>>) {
-        let app = self.app(name);
-        self.host.borrow_mut().permissions.insert(app, permissions);
-    }
-
     /// Loads a version of an app its publisher signed, its files from `store`.
     pub fn load_signed(
         &mut self,
@@ -691,13 +663,6 @@ impl Engine {
                 Event::Message { task, actor: id, app }
             }
         };
-        if let Some(observe) = &self.options.observe {
-            let subject = match &inv.what {
-                What::Call { .. } => inv.subject.as_deref(),
-                What::Message { actor, .. } => Some(actor.name.as_str()),
-            };
-            observe.queued(task, &inv.app, subject, &inv.name());
-        }
         self.invocations.insert(task, inv);
         let actions = self.host.borrow_mut().sched.step(event);
         debug_assert!(actions.is_empty());
@@ -937,9 +902,6 @@ impl Engine {
         };
         let app = self.host.borrow().sched.tasks[&task].app;
         let args = if json { self.encode(&serde_json::from_slice(&args).unwrap_or_default())? } else { args };
-        if let Some(observe) = self.options.observe.clone() {
-            observe.started(task, || self.decode(&args).unwrap_or_default());
-        }
         let log = CallLog {
             task,
             code: self.modules.hash(code),
@@ -1083,9 +1045,6 @@ impl Engine {
         {
             running.log.answer = result.clone();
             self.log.push(running.log);
-        }
-        if let Some(observe) = self.options.observe.clone() {
-            observe.ended(task, || result.clone().and_then(|b| self.decode(&b).map_err(|e| e.to_string())));
         }
         let Some(inv) = self.invocations.remove(&task) else { return };
         self.deliver(inv, result);
