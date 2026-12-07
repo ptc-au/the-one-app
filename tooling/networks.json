@@ -1,0 +1,4 @@
+[
+  { "name": "one", "address": "https://one.thevantonders.com", "repo": "drevantonder/one.thevantonders.com", "secrets": ".env.schema" },
+  { "name": "ptc", "address": "https://ptcau.app", "repo": "ptc-au/the-ptc-app", "secrets": ".env.schema" }
+]

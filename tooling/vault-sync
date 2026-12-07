@@ -13,11 +13,11 @@
 # never printed. The Vault keeps what `.env.schema` doesn't name: an item's other fields, which apps it's switched on
 # for, and every person's own items. Setting a value it has already changes nothing, so it's safe to run any time.
 #
-#     tooling/vault-sync [<the network's repo>...]     (each network's repo in the home folder without one)
+#     tooling/vault-sync [<the network's repo>...]     (each network in tooling/networks.json without one)
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 networks=()
-if (($#)); then networks=("$@"); else for repo in "$HOME"/*/; do git -C "$repo" cat-file -e origin/main:app/address 2>/dev/null && networks+=("${repo%/}"); done; fi
+if (($#)); then networks=("$@"); else mapfile -t networks < <(jq -r --arg home "$HOME" '.[] | "\($home)/\(.repo | split("/")[1])"' "$root/tooling/networks.json"); fi
 refused=()
 tmp=$(umask 077 && mktemp -d) && trap 'rm -rf "$tmp"' EXIT
 for network in "${networks[@]}"; do
