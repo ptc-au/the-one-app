@@ -468,7 +468,49 @@ async fn inputs(client: &Client, tool: &Value, flags: &[String]) -> Result<Value
         };
         inputs.insert(name.to_owned(), value);
     }
+    needed(tool, &inputs)?;
     Ok(Value::Object(inputs))
+}
+
+/// Refuses a call that leaves out an input its tool says is required, each as the person types it and what it is:
+/// `--command is needed: the command line, run by sh -c … (see one remote-shell run --help).`
+fn needed(tool: &Value, inputs: &Map<String, Value>) -> Result<()> {
+    let schema = &tool["inputSchema"];
+    let required = schema["required"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut missing: Vec<(String, Option<&str>)> = Vec::new();
+    for name in required.iter().filter_map(Value::as_str) {
+        if inputs.contains_key(name) {
+            continue;
+        }
+        let input = schema.get("properties").and_then(|props| props.get(name));
+        // `device` and `device-name` are this device's, filled in where the call gives none (`client::resolve`); an
+        // input of any other kind is the person's to give, so a call without it is missing it.
+        if input.is_some_and(|input| matches!(input["format"].as_str(), Some("device" | "device-name"))) {
+            continue;
+        }
+        missing.push((format!("--{name}"), input.and_then(|input| input["description"].as_str())));
+    }
+    let shown = |(name, said): &(String, Option<&str>)| match said {
+        Some(said) => format!("{name} ({})", said.trim_end_matches('.')),
+        None => name.clone(),
+    };
+    let named = match missing.as_slice() {
+        [] => return Ok(()),
+        [(name, Some(said))] => format!("{name} is needed: {}", said.trim_end_matches('.')),
+        [(name, None)] => format!("{name} is needed"),
+        several => format!("{} are needed", said_together(&several.iter().map(shown).collect::<Vec<_>>())),
+    };
+    let words = tool["name"].as_str().unwrap_or_default().replacen('_', " ", 1);
+    Err(refused(format!("{named} (see {} {words} --help).", client::command())))
+}
+
+/// Names as a sentence has them: `a`, `a and b`, or `a, b and c`.
+fn said_together(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 /// The kinds of value a schema takes, by JSON Schema's names: its `type`, one or several. None for a schema that

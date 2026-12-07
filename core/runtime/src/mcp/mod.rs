@@ -185,6 +185,29 @@ fn join(at: &str, part: &str) -> String {
     if at.is_empty() { part.to_string() } else { format!("{at}/{part}") }
 }
 
+/// What isn't given but must be, each input's name and what its schema says it is: `command is needed: the command
+/// line, run by sh -c …`, or both as `app (the app's name) and on (…) are needed`, as a person reads it.
+fn needed(missing: &[(String, Option<&str>)]) -> String {
+    let shown = |(name, said): &(String, Option<&str>)| match said {
+        Some(said) => format!("{name} ({})", said.trim_end_matches('.')),
+        None => name.clone(),
+    };
+    match missing {
+        [(name, Some(said))] => format!("{name} is needed: {}.", said.trim_end_matches('.')),
+        [(name, None)] => format!("{name} is needed."),
+        many => format!("{} are needed.", said_together(&many.iter().map(shown).collect::<Vec<_>>())),
+    }
+}
+
+/// Names as a sentence has them: `a`, `a and b`, or `a, b and c`.
+fn said_together(names: &[String]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
     let Some(s) = schema.as_object() else { return };
     let named = |at: &str| if at.is_empty() { "What's given".to_string() } else { at.to_string() };
@@ -215,15 +238,20 @@ fn walk(schema: &Value, value: &Value, at: &str, wrong: &mut Vec<String>) {
             }
             "required" => {
                 if let (Some(obj), Some(req)) = (value.as_object(), rule.as_array()) {
-                    let missing: Vec<String> = req
+                    let about = |k: &str| {
+                        s.get("properties")
+                            .and_then(|props| props.get(k))
+                            .and_then(|input| input.get("description"))
+                            .and_then(Value::as_str)
+                    };
+                    let missing: Vec<(String, Option<&str>)> = req
                         .iter()
                         .filter_map(Value::as_str)
                         .filter(|k| !obj.contains_key(*k))
-                        .map(|k| join(at, k))
+                        .map(|k| (join(at, k), about(k)))
                         .collect();
                     if !missing.is_empty() {
-                        let needs = if missing.len() == 1 { "is needed" } else { "are needed" };
-                        wrong.push(format!("{} {needs}.", missing.join(", ")));
+                        wrong.push(needed(&missing));
                     }
                 }
             }
