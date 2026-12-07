@@ -488,6 +488,8 @@ export interface Devices {
     readonly name: string | null;
     readonly os: "macos" | "ios" | "android" | "linux" | "windows" | "web";
     readonly online: boolean;
+    /** When an offline device was last connected, in milliseconds since 1970, from edge presence. */
+    readonly lastSeen?: number | null;
     readonly command?: string | null;
     readonly target?: string | null;
   }[]>;

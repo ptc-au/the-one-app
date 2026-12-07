@@ -56,6 +56,7 @@ export type ListedDevice = {
   name: string | null;
   os: string;
   online: boolean;
+  lastSeen: number | null;
   command: string | null;
   target: string | null;
 };
@@ -78,19 +79,25 @@ export async function devicesList(env: Env, whose: Whose, user?: string): Promis
       throw refused(`Only ${user} and the network's owners list ${user}'s devices.`);
     }
   }
-  const [all, linkedIds] = await Promise.all([
-    user !== undefined
-      ? cachedDevices(env, user)
-      : whose.subject === "network" && (isOwner || whose.actor === null)
+  let kept: (Awaited<ReturnType<typeof cachedDevices>>[number] & { online: boolean; lastSeen: number | null })[];
+  if (user !== undefined) {
+    const all = await cachedDevices(env, user);
+    const status = await durable(env.PRESENCE, "network", (p) => p.deviceStatus(all.map((d) => d.id))).catch(
+      () => ({} as Record<string, { online: boolean; lastSeen: number | null }>),
+    );
+    kept = all.map((d) => ({ ...d, online: status[d.id]?.online ?? false, lastSeen: status[d.id]?.lastSeen ?? null }));
+  } else {
+    const [all, linkedIds] = await Promise.all([
+      whose.subject === "network" && (isOwner || whose.actor === null)
         ? cachedDevices(env)
         : whose.subject
           ? cachedDevices(env, whose.subject)
           : Promise.resolve([]),
-    durable(env.PRESENCE, "network", (p) => p.linkedIds()).catch(() => [] as string[]),
-  ]);
-  const linked = new Set(linkedIds);
-  const withStatus = all.map((d) => ({ ...d, online: linked.has(d.id) }));
-  const kept = user !== undefined ? withStatus : withStatus.filter((d) => d.online);
+      durable(env.PRESENCE, "network", (p) => p.linkedIds()).catch(() => [] as string[]),
+    ]);
+    const linked = new Set(linkedIds);
+    kept = all.filter((d) => linked.has(d.id)).map((d) => ({ ...d, online: true, lastSeen: null }));
+  }
 
   return Promise.all(
     kept.map(async (d) => {
@@ -102,6 +109,7 @@ export async function devicesList(env: Env, whose: Whose, user?: string): Promis
         name: nonEmpty(info.name) ?? nonEmpty(d.name),
         os: normalizeOs(runs),
         online: d.online,
+        lastSeen: d.lastSeen,
         command: nonEmpty(info.command) ?? nonEmpty(d.command),
         target,
       };

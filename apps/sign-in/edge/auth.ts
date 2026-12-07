@@ -375,6 +375,7 @@ async function created(user: User) {
 /** Removes a device from D1, bumps the global access stamp, and drops its open sockets. */
 async function remove(adapter: Adapter, device: { id: string }) {
   await adapter.delete({ model: "device", where: [{ field: "id", value: device.id }] });
+  await DB.prepare('delete from "grant" where device = ?').bind(device.id).run();
   await gone([device.id]);
 }
 

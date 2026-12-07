@@ -49,6 +49,18 @@ export class Presence extends DurableObject<Env> {
     return [...this.linkedDevices];
   }
 
+  /** Online (DeviceLink connected) and lastSeen (ms since epoch) from the same presence keys sign-in reads. */
+  async deviceStatus(keys: string[]): Promise<Record<string, { online: boolean; lastSeen: number | null }>> {
+    if (!keys.length) return {};
+    const left = await this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`));
+    return Object.fromEntries(
+      keys.map((key) => {
+        const online = this.linkedDevices.has(key);
+        return [key, { online, lastSeen: online ? null : (left.get(`seen ${key}`) ?? null) }];
+      }),
+    );
+  }
+
   async linked(device: string, on: boolean) {
     const had = this.linkedDevices.has(device);
     if (on === had) return;

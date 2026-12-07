@@ -646,7 +646,7 @@ impl Client {
             telemetry.flush();
         }
         if matches!(*self.state.borrow(), State::SignedIn { connection: Connection::Online }) {
-            self.send_reports().await;
+            self.send_reports(telemetry::REPORTED_CLOSE).await;
         }
     }
 

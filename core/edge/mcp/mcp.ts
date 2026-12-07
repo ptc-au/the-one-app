@@ -551,9 +551,14 @@ async function forward(
   // (`core/client/src/telemetry.rs`).
   const notification = !("id" in call);
   // Client telemetry batches (`notifications/one/measured`) are stamped with the verified user and device and forwarded
-  // straight to the telemetry pipeline at the edge, so they land without touching any server.
+  // to the telemetry pipeline in the background so the client gets 202 immediately without timing out on ingest.
   if (call.method === "notifications/one/measured") {
-    await pipelineMeasured(env, call.params as Record<string, unknown> | undefined, from).catch(() => false);
+    const send = (async () => {
+      const user = "device" in from ? await client?.user?.() : undefined;
+      await pipelineMeasured(env, call.params as Record<string, unknown> | undefined, user ? { ...from, who: user } : from);
+    })().catch(() => false);
+    if (client?.ctx) client.ctx.waitUntil(send);
+    else await send;
     return new Response(null, { status: 202 });
   }
   if (notification) return new Response(null, { status: 202 });

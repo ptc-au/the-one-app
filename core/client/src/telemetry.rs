@@ -39,9 +39,12 @@ use crate::{Client, build, name};
 const REPORTS: &str = "reports";
 const REPORTS_MOST: u64 = 512 * 1024;
 
-/// How long telling a server what was kept may take before it's kept again for next time: a program that ends tells
-/// it as it closes, and `one serve run` waited 26 s to end once its server had stopped (2 Dec).
-const REPORTED: Duration = Duration::from_secs(1);
+/// Shutdown timeout for flushing buffered telemetry before exit (`Client::close`), so shutdown stays quick when offline.
+pub(crate) const REPORTED_CLOSE: Duration = Duration::from_secs(2);
+
+/// Background timeout for delivering buffered telemetry to the edge (`send_soon`). Long enough that an in-flight
+/// HTTPS POST isn't cancelled mid-delivery and re-queued into `reports` (which previously caused duplicate bursts).
+const REPORTED: Duration = Duration::from_secs(15);
 
 /// How long a request takes before its span is kept though it was answered.
 const SLOW: Duration = Duration::from_secs(2);
@@ -285,11 +288,8 @@ impl Client {
         })
     }
 
-    /// Keeps `record` for Telemetry, as from this client, and tells a server once one answers, with whatever else
-    /// this device's clients kept: so what went wrong while nothing could be reached is told once something can. A
-    /// record is Telemetry's (its tool `record`): a `name` and `attributes`, and a `value`, or how long something
-    /// `took` with its `error` if it failed, or else a log line, with an `error` if it is one. Names, sizes and
-    /// outcomes only: never what anyone wrote, was given or answered, and never a secret.
+    /// Buffers `record` for Telemetry and sends it to the edge as soon as the edge answers, along with any earlier
+    /// buffered reports from this device.
     pub fn report(&self, record: Value) {
         self.telemetry().record(&record);
         if self.state.borrow().connection().answers() {
@@ -321,37 +321,33 @@ impl Client {
         });
     }
 
-    /// Tells a server what was reported, soon after it's asked something else, and never in the way of that.
+    /// Delivers buffered reports to the edge on a background task.
     pub(crate) fn send_soon(&self) {
         if let Some(me) = self.me.upgrade()
             && self.home.join(REPORTS).exists()
         {
-            self.runtime.spawn(async move { me.send_reports().await });
+            self.runtime.spawn(async move { me.send_reports(REPORTED).await });
         }
     }
 
-    /// Tells a server, in one batch, what this device's clients reported and kept (`report`), for the apps that
-    /// hear `measured`. What it can't tell within `REPORTED`, as where the server it asks has just stopped, is kept
-    /// again for next time. Telling reports nothing itself.
-    pub(crate) async fn send_reports(&self) {
+    /// Sends all buffered OTLP batches in one `notifications/one/measured` notification to the edge.
+    /// If delivery fails or exceeds `limit`, the batch is re-buffered for the next attempt.
+    pub(crate) async fn send_reports(&self, limit: Duration) {
         let _one = self.sending.lock().await;
-        // The kept exports are this run's to tell once it has moved them: other clients keep theirs anew.
+        // Atomically claim the reports file so concurrent writers start a fresh one.
         let sending = self.home.join(format!("{}.{}", REPORTS, self.link().key.public()));
         if fs::rename(self.home.join(REPORTS), &sending).is_err() {
             return;
         }
         let stored = fs::read_to_string(&sending).unwrap_or_default();
         let _ = fs::remove_file(&sending);
-        // A line a client before OpenTelemetry's SDK kept, a record, is let go.
         let exports: Vec<Value> = stored
             .lines()
             .filter_map(|line| serde_json::from_str::<Value>(line).ok())
             .filter(|line| line["signal"].is_string())
             .collect();
-        // In the background (`rpc::background`): telemetry neither wakes the network's sleeping Cloudflare server nor keeps
-        // it up, and waits here for a server that's up.
         let notification = json!({"jsonrpc": "2.0", "method": MEASURED, "params": {"otlp": exports, "_meta": {"background": true}}});
-        if !exports.is_empty() && !matches!(timeout(REPORTED, self.ask(notification.to_string().as_bytes())).await, Ok(Ok(_))) {
+        if !exports.is_empty() && !matches!(timeout(limit, self.ask(notification.to_string().as_bytes())).await, Ok(Ok(_))) {
             for export in &exports {
                 keep(&self.home, export);
             }

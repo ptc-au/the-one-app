@@ -247,19 +247,29 @@ impl Client {
             *now = next;
             true
         });
-        let mut since = self.unanswered.lock().expect("no ask panics");
-        match answers {
-            Some(Connection::Offline) => drop(since.get_or_insert_with(|| (Instant::now(), self.offline()))),
-            Some(connection) if connection.answers() => {
-                if let Some((since, offline)) = since.take().filter(|(since, _)| since.elapsed() > UNNOTICED) {
-                    let took = since.elapsed().as_secs_f64() * 1000.0;
-                    self.report(match offline {
-                        true => json!({"name": "one.client.unanswered", "took": took, "attributes": {"one.outcome": "offline"}}),
-                        false => json!({"name": "one.client.unanswered", "took": took, "error": "The network didn't answer"}),
-                    })
+        let recovered = {
+            let mut since = self.unanswered.lock().expect("no ask panics");
+            match answers {
+                Some(Connection::Offline) => {
+                    since.get_or_insert_with(|| (Instant::now(), self.offline()));
+                    None
                 }
+                Some(connection) if connection.answers() => {
+                    Some(since.take().filter(|(since, _)| since.elapsed() > UNNOTICED))
+                }
+                _ => None,
             }
-            _ => {}
+        };
+        if let Some(unanswered) = recovered {
+            if let Some((since, offline)) = unanswered {
+                let took = since.elapsed().as_secs_f64() * 1000.0;
+                self.report(match offline {
+                    true => json!({"name": "one.client.unanswered", "took": took, "attributes": {"one.outcome": "offline"}}),
+                    false => json!({"name": "one.client.unanswered", "took": took, "error": "The network didn't answer"}),
+                });
+            }
+            // Flush any telemetry buffered during startup or while offline as soon as the edge answers.
+            self.send_soon();
         }
         moved
     }
