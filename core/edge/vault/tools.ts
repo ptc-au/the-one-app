@@ -873,8 +873,12 @@ async function contentsRead(host: Host, args: Record<string, any>, who: Who) {
 export async function resealContents(host: Host, subject: string) {
   const old = host.transaction((sql) => sql.exec("select item, name, key from contents where key not like 'contents/%'"));
   for (const row of old) {
-    const sealed = await host.platform("vault.contents", { item: row.item, name: row.name, key: row.key }, { app: "vault", subject, actor: null });
-    // Where none of their devices is online to seal it, it's left for the next call.
+    // A device of their owner's seals it only when it's online and agrees to (what they asked for or granted), which is
+    // its own choice: where it doesn't, the row is left for a later call, and the call that's running isn't failed by it.
+    const sealed = await host.platform("vault.contents", { item: row.item, name: row.name, key: row.key }, { app: "vault", subject, actor: null }).catch((error: Error) => {
+      console.warn(`vault: ${subject}'s contents ${row.item}/${row.name} weren't sealed again: ${error.message}`);
+      return { pending: true };
+    });
     if (sealed.pending) continue;
     host.transaction((sql) =>
       sealed.gone
