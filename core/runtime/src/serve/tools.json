@@ -3190,7 +3190,7 @@
  },
  {
   "name": "vault_names",
-  "description": "What items are called, by their artifacts, deleted ones too: an item's artifact is named by an id, as its name is encrypted. Recently Deleted asks it",
+  "description": "What items are called, by their artifacts, deleted ones too: an item's artifact is named by an id, so it keeps its name through a rename. Recently Deleted asks it",
   "inputSchema": {
    "type": "object",
    "properties": {

@@ -862,8 +862,24 @@ async function contentsRead(host: Host, args: Record<string, any>, who: Who) {
   const there = host.transaction((sql) => may(found(sql, text(args.item)), { app }));
   const kept = there.contents[text(args.name)];
   if (!kept) return null;
-  if (!kept.key.startsWith("contents/")) throw refused("These contents were kept before the Vault moved, and can't be read now. Keep them again.");
   return { artifact: await contentsArtifact(host, subject, who, there, [app, ...strings(args.with)]), key: kept.key };
+}
+
+/**
+ * Contents kept before Vault was folded into One Core (7 Dec), whose key is an AES key rather than a blob's: a server
+ * opens each with it and seals it again with the Vault's key (`vault.contents`), so no key to them stays here, where
+ * Cloudflare reads what's kept. Contents whose blob is gone go too.
+ */
+export async function resealContents(host: Host, subject: string) {
+  const old = host.transaction((sql) => sql.exec("select item, name, key from contents where key not like 'contents/%'"));
+  for (const row of old) {
+    const sealed = await host.platform("vault.contents", { item: row.item, name: row.name, key: row.key }, { app: "vault", subject, actor: null });
+    host.transaction((sql) =>
+      sealed.gone
+        ? sql.exec("delete from contents where item = ? and name = ? and key = ?", row.item, row.name, row.key)
+        : sql.exec("update contents set key = ?, size = ? where item = ? and name = ? and key = ?", sealed.key, sealed.size, row.item, row.name, row.key),
+    );
+  }
 }
 
 /** What Soft Delete says it did with an item's artifact (`soft-delete.moved`): deleted, restored, or gone for good. */

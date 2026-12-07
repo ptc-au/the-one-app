@@ -3,8 +3,10 @@
 //! because only it can: reads what a person's browser sent for an item (`save_from_browser`, or a handle of what a
 //! browser shows), which is encrypted with the Vault's key, and asks Sign-In which device a person's call is from
 //! (`calling`), which the edge can't tell from what it's passed. It answers the edge's `vault.apps`: the apps, and the
-//! item types they keep.
+//! item types they keep, and `vault.contents`: re-seals contents an item kept before Vault was folded into One Core.
 use super::{Principal, Server};
+use aes_gcm::aead::{Aead, KeyInit, Payload};
+use aes_gcm::{Aes256Gcm, Nonce};
 use crate::database::bucket::BucketStore;
 use base64::Engine as _;
 use serde_json::{Map, Value, json};
@@ -164,6 +166,44 @@ impl Server {
         Ok(json!({ "apps": out, "types": types }))
     }
 
+    /// `vault.contents`, which the edge's Vault asks for an item's contents kept before Vault was folded into One Core,
+    /// whose key is an AES key rather than a blob's (`vault.sql` copied it so): opens the blob with it, seals it again with
+    /// the Vault's key at `<item>/contents/<id>`, deletes the old one, and gives the new key and size, so no key to it is
+    /// left in the Vault's plain text. `gone` where no blob it opens is left.
+    pub(super) async fn vault_contents(&self, args: &Value, who: &Principal) -> Result<Value, String> {
+        let subject = who.subject.clone().ok_or_else(|| refused("Whose Vault is it?"))?;
+        let (id, name, key) = (args["item"].as_str().unwrap_or_default(), args["name"].as_str().unwrap_or_default(), args["key"].as_str().unwrap_or_default());
+        let (codec, _) = self.open_encrypted(&format!("{subject}/made/vault/items"), who).await?;
+        let artifact = format!("{subject}/made/vault/{id}");
+        let mut fresh = [0u8; 12];
+        getrandom::fill(&mut fresh).map_err(|e| e.to_string())?;
+        let new_key = format!("contents/{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(fresh));
+        let (bucket, name, key, subject, new_full) = (self.config.bucket.clone(), name.to_string(), key.to_string(), subject.clone(), format!("{artifact}/{new_key}"));
+        tokio::task::spawn_blocking(move || -> Result<Value, String> {
+            // Where Elixir's item said it is (`$.contents.<name>.blob`), else whatever is under the item's `contents/`.
+            let item = format!("{artifact}/item");
+            let mut candidates = Vec::new();
+            if let Ok(Some((raw, _))) = bucket.read(&item)
+                && let Ok(plain) = codec.open(&item, &raw)
+                && let Ok(v) = serde_json::from_slice::<Value>(&plain)
+                && let Some(blob) = v["contents"][&name]["blob"].as_str()
+            {
+                candidates.push(format!("{subject}/made/vault/{blob}"));
+            }
+            candidates.extend(bucket.list(&format!("{artifact}/contents/")).unwrap_or_default());
+            for old in candidates {
+                let Ok(Some((raw, _))) = bucket.read(&old) else { continue };
+                let Ok(plain) = open_chunked(&raw, &key) else { continue };
+                bucket.write(&new_full, &codec.seal(&new_full, &plain).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+                bucket.remove(&old).map_err(|e| e.to_string())?;
+                return Ok(json!({ "key": new_key, "size": plain.len() }));
+            }
+            Ok(json!({ "gone": true }))
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
     /// The item types of the apps whoever this runs for has (`vault.types`).
     async fn vault_types(&self, who: &Principal) -> Result<Vec<Value>, String> {
         let (parts, seen) = tokio::join!(self.hook("collect", "vault.types", json!({}), who), self.seen(who.subject.as_deref()));
@@ -200,6 +240,31 @@ impl Server {
         }
         Ok(out)
     }
+}
+
+/// Opens contents kept before Vault was folded into One Core (7 Dec): Elixir's `sealed.rs` format, a version byte `1`, then
+/// 1 MiB AES-256-GCM chunks with the big-endian chunk number in nonce bytes 4..12 and `"last"` as the final chunk's AAD.
+fn open_chunked(raw: &[u8], key: &str) -> Result<Vec<u8>, String> {
+    const CHUNK: usize = 1024 * 1024;
+    const TAG: usize = 16;
+    let key = base64::engine::general_purpose::STANDARD.decode(key).map_err(|_| "The contents' key isn't base64".to_string())?;
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|_| "The contents' key isn't AES-256".to_string())?;
+    if raw.len() < 1 + TAG || raw[0] != 1 {
+        return Err("These contents aren't Elixir's chunked AES".into());
+    }
+    let nonce = |n: u64| {
+        let mut bytes = [0u8; 12];
+        bytes[4..].copy_from_slice(&n.to_be_bytes());
+        Nonce::from(bytes)
+    };
+    let (mut rest, mut n, mut out) = (&raw[1..], 0u64, Vec::with_capacity(raw.len()));
+    while rest.len() > CHUNK + TAG {
+        let (chunk, tail) = rest.split_at(CHUNK + TAG);
+        out.extend(cipher.decrypt(&nonce(n), Payload { msg: chunk, aad: b"" }).map_err(|_| "A chunk of the contents didn't open".to_string())?);
+        (rest, n) = (tail, n + 1);
+    }
+    out.extend(cipher.decrypt(&nonce(n), Payload { msg: rest, aad: b"last" }).map_err(|_| "The contents' last chunk didn't open".to_string())?);
+    Ok(out)
 }
 
 /// `fields` without what isn't said, as Chrome's `upload` takes them.
