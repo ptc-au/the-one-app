@@ -130,6 +130,28 @@ async function cmdPublishRelease(args: string[]) {
     return ran.stdout.toString();
   };
   const api = (...apiArgs: string[]) => gh(["api", ...apiArgs]);
+  const ghRest = async (method: string, path: string, body?: unknown) => {
+    const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
+    if (!token) throw new Error("GH_TOKEN is not set");
+    const res = await fetch(`https://api.github.com/${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        accept: "application/vnd.github+json",
+        "x-github-api-version": "2022-11-28",
+        ...(body !== undefined ? { "content-type": "application/json" } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      const reqId = res.headers.get("x-github-request-id") ?? "-";
+      const perms = res.headers.get("x-accepted-github-permissions") ?? "-";
+      const rem = res.headers.get("x-ratelimit-remaining") ?? "-";
+      throw new Error(`GitHub ${method} ${path} failed (${res.status}, req=${reqId}, perms=${perms}, rem=${rem}): ${text}`);
+    }
+    return text ? JSON.parse(text) : null;
+  };
   const maybeApi = (...apiArgs: string[]) => {
     const ran = Bun.spawnSync(["gh", "api", ...apiArgs]);
     if (ran.exitCode === 0) return JSON.parse(ran.stdout.toString());
@@ -270,25 +292,15 @@ async function cmdPublishRelease(args: string[]) {
   }
 
   // Delete any stale drafts with the same tag.
-  for (const one of all) if (one.draft && one.tag_name === tag) api("-X", "DELETE", `repos/${REPO}/releases/${one.id}`);
+  for (const one of all) if (one.draft && one.tag_name === tag) await ghRest("DELETE", `repos/${REPO}/releases/${one.id}`);
 
-  const draft = JSON.parse(
-    api(
-      "-X",
-      "POST",
-      `repos/${REPO}/releases`,
-      "-f",
-      `tag_name=${tag}`,
-      "-f",
-      `target_commitish=${commit}`,
-      "-f",
-      `name=${tag}`,
-      "-F",
-      "draft=true",
-      "-f",
-      "body=Edge and client builds for One App networks. Each list, `<target>.json`, names the newest build of each part.",
-    ),
-  );
+  const draft = await ghRest("POST", `repos/${REPO}/releases`, {
+    tag_name: tag,
+    target_commitish: commit,
+    name: tag,
+    draft: true,
+    body: "Edge and client builds for One App networks. Each list, `<target>.json`, names the newest build of each part.",
+  });
 
   const out = mkdtempSync(join(tmpdir(), "release-"));
   try {
@@ -316,7 +328,7 @@ async function cmdPublishRelease(args: string[]) {
       mergeInto(lists, ios);
     }
 
-    api("-X", "PATCH", `repos/${REPO}/releases/${draft.id}`, "-F", "draft=false", "-f", "make_latest=true");
+    await ghRest("PATCH", `repos/${REPO}/releases/${draft.id}`, { draft: false, make_latest: "true" });
   } finally {
     rmSync(out, { recursive: true, force: true });
   }

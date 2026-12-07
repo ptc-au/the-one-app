@@ -1,54 +1,310 @@
-#!/usr/bin/env bash
-# Triggers `.github/workflows/release.yml` on `main` and watches it to completion.
-#
-#     tooling/release [edge | client | ios | all] [--force] [--network one|ptc|all]
-set -euo pipefail
+#!/usr/bin/env bun
+// Triggers `.github/workflows/release.yml` on `main` (or attaches to a newer covering run)
+// and waits for it cheaply via GraphQL (60s poll, zero REST polling).
+//
+//     tooling/release [edge | client | ios | all] [--force] [--network one|ptc|all] [--dry-run]
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 
-repo=ptc-au/the-one-app
-part=all
-force=false
-network=all
-while (($#)); do
-  case $1 in
-    edge | client | ios | all) part=$1 ;;
-    --force) force=true ;;
-    --network) network=${2:?--network requires one, ptc, or all}; shift ;;
-    --dry-run)
-      echo "Releases run in GitHub Actions: gh workflow run release.yml -R $repo --ref main -f part=$part -f network=$network"
-      exit 0
-      ;;
-    *)
-      echo "Usage: tooling/release [edge | client | ios | all] [--force] [--network one|ptc|all]" >&2
-      exit 1
-      ;;
-  esac
-  shift
-done
+const REPO = "ptc-au/the-one-app";
+const [OWNER, NAME] = REPO.split("/");
+const POLL_MS = 60_000;
 
-git fetch -q origin main
-git merge-base --is-ancestor HEAD origin/main || {
-  echo "$(git rev-parse --short HEAD) is not on origin/main: rebase, push, then release." >&2
-  exit 1
+type Part = "edge" | "client" | "ios" | "all";
+type Network = { name: string; address: string; repo: string; env: string };
+type Run = {
+  id: number;
+  url: string;
+  title: string;
+  oid: string;
+  createdAt: string;
+  status: string;
+  conclusion: string | null;
+  jobs: Array<{ name: string; status: string; conclusion: string | null }>;
+};
+
+let part: Part = "all";
+let force = false;
+let network = "all";
+let dryRun = false;
+
+const argv = process.argv.slice(2);
+for (let i = 0; i < argv.length; i++) {
+  const arg = argv[i];
+  if (arg === "edge" || arg === "client" || arg === "ios" || arg === "all") part = arg;
+  else if (arg === "--force") force = true;
+  else if (arg === "--dry-run") dryRun = true;
+  else if (arg === "--network") {
+    network = argv[++i] ?? "";
+    if (!network) {
+      console.error("--network requires one, ptc, or all");
+      process.exit(1);
+    }
+  } else {
+    console.error("Usage: tooling/release [edge | client | ios | all] [--force] [--network one|ptc|all]");
+    process.exit(1);
+  }
 }
 
-out=$(gh workflow run release.yml -R "$repo" --ref main -f part="$part" -f force="$force" -f network="$network" 2>&1) || {
-  echo "$out" >&2
-  exit 1
+if (dryRun) {
+  console.log(`Releases run in GitHub Actions: gh workflow run release.yml -R ${REPO} --ref main -f part=${part} -f network=${network}`);
+  process.exit(0);
 }
-echo "$out"
-url=$(grep -o 'https://github.com/[^ ]*/actions/runs/[0-9]*' <<<"$out" | head -1 || true)
-id=${url##*/}
-if [[ -z $id ]]; then
-  sleep 3
-  id=$(gh run list -R "$repo" --workflow release.yml --limit 1 --json databaseId --jq '.[0].databaseId')
-fi
 
-until [[ $(gh run view "$id" -R "$repo" --json status --jq .status 2>/dev/null) == completed ]]; do
-  gh run watch "$id" -R "$repo" --interval 20 >/dev/null 2>&1 || sleep 20
-done
-conclusion=$(gh run view "$id" -R "$repo" --json conclusion --jq .conclusion)
-gh run view "$id" -R "$repo" --json jobs --jq '.jobs[] | "\(.conclusion // .status)\t\(.name)"'
-[[ $conclusion == success ]] || {
-  echo "Release run $id finished with $conclusion: gh run view $id -R $repo --log-failed" >&2
-  exit 1
+const root = resolve(import.meta.dir, "..");
+const runCmd = (cmd: string[]) => Bun.spawnSync(cmd, { cwd: root });
+const git = (...args: string[]) => {
+  const res = runCmd(["git", ...args]);
+  if (res.exitCode !== 0) throw new Error(`git ${args[0]} failed: ${res.stderr.toString().trim()}`);
+  return res.stdout.toString().trim();
+};
+const isAncestor = (ancestor: string, descendant: string) => runCmd(["git", "merge-base", "--is-ancestor", ancestor, descendant]).exitCode === 0;
+const count = (build: string | undefined) => Number(/\+(\d+)\./.exec(build ?? "")?.[1] ?? 0);
+
+git("fetch", "-q", "origin", "main");
+const head = git("rev-parse", "HEAD");
+const shortHead = head.slice(0, 9);
+if (!isAncestor(head, "origin/main")) {
+  console.error(`${shortHead} is not on origin/main: rebase, push, then release.`);
+  process.exit(1);
 }
+const headCount = Number(git("rev-list", "--count", "HEAD"));
+
+const allNetworks = JSON.parse(readFileSync(resolve(root, "tooling/networks.json"), "utf8")) as Network[];
+const targetNetworks = network === "all" ? allNetworks : allNetworks.filter((n) => n.name === network);
+if (!targetNetworks.length) {
+  console.error(`Unknown network: ${network}`);
+  process.exit(1);
+}
+
+async function liveEdgesCover(): Promise<{ covered: boolean; versions: string[] }> {
+  const versions: string[] = [];
+  let covered = true;
+  for (const net of targetNetworks) {
+    try {
+      const res = await fetch(`${net.address}/page/update.signed.json?${Date.now()}`);
+      if (!res.ok) {
+        covered = false;
+        continue;
+      }
+      const signed = (await res.json()) as { update?: string };
+      const ver = signed.update ? (JSON.parse(signed.update) as { version?: string }).version : undefined;
+      if (ver) versions.push(`${net.name}=${ver}`);
+      if (count(ver) < headCount) covered = false;
+    } catch {
+      covered = false;
+    }
+  }
+  return { covered, versions };
+}
+
+function partCovers(runPart: string, want: Part): boolean {
+  if (runPart === "all" || runPart === want) return true;
+  if (want === "ios" && runPart === "client") return true;
+  return false;
+}
+
+function networkCovers(runNetwork: string, want: string): boolean {
+  return runNetwork === "all" || runNetwork === want;
+}
+
+function parseTitle(title: string): { part: string; network: string } | null {
+  const m = /^Release (\w+) \(([^)]+)\)/.exec(title);
+  return m ? { part: m[1], network: m[2] } : null;
+}
+
+function queryRuns(trackedOid: string): Run[] {
+  const query = `query($owner:String!,$name:String!,$tracked:String!){
+    repository(owner:$owner,name:$name){
+      ref(qualifiedName:"refs/heads/main"){
+        target{... on Commit{history(first:30){nodes{
+          oid
+          checkSuites(first:5){nodes{
+            status conclusion
+            workflowRun{databaseId url displayTitle createdAt workflow{name}}
+            checkRuns(first:30){nodes{name status conclusion}}
+          }}
+        }}}}
+      }
+      tracked:object(expression:$tracked){... on Commit{
+        oid
+        checkSuites(first:5){nodes{
+          status conclusion
+          workflowRun{databaseId url displayTitle createdAt workflow{name}}
+          checkRuns(first:30){nodes{name status conclusion}}
+        }}
+      }}
+    }
+  }`;
+  const res = runCmd(["gh", "api", "graphql", "-f", `query=${query}`, "-f", `owner=${OWNER}`, "-f", `name=${NAME}`, "-f", `tracked=${trackedOid}`]);
+  if (res.exitCode !== 0) {
+    throw new Error(`gh api graphql failed: ${res.stderr.toString().trim()}`);
+  }
+  const data = JSON.parse(res.stdout.toString()).data.repository;
+  const commits = [...(data.ref?.target?.history?.nodes ?? []), ...(data.tracked ? [data.tracked] : [])];
+  const byId = new Map<number, Run>();
+  for (const commit of commits) {
+    for (const suite of commit.checkSuites?.nodes ?? []) {
+      const wr = suite.workflowRun;
+      if (!wr || wr.workflow?.name !== "Release") continue;
+      if (byId.has(wr.databaseId)) continue;
+      byId.set(wr.databaseId, {
+        id: wr.databaseId,
+        url: wr.url,
+        title: wr.displayTitle ?? "",
+        oid: commit.oid,
+        createdAt: wr.createdAt,
+        status: suite.status,
+        conclusion: suite.conclusion,
+        jobs: suite.checkRuns?.nodes ?? [],
+      });
+    }
+  }
+  return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+function isActive(run: Run): boolean {
+  return run.status !== "COMPLETED";
+}
+
+function coversHead(run: Run): boolean {
+  const parsed = parseTitle(run.title);
+  if (!parsed) return false;
+  if (!partCovers(parsed.part, part) || !networkCovers(parsed.network, network)) return false;
+  return isAncestor(head, run.oid);
+}
+
+function printJobs(run: Run) {
+  for (const job of run.jobs) {
+    if (job.conclusion === "SKIPPED") continue;
+    console.log(`${(job.conclusion ?? job.status).toLowerCase()}\t${job.name}`);
+  }
+}
+
+async function main() {
+  if (part === "edge" && !force) {
+    const live = await liveEdgesCover();
+    if (live.covered) {
+      console.log(`Edge already live (${live.versions.join(", ")}, covers ${shortHead}).`);
+      return;
+    }
+  }
+
+  let current: Run | undefined;
+  const existingRuns = queryRuns(head);
+
+  if (!force) {
+    const covering = existingRuns.filter(coversHead);
+    const done = covering.find((r) => r.status === "COMPLETED" && r.conclusion === "SUCCESS");
+    if (done) {
+      console.log(`Already released by run ${done.id} (${done.oid.slice(0, 9)}, covers ${shortHead}): ${done.url}`);
+      return;
+    }
+    const active = covering.find(isActive);
+    if (active) {
+      console.log(`Following active run ${active.id} (${active.title} at ${active.oid.slice(0, 9)}, covers ${shortHead}): ${active.url}`);
+      current = active;
+    }
+  }
+
+  if (!current) {
+    const beforeIds = new Set(existingRuns.map((r) => r.id));
+    const dispatch = runCmd([
+      "gh",
+      "workflow",
+      "run",
+      "release.yml",
+      "-R",
+      REPO,
+      "--ref",
+      "main",
+      "-f",
+      `part=${part}`,
+      "-f",
+      `force=${force}`,
+      "-f",
+      `network=${network}`,
+    ]);
+    if (dispatch.exitCode !== 0) {
+      const err = dispatch.stderr.toString().trim() || dispatch.stdout.toString().trim();
+      console.error(err);
+      if (/rate limit/i.test(err)) {
+        const rl = runCmd(["gh", "api", "rate_limit", "--jq", '.resources.core | "GitHub REST rate limit: \\(.remaining)/\\(.limit), resets at \\(.reset | todate)"']);
+        if (rl.exitCode === 0) console.error(rl.stdout.toString().trim());
+      }
+      process.exit(1);
+    }
+    const out = dispatch.stdout.toString().trim();
+    if (out) console.log(out);
+    const urlMatch = out.match(/https:\/\/github\.com\/[^\s]*\/actions\/runs\/(\d+)/);
+    const dispatchedId = urlMatch ? Number(urlMatch[1]) : 0;
+
+    git("fetch", "-q", "origin", "main");
+    for (let attempt = 0; attempt < 6; attempt++) {
+      await Bun.sleep(attempt === 0 ? 5000 : 10_000);
+      const runs = queryRuns(head);
+      current =
+        (dispatchedId ? runs.find((r) => r.id === dispatchedId) : undefined) ??
+        runs.find((r) => !beforeIds.has(r.id) && coversHead(r)) ??
+        runs.find((r) => coversHead(r) && isActive(r));
+      if (current) break;
+    }
+    if (!current) {
+      console.error(`Dispatched release.yml but could not find the new run yet; check: gh run list -R ${REPO} --workflow release.yml --limit 5`);
+      process.exit(1);
+    }
+    console.log(`Watching run ${current.id} (${current.title} at ${current.oid.slice(0, 9)}): ${current.url}`);
+  }
+
+  let lastSummary = "";
+  for (;;) {
+    if (current.status === "COMPLETED") {
+      if (current.conclusion === "SUCCESS") {
+        printJobs(current);
+        return;
+      }
+      if (current.conclusion === "CANCELLED") {
+        git("fetch", "-q", "origin", "main");
+        const runs = queryRuns(current.oid);
+        const covering = runs.filter((r) => r.id !== current!.id && coversHead(r));
+        const succeeded = covering.find((r) => r.status === "COMPLETED" && r.conclusion === "SUCCESS");
+        if (succeeded) {
+          console.log(`Run ${current.id} was superseded by run ${succeeded.id} (${succeeded.oid.slice(0, 9)}), which succeeded: ${succeeded.url}`);
+          return;
+        }
+        const newer = covering.find(isActive);
+        if (newer) {
+          console.log(`Run ${current.id} was superseded by newer run ${newer.id} (${newer.title} at ${newer.oid.slice(0, 9)}); following it: ${newer.url}`);
+          current = newer;
+          lastSummary = "";
+          continue;
+        }
+        if (part === "edge" && !force) {
+          const live = await liveEdgesCover();
+          if (live.covered) {
+            console.log(`Run ${current.id} was cancelled, and live edges already cover ${shortHead} (${live.versions.join(", ")}).`);
+            return;
+          }
+        }
+      }
+      printJobs(current);
+      console.error(`Release run ${current.id} finished with ${current.conclusion}: gh run view ${current.id} -R ${REPO} --log-failed`);
+      process.exit(1);
+    }
+
+    const activeJobs = current.jobs.filter((j) => j.status !== "COMPLETED").map((j) => `${j.name} (${j.status.toLowerCase()})`);
+    const summary = activeJobs.length ? `Run ${current.id}: ${activeJobs.join(", ")}` : `Run ${current.id}: ${current.status.toLowerCase()}`;
+    if (summary !== lastSummary) {
+      console.log(summary);
+      lastSummary = summary;
+    }
+
+    await Bun.sleep(POLL_MS);
+    git("fetch", "-q", "origin", "main");
+    const runs = queryRuns(current.oid);
+    const updated = runs.find((r) => r.id === current!.id);
+    if (updated) current = updated;
+  }
+}
+
+await main();

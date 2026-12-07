@@ -21,8 +21,15 @@ Trigger `.github/workflows/release.yml` on `main` (either with `tooling/release`
 - iOS TestFlight only: `tooling/release ios`
 - Everything: `tooling/release`
 
-`tooling/release` verifies `HEAD` is on `origin/main`, dispatches `.github/workflows/release.yml`, and watches it to
-completion. Pass `--force` to bypass input-hash skipping, or `--network one|ptc` to target one network.
+`tooling/release` verifies `HEAD` is on `origin/main`, checks whether live edges or an active/finished run already covers
+your commit (attaching to it instead of dispatching a duplicate), dispatches `.github/workflows/release.yml` only if
+needed, polls via GraphQL every 60 s (never burning the shared 5000/h GitHub REST API limit), and automatically follows
+a newer superseding run if another agent pushes right after you. Pass `--force` to bypass input-hash skipping, or
+`--network one|ptc` to target one network.
+
+Never run plain `gh run watch` (it polls every 3 s and exhausts the shared GitHub REST API quota for every agent on the
+machine). Use `tooling/release`, or if inspecting a run manually, pass `gh run watch <id> --interval 60` or use
+`gh run view <id>`.
 
 The workflow runs the kept invariant tests (`bun run test:ts` for edge, `cargo test -p client -p runtime` for clients),
 deploys each network in `tooling/networks.json` directly via `wrangler deploy`, builds/signs/packages all desktop and
