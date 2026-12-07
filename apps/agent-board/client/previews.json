@@ -768,15 +768,6 @@
             "topic": "What was decided for containers"
           },
           {
-            "channel": "apps/database",
-            "threads": 1,
-            "ready": 0,
-            "claimed": 0,
-            "blocked": 0,
-            "last_at": "2025-12-10T09:00:00Z",
-            "topic": "What was decided for database"
-          },
-          {
             "channel": "apps/downloads",
             "threads": 1,
             "ready": 0,

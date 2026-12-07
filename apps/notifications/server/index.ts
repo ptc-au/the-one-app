@@ -22,9 +22,6 @@ export const app = defineApp({
   category: "Utilities",
   icon: "client/icon.svg",
   own: "network",
-  requires: {
-    database: "to keep your inbox",
-  },
   migrations: [
     `create table notifications (
        id integer primary key, user text not null, app text, page text, section text, title text not null, text text,

@@ -3,6 +3,7 @@
 // its build (`core/ui/build.js`), not kept in the repo.
 import BUILDING_APPS from "../../runtime/SKILL.md";
 import ADDING_APPS from "../../runtime/skills/adding-apps/SKILL.md";
+import DATABASE from "../../runtime/skills/database/SKILL.md";
 import ENCRYPTION from "../../runtime/skills/encryption/SKILL.md";
 import PRIVACY from "../../runtime/skills/privacy/SKILL.md";
 import VAULT from "../../runtime/skills/vault/SKILL.md";
@@ -13,6 +14,7 @@ import SOFT_DELETE from "../../runtime/skills/soft-delete/SKILL.md";
 export const CORE: Record<string, string> = {
   "building-apps": BUILDING_APPS,
   "adding-apps": ADDING_APPS,
+  database: DATABASE,
   encryption: ENCRYPTION,
   vault: VAULT,
   privacy: PRIVACY,

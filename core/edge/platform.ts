@@ -102,7 +102,8 @@ const toolOf = (app: Built, name: string): mcp.Tool | undefined => app.described
 
 const CORE_LIST = CORE_TOOLS as Json[];
 
-export const ownsNamespace = (name: string) => CORE_LIST.some((t) => t._meta?.app === name);
+// `database` has no tools: every app has one. Apps from other repos still name it in their `requires`.
+export const ownsNamespace = (name: string) => name === "database" || CORE_LIST.some((t) => t._meta?.app === name);
 
 const VAULT_MUTATIONS = ["jwt", "encrypt", "decrypt", "keep", "remove", "rename", "contents_write", "contents_keep", "contents_read"];
 function isCoreMutation(app: string, tool: string): boolean {

@@ -530,13 +530,7 @@
               "restore"
             ],
             "trusted": true,
-            "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your instructions and skills"
-              }
-            ],
+            "requires": [],
             "forks": []
           },
           {
@@ -570,13 +564,7 @@
               "import"
             ],
             "trusted": true,
-            "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your memory"
-              }
-            ],
+            "requires": [],
             "forks": []
           },
           {
@@ -630,13 +618,7 @@
               "status"
             ],
             "trusted": true,
-            "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your usage readings"
-              }
-            ],
+            "requires": [],
             "forks": []
           },
           {
@@ -754,11 +736,6 @@
             ],
             "trusted": true,
             "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep where and when you back up"
-              },
               {
                 "name": "vault",
                 "title": "Vault",
@@ -905,32 +882,11 @@
             "trusted": true,
             "requires": [
               {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your containers"
-              },
-              {
                 "name": "webrtc",
                 "title": "WebRTC",
                 "why": "to show a container's screen live"
               }
             ],
-            "forks": []
-          },
-          {
-            "name": "database",
-            "app": "network/apps/database",
-            "source": null,
-            "title": "Database",
-            "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMDAgMTAwIiB3aWR0aD0iMTAwIiBoZWlnaHQ9IjEwMCI+PGRlZnM+DQo8bGluZWFyR3JhZGllbnQgaWQ9ImJnIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjOGE5M2ZmIj48L3N0b3A+PHN0b3Agb2Zmc2V0PSIwLjU1IiBzdG9wLWNvbG9yPSIjNTI1YWYyIj48L3N0b3A+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjMmYzNWM2Ij48L3N0b3A+PC9saW5lYXJHcmFkaWVudD4NCjxyYWRpYWxHcmFkaWVudCBpZD0iaGwiIGN4PSIuNSIgY3k9Ii0uMDUiIHI9Ii44NSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9Ii4zOCI+PC9zdG9wPjxzdG9wIG9mZnNldD0iLjU1IiBzdG9wLWNvbG9yPSIjZmZmIiBzdG9wLW9wYWNpdHk9Ii4wNiI+PC9zdG9wPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIwIj48L3N0b3A+PC9yYWRpYWxHcmFkaWVudD4NCjxsaW5lYXJHcmFkaWVudCBpZD0ibG8iIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiMwMDAiIHN0b3Atb3BhY2l0eT0iMCI+PC9zdG9wPjxzdG9wIG9mZnNldD0iMC42IiBzdG9wLWNvbG9yPSIjMDAwIiBzdG9wLW9wYWNpdHk9IjAiPjwvc3RvcD48c3RvcCBvZmZzZXQ9IjEiIHN0b3AtY29sb3I9IiMwMDAiIHN0b3Atb3BhY2l0eT0iMC4xNCI+PC9zdG9wPjwvbGluZWFyR3JhZGllbnQ+DQo8bGluZWFyR3JhZGllbnQgaWQ9ImVkZ2UiIHgxPSIwIiB5MT0iMCIgeDI9IjAiIHkyPSIxIj48c3RvcCBvZmZzZXQ9IjAiIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iMC41NSI+PC9zdG9wPjxzdG9wIG9mZnNldD0iMC4zNSIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIwLjEyIj48L3N0b3A+PHN0b3Agb2Zmc2V0PSIwLjciIHN0b3AtY29sb3I9IiNmZmYiIHN0b3Atb3BhY2l0eT0iMC4wNCI+PC9zdG9wPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2ZmZiIgc3RvcC1vcGFjaXR5PSIwLjIyIj48L3N0b3A+PC9saW5lYXJHcmFkaWVudD4NCjxsaW5lYXJHcmFkaWVudCBpZD0idyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iI2ZmZmZmZiI+PC9zdG9wPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iI2UzZTVmZCI+PC9zdG9wPjwvbGluZWFyR3JhZGllbnQ+DQo8ZmlsdGVyIGlkPSJzaCIgeD0iLTMwJSIgeT0iLTMwJSIgd2lkdGg9IjE2MCUiIGhlaWdodD0iMTcwJSIgY29sb3ItaW50ZXJwb2xhdGlvbi1maWx0ZXJzPSJzUkdCIj48ZmVEcm9wU2hhZG93IGR4PSIwIiBkeT0iMi42IiBzdGREZXZpYXRpb249IjIuNiIgZmxvb2QtY29sb3I9IiMxZjIyODEiIGZsb29kLW9wYWNpdHk9Ii41NSI+PC9mZURyb3BTaGFkb3c+PGZlRHJvcFNoYWRvdyBkeD0iMCIgZHk9Ii43IiBzdGREZXZpYXRpb249Ii41IiBmbG9vZC1jb2xvcj0iIzFmMjI4MSIgZmxvb2Qtb3BhY2l0eT0iLjM1Ij48L2ZlRHJvcFNoYWRvdz48L2ZpbHRlcj4NCjxjbGlwUGF0aCBpZD0iY2wiPjxwYXRoIGQ9Ik0xMDAuMDAgNTAuMDBMOTkuOTggNjQuMjhMOTkuOTIgNjguODRMOTkuODMgNzIuMTRMOTkuNjkgNzQuODJMOTkuNTIgNzcuMTFMOTkuMzEgNzkuMTJMOTkuMDYgODAuOTJMOTguNzcgODIuNTVMOTguNDQgODQuMDVMOTguMDcgODUuNDNMOTcuNjYgODYuNzFMOTcuMjAgODcuODlMOTYuNzEgODkuMDBMOTYuMTcgOTAuMDNMOTUuNTggOTEuMDBMOTQuOTQgOTEuOTBMOTQuMjYgOTIuNzRMOTMuNTMgOTMuNTNMOTIuNzQgOTQuMjZMOTEuOTAgOTQuOTRMOTEuMDAgOTUuNThMOTAuMDMgOTYuMTdMODkuMDAgOTYuNzFMODcuODkgOTcuMjBMODYuNzEgOTcuNjZMODUuNDMgOTguMDdMODQuMDUgOTguNDRMODIuNTUgOTguNzdMODAuOTIgOTkuMDZMNzkuMTIgOTkuMzFMNzcuMTEgOTkuNTJMNzQuODIgOTkuNjlMNzIuMTQgOTkuODNMNjguODQgOTkuOTJMNjQuMjggOTkuOThMNTAuMDAgMTAwLjAwTDM1LjcyIDk5Ljk4TDMxLjE2IDk5LjkyTDI3Ljg2IDk5LjgzTDI1LjE4IDk5LjY5TDIyLjg5IDk5LjUyTDIwLjg4IDk5LjMxTDE5LjA4IDk5LjA2TDE3LjQ1IDk4Ljc3TDE1Ljk1IDk4LjQ0TDE0LjU3IDk4LjA3TDEzLjI5IDk3LjY2TDEyLjExIDk3LjIwTDExLjAwIDk2LjcxTDkuOTcgOTYuMTdMOS4wMCA5NS41OEw4LjEwIDk0Ljk0TDcuMjYgOTQuMjZMNi40NyA5My41M0w1Ljc0IDkyLjc0TDUuMDYgOTEuOTBMNC40MiA5MS4wMEwzLjgzIDkwLjAzTDMuMjkgODkuMDBMMi44MCA4Ny44OUwyLjM0IDg2LjcxTDEuOTMgODUuNDNMMS41NiA4NC4wNUwxLjIzIDgyLjU1TDAuOTQgODAuOTJMMC42OSA3OS4xMkwwLjQ4IDc3LjExTDAuMzEgNzQuODJMMC4xNyA3Mi4xNEwwLjA4IDY4Ljg0TDAuMDIgNjQuMjhMMC4wMCA1MC4wMEwwLjAyIDM1LjcyTDAuMDggMzEuMTZMMC4xNyAyNy44NkwwLjMxIDI1LjE4TDAuNDggMjIuODlMMC42OSAyMC44OEwwLjk0IDE5LjA4TDEuMjMgMTcuNDVMMS41NiAxNS45NUwxLjkzIDE0LjU3TDIuMzQgMTMuMjlMMi44MCAxMi4xMUwzLjI5IDExLjAwTDMuODMgOS45N0w0LjQyIDkuMDBMNS4wNiA4LjEwTDUuNzQgNy4yNkw2LjQ3IDYuNDdMNy4yNiA1Ljc0TDguMTAgNS4wNkw5LjAwIDQuNDJMOS45NyAzLjgzTDExLjAwIDMuMjlMMTIuMTEgMi44MEwxMy4yOSAyLjM0TDE0LjU3IDEuOTNMMTUuOTUgMS41NkwxNy40NSAxLjIzTDE5LjA4IDAuOTRMMjAuODggMC42OUwyMi44OSAwLjQ4TDI1LjE4IDAuMzFMMjcuODYgMC4xN0wzMS4xNiAwLjA4TDM1LjcyIDAuMDJMNTAuMDAgMC4wMEw2NC4yOCAwLjAyTDY4Ljg0IDAuMDhMNzIuMTQgMC4xN0w3NC44MiAwLjMxTDc3LjExIDAuNDhMNzkuMTIgMC42OUw4MC45MiAwLjk0TDgyLjU1IDEuMjNMODQuMDUgMS41Nkw4NS40MyAxLjkzTDg2LjcxIDIuMzRMODcuODkgMi44MEw4OS4wMCAzLjI5TDkwLjAzIDMuODNMOTEuMDAgNC40Mkw5MS45MCA1LjA2TDkyLjc0IDUuNzRMOTMuNTMgNi40N0w5NC4yNiA3LjI2TDk0Ljk0IDguMTBMOTUuNTggOS4wMEw5Ni4xNyA5Ljk3TDk2LjcxIDExLjAwTDk3LjIwIDEyLjExTDk3LjY2IDEzLjI5TDk4LjA3IDE0LjU3TDk4LjQ0IDE1Ljk1TDk4Ljc3IDE3LjQ1TDk5LjA2IDE5LjA4TDk5LjMxIDIwLjg4TDk5LjUyIDIyLjg5TDk5LjY5IDI1LjE4TDk5LjgzIDI3Ljg2TDk5LjkyIDMxLjE2TDk5Ljk4IDM1LjcyWiI+PC9wYXRoPjwvY2xpcFBhdGg+PGxpbmVhckdyYWRpZW50IGlkPSJzaWRlIiB4MT0iMCIgeTE9IjAiIHgyPSIwIiB5Mj0iMSI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZTdlOWZmIj48L3N0b3A+PHN0b3Agb2Zmc2V0PSIxIiBzdG9wLWNvbG9yPSIjYmZjNGZmIj48L3N0b3A+PC9saW5lYXJHcmFkaWVudD48L2RlZnM+DQo8cGF0aCBkPSJNMTAwLjAwIDUwLjAwTDk5Ljk4IDY0LjI4TDk5LjkyIDY4Ljg0TDk5LjgzIDcyLjE0TDk5LjY5IDc0LjgyTDk5LjUyIDc3LjExTDk5LjMxIDc5LjEyTDk5LjA2IDgwLjkyTDk4Ljc3IDgyLjU1TDk4LjQ0IDg0LjA1TDk4LjA3IDg1LjQzTDk3LjY2IDg2LjcxTDk3LjIwIDg3Ljg5TDk2LjcxIDg5LjAwTDk2LjE3IDkwLjAzTDk1LjU4IDkxLjAwTDk0Ljk0IDkxLjkwTDk0LjI2IDkyLjc0TDkzLjUzIDkzLjUzTDkyLjc0IDk0LjI2TDkxLjkwIDk0Ljk0TDkxLjAwIDk1LjU4TDkwLjAzIDk2LjE3TDg5LjAwIDk2LjcxTDg3Ljg5IDk3LjIwTDg2LjcxIDk3LjY2TDg1LjQzIDk4LjA3TDg0LjA1IDk4LjQ0TDgyLjU1IDk4Ljc3TDgwLjkyIDk5LjA2TDc5LjEyIDk5LjMxTDc3LjExIDk5LjUyTDc0LjgyIDk5LjY5TDcyLjE0IDk5LjgzTDY4Ljg0IDk5LjkyTDY0LjI4IDk5Ljk4TDUwLjAwIDEwMC4wMEwzNS43MiA5OS45OEwzMS4xNiA5OS45MkwyNy44NiA5OS44M0wyNS4xOCA5OS42OUwyMi44OSA5OS41MkwyMC44OCA5OS4zMUwxOS4wOCA5OS4wNkwxNy40NSA5OC43N0wxNS45NSA5OC40NEwxNC41NyA5OC4wN0wxMy4yOSA5Ny42NkwxMi4xMSA5Ny4yMEwxMS4wMCA5Ni43MUw5Ljk3IDk2LjE3TDkuMDAgOTUuNThMOC4xMCA5NC45NEw3LjI2IDk0LjI2TDYuNDcgOTMuNTNMNS43NCA5Mi43NEw1LjA2IDkxLjkwTDQuNDIgOTEuMDBMMy44MyA5MC4wM0wzLjI5IDg5LjAwTDIuODAgODcuODlMMi4zNCA4Ni43MUwxLjkzIDg1LjQzTDEuNTYgODQuMDVMMS4yMyA4Mi41NUwwLjk0IDgwLjkyTDAuNjkgNzkuMTJMMC40OCA3Ny4xMUwwLjMxIDc0LjgyTDAuMTcgNzIuMTRMMC4wOCA2OC44NEwwLjAyIDY0LjI4TDAuMDAgNTAuMDBMMC4wMiAzNS43MkwwLjA4IDMxLjE2TDAuMTcgMjcuODZMMC4zMSAyNS4xOEwwLjQ4IDIyLjg5TDAuNjkgMjAuODhMMC45NCAxOS4wOEwxLjIzIDE3LjQ1TDEuNTYgMTUuOTVMMS45MyAxNC41N0wyLjM0IDEzLjI5TDIuODAgMTIuMTFMMy4yOSAxMS4wMEwzLjgzIDkuOTdMNC40MiA5LjAwTDUuMDYgOC4xMEw1Ljc0IDcuMjZMNi40NyA2LjQ3TDcuMjYgNS43NEw4LjEwIDUuMDZMOS4wMCA0LjQyTDkuOTcgMy44M0wxMS4wMCAzLjI5TDEyLjExIDIuODBMMTMuMjkgMi4zNEwxNC41NyAxLjkzTDE1Ljk1IDEuNTZMMTcuNDUgMS4yM0wxOS4wOCAwLjk0TDIwLjg4IDAuNjlMMjIuODkgMC40OEwyNS4xOCAwLjMxTDI3Ljg2IDAuMTdMMzEuMTYgMC4wOEwzNS43MiAwLjAyTDUwLjAwIDAuMDBMNjQuMjggMC4wMkw2OC44NCAwLjA4TDcyLjE0IDAuMTdMNzQuODIgMC4zMUw3Ny4xMSAwLjQ4TDc5LjEyIDAuNjlMODAuOTIgMC45NEw4Mi41NSAxLjIzTDg0LjA1IDEuNTZMODUuNDMgMS45M0w4Ni43MSAyLjM0TDg3Ljg5IDIuODBMODkuMDAgMy4yOUw5MC4wMyAzLjgzTDkxLjAwIDQuNDJMOTEuOTAgNS4wNkw5Mi43NCA1Ljc0TDkzLjUzIDYuNDdMOTQuMjYgNy4yNkw5NC45NCA4LjEwTDk1LjU4IDkuMDBMOTYuMTcgOS45N0w5Ni43MSAxMS4wMEw5Ny4yMCAxMi4xMUw5Ny42NiAxMy4yOUw5OC4wNyAxNC41N0w5OC40NCAxNS45NUw5OC43NyAxNy40NUw5OS4wNiAxOS4wOEw5OS4zMSAyMC44OEw5OS41MiAyMi44OUw5OS42OSAyNS4xOEw5OS44MyAyNy44Nkw5OS45MiAzMS4xNkw5OS45OCAzNS43MloiIGZpbGw9InVybCgjYmcpIj48L3BhdGg+PGcgY2xpcC1wYXRoPSJ1cmwoI2NsKSI+PHBhdGggZD0iTTEwMC4wMCA1MC4wMEw5OS45OCA2NC4yOEw5OS45MiA2OC44NEw5OS44MyA3Mi4xNEw5OS42OSA3NC44Mkw5OS41MiA3Ny4xMUw5OS4zMSA3OS4xMkw5OS4wNiA4MC45Mkw5OC43NyA4Mi41NUw5OC40NCA4NC4wNUw5OC4wNyA4NS40M0w5Ny42NiA4Ni43MUw5Ny4yMCA4Ny44OUw5Ni43MSA4OS4wMEw5Ni4xNyA5MC4wM0w5NS41OCA5MS4wMEw5NC45NCA5MS45MEw5NC4yNiA5Mi43NEw5My41MyA5My41M0w5Mi43NCA5NC4yNkw5MS45MCA5NC45NEw5MS4wMCA5NS41OEw5MC4wMyA5Ni4xN0w4OS4wMCA5Ni43MUw4Ny44OSA5Ny4yMEw4Ni43MSA5Ny42Nkw4NS40MyA5OC4wN0w4NC4wNSA5OC40NEw4Mi41NSA5OC43N0w4MC45MiA5OS4wNkw3OS4xMiA5OS4zMUw3Ny4xMSA5OS41Mkw3NC44MiA5OS42OUw3Mi4xNCA5OS44M0w2OC44NCA5OS45Mkw2NC4yOCA5OS45OEw1MC4wMCAxMDAuMDBMMzUuNzIgOTkuOThMMzEuMTYgOTkuOTJMMjcuODYgOTkuODNMMjUuMTggOTkuNjlMMjIuODkgOTkuNTJMMjAuODggOTkuMzFMMTkuMDggOTkuMDZMMTcuNDUgOTguNzdMMTUuOTUgOTguNDRMMTQuNTcgOTguMDdMMTMuMjkgOTcuNjZMMTIuMTEgOTcuMjBMMTEuMDAgOTYuNzFMOS45NyA5Ni4xN0w5LjAwIDk1LjU4TDguMTAgOTQuOTRMNy4yNiA5NC4yNkw2LjQ3IDkzLjUzTDUuNzQgOTIuNzRMNS4wNiA5MS45MEw0LjQyIDkxLjAwTDMuODMgOTAuMDNMMy4yOSA4OS4wMEwyLjgwIDg3Ljg5TDIuMzQgODYuNzFMMS45MyA4NS40M0wxLjU2IDg0LjA1TDEuMjMgODIuNTVMMC45NCA4MC45MkwwLjY5IDc5LjEyTDAuNDggNzcuMTFMMC4zMSA3NC44MkwwLjE3IDcyLjE0TDAuMDggNjguODRMMC4wMiA2NC4yOEwwLjAwIDUwLjAwTDAuMDIgMzUuNzJMMC4wOCAzMS4xNkwwLjE3IDI3Ljg2TDAuMzEgMjUuMThMMC40OCAyMi44OUwwLjY5IDIwLjg4TDAuOTQgMTkuMDhMMS4yMyAxNy40NUwxLjU2IDE1Ljk1TDEuOTMgMTQuNTdMMi4zNCAxMy4yOUwyLjgwIDEyLjExTDMuMjkgMTEuMDBMMy44MyA5Ljk3TDQuNDIgOS4wMEw1LjA2IDguMTBMNS43NCA3LjI2TDYuNDcgNi40N0w3LjI2IDUuNzRMOC4xMCA1LjA2TDkuMDAgNC40Mkw5Ljk3IDMuODNMMTEuMDAgMy4yOUwxMi4xMSAyLjgwTDEzLjI5IDIuMzRMMTQuNTcgMS45M0wxNS45NSAxLjU2TDE3LjQ1IDEuMjNMMTkuMDggMC45NEwyMC44OCAwLjY5TDIyLjg5IDAuNDhMMjUuMTggMC4zMUwyNy44NiAwLjE3TDMxLjE2IDAuMDhMMzUuNzIgMC4wMkw1MC4wMCAwLjAwTDY0LjI4IDAuMDJMNjguODQgMC4wOEw3Mi4xNCAwLjE3TDc0LjgyIDAuMzFMNzcuMTEgMC40OEw3OS4xMiAwLjY5TDgwLjkyIDAuOTRMODIuNTUgMS4yM0w4NC4wNSAxLjU2TDg1LjQzIDEuOTNMODYuNzEgMi4zNEw4Ny44OSAyLjgwTDg5LjAwIDMuMjlMOTAuMDMgMy44M0w5MS4wMCA0LjQyTDkxLjkwIDUuMDZMOTIuNzQgNS43NEw5My41MyA2LjQ3TDk0LjI2IDcuMjZMOTQuOTQgOC4xMEw5NS41OCA5LjAwTDk2LjE3IDkuOTdMOTYuNzEgMTEuMDBMOTcuMjAgMTIuMTFMOTcuNjYgMTMuMjlMOTguMDcgMTQuNTdMOTguNDQgMTUuOTVMOTguNzcgMTcuNDVMOTkuMDYgMTkuMDhMOTkuMzEgMjAuODhMOTkuNTIgMjIuODlMOTkuNjkgMjUuMThMOTkuODMgMjcuODZMOTkuOTIgMzEuMTZMOTkuOTggMzUuNzJaIiBmaWxsPSJ1cmwoI2hsKSI+PC9wYXRoPjxwYXRoIGQ9Ik0xMDAuMDAgNTAuMDBMOTkuOTggNjQuMjhMOTkuOTIgNjguODRMOTkuODMgNzIuMTRMOTkuNjkgNzQuODJMOTkuNTIgNzcuMTFMOTkuMzEgNzkuMTJMOTkuMDYgODAuOTJMOTguNzcgODIuNTVMOTguNDQgODQuMDVMOTguMDcgODUuNDNMOTcuNjYgODYuNzFMOTcuMjAgODcuODlMOTYuNzEgODkuMDBMOTYuMTcgOTAuMDNMOTUuNTggOTEuMDBMOTQuOTQgOTEuOTBMOTQuMjYgOTIuNzRMOTMuNTMgOTMuNTNMOTIuNzQgOTQuMjZMOTEuOTAgOTQuOTRMOTEuMDAgOTUuNThMOTAuMDMgOTYuMTdMODkuMDAgOTYuNzFMODcuODkgOTcuMjBMODYuNzEgOTcuNjZMODUuNDMgOTguMDdMODQuMDUgOTguNDRMODIuNTUgOTguNzdMODAuOTIgOTkuMDZMNzkuMTIgOTkuMzFMNzcuMTEgOTkuNTJMNzQuODIgOTkuNjlMNzIuMTQgOTkuODNMNjguODQgOTkuOTJMNjQuMjggOTkuOThMNTAuMDAgMTAwLjAwTDM1LjcyIDk5Ljk4TDMxLjE2IDk5LjkyTDI3Ljg2IDk5LjgzTDI1LjE4IDk5LjY5TDIyLjg5IDk5LjUyTDIwLjg4IDk5LjMxTDE5LjA4IDk5LjA2TDE3LjQ1IDk4Ljc3TDE1Ljk1IDk4LjQ0TDE0LjU3IDk4LjA3TDEzLjI5IDk3LjY2TDEyLjExIDk3LjIwTDExLjAwIDk2LjcxTDkuOTcgOTYuMTdMOS4wMCA5NS41OEw4LjEwIDk0Ljk0TDcuMjYgOTQuMjZMNi40NyA5My41M0w1Ljc0IDkyLjc0TDUuMDYgOTEuOTBMNC40MiA5MS4wMEwzLjgzIDkwLjAzTDMuMjkgODkuMDBMMi44MCA4Ny44OUwyLjM0IDg2LjcxTDEuOTMgODUuNDNMMS41NiA4NC4wNUwxLjIzIDgyLjU1TDAuOTQgODAuOTJMMC42OSA3OS4xMkwwLjQ4IDc3LjExTDAuMzEgNzQuODJMMC4xNyA3Mi4xNEwwLjA4IDY4Ljg0TDAuMDIgNjQuMjhMMC4wMCA1MC4wMEwwLjAyIDM1LjcyTDAuMDggMzEuMTZMMC4xNyAyNy44NkwwLjMxIDI1LjE4TDAuNDggMjIuODlMMC42OSAyMC44OEwwLjk0IDE5LjA4TDEuMjMgMTcuNDVMMS41NiAxNS45NUwxLjkzIDE0LjU3TDIuMzQgMTMuMjlMMi44MCAxMi4xMUwzLjI5IDExLjAwTDMuODMgOS45N0w0LjQyIDkuMDBMNS4wNiA4LjEwTDUuNzQgNy4yNkw2LjQ3IDYuNDdMNy4yNiA1Ljc0TDguMTAgNS4wNkw5LjAwIDQuNDJMOS45NyAzLjgzTDExLjAwIDMuMjlMMTIuMTEgMi44MEwxMy4yOSAyLjM0TDE0LjU3IDEuOTNMMTUuOTUgMS41NkwxNy40NSAxLjIzTDE5LjA4IDAuOTRMMjAuODggMC42OUwyMi44OSAwLjQ4TDI1LjE4IDAuMzFMMjcuODYgMC4xN0wzMS4xNiAwLjA4TDM1LjcyIDAuMDJMNTAuMDAgMC4wMEw2NC4yOCAwLjAyTDY4Ljg0IDAuMDhMNzIuMTQgMC4xN0w3NC44MiAwLjMxTDc3LjExIDAuNDhMNzkuMTIgMC42OUw4MC45MiAwLjk0TDgyLjU1IDEuMjNMODQuMDUgMS41Nkw4NS40MyAxLjkzTDg2LjcxIDIuMzRMODcuODkgMi44MEw4OS4wMCAzLjI5TDkwLjAzIDMuODNMOTEuMDAgNC40Mkw5MS45MCA1LjA2TDkyLjc0IDUuNzRMOTMuNTMgNi40N0w5NC4yNiA3LjI2TDk0Ljk0IDguMTBMOTUuNTggOS4wMEw5Ni4xNyA5Ljk3TDk2LjcxIDExLjAwTDk3LjIwIDEyLjExTDk3LjY2IDEzLjI5TDk4LjA3IDE0LjU3TDk4LjQ0IDE1Ljk1TDk4Ljc3IDE3LjQ1TDk5LjA2IDE5LjA4TDk5LjMxIDIwLjg4TDk5LjUyIDIyLjg5TDk5LjY5IDI1LjE4TDk5LjgzIDI3Ljg2TDk5LjkyIDMxLjE2TDk5Ljk4IDM1LjcyWiIgZmlsbD0idXJsKCNsbykiPjwvcGF0aD4NCjxnIGZpbHRlcj0idXJsKCNzaCkiPjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDUwIDUwKSBzY2FsZSgwLjgyNjgpIHRyYW5zbGF0ZSgtNTAgLTUyLjMpIj48ZyB0cmFuc2Zvcm09InRyYW5zbGF0ZSg1MCA1MCkgc2NhbGUoMS4xNSkgdHJhbnNsYXRlKC01MCAtNTApIj48cGF0aCBkPSJNMjcgNjJ2MTJhMjMgOC41IDAgMCAwIDQ2IDB2LTEyYTIzIDguNSAwIDAgMS00NiAwWiIgZmlsbD0idXJsKCNzaWRlKSIgc3Ryb2tlPSIjNGQ1NWVlIiBzdHJva2Utd2lkdGg9IjIuMiIgcGFpbnQtb3JkZXI9InN0cm9rZSI+PC9wYXRoPjxwYXRoIGQ9Ik0yNyA0NnYxMmEyMyA4LjUgMCAwIDAgNDYgMHYtMTJhMjMgOC41IDAgMCAxLTQ2IDBaIiBmaWxsPSJ1cmwoI3NpZGUpIiBzdHJva2U9IiM0ZDU1ZWUiIHN0cm9rZS13aWR0aD0iMi4yIiBwYWludC1vcmRlcj0ic3Ryb2tlIj48L3BhdGg+PHBhdGggZD0iTTI3IDMwdjEyYTIzIDguNSAwIDAgMCA0NiAwdi0xMmEyMyA4LjUgMCAwIDEtNDYgMFoiIGZpbGw9InVybCgjc2lkZSkiIHN0cm9rZT0iIzRkNTVlZSIgc3Ryb2tlLXdpZHRoPSIyLjIiIHBhaW50LW9yZGVyPSJzdHJva2UiPjwvcGF0aD48ZWxsaXBzZSBjeD0iNTAiIGN5PSIzMCIgcng9IjIzIiByeT0iOC41IiBmaWxsPSJ1cmwoI3cpIj48L2VsbGlwc2U+PC9nPjwvZz48L2c+DQo8cGF0aCBkPSJNMTAwLjAwIDUwLjAwTDk5Ljk4IDY0LjI4TDk5LjkyIDY4Ljg0TDk5LjgzIDcyLjE0TDk5LjY5IDc0LjgyTDk5LjUyIDc3LjExTDk5LjMxIDc5LjEyTDk5LjA2IDgwLjkyTDk4Ljc3IDgyLjU1TDk4LjQ0IDg0LjA1TDk4LjA3IDg1LjQzTDk3LjY2IDg2LjcxTDk3LjIwIDg3Ljg5TDk2LjcxIDg5LjAwTDk2LjE3IDkwLjAzTDk1LjU4IDkxLjAwTDk0Ljk0IDkxLjkwTDk0LjI2IDkyLjc0TDkzLjUzIDkzLjUzTDkyLjc0IDk0LjI2TDkxLjkwIDk0Ljk0TDkxLjAwIDk1LjU4TDkwLjAzIDk2LjE3TDg5LjAwIDk2LjcxTDg3Ljg5IDk3LjIwTDg2LjcxIDk3LjY2TDg1LjQzIDk4LjA3TDg0LjA1IDk4LjQ0TDgyLjU1IDk4Ljc3TDgwLjkyIDk5LjA2TDc5LjEyIDk5LjMxTDc3LjExIDk5LjUyTDc0LjgyIDk5LjY5TDcyLjE0IDk5LjgzTDY4Ljg0IDk5LjkyTDY0LjI4IDk5Ljk4TDUwLjAwIDEwMC4wMEwzNS43MiA5OS45OEwzMS4xNiA5OS45MkwyNy44NiA5OS44M0wyNS4xOCA5OS42OUwyMi44OSA5OS41MkwyMC44OCA5OS4zMUwxOS4wOCA5OS4wNkwxNy40NSA5OC43N0wxNS45NSA5OC40NEwxNC41NyA5OC4wN0wxMy4yOSA5Ny42NkwxMi4xMSA5Ny4yMEwxMS4wMCA5Ni43MUw5Ljk3IDk2LjE3TDkuMDAgOTUuNThMOC4xMCA5NC45NEw3LjI2IDk0LjI2TDYuNDcgOTMuNTNMNS43NCA5Mi43NEw1LjA2IDkxLjkwTDQuNDIgOTEuMDBMMy44MyA5MC4wM0wzLjI5IDg5LjAwTDIuODAgODcuODlMMi4zNCA4Ni43MUwxLjkzIDg1LjQzTDEuNTYgODQuMDVMMS4yMyA4Mi41NUwwLjk0IDgwLjkyTDAuNjkgNzkuMTJMMC40OCA3Ny4xMUwwLjMxIDc0LjgyTDAuMTcgNzIuMTRMMC4wOCA2OC44NEwwLjAyIDY0LjI4TDAuMDAgNTAuMDBMMC4wMiAzNS43MkwwLjA4IDMxLjE2TDAuMTcgMjcuODZMMC4zMSAyNS4xOEwwLjQ4IDIyLjg5TDAuNjkgMjAuODhMMC45NCAxOS4wOEwxLjIzIDE3LjQ1TDEuNTYgMTUuOTVMMS45MyAxNC41N0wyLjM0IDEzLjI5TDIuODAgMTIuMTFMMy4yOSAxMS4wMEwzLjgzIDkuOTdMNC40MiA5LjAwTDUuMDYgOC4xMEw1Ljc0IDcuMjZMNi40NyA2LjQ3TDcuMjYgNS43NEw4LjEwIDUuMDZMOS4wMCA0LjQyTDkuOTcgMy44M0wxMS4wMCAzLjI5TDEyLjExIDIuODBMMTMuMjkgMi4zNEwxNC41NyAxLjkzTDE1Ljk1IDEuNTZMMTcuNDUgMS4yM0wxOS4wOCAwLjk0TDIwLjg4IDAuNjlMMjIuODkgMC40OEwyNS4xOCAwLjMxTDI3Ljg2IDAuMTdMMzEuMTYgMC4wOEwzNS43MiAwLjAyTDUwLjAwIDAuMDBMNjQuMjggMC4wMkw2OC44NCAwLjA4TDcyLjE0IDAuMTdMNzQuODIgMC4zMUw3Ny4xMSAwLjQ4TDc5LjEyIDAuNjlMODAuOTIgMC45NEw4Mi41NSAxLjIzTDg0LjA1IDEuNTZMODUuNDMgMS45M0w4Ni43MSAyLjM0TDg3Ljg5IDIuODBMODkuMDAgMy4yOUw5MC4wMyAzLjgzTDkxLjAwIDQuNDJMOTEuOTAgNS4wNkw5Mi43NCA1Ljc0TDkzLjUzIDYuNDdMOTQuMjYgNy4yNkw5NC45NCA4LjEwTDk1LjU4IDkuMDBMOTYuMTcgOS45N0w5Ni43MSAxMS4wMEw5Ny4yMCAxMi4xMUw5Ny42NiAxMy4yOUw5OC4wNyAxNC41N0w5OC40NCAxNS45NUw5OC43NyAxNy40NUw5OS4wNiAxOS4wOEw5OS4zMSAyMC44OEw5OS41MiAyMi44OUw5OS42OSAyNS4xOEw5OS44MyAyNy44Nkw5OS45MiAzMS4xNkw5OS45OCAzNS43MloiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNlZGdlKSIgc3Ryb2tlLXdpZHRoPSIyLjIiPjwvcGF0aD48L2c+PC9zdmc+DQo=",
-            "subtitle": "Where apps keep their data",
-            "about": "Gives every app here a database of its own, so what it keeps for you is yours, and what it keeps for a group is the group's.",
-            "category": "Admin",
-            "entrypoints": [],
-            "widgets": [],
-            "tools": [],
-            "trusted": true,
-            "requires": [],
             "forks": []
           },
           {
@@ -969,13 +925,7 @@
               "widget"
             ],
             "trusted": true,
-            "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep whether each device is on its charger"
-              }
-            ],
+            "requires": [],
             "forks": []
           },
           {
@@ -1323,11 +1273,6 @@
             "trusted": true,
             "requires": [
               {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your messages"
-              },
-              {
                 "name": "vault",
                 "title": "Vault",
                 "why": "to keep your Messenger sign-in"
@@ -1370,11 +1315,6 @@
             "trusted": true,
             "requires": [
               {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your inbox"
-              },
-              {
                 "name": "encryption",
                 "title": "Encryption",
                 "why": "to encrypt what's sent to your devices"
@@ -1406,13 +1346,7 @@
               "link"
             ],
             "trusted": true,
-            "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep who may reach what"
-              }
-            ],
+            "requires": [],
             "forks": []
           },
           {
@@ -1435,13 +1369,7 @@
               "expire"
             ],
             "trusted": true,
-            "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep what you deleted for 30 days"
-              }
-            ],
+            "requires": [],
             "forks": []
           },
           {
@@ -1640,11 +1568,6 @@
             "trusted": true,
             "requires": [
               {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your items"
-              },
-              {
                 "name": "encryption",
                 "title": "Encryption",
                 "why": "to keep your secrets from whoever runs the bucket"
@@ -1708,11 +1631,6 @@
             ],
             "trusted": true,
             "requires": [
-              {
-                "name": "database",
-                "title": "Database",
-                "why": "to keep your messages"
-              },
               {
                 "name": "vault",
                 "title": "Vault",
