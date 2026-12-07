@@ -328,7 +328,8 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   }
   // A Worker whose containers have no application yet is deployed again, as below: a Durable Object class has a container
   // only in a version uploaded after its application was made (6 Dec: a new script, the Cloudflare server's, ran with none).
-  if (!again && live?.tag === tag && live.percentage === 100 && !(containers && (await applicationsMissing(api, account, name, containers)))) return { deployed: false };
+  // A part with images is deployed again where its live version has no containers, as one deployed before its images were copied.
+  if (!again && live?.tag === tag && live.percentage === 100 && !(containers && (await applicationsMissing(api, account, name, containers))) && !(worker.containers && (await withoutContainers(api, account, name, live.version)))) return { deployed: false };
   // The release is read only for a Worker that's deployed.
   const files = await deploy.files(folder);
   const config = JSON.parse(decoded(files.get(`${folder}wrangler.jsonc`))!);
@@ -1038,6 +1039,12 @@ async function prepared(api: Cloudflare, account: string, containers: { images: 
       await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
   }
+}
+
+/** Whether `name`'s version `version` has no containers. */
+async function withoutContainers(api: Cloudflare, account: string, name: string, version: string) {
+  const viewed = await api.ask(`/accounts/${account}/workers/scripts/${name}/versions/${version}`);
+  return !viewed.resources?.script_runtime?.containers?.length;
 }
 
 /** Whether some of `name`'s containers have no application on its class's namespace (`applications`). */

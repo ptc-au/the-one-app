@@ -69,7 +69,7 @@ export class Sandbox extends DurableObject<Env> {
       const container = this.#container();
       if (!container.running) container.start({ image: container.images.sandbox, instance: { ...SIZES[size], diskMb: 8000 }, enableInternet: true });
       await container.setInactivityTimeout(idle);
-      return {};
+      return { running: true };
     });
   }
 
