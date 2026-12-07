@@ -350,16 +350,27 @@ pub(super) fn respond(
         method if method == "one/unopened" || method == "one/unopened/retry" => match &state.unopened {
             None => Some(Err(json!({"code": -32601, "message": format!("Only the client's own page asks {method}")}))),
             Some(unopened) if method == "one/unopened" => Some(Ok(json!({"name": unopened.name, "why": unopened.why, "crashed": unopened.crashed}))),
-            // The launcher opens again in its window's place, as it does once its page is updated.
-            Some(_) if state.launcher => {
-                computer::reload_native();
-                Some(Ok(json!({})))
-            }
+            // The app is listed again by its network first, so a fix there is what opens. The launcher opens again in its
+            // window's place, as it does once its page is updated.
             Some(unopened) => {
-                close(&state.window);
-                if let Err(error) = crate::hosts::reopen(unopened.entrypoint.clone(), unopened.subject.clone(), unopened.link.clone()) {
-                    eprintln!("{} didn't open again: {error}", unopened.entrypoint);
-                }
+                let (unopened, launcher, window) = (unopened.clone(), state.launcher, state.window.clone());
+                crate::spawn(async move {
+                    match crate::views() {
+                        Ok(views) => {
+                            if let Err(error) = views.relist(unopened.subject.as_deref()).await {
+                                eprintln!("{} couldn't be listed again: {error:#}", unopened.entrypoint);
+                            }
+                        }
+                        Err(error) => eprintln!("{} couldn't be listed again: {error}", unopened.entrypoint),
+                    }
+                    if launcher {
+                        return computer::reload_native();
+                    }
+                    close(&window);
+                    if let Err(error) = crate::hosts::reopen(unopened.entrypoint.clone(), unopened.subject.clone(), unopened.link.clone()) {
+                        eprintln!("{} didn't open again: {error}", unopened.entrypoint);
+                    }
+                });
                 Some(Ok(json!({})))
             }
         },

@@ -203,6 +203,15 @@ impl Views {
         Ok(listed)
     }
 
+    /// Asks a server for the apps' files again now, as Try Again does, and forgets the list the views were answered.
+    /// A view answers what it had at once and asks again behind it, so an app that didn't open would open again from
+    /// the list it failed on, and only the press after would see the fix.
+    pub(crate) async fn relist(&self, subject: Option<&str>) -> anyhow::Result<()> {
+        self.client.fresh("resources/list", &listing(subject), false).await?;
+        self.subscriptions.lock().expect("no view panics").remove("client");
+        Ok(())
+    }
+
     /// Returns the last-known display title for `entrypoint`/`subject` from memory in O(1), with no disk or network I/O.
     pub(crate) fn title(&self, entrypoint: &str, subject: Option<&str>) -> Option<String> {
         self.titles.lock().expect("no view panics").get(&format!("{}|{entrypoint}", subject.unwrap_or_default())).cloned()
