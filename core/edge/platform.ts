@@ -428,7 +428,7 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
   const caller = normalizedCaller(who);
   if (checkDef && onDevice(app, checkDef)) {
     const grant = await systemGrantFor(env, app);
-    if (!grant.system && !app.trusted) {
+    if (!grant.system) {
       throw refused(`${app.name}_${exportName} runs on a device, which requires system app approval in Settings.`);
     }
     const device = who.device ?? (await pickOnlineDevice(env, who, `${app.name}_${checkDef.name ?? checkDef.export}`, args ?? {}));

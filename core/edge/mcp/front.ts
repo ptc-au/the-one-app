@@ -479,7 +479,7 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
   const timeoutMs = typeof input.meta?.timeout === "number" ? input.meta.timeout : undefined;
   if (onDevice(app, def)) {
     const grant = await systemGrantFor(env, app);
-    if (!grant.system && !app.trusted) {
+    if (!grant.system) {
       return { error: refused(`${name} runs on a device, which requires system app approval in Settings.`) };
     }
     const whose = { app: app.name, subject: who.subject, actor: who.actor, caller: who.caller };

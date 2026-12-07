@@ -203,11 +203,7 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     const built = await durable(this.env.DEPLOY, "network", (d) =>
       (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
     );
-    const grant = await systemGrantFor(this.env, built);
-    if (grant.system) return true;
-    // Expand step: keep existing trusted apps running while one-apps device apps are approved in `network/system-apps`;
-    // untrusted/Store apps are restricted to normal bindings immediately. Removed in the contract step.
-    return built?.trusted === true;
+    return (await systemGrantFor(this.env, built)).system;
   }
 
   async call(
