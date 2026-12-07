@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Publishes the container images of this repo's apps (each `server/<folder>/Dockerfile`), as `tooling/publish-programs`
+# Publishes the container images of this repo's apps (each `server/<folder>/Dockerfile`, and each `edge/<folder>/Dockerfile`, which the
+# edge's deploy copies to the account's registry), as `tooling/publish-programs`
 # publishes their programs, so a network's server takes an app's image as it deploys it rather than building it, and a network with no server that has Podman, as one whose only server is its Cloudflare server,
 # deploys it too: each folder whose files changed since its image was published is built with Podman, from
 # those files alone, as a server builds it, saved as an OCI archive and uploaded as a file of the GitHub Release
@@ -35,7 +36,7 @@ hash() {
 }
 
 unpublished=()
-for dockerfile in $(git ls-files -- 'apps/*/server/**/Dockerfile' 'apps/*/server/*/Dockerfile' | sort -u); do
+for dockerfile in $(git ls-files -- 'apps/*/server/**/Dockerfile' 'apps/*/server/*/Dockerfile' 'apps/*/edge/*/Dockerfile' | sort -u); do
   folder=$(dirname "$dockerfile")
   [[ $(jq -r '.hash // empty' "$folder/published.json" 2>/dev/null) == "$(hash "$folder")" ]] || unpublished+=("$folder")
 done
