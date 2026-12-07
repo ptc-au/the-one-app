@@ -616,7 +616,7 @@
  },
  {
   "name": "apps_move_data",
-  "description": "Copies an app's data for whoever it's for from the network's bucket into its Durable Object on Cloudflare Workers, checks\nevery table there row by row, then runs the app's code for them on Workers (`apps_workers`). The bucket's copy is never\nchanged: `apps_workers` with `on` false goes back to it. One of the network's owners chooses it.\n",
+  "description": "Copies an app's data, every Actor's (every person's, group's and the network's it keeps for), from the network's bucket into\ntheir Durable Objects on Cloudflare Workers, checks every table there row by row, then runs the app on Workers: all its\ncalls, for anyone, from then on. The bucket's copy is never changed. One of the network's owners chooses it.\n",
   "inputSchema": {
    "type": "object",
    "required": [
@@ -629,7 +629,7 @@
     },
     "subject": {
      "type": "string",
-     "description": "Whose data: users/<name>, groups/<name> or network. Yours where it's left out; the network's for an app whose data is the network's"
+     "description": "Whose data: users/<name>, groups/<name> or network. Every Actor of the app where it's left out"
     }
    }
   },
@@ -639,13 +639,12 @@
   }
  },
  {
-  "name": "apps_workers",
-  "description": "Runs an app's code for whoever it's for on Cloudflare Workers, with their data in a Durable Object of its own, or back on\nthe network's servers. Only its code moves: data it kept before stays where it was, so this is for an app with nothing kept\nfor them yet, or once its data is copied. One of the network's owners chooses it.\n",
+  "name": "apps_snapshot",
+  "description": "Has the edge keep an app's data on Workers in the network's bucket now (an Actor's `workers/snapshot`, beside where its database\nwas), where Backups finds it. It does so by itself an hour after the data changes. One of the network's owners chooses it.\n",
   "inputSchema": {
    "type": "object",
    "required": [
-    "app",
-    "on"
+    "app"
    ],
    "properties": {
     "app": {
@@ -654,45 +653,37 @@
     },
     "subject": {
      "type": "string",
-     "description": "Whose data: users/<name>, groups/<name> or network. Yours where it's left out; the network's for an app whose data is the network's"
-    },
-    "on": {
-     "type": "boolean",
-     "description": "true to run it on Workers, false to run it on the network's servers"
+     "description": "Whose data: users/<name>, groups/<name> or network. Every Actor of the app where it's left out"
     }
    }
   },
   "annotations": {
    "idempotentHint": true,
    "readOnlyHint": false
-  },
-  "outputSchema": {
+  }
+ },
+ {
+  "name": "apps_restore",
+  "description": "Puts an app's last snapshot back in its Actors' place on Workers, replacing what they hold, checked row by row. A snapshot\nthat's gone from the bucket comes back with Backups' restore first. One of the network's owners chooses it.\n",
+  "inputSchema": {
    "type": "object",
    "required": [
-    "app",
-    "actor",
-    "on",
-    "workers"
+    "app"
    ],
    "properties": {
     "app": {
-     "type": "string"
-    },
-    "actor": {
      "type": "string",
-     "description": "Whose data it runs on: users/<name>, groups/<name> or network"
+     "description": "The name it runs by"
     },
-    "on": {
-     "type": "boolean"
-    },
-    "workers": {
-     "type": "array",
-     "items": {
-      "type": "string"
-     },
-     "description": "Everyone the app runs for on Workers now"
+    "subject": {
+     "type": "string",
+     "description": "Whose data: users/<name>, groups/<name> or network. Every Actor of the app where it's left out"
     }
    }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
   }
  },
  {

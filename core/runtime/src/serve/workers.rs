@@ -1,10 +1,10 @@
-//! Apps whose code runs on Cloudflare Workers (all-Workers step 4). For each Actor the bucket's `network/workers`
-//! lists (`{"<app>": ["<name>", ...]}`, an Actor being an app's database for one subject, named as its subject is, or
-//! `network`), each call of the app's code for it is passed to the network's edge (`/network/actor`,
-//! `core/edge/actor/actor.ts`), which runs the app's build as a Dynamic Worker with that Actor's data in a Durable
-//! Object of its own. This server still decides who may call what, and answers what that code asks of the platform
-//! (`one/platform`), until those move to the edge too. `apps_workers` moves an Actor there or back; its data stays
-//! where it was, which the `data move` tool copies.
+//! Apps whose code runs on Cloudflare Workers (all-Workers step 4). For each app the bucket's `network/workers` lists
+//! (`["<app>", ...]`), every call of the app's code, for any Actor (an app's database for one subject, named as its
+//! subject is, or `network`), is passed to the network's edge (`/network/actor`, `core/edge/actor/actor.ts`), which runs the
+//! app's build as a Dynamic Worker with that Actor's data in a Durable Object of its own. This server still decides who
+//! may call what, and answers what that code asks of the platform (`one/platform`), until those move to the edge too.
+//! `apps_move_data` copies an app's Actors there from the bucket and lists it: an app that runs on Workers has no
+//! server path. The edge keeps each Actor's snapshot in the bucket (`apps_snapshot`, `apps_restore`).
 use super::{Principal, Server, Served};
 use crate::database::bucket::{BucketStore, Codec, WriteStatus};
 use crate::database::export;
@@ -12,14 +12,14 @@ use crate::node::Answer;
 use futures::FutureExt;
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 /// Where the Actors that run on Workers are listed.
 pub(super) const KEY: &str = "network/workers";
 
-/// The Actors that run on Workers, by app.
-pub type Workers = BTreeMap<String, BTreeSet<String>>;
+/// The apps that run on Workers.
+pub type Workers = BTreeSet<String>;
 
 fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
@@ -31,10 +31,16 @@ fn actor(app: &Served, subject: Option<&str>) -> String {
     if app.described["app"]["own"] == "network" { "network".into() } else { subject.unwrap_or("network").into() }
 }
 
-/// What the bucket lists, and its tag.
+/// What the bucket lists, and its tag. The record the first build wrote, `{"<app>": ["<name>", ...]}`, names the apps by its keys.
 fn listed(bucket: &(impl BucketStore + ?Sized)) -> anyhow::Result<(Workers, Option<String>)> {
     Ok(match bucket.read(KEY)? {
-        Some((bytes, tag)) => (serde_json::from_slice(&bytes)?, Some(tag)),
+        Some((bytes, tag)) => (
+            match serde_json::from_slice::<Value>(&bytes)? {
+                Value::Object(apps) => apps.into_iter().map(|(app, _)| app).collect(),
+                apps => serde_json::from_value(apps)?,
+            },
+            Some(tag),
+        ),
         None => (Workers::new(), None),
     })
 }
@@ -58,15 +64,14 @@ impl Server {
         subject: Option<&str>,
         caller: Option<&Value>,
     ) -> (Option<crate::scheduler::Task>, BoxFuture<'static, Answer>) {
-        let on_workers = self.served(app).map(|s| (actor(&s, subject), s)).filter(|(name, _)| {
-            self.workers.read().unwrap().get(app).is_some_and(|names| names.contains(name))
-        });
+        let on_workers = self.served(app).map(|s| (actor(&s, subject), s)).filter(|_| self.workers.read().unwrap().contains(app));
         let Some((name, served)) = on_workers else {
             let (task, answer) = self.node.call_as(app, export, args, subject, caller);
             return (Some(task), answer.boxed());
         };
         let body = json!({
-            "app": app, "code": served.code, "name": name, "export": export, "args": args, "subject": subject, "caller": caller,
+            "app": app, "code": served.code, "name": name, "prefix": self.config.prefix, "export": export, "args": args,
+            "subject": subject, "caller": caller,
         })
         .to_string();
         let (address, secret) = (self.config.address.clone(), self.secret());
@@ -85,28 +90,14 @@ impl Server {
         (None, answer.boxed())
     }
 
-    /// `apps_workers`: runs `app`'s code for `subject` on Workers, or back on the network's servers (`on`), for one of
-    /// the network's owners.
-    pub(super) async fn workers_tool(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<Value, String> {
-        self.owns_network(who).await?;
-        let (name, on) = (args["app"].as_str().unwrap_or_default(), args["on"] == true);
-        let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
-        if on && served.untrusted.is_some() {
-            return Err(refused(format!("{name} is untrusted, and runs in its own sandbox on a server")));
-        }
-        let database = crate::bindings::DatabaseOf::of(&served.described["app"]).map_err(refused)?;
-        if on && database.encrypted.is_some() {
-            return Err(refused(format!("{name}'s database is encrypted, which Workers doesn't open yet")));
-        }
-        let actor = actor(&served, args["subject"].as_str().or(who.subject.as_deref()));
+    /// Lists `app` as running on Workers, for good.
+    async fn list_on_workers(&self, app: &str) -> Result<(), String> {
         let bucket = self.config.bucket.clone();
-        let (app, at) = (name.to_string(), actor.clone());
+        let app = app.to_string();
         let workers = tokio::task::spawn_blocking(move || -> anyhow::Result<Workers> {
             loop {
                 let (mut workers, tag) = listed(&*bucket)?;
-                let names = workers.entry(app.clone()).or_default();
-                if on { names.insert(at.clone()) } else { names.remove(&at) };
-                workers.retain(|_, names| !names.is_empty());
+                workers.insert(app.clone());
                 let body = serde_json::to_vec(&workers)?;
                 let written = match &tag {
                     Some(tag) => bucket.write_if_match(KEY, &body, Some(tag))?,
@@ -120,40 +111,85 @@ impl Server {
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("{e:#}"))?;
-        let names: Vec<String> = workers.get(name).into_iter().flatten().cloned().collect();
         *self.workers.write().unwrap() = workers;
-        Ok(json!({ "app": name, "actor": actor, "on": on, "workers": names }))
+        Ok(())
     }
 
-    /// `apps_move_data`: copies `app`'s database for `subject` from the bucket into its Durable Object on Workers
-    /// (`core/edge/actor/move.dynamic.js`), verifies it there row by row, then runs the Actor on Workers
-    /// (`apps_workers`), for one of the network's owners. The bucket's copy is never changed, so `apps_workers` with
-    /// `on: false` goes back to it. A write this server's runtime logged while it copied is behind: it copies again,
-    /// and says what's behind once it has switched.
-    pub(super) async fn move_data_tool(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<Value, String> {
+    /// The Actors of `app` the tools below act on, for one of the network's owners: `subject`'s, or every one the bucket
+    /// has a folder of for the app (the edge makes one of its own, `workers/snapshot`, for an Actor that began on Workers).
+    async fn actors_of(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<(Arc<Served>, Vec<String>), String> {
         self.owns_network(who).await?;
         let name = args["app"].as_str().unwrap_or_default();
         let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
+        if served.untrusted.is_some() {
+            return Err(refused(format!("{name} is untrusted, and runs in its own sandbox on a server")));
+        }
         let database = crate::bindings::DatabaseOf::of(&served.described["app"]).map_err(refused)?;
         if database.encrypted.is_some() {
             return Err(refused(format!("{name}'s database is encrypted, which Workers doesn't open yet")));
         }
-        let actor = actor(&served, args["subject"].as_str().or(who.subject.as_deref()));
-        let prefix = format!("{actor}/own/{name}/");
+        if let Some(subject) = args["subject"].as_str() {
+            return Ok((served.clone(), vec![actor(&served, Some(subject))]));
+        }
         let bucket = Arc::new(super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone()));
-        let (address, secret) = (self.config.address.clone(), self.secret().map_err(refused)?);
-        let address = address.ok_or_else(|| refused("This network has no edge"))?;
-        let post = |message: Value| {
-            let (address, secret) = (address.clone(), secret.clone());
-            let body = json!({ "app": name, "name": actor, "code": served.code, "subject": args["subject"].as_str().or(who.subject.as_deref()).filter(|_| actor != "network"), "message": message }).to_string();
-            async move {
-                let (status, answer) = crate::bindings::edge::run(&address, "/network/move", body, &secret, "network").await?;
-                match (status, answer["failed"].as_str()) {
-                    (200, None) => Ok(answer),
-                    (_, why) => Err(format!("the network's edge answered {status}: {}", why.unwrap_or("")))
-                }
-            }
-        };
+        let folder = format!("/own/{name}/");
+        let found = tokio::task::spawn_blocking(move || export::actors(&*bucket, "")).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
+        let names = found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).map(String::from).collect();
+        Ok((served, names))
+    }
+
+    /// One message to the edge about an Actor's data (`/network/move`).
+    async fn post_move(&self, served: &Served, actor: &str, subject: Option<&str>, message: Value) -> Result<Value, String> {
+        let address = self.config.address.clone().ok_or_else(|| refused("This network has no edge"))?;
+        let secret = self.secret().map_err(refused)?;
+        let body = json!({
+            "app": served.name, "name": actor, "prefix": self.config.prefix, "code": served.code,
+            "subject": subject.filter(|_| actor != "network"), "message": message,
+        })
+        .to_string();
+        let (status, answer) = crate::bindings::edge::run(&address, "/network/move", body, &secret, "network").await?;
+        match (status, answer["failed"].as_str()) {
+            (200, None) => Ok(answer),
+            (_, why) => Err(format!("the network's edge answered {status}: {}", why.unwrap_or(""))),
+        }
+    }
+
+    /// `apps_snapshot` and `apps_restore`: the edge keeps an Actor's database in the bucket now, or puts the one it kept
+    /// last back in the database's place, for every Actor of `app` (or `subject`'s), for one of the network's owners.
+    pub(super) async fn snapshot_tool(self: &Arc<Self>, args: &Value, who: &Principal, restore: bool) -> Result<Value, String> {
+        let (served, names) = self.actors_of(args, who).await?;
+        if !self.workers.read().unwrap().contains(&served.name) {
+            return Err(refused(format!("{} doesn't run on Workers, so it has no snapshot", served.name)));
+        }
+        let mut done = Vec::new();
+        for name in names {
+            let subject = Some(name.as_str());
+            let answer = self.post_move(&served, &name, subject, json!({ "op": if restore { "restore" } else { "snapshot" } })).await?;
+            done.push(json!({ "actor": name, "answer": answer }));
+        }
+        Ok(json!({ "app": served.name, "actors": done }))
+    }
+
+    /// `apps_move_data`: copies `app`'s databases, every Actor's, from the bucket into their Durable Objects on Workers
+    /// (`core/edge/actor/move.dynamic.js`), verifies each there row by row, then lists the app as running on Workers
+    /// (`list_on_workers`), for one of the network's owners. The bucket's copy is never changed, and a Backups keeps it.
+    /// A write this server's runtime logged while an Actor was copied is behind: it copies again, and says what's behind
+    /// once it has switched.
+    pub(super) async fn move_data_tool(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<Value, String> {
+        let (served, names) = self.actors_of(args, who).await?;
+        let bucket = Arc::new(super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone()));
+        let mut copied = serde_json::Map::new();
+        for name in &names {
+            copied.insert(name.clone(), json!(self.move_actor(&served, name, &bucket).await?));
+        }
+        self.list_on_workers(&served.name).await?;
+        Ok(json!({ "app": served.name, "actors": copied }))
+    }
+
+    /// Copies one Actor's database to its Durable Object, and gives the log's entry it's as of.
+    async fn move_actor(self: &Arc<Self>, served: &Served, actor: &str, bucket: &Arc<super::platform::Prefixed>) -> Result<u64, String> {
+        let prefix = format!("{actor}/own/{}/", served.name);
+        let post = |message: Value| self.post_move(served, actor, Some(actor), message);
         let mut copied = 0;
         for _ in 0..3 {
             // Reads the database as of the log's end, into a SQLite file of this server's scratch space.
@@ -188,7 +224,7 @@ impl Server {
                 producer.await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
                 let finished = post(json!({ "op": "finish", "from": from })).await?;
                 if finished["ok"] != true {
-                    return Err(format!("{name}'s copy on Workers doesn't match the bucket's: {finished}"));
+                    return Err(format!("{}'s copy of {actor} on Workers doesn't match the bucket's: {finished}", served.name));
                 }
             }
             let _ = std::fs::remove_file(&file);
@@ -207,9 +243,7 @@ impl Server {
                 break;
             }
         }
-        let mut switched = self.workers_tool(&json!({ "app": name, "subject": args["subject"], "on": true }), who).await?;
-        switched["copied"] = json!(copied);
-        Ok(switched)
+        Ok(copied)
     }
 }
 

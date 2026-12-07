@@ -10,7 +10,7 @@ import { presence } from "./relay/common.ts";
 import { durable } from "./durable.ts";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
-import type { ActorCall } from "./actor/actor.ts";
+import type { ActorCall, Move } from "./actor/actor.ts";
 import { problem } from "./status.ts";
 
 /** A W3C `traceparent`: its trace and span. */
@@ -83,7 +83,7 @@ export default {
     // A message of a move of an Actor's database to Workers (`apps_move_data`).
     if (pathname === "/network/move" && request.method === "POST") {
       if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers move its apps' Actors");
-      const call: { app: string; name: string; code: string; subject: string | null; message: unknown } = JSON.parse(body);
+      const call: Move = JSON.parse(body);
       const answer = await durable(env.ACTORS, `${call.app}/${call.name}`, (actor) => actor.move(call)).catch((error: Error) => ({ failed: error.message }));
       return Response.json(answer);
     }
@@ -230,6 +230,23 @@ export class Own extends WorkerEntrypoint<Env, { app: string }> {
     if (!isBlob(name)) throw new Error("That isn't a blob's name");
     return blob(this.env, `${NETWORK}own/${this.ctx.props.app}/${name}`);
   }
+}
+
+/**
+ * What an Actor's snapshot keeps at `key`, or null where it keeps none (`actor/actor.ts`). The edge holds the bucket's
+ * credentials, so the rest of the edge asks this module, as it does for the blobs it reads.
+ */
+export async function getKept(env: Env, key: string): Promise<ArrayBuffer | null> {
+  const got = await bucket(env).fetch(blob(env, key));
+  if (got.status === 404) return null;
+  if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${key}`);
+  return got.arrayBuffer();
+}
+
+/** Writes what an Actor's snapshot keeps at `key`, in place of what was. */
+export async function putKept(env: Env, key: string, body: ArrayBuffer): Promise<void> {
+  const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body });
+  if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
 }
 
 /** A blob's address in the bucket, each part of its key as it is, so the bucket reads no `%2F` in one as a `/`. */

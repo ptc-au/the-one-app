@@ -7,7 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 import * as ns from "./index.js";
 import { Actor, RefusedError, StatusError, ToolResult } from "one";
-import { takeMove } from "move";
+import { takeMove, dumpMove } from "move";
 
 /** The app's database Actor class: the one `defineApp({ database })` names, or the one Actor class it exports. */
 const Database = ns.app?.database ?? Object.values(ns).find((v) => typeof v === "function" && v.prototype instanceof Actor);
@@ -154,22 +154,58 @@ export class App extends DurableObject {
     });
   }
 
-  /** `ctx.storage` as a call's code has it: its SQL, and the Actor's Durable Object's alarm. */
-  #storage(alarm) {
+  /** `ctx.storage` as a call's code has it: its SQL, and the Actor's Durable Object's alarm. A query's only reads
+   * (`reading`), so what it answers is what's written, and can be kept and asked again: a statement of it that wrote
+   * is rolled back, as the server's runtime refuses it before it runs (`stmt.readonly()` in `database/storage.rs`). */
+  #storage(alarm, reading) {
     const { storage } = this.ctx;
+    const refused = (what) => new Error(`A query only reads, so its answers can be kept and asked again: write in a mutation. (${what})`);
+    const sql = reading
+      ? Object.freeze({
+          exec: (query, ...bindings) =>
+            storage.transactionSync(() => {
+              const cursor = storage.sql.exec(query, ...bindings);
+              const rows = cursor.toArray();
+              if (cursor.rowsWritten > 0) throw refused(query);
+              return Object.freeze({
+                columnNames: cursor.columnNames,
+                rowsRead: cursor.rowsRead,
+                rowsWritten: 0,
+                toArray: () => rows,
+                one() {
+                  if (rows.length !== 1) throw new Error(`Expected exactly one result from SQL query, but got ${rows.length}.`);
+                  return rows[0];
+                },
+                *raw() {
+                  for (const r of rows) yield cursor.columnNames.map((c) => r[c]);
+                },
+                [Symbol.iterator]: () => rows[Symbol.iterator](),
+              });
+            }),
+          get databaseSize() {
+            return storage.sql.databaseSize;
+          },
+        })
+      : storage.sql;
     return Object.freeze({
-      sql: storage.sql,
+      sql,
       transactionSync: (closure) => storage.transactionSync(closure),
       getAlarm: () => alarm.get(),
-      setAlarm: async (t) => void (await alarm.set(Number(t instanceof Date ? t.getTime() : t))),
-      deleteAlarm: async () => void (await alarm.delete()),
+      setAlarm: async (t) => {
+        if (reading) throw refused("an alarm");
+        await alarm.set(Number(t instanceof Date ? t.getTime() : t));
+      },
+      deleteAlarm: async () => {
+        if (reading) throw refused("an alarm");
+        await alarm.delete();
+      },
     });
   }
 
   /** `env` for a call for `subject`, the database's methods on `env.DB` beside its storage. */
   #env(platform, alarm, subject, reading) {
     const env = bindings(platform, subject, reading);
-    const storage = this.#storage(alarm);
+    const storage = this.#storage(alarm, reading);
     let database;
     const methods = () => (database ??= new Database(Object.freeze({
       id: Object.freeze({ name: subject ?? "network" }),
@@ -192,11 +228,25 @@ export class App extends DurableObject {
 
   /** Takes in a message of a move of the Actor's database (`move.dynamic.js`), whose alarm is the Durable Object's. */
   move(message, alarm) {
-    return takeMove({ sql: this.ctx.storage.sql, transactionSync: (f) => this.ctx.storage.transactionSync(f), setAlarm: (t) => alarm.set(t) }, message);
+    return takeMove(
+      { sql: this.ctx.storage.sql, transactionSync: (f) => this.ctx.storage.transactionSync(f), setAlarm: (t) => alarm.set(t), deleteAlarm: () => alarm.delete() },
+      message,
+    );
+  }
+
+  /** The Actor's database as the messages of a move (`move.dynamic.js`), which a snapshot keeps. */
+  async dump(alarm) {
+    return dumpMove({ sql: this.ctx.storage.sql }, await alarm.get());
   }
 
   /** A call of the app's query, mutation, schedule or webhook `name`, for `subject`, by `caller`. */
-  call({ name, args, subject, caller }, platform, alarm) {
+  async call({ name, args, subject, caller }, platform, alarm) {
+    // A query writes nothing, so a snapshot needn't follow it.
+    const wrote = ns[name]?.kind !== "query";
+    return { ...(await this.#call({ name, args, subject, caller }, platform, alarm)), wrote };
+  }
+
+  #call({ name, args, subject, caller }, platform, alarm) {
     return this.#answer(() => {
       const fn = ns[name];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${name}`);

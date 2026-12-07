@@ -66,7 +66,7 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),
             },
-            "apps_workers" => match self.workers_tool(args, who).await {
+            "apps_snapshot" | "apps_restore" => match self.snapshot_tool(args, who, name == "apps_restore").await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),
             },
