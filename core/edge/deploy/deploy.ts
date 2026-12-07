@@ -202,10 +202,6 @@ export class Deploy extends DurableObject<Env> {
         const repo = repoOf(from);
         known[name] = !repo || !from?.commit ? { kind: "nocommit" } : repo === repoOf({ source: CORE_REPO }) ? { kind: "core", commit: from.commit } : { kind: "other" };
       }
-      for (const key of await list(this.env, "network/removed/")) {
-        const name = key.slice("network/removed/".length);
-        if (!known[name]) known[name] = { kind: "removed" };
-      }
       try {
         const { deployed, failed } = await this.#alone(async () => core(this.env, listed, await this.#tools(), short, known));
         for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);

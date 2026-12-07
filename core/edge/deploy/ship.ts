@@ -5,7 +5,7 @@
 // whose app it is and whether the person may (`core/runtime/src/serve/deploy.rs`), as it does for every tool. An app that
 // doesn't build, or whose code doesn't load, says why before it's listed, so the version already running stays.
 import { strFromU8, unzipSync } from "fflate";
-import { list, put, read, remove } from "../bucket.ts";
+import { list, put, read } from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { describe } from "../actor/actor.ts";
 import { Job, Refused } from "./build.ts";
@@ -111,8 +111,6 @@ async function finish(env: Env, job: Job, resolve: Resolve, deploy: Deploy, sour
   await put(env, `${at}build.zip`, archive);
   const body = JSON.stringify({ generation, code, trusted, from: source.from, before: before?.code ?? null });
   if (!(await writeBlob(env, key, body, was?.tag ?? null))) throw refuse(`${name} was deployed by someone else while this was building. Deploy it again.`);
-  // Adding an app the owner had removed takes it off the removed ones (`soft-delete/items.ts`).
-  if (subject === "network") await remove(env, `network/removed/${name}`);
   return { code, commit: source.commit };
 }
 
@@ -137,7 +135,7 @@ export async function deploy(env: Env, listed: Listed, tools: Uint8Array, call: 
 }
 
 /** What a listing says of where an app is from, as the core's decision reads it. */
-export type CoreListed = { kind: "absent" | "removed" | "nocommit" | "other" } | { kind: "core"; commit: string };
+export type CoreListed = { kind: "absent" | "nocommit" | "other" } | { kind: "core"; commit: string };
 
 /** Deploys for the network each app of the core's repo at `short` that's behind it, as a release of the core is a release of its apps. */
 export async function core(env: Env, listed: Listed, tools: Uint8Array, short: string, known: Record<string, CoreListed>): Promise<{ deployed: string[]; failed: Record<string, string> }> {
