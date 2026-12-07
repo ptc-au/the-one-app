@@ -30,8 +30,7 @@ export class Vault extends DurableObject<Env> {
   }
 
   #sql(): Sql {
-    const { sql } = this.ctx.storage;
-    return { exec: (query, ...bindings) => sql.exec(query, ...(bindings as SqlStorageValue[])).toArray() };
+    return { exec: this.#snapshots.sql() };
   }
 
   /** Runs the migrations it hasn't, in order (`Encryption.#migrate`): how many ran is in `migrations_ran`. */
@@ -111,8 +110,8 @@ export class Vault extends DurableObject<Env> {
       if (error instanceof Failure) return { error: error.message };
       return { error: JSON.stringify({ name: "Error", message: (error as Error).message }) };
     } finally {
-      await this.#snapshots.changed();
-      await this.#snapshots.arm();
+      // Only a write can change when its next alarm is due.
+      if (await this.#snapshots.wrote()) await this.#snapshots.arm();
     }
   }
 
@@ -130,6 +129,7 @@ export class Vault extends DurableObject<Env> {
     if (folder && next !== null && next <= Date.now()) {
       const who: Who = { subject: folder.name, actor: null, caller: { kind: "housekeeping" } };
       await expire(this.#host(folder.name, { prefix: folder.prefix }), folder.name, who);
+      await this.#snapshots.wrote();
     }
     await this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, nextAlarm(this.#sql())));
     await this.#snapshots.arm();

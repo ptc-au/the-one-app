@@ -47,7 +47,7 @@ export interface Deps {
 }
 
 /** A Durable Object's SQL, as the part these tools use of it. */
-export type Sql = { exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] } };
+export type Sql = { exec(query: string, ...bindings: unknown[]): Record<string, unknown>[] };
 
 /** The migrations of an `encryption` database, one per owner: the Rust's, exactly, so its rows move in as they are. */
 export const SCHEMA = [
@@ -76,7 +76,7 @@ const keyedName = (artifact: string, owner: string, keyedOwner: string) => (keye
 /** What `named` is, as its owner's name is now, where it was said by the name their key was made under. */
 const namedFrom = (keyedOwner: string, owner: string, given: string) => (given.startsWith(`${keyedOwner}/`) ? `${owner}${given.slice(keyedOwner.length)}` : given);
 
-const rows = (sql: Sql, query: string, ...bindings: unknown[]) => sql.exec(query, ...bindings).toArray();
+const rows = (sql: Sql, query: string, ...bindings: unknown[]) => sql.exec(query, ...bindings);
 const text = (value: unknown) => (typeof value === "string" ? value : undefined);
 
 function subjectOf(call: Call): string {

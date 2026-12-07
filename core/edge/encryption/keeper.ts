@@ -8,7 +8,7 @@ import { platformCall } from "../platform.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
-import { Failure, SCHEMA, tool, type Call, type Chosen, type Deps, type Sql } from "./tools.ts";
+import { Failure, SCHEMA, tool, type Call, type Chosen, type Deps } from "./tools.ts";
 
 /** The answer to a call: its value, or why it failed, as the server's Rust says a refusal. */
 export type Answer = { value: unknown } | { error: string };
@@ -43,7 +43,7 @@ export class Encryption extends DurableObject<Env> {
     const platform = async (what: string, args: Record<string, unknown>) =>
       (await platformCall(env, what, args, { app: "encryption", subject, actor, caller })).value;
     return {
-      transaction: (work) => this.ctx.storage.transactionSync(() => work(this.ctx.storage.sql as unknown as Sql)),
+      transaction: (work) => this.ctx.storage.transactionSync(() => work({ exec: this.#snapshots.sql() })),
       edge: async () => {
         const found = (await env.WHO?.machine?.()) as { edge?: string; x_wing?: string } | undefined;
         return found?.edge && found.x_wing ? { key: found.edge, x_wing: found.x_wing } : null;
@@ -73,7 +73,7 @@ export class Encryption extends DurableObject<Env> {
     try {
       return await this.#run(call);
     } finally {
-      await this.#snapshots.changed();
+      await this.#snapshots.wrote();
     }
   }
 

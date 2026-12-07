@@ -41,7 +41,7 @@ export class SoftDelete extends DurableObject<Env> {
 
   #host(): Host {
     const { storage } = this.ctx;
-    const sql = { exec: (query: string, ...params: unknown[]): Row[] => storage.sql.exec(query, ...(params as SqlStorageValue[])).toArray() };
+    const sql = { exec: this.#snapshots.sql() as (query: string, ...params: unknown[]) => Row[] };
     return {
       transaction: (work) => storage.transactionSync(() => work(sql)),
       bucket: {
@@ -70,7 +70,7 @@ export class SoftDelete extends DurableObject<Env> {
     try {
       return await this.#run(call);
     } finally {
-      await this.#snapshots.changed();
+      await this.#snapshots.wrote();
     }
   }
 

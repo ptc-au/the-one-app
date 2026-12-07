@@ -35,6 +35,29 @@ export class Snapshots {
     if (was === undefined || was.prefix !== folder.prefix || was.name !== folder.name || was.app !== folder.app) await this.storage.put("folder", folder);
   }
 
+  #wrote = false;
+
+  /**
+   * `exec` for the object's database that notes when a statement wrote a row, so a call that only read leaves no
+   * snapshot due (`wrote`). Results are read in full, as `toArray` does.
+   */
+  sql(): (query: string, ...bindings: unknown[]) => Record<string, SqlStorageValue>[] {
+    return (query, ...bindings) => {
+      const cursor = this.storage.sql.exec(query, ...(bindings as SqlStorageValue[]));
+      const rows = cursor.toArray();
+      if (cursor.rowsWritten > 0) this.#wrote = true;
+      return rows;
+    };
+  }
+
+  /** A call is done: a snapshot is due if a statement of it wrote a row, and not if it only read. */
+  async wrote(): Promise<boolean> {
+    if (!this.#wrote) return false;
+    this.#wrote = false;
+    await this.changed();
+    return true;
+  }
+
   /** The database changed: a snapshot is due once it's waited, unless one is already due. */
   async changed(): Promise<void> {
     if ((await this.storage.get<number>("snapshot")) === undefined) {
