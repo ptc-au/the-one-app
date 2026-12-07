@@ -60,7 +60,7 @@ impl OnDevice {
     /// server for (`one/built`), at the code the server named, as servers run it. Its program opens its client with
     /// `tools` among its own, and hands it over once it has (`opened`).
     pub fn new(home: &Path, windows: Option<Arc<dyn client::native::inspector::Windows>>) -> Result<Arc<Self>> {
-        let key = client::key(&home.join("key"))?;
+        let key = client::key(home)?;
         let (name, folder) = (client::name(), home.join("apps"));
         let native = Arc::new(client::native::Natives::new(name.clone(), folder.clone(), windows));
         let device = Device { key, name, folder, native, programs: Default::default(), helpers: Default::default(), client: Default::default() };

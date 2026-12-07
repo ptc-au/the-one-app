@@ -664,7 +664,9 @@ def ext(name):
 def entitlements(target, out_name, doms):
     prof = (target / "embedded.mobileprovision").read_bytes()
     granted = plistlib.loads(prof[prof.index(b"<?xml"):prof.index(b"</plist>") + 8])["Entitlements"]
-    granted.pop("keychain-access-groups", None)
+    # The app and its extensions share one keychain group, which holds the device's key (`core/client/src/key.rs`). The
+    # profile's own is a wildcard, which a signature can't hold, and the first group listed is where new items go.
+    granted["keychain-access-groups"] = [f"{granted['com.apple.developer.team-identifier']}.{identifier}"]
     granted.pop("com.apple.developer.associated-domains", None)
     if doms:
         granted["com.apple.developer.associated-domains"] = doms

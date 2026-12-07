@@ -79,6 +79,30 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://developers.cloudflare.com/r2/reference/consistency/",
         rules_out: "a revoked device reusing a previously minted peer grant after the edge bumped the access stamp",
     },
+    Assumption {
+        id: "keychain-same-signature",
+        says: "A macOS login keychain item is readable without a prompt by the program that made it, and by one signed with the same designated requirement (a Developer ID team and identifier), which every build of `one` and of the One App is. A program signed otherwise asks its person.",
+        doc: "https://developer.apple.com/documentation/security/keychain-items",
+        rules_out: "a Mac's app or `one` asking its person for the keychain's password to read the device's key (`src/key.rs`)",
+    },
+    Assumption {
+        id: "ios-keychain-group",
+        says: "An iOS keychain item in an access group is readable by every program of the same team signed with that group in its `keychain-access-groups`, and is available after the first unlock when it's made `AfterFirstUnlock`, as the notification extension needs while the phone is locked.",
+        doc: "https://developer.apple.com/documentation/security/sharing-access-to-keychain-items-among-a-collection-of-apps",
+        rules_out: "an iPhone's notification extension or widgets not finding the device's key the app made, or finding it only while the phone is unlocked",
+    },
+    Assumption {
+        id: "credential-manager-per-user",
+        says: "Windows' Credential Manager keeps a generic credential for the user whose session wrote it, readable by any program running as that user.",
+        doc: "https://learn.microsoft.com/en-us/windows/win32/secauthn/credentials-management",
+        rules_out: "the app, `one` and the server of one Windows user reading different keys, or a prompt",
+    },
+    Assumption {
+        id: "app-folder-private",
+        says: "An Android app's files are readable only by that app (and by root): its own folder is where the device's key stays, as a file made with mode 0600.",
+        doc: "https://developer.android.com/training/data-storage/app-specific",
+        rules_out: "another app on the phone reading the device's key",
+    },
 ];
 
 // Not assumed, so the code is right without it:

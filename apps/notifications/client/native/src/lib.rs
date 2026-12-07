@@ -363,7 +363,7 @@ async fn register<R: Runtime>(notifications: &tauri_plugin_notifications::Notifi
 /// A notification sent to the device whose home is `home`, opened with its key there: `{title, text, app}`. It's
 /// for what shows a notification on a phone, which may run while the app doesn't.
 pub fn notification(home: &Path, sealed: &[u8]) -> anyhow::Result<Value> {
-    let device = client::key(&home.join("key"))?;
+    let device = client::key(home)?;
     Ok(serde_json::from_slice(&cipher::open_notification(&device, sealed)?)?)
 }
 

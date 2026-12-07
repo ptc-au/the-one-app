@@ -3,10 +3,10 @@ import Foundation
 import UserNotifications
 
 /// The app's notification extension. What APNs carries is the notification encrypted to this iPhone (`n`), with a
-/// fixed line for Apple to see; this opens it before it shows, with the key the app keeps in the folder it shares
-/// with this extension, its App Group. It's `core/encryption/src/cipher.rs` (`open_notification`), as CryptoKit does it:
+/// fixed line for Apple to see; this opens it before it shows, with the key the app keeps in the keychain group it
+/// shares with this extension (`core/client/src/key.rs`). It's `core/encryption/src/cipher.rs` (`open_notification`), as CryptoKit does it:
 ///
-/// - The notification key is HKDF-SHA256 of the device's key (the 32 bytes of `key`), for
+/// - The notification key is HKDF-SHA256 of the device's key (its 32 bytes), for
 ///   `one/notifications/1/key`, and is an Ed25519 key as the device's is.
 /// - What's sealed to it is HPKE (RFC 9180) in base mode, for `one/notifications/1/notification` and the key's public
 ///   half in hex, on a line of its own. From iOS 26, which has CryptoKit's X-Wing, the app registers the key's X-Wing
@@ -31,9 +31,12 @@ final class NotificationService: UNNotificationServiceExtension {
     /// The notification `sealed` holds, opened with this iPhone's key: its `title`, `text` and `app`.
     static func open(_ sealed: Data) throws -> [String: Any] {
         guard #available(iOS 17, *) else { throw Unopened() }
-        let group = Bundle.main.object(forInfoDictionaryKey: "AppGroup") as? String ?? ""
-        guard let folder = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { throw Unopened() }
-        let device = try Data(contentsOf: folder.appendingPathComponent("key"))
+        var found: CFTypeRef?
+        let query: [CFString: Any] = [
+            kSecClass: kSecClassGenericPassword, kSecAttrService: "app.theone.client.key", kSecAttrAccount: "key",
+            kSecUseDataProtectionKeychain: true, kSecReturnData: true,
+        ]
+        guard SecItemCopyMatching(query as CFDictionary, &found) == errSecSuccess, let device = found as? Data else { throw Unopened() }
         guard device.count == 32, sealed.count > 32 else { throw Unopened() }
         let seed = HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: device), info: Data("one/notifications/1/key".utf8), outputByteCount: 32)
             .withUnsafeBytes { Data($0) }

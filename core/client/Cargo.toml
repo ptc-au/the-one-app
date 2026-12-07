@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+# The system's own secret store, where the device's key is kept (`src/key.rs`).
+keyring-core = "1"
 data-encoding = "2"
 # A machine's X-Wing key, derived from its own (RFC 5869), as Encryption derives it (`sealed`).
 hkdf = "0.13"
@@ -67,12 +69,15 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 # What a phone is called, which only its system says (`name` in `src/lib.rs`).
 [target.'cfg(target_os = "macos")'.dependencies]
 plist = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 # How busy a Windows computer is (`src/load.rs`).
 [target.'cfg(windows)'.dependencies]
+windows-native-keyring-store = "1"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Performance", "Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
+apple-native-keyring-store = { version = "1", features = ["protected"] }
 dispatch2 = "0.3"
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "UIDevice"] }
 

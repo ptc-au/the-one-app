@@ -229,7 +229,7 @@ base64 -d <<<"$notifications_profile" >"$bundle/PlugIns/Notifications.appex/embe
 base64 -d <<<"$widgets_profile" >"$bundle/PlugIns/Widgets.appex/embedded.mobileprovision"
 
 # The network's name, identifier, link schemes and address in the app, and each target's entitlements: its profile's,
-# less what's a wildcard there, which a signature can't hold (`keychain-access-groups`, `associated-domains`), with the
+# less what's a wildcard there, which a signature can't hold (`associated-domains`), with the
 # network's hosts as the app's associated domains.
 jq -c '{address: $address}' --arg address "$(cat "$work/app/address")" -n >"$bundle/network"
 python3 -I - "$bundle" "$identifier" "$config" "$work" <<'PYTHON'
@@ -266,7 +266,9 @@ def extension(name):
 def entitlements(target, name, domains):
     profile = (target / "embedded.mobileprovision").read_bytes()
     granted = plistlib.loads(profile[profile.index(b"<?xml"):profile.index(b"</plist>") + 8])["Entitlements"]
-    granted.pop("keychain-access-groups", None)
+    # The app and its extensions share one keychain group, which holds the device's key (`core/client/src/key.rs`). The
+    # profile's own is a wildcard, which a signature can't hold, and the first group listed is where new items go.
+    granted["keychain-access-groups"] = [f"{granted['com.apple.developer.team-identifier']}.{identifier}"]
     granted.pop("com.apple.developer.associated-domains", None)
     if domains:
         granted["com.apple.developer.associated-domains"] = domains
