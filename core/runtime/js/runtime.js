@@ -374,11 +374,13 @@ const actorClass = (ns, name) => ns[name] ?? (ns.app?.database?.name === name ? 
 
 /**
  * A device's own bindings (`env.INSPECTOR`, `env.CHROME`, `env.DESKTOP`, `env.ACCESSIBILITY`, `env.SHELL`,
- * `env.FILES`, `env.MCP`, `env.DEVICE`), which any function is refused where this runtime isn't a device's.
+ * `env.FILES`, `env.MCP`, `env.DEVICE`), which a device runs, as this runtime does where it's the device's, and a server asks one of its person's for (`runtime_op`).
+ * What only the device itself knows, its folder, name, system and key, is refused where this runtime isn't a device's.
  */
 function deviceBindings(app) {
-  const here = (name) => {
-    if (HERE.device === null) throw new RefusedError(`env.${name} is a device's, and this runs on a server`);
+  const here = () => HERE.device;
+  const itself = (name) => {
+    if (HERE.device === null) throw new RefusedError(`env.${name} here is the device's own, and this runs on a server`);
     return HERE.device;
   };
   const stream = (r) => new HostBlob(r.blob).stream();
@@ -427,15 +429,15 @@ function deviceBindings(app) {
       },
       copy: (from, to) => (here("FILES"), platform("files.copy", { from, to })),
       append: async (path, text) => void (here("FILES"), await platform("files.append", { path, text })),
-      get folder() { return `${here("FILES").folder}/${app}`; },
+      get folder() { return `${itself("FILES").folder}/${app}`; },
     }),
     MCP: Object.freeze({
       call: (server, tool, args = {}) => (here("MCP"), platform("mcp.call", { server, tool, args })),
     }),
     DEVICE: Object.freeze({
-      get name() { return here("DEVICE").name; },
-      get os() { return here("DEVICE").os; },
-      get sealingKey() { return here("DEVICE").sealingKey; },
+      get name() { return itself("DEVICE").name; },
+      get os() { return itself("DEVICE").os; },
+      get sealingKey() { return itself("DEVICE").sealingKey; },
       open: (sealed, handle) => (here("DEVICE"), platform("device.open", { sealed, handle })),
     }),
   };

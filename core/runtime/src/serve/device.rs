@@ -121,6 +121,25 @@ impl OnDevice {
         }))
     }
 
+    /// A device binding's call made from a server (`Server::on_device_op`): `what` of `app`, as this device's own, with
+    /// its bytes. Gives its value and the bytes it answers, in base64.
+    async fn op(&self, asked: &Value) -> Result<Value, String> {
+        use base64::Engine;
+        let b64 = base64::engine::general_purpose::STANDARD;
+        let body = asked["body"].as_str().map(|b| b64.decode(b)).transpose().map_err(|e| e.to_string())?;
+        let call = PlatformCall {
+            app: asked["app"].as_str().unwrap_or_default().into(),
+            subject: None,
+            caller: None,
+            what: asked["what"].as_str().unwrap_or_default().into(),
+            args: asked["args"].clone(),
+            body: body.map(Into::into),
+        };
+        let answer = self.device.given(call).map_err(|call| format!("this device has no {}", call.what))?;
+        let (value, bytes) = answer.await?;
+        Ok(json!({ "value": value, "body": bytes.map(|b| b64.encode(b)) }))
+    }
+
     /// Runs `export` of `app`, one of its functions that runs on a device, at the code its server says, for whoever
     /// it says.
     async fn call(&self, app: &str, export: &str, arguments: Value) -> Result<Value, String> {
@@ -182,12 +201,18 @@ impl client::DeviceTools for Functions {
     }
 
     fn tool<'a>(&self, name: &'a str, meta: &Value) -> Option<&'a str> {
-        meta["one/code"].is_string().then_some(name)
+        (meta["one/code"].is_string() || name == "runtime_op").then_some(name)
     }
 
     fn call<'a>(&'a self, tool: &'a str, arguments: Value) -> BoxFuture<'a, Result<Value>> {
         async move {
             let (app, export) = function(tool);
+            if (app, export) == ("runtime", "op") {
+                return Ok(match self.0.op(&arguments["args"]).await {
+                    Ok(answer) => crate::mcp::answered(answer),
+                    Err(why) => json!({ "isError": true, "content": [{ "type": "text", "text": why }] }),
+                });
+            }
             Ok(match self.0.call(app, export, arguments).await {
                 Ok(answer) => crate::mcp::answered(answer),
                 Err(why) => {

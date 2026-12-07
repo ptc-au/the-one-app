@@ -174,6 +174,9 @@ const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approv
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
 pub const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
 
+/// The platform calls only a device answers (`crate::device::Device::given`): the bindings in `DEVICE_BINDINGS`.
+pub const DEVICE_OPS: [&str; 8] = ["inspector.", "chrome.", "desktop.", "accessibility.", "shell.", "files.", "mcp.", "device."];
+
 /// The bindings a device's runtime gives as well as a server's (`one.d.ts`'s `PortableBinding`). A function that also
 /// uses a device's, with `BLOBS` its device asks its server for (`one/platform`), runs on that device.
 pub const PORTABLE_BINDINGS: [&str; 4] = ["FETCH", "IMAGES", "APPS", "ASSETS"];
