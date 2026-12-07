@@ -118,10 +118,10 @@ async function finish(env: Env, job: Job, resolve: Resolve, deploy: Deploy, sour
 export async function deploy(env: Env, listed: Listed, tools: Uint8Array, call: Deploy): Promise<{ code: string; commit: string }> {
   // An untrusted app is built in a sandbox of its own, taken away after.
   const job = new Job(env, crypto.randomUUID(), !call.trusted);
-  await job.start();
-  await job.tools(tools);
-  await job.make();
   try {
+    await job.start();
+    await job.tools(tools);
+    await job.make();
     const source = await clone(env, job, call);
     if (call.newer) {
       const was = await listing(env, call.subject, call.name);
