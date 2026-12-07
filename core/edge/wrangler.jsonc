@@ -16,12 +16,10 @@
   // modules an app's Dynamic Worker is given beside its own code (`actor/*.dynamic.js`, and the `one` package,
   // `core/runtime/js/one.js`), as text.
   "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html", "**/*.dynamic.js"] }],
-  // The network's updater (`updater/updater.ts`), which takes a deploy's code once it's idle, or after 5 seconds where it's busy; and
-  // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); who's here (`relay/presence.ts`), each device's link, down which a Worker calls a binding only the device has (`relay/link.ts`), and the network's own services (`encryption/keeper.ts`, `permissions/permissions.ts`, `soft-delete/soft-delete.ts`, `vault/vault.ts`, `mcp/writes.ts`, `mcp/tasks.ts`, `mcp/schedules.ts`).
+  // The network's updater (`updater/updater.ts`), which takes a deploy's code once it's idle, or after 5 seconds where it's busy; who's here (`relay/presence.ts`), each device's link, down which a Worker calls a binding only the device has (`relay/link.ts`), and the network's own services (`encryption/keeper.ts`, `permissions/permissions.ts`, `soft-delete/soft-delete.ts`, `vault/vault.ts`, `mcp/writes.ts`, `mcp/tasks.ts`, `mcp/schedules.ts`).
   "durable_objects": {
     "bindings": [
       { "name": "UPDATER", "class_name": "NetworkUpdater" },
-      { "name": "SEEN", "class_name": "Seen" },
       { "name": "PRESENCE", "class_name": "Presence" },
       { "name": "ACTORS", "class_name": "AppActor" },
       { "name": "RELAY", "class_name": "Relay" },
@@ -52,7 +50,8 @@
     { "tag": "v11-deploy", "new_sqlite_classes": ["Deploy"] },
     { "tag": "v12-writes-tasks", "new_sqlite_classes": ["Writes", "Tasks"] },
     { "tag": "v13-schedules", "new_sqlite_classes": ["Schedules"] },
-    { "tag": "v14-vault", "new_sqlite_classes": ["Vault"] }
+    { "tag": "v14-vault", "new_sqlite_classes": ["Vault"] },
+    { "tag": "v15-delete-seen", "deleted_classes": ["Seen"] }
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "one" }],

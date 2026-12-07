@@ -9,7 +9,6 @@ interface __BaseEnv_Env {
 	TUNNEL_TOKEN: string;
 	RELAY_TOKEN: string;
 	UPDATER: DurableObjectNamespace<import("./edge").NetworkUpdater>;
-	SEEN: DurableObjectNamespace<import("./edge").Seen>;
 	PRESENCE: DurableObjectNamespace<import("./edge").Presence>;
 	ACTORS: DurableObjectNamespace<import("./edge").AppActor>;
 	RELAY: DurableObjectNamespace<import("./edge").Relay>;
@@ -22,7 +21,7 @@ interface __BaseEnv_Env {
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./edge");
-		durableNamespaces: "NetworkUpdater" | "Seen" | "Presence" | "AppActor" | "Relay" | "DeviceLink" | "Encryption" | "Permissions" | "SoftDelete" | "Vault";
+		durableNamespaces: "NetworkUpdater" | "Presence" | "AppActor" | "Relay" | "DeviceLink" | "Encryption" | "Permissions" | "SoftDelete" | "Vault";
 	}
 	interface Env extends __BaseEnv_Env {}
 }

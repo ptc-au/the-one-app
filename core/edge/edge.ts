@@ -16,7 +16,6 @@ export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
 export { Relay } from "./relay/forward.ts";
 export { DeviceLink } from "./relay/link.ts";
-export { Seen } from "./mcp/seen.ts";
 export { AppActor, Platform } from "./actor/actor.ts";
 export { Encryption } from "./encryption/keeper.ts";
 export { Permissions } from "./permissions/permissions.ts";

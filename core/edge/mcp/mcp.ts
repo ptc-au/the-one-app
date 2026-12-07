@@ -12,7 +12,6 @@ import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import { cachedDevice, keepDevice, networkApp, readBlob } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
-import { newest } from "./seen.ts";
 import { front, METHODS as FRONTED, NOBODY } from "./front.ts";
 import { ownerOfApp, platformCall } from "../platform.ts";
 import type { Built } from "../deploy/deploy.ts";
@@ -67,8 +66,6 @@ declare global {
       token?(device: string): Promise<string>;
       spent?(key: string): Promise<boolean>;
     };
-    /** What each assistant let in over HTTP has seen of each app's data (`mcp/seen.ts`). */
-    SEEN: DurableObjectNamespace<import("./seen.ts").Seen>;
   }
 }
 
@@ -208,11 +205,8 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   const body = await request.text();
   const asked = routes(body);
   if (asked && !who.session && who.apps) return withCookies(await router(env, asked, new URL(request.url).origin, who), who.cookies);
-  // What an assistant has seen is kept here, as it says none itself; a browser's page keeps its own.
-  const keeps = !who.session;
-  const said = await attested(env, who, keeps ? withSeen(body, await durable(env.SEEN, who.device, (seen) => seen.seen())) : body);
+  const said = await attested(env, who, body);
   const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by: caller(request, body, { device: who.device, user: who.who }), user: async () => who.who });
-  if (keeps) await sawIn(env, who.device, answer);
   if (!(await nobodys(answer))) return withCookies(answer, who.cookies);
   if (who.challenge) return new Response(null, { status: 401, headers: { "www-authenticate": who.challenge } });
   // A browser is told why, which it shows where it signs in again (`clients/web/host.js`), where signing in again
@@ -264,28 +258,6 @@ async function attested(env: Env, who: Who, body: string) {
   } catch {
     return body;
   }
-}
-
-/** The request `body` saying it has seen `seen` too, besides what it says it has, or as it is where it isn't one. */
-function withSeen(body: string, seen: Record<string, number>) {
-  try {
-    const call = JSON.parse(body);
-    if (typeof call?.method !== "string") return body;
-    const meta = call.params?._meta ?? {};
-    return JSON.stringify({ ...call, params: { ...call.params, _meta: { ...meta, session: newest(seen, meta.session) } } });
-  } catch {
-    return body;
-  }
-}
-
-/** Keeps what the answer says was seen (`_meta.session`), before it's answered, so the next request says it. */
-async function sawIn(env: Env, device: string, answer: Response) {
-  if (!answer.headers.get("content-type")?.startsWith("application/json")) return;
-  const said = await answer
-    .clone()
-    .json()
-    .then((json: any) => json?.result?._meta?.session, () => undefined);
-  if (typeof said === "object" && said !== null) await durable(env.SEEN, device, (seen) => seen.saw(said));
 }
 
 /**
@@ -540,8 +512,6 @@ async function forward(
   const app = "device" in from ? meta.app : undefined;
   const traceparent = traced(meta.traceparent ?? headers?.get("traceparent") ?? undefined);
   const mcp = Object.fromEntries(Object.entries(meta).filter(([key]) => key.startsWith(MCP) || key === "progressToken"));
-  // What the client has seen of each app's data, which a server answers no older than.
-  const session = typeof meta.session === "object" && meta.session !== null ? meta.session : undefined;
   // How long the client says it waits (`_meta.timeout`, in milliseconds, as gRPC's `grpc-timeout`), which a server that
   // stops waits for it for no longer than (`core/runtime/src/mcp/mod.rs`). One that says none is waited for as a
   // server's default has it.
@@ -549,7 +519,7 @@ async function forward(
   // A tool call's signature by the device or the edge that made it, which a server passes on to whatever it asks for
   // it (`client::signed`).
   const signed = "device" in from && typeof meta["one/signed"] === "object" && meta["one/signed"] !== null ? { "one/signed": meta["one/signed"] } : {};
-  const forwardedMeta = { ...mcp, ...from, ...signed, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(session && { session }), ...(meta.background === true && { background: true }) };
+  const forwardedMeta = { ...mcp, ...from, ...signed, traceparent, ...(timeout !== undefined && { timeout }), ...(typeof subject === "string" && { subject }), ...(typeof app === "string" && { app }), ...(mode && { mode }), ...(meta.background === true && { background: true }) };
   message = JSON.stringify({ ...call, params: { ...call.params, _meta: forwardedMeta } });
   // A notification, which has no answer (no `id`), as a device telling what it measured, is tried once and not held: it
   // wakes no sleeping server (`server/decide.ts`), and a device keeps what it couldn't tell for next time
