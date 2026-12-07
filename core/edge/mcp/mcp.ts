@@ -902,6 +902,13 @@ function withCookies(answer: Response, cookies: string[] = []) {
 const reading = new Map<string, Promise<Response>>();
 
 async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
+  return served(request, env, url, ctx).catch((error: Error) => {
+    console.log(JSON.stringify({ apps: "a page's file failed", path: url.pathname.split("/").slice(3).join("/"), error: String(error?.stack ?? error) }));
+    throw error;
+  });
+}
+
+async function served(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
   const [session, host, named, ...path] = url.pathname.slice("/apps/".length).split("/");
   const [app, pinned] = named.split("@");
   // Why it isn't answered, which the page, whose origin is its own (below), is let read: a browser hides an answer
