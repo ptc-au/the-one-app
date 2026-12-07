@@ -9,10 +9,10 @@ import { dumpMove, takeMove } from "./actor/move.js";
 import { open, put, putStream, read, remove } from "./bucket.ts";
 
 /**
- * How long a changed database waits for its next snapshot, in milliseconds: an hour, so a Backups of any schedule keeps
- * one at most that old, and an object that's written all day makes 24 writes of its snapshot a day.
+ * How long a changed database waits for its next snapshot, in milliseconds: 15 minutes, so a database loses at most that
+ * much, and an object that's written all day makes 96 snapshots of two writes each a day (a version and the pointer).
  */
-const EVERY = 60 * 60 * 1000;
+const EVERY = 15 * 60 * 1000;
 
 /** Whose database it is: where a server kept it (`<prefix><name>/own/<app>/`), which its snapshot is beside. */
 export type Folder = { prefix: string; name: string; app: string };
@@ -110,11 +110,10 @@ const VERSIONS = 3;
 /** What `workers/snapshot` says: the newest snapshot's key and time, and the versions kept, newest first. */
 type Pointer = { v: 2; at: number; key: string; versions: string[] };
 
-/** The pointer, or null where there's none, or the object's bytes for a snapshot of the first kind, which is the whole database gzipped in that one object. */
-async function pointerOf(env: Env, folder: Folder): Promise<Pointer | Uint8Array | null> {
+/** The pointer, or null where there's none, or where the object is a snapshot of the first kind (the whole database gzipped in that one object), which every Actor has since replaced. */
+async function pointerOf(env: Env, folder: Folder): Promise<Pointer | null> {
   const bytes = await read(env, keyOf(folder));
-  if (bytes === null) return null;
-  return bytes[0] === 0x1f && bytes[1] === 0x8b ? bytes : (JSON.parse(new TextDecoder().decode(bytes)) as Pointer);
+  return bytes === null || bytes[0] !== 0x7b ? null : (JSON.parse(new TextDecoder().decode(bytes)) as Pointer);
 }
 
 /** Keeps the database `dump` gives in the bucket as the newest version, and the last few before it. */
@@ -123,7 +122,7 @@ export async function keep(env: Env, folder: Folder, dump: () => Promise<Readabl
   const key = `${keyOf(folder)}s/${at}`;
   const size = await putStream(env, key, (await dump()).pipeThrough(new CompressionStream("gzip")));
   const was = await pointerOf(env, folder);
-  const versions = [key, ...(was !== null && !(was instanceof Uint8Array) ? was.versions : [])];
+  const versions = [key, ...(was?.versions ?? [])];
   await put(env, keyOf(folder), new TextEncoder().encode(JSON.stringify({ v: 2, at, key, versions: versions.slice(0, VERSIONS) } satisfies Pointer)));
   for (const gone of versions.slice(VERSIONS)) await remove(env, gone);
   return { key, at, size };
@@ -152,39 +151,23 @@ export async function restore(env: Env, folder: Folder, take: (message: unknown)
   const pointerKey = keyOf(folder);
   const pointer = await pointerOf(env, folder);
   if (pointer === null) throw new Error(`there's no snapshot of ${folder.app}'s ${folder.name} at ${pointerKey}`);
+  const { key, at } = pointer;
+  const version = await open(env, key);
+  if (version === null) throw new Error(`${folder.app}'s snapshot ${key} is missing, which ${pointerKey} points at`);
   // Every restore is a move of its own, so a second isn't taken for the first.
-  let key = pointerKey;
-  let at: number;
-  let finished: Record<string, unknown>;
-  if (pointer instanceof Uint8Array) {
-    const { at: keptAt, manifest, messages } = (await new Response(new Blob([pointer]).stream().pipeThrough(new DecompressionStream("gzip"))).json()) as {
-      at: number;
-      manifest: { tables: { name: string; rows: number }[] };
-      messages: unknown[];
-    };
-    at = keptAt;
-    const from = `${key}@${at}:${Date.now()}`;
-    await take({ op: "begin", from, manifest });
-    for (const message of messages) await take({ op: "rows", from, message });
-    finished = await take({ op: "finish", from, rows: Object.fromEntries(manifest.tables.map((t) => [t.name, t.rows])) });
-  } else {
-    ({ key, at } = pointer);
-    const version = await open(env, key);
-    if (version === null) throw new Error(`${folder.app}'s snapshot ${key} is missing, which ${pointerKey} points at`);
-    const from = `${key}:${Date.now()}`;
-    let rows: Record<string, number> | undefined;
-    let began = false;
-    for await (const line of linesOf(version.response.body!)) {
-      const message = JSON.parse(line);
-      if (!began) {
-        await take({ op: "begin", from, manifest: message.manifest });
-        began = true;
-      } else if (message.rows !== undefined) rows = message.rows;
-      else await take({ op: "rows", from, message });
-    }
-    if (rows === undefined) throw new Error(`${folder.app}'s snapshot ${key} is cut short`);
-    finished = await take({ op: "finish", from, rows });
+  const from = `${key}:${Date.now()}`;
+  let rows: Record<string, number> | undefined;
+  let began = false;
+  for await (const line of linesOf(version.response.body!)) {
+    const message = JSON.parse(line);
+    if (!began) {
+      await take({ op: "begin", from, manifest: message.manifest });
+      began = true;
+    } else if (message.rows !== undefined) rows = message.rows;
+    else await take({ op: "rows", from, message });
   }
+  if (rows === undefined) throw new Error(`${folder.app}'s snapshot ${key} is cut short`);
+  const finished = await take({ op: "finish", from, rows });
   if (finished.ok !== true) throw new Error(`${folder.app}'s snapshot doesn't match what was restored: ${JSON.stringify(finished)}`);
   return { key, at, restored: true, found: finished.found };
 }

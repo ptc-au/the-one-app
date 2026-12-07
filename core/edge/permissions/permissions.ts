@@ -76,7 +76,7 @@ export class Permissions extends DurableObject<Env> {
     return this.#host().transaction((sql) => usersWith(sql, artifact, relation));
   }
 
-  /** A call of the service, which a server passes on (`prefix`, where it keeps data), then snapshotted an hour after at the latest (`snapshots.ts`). */
+  /** A call of the service, which a server passes on (`prefix`, where it keeps data), then snapshotted 15 minutes after at the latest (`snapshots.ts`). */
   async run(call: ServiceCall & { prefix?: string }): Promise<Answer> {
     await this.#snapshots.remember({ prefix: call.prefix ?? "", name: "network", app: "permissions" });
     try {

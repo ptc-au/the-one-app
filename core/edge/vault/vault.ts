@@ -100,7 +100,7 @@ export class Vault extends DurableObject<Env> {
     };
   }
 
-  /** A call of one of Vault's tools, which a server passes on, then snapshotted an hour after at the latest (`snapshots.ts`). */
+  /** A call of one of Vault's tools, which a server passes on, then snapshotted 15 minutes after at the latest (`snapshots.ts`). */
   async run(call: ServiceCall): Promise<Answer> {
     const subject = call.subject ?? "network";
     await this.#snapshots.remember({ prefix: call.prefix ?? "", name: subject, app: "vault" });

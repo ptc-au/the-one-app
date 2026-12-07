@@ -763,7 +763,7 @@
  },
  {
   "name": "apps_snapshot",
-  "description": "Has the edge keep an app's data (or a service's: encryption, permissions, soft-delete) on Workers in the network's bucket now (an Actor's `workers/snapshot`, beside where its database\nwas), where Backups finds it. It does so by itself an hour after the data changes. One of the network's owners chooses it.\n",
+  "description": "Has the edge keep an app's data (or a service's: encryption, permissions, soft-delete) on Workers in the network's bucket now (an Actor's `workers/snapshot`, beside where its database\nwas), where Backups finds it. It does so by itself 15 minutes after the data changes. One of the network's owners chooses it.\n",
   "inputSchema": {
    "type": "object",
    "required": [
