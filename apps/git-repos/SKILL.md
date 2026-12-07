@@ -52,4 +52,4 @@ menu): `--artifact users/alice/made/git-repos/notes --to users/bob`. It keeps it
 its old address says where it went. Moved to someone by anyone but the network's owner, it waits for them to accept it.
 
 `remove` puts a repo you own in Recently Deleted, gone for everyone until `soft-delete_restore`
-brings it back as it was, beside a repo made at its name since as `notes-2`. After 30 days it's purged for good. The tool `git` is what `git-remote-one` calls; don't call it yourself.
+brings it back as it was; no repo can be made at its name meanwhile. After 30 days it's purged for good. The tool `git` is what `git-remote-one` calls; don't call it yourself.

@@ -16,8 +16,7 @@
 // before the older of the newest two snapshots removed (`core/runtime/src/database/storage.rs`). So the logs and the
 // snapshots are listed in a pass of their own, after everything else: the backup holds each database as it was at some
 // moment, whatever was written meanwhile. It leaves out what the servers make again when it's missing (`remade`), this
-// app's own data (which the storage holds itself, in its lists: `recover`), and what an app is changing a blob at a time
-// as it begins or ends (Recently Deleted, by the hook `changing`), which it would hold only part of.
+// app's own data (which the storage holds itself, in its lists: `recover`).
 //
 // Old backups go by the rule `index.ts` says, and with them the objects no kept backup holds, which `held` says with
 // no list read (`hold`): runs of backups in a row that hold each object. An object sent but not yet kept here as a
@@ -73,8 +72,6 @@ export interface Reach {
   readonly artifacts: Pick<Artifacts, "list" | "get" | "head" | "put" | "remade">;
   /** The network's storage, opened as a backup begins: its keys may be missing. */
   storage(): Storage;
-  /** What the apps that hook `changing` may be changing now: prefixes, each ending in `/`. */
-  changing(): Promise<readonly string[]>;
   /** This app's own data, which a backup leaves out. */
   readonly own: string;
   /** This server, where a backup runs. */
@@ -103,8 +100,6 @@ const marks = (values: readonly unknown[]) => JSON.stringify(values);
 const END = "\u{10FFFF}";
 /** Waits for a turn of its own, so what comes next is a step of its own. */
 const turn = () => new Promise((resolve) => setTimeout(resolve, 0));
-/** Whether a blob's key is under none of the prefixes in `?` (a JSON array), as SQL. */
-const unchanged = "not exists (select 1 from json_each(?) as prefix where substr(blobs.key, 1, length(prefix.value)) = prefix.value)";
 
 /** Runs `work` over `items`, `at` at once, keeping their order. */
 async function pool<T, R>(items: readonly T[], at: number, work: (item: T) => Promise<R>): Promise<R[]> {
@@ -211,12 +206,9 @@ export class Run {
   /** Makes a backup of the bucket as it is: its list, sent to the storage, and kept here. */
   async make(opened: Storage, began: number): Promise<Made | "continuing"> {
     await this.recover(opened);
-    const changing = [...(await this.reach.changing())];
     const budget = { read: 0 };
-    if ((await this.walk(opened, "other", changing, budget)) === "continuing") return "continuing";
-    if ((await this.walk(opened, "log", changing, budget)) === "continuing") return "continuing";
-    // What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
-    changing.push(...(await this.reach.changing()));
+    if ((await this.walk(opened, "other", budget)) === "continuing") return "continuing";
+    if ((await this.walk(opened, "log", budget)) === "continuing") return "continuing";
     const parts: string[] = [];
     let blobs = 0;
     let bytes = 0;
@@ -226,8 +218,8 @@ export class Run {
         .exec<{ part: string; n: number; bytes: number }>(
           `select json_group_array(json_object('key', key, 'tag', tag, 'object', object, 'size', size, 'sha256', sha256)) as part,
              count(*) as n, coalesce(sum(size), 0) as bytes
-           from (select * from blobs where key > ? and key <= ? and ${unchanged} order by key)`,
-          after, end, marks(changing),
+           from (select * from blobs where key > ? and key <= ? order by key)`,
+          after, end,
         )
         .one();
       if (page.n) parts.push(page.part.slice(1, -1));
@@ -239,7 +231,7 @@ export class Run {
     const name = String(began).padStart(16, "0");
     await opened.put(`backups/${name}`, list, list.length);
     const sum = await digest(list);
-    await this.hold(began, changing);
+    await this.hold(began);
     const run = this.sql.exec<{ first: number; sent: number; sent_bytes: number }>("select first, sent, sent_bytes from run").one();
     const made = { name, at: began, took: Date.now() - run.first, blobs, bytes, sent: run.sent, sent_bytes: run.sent_bytes };
     this.sql.exec(
@@ -258,9 +250,9 @@ export class Run {
    * `blobs` has with the same tag, and an object the storage still holds, isn't read again. What each page changed is
    * kept in one turn, with how far it got: rows for what's new or changed, and none for what's gone from the page's range.
    */
-  async walk(opened: Storage, pass: "log" | "other", changing: readonly string[], budget = { read: 0 }): Promise<"done" | "continuing"> {
+  async walk(opened: Storage, pass: "log" | "other", budget = { read: 0 }): Promise<"done" | "continuing"> {
     if (this.setting(`walked:${pass}`) === END) return "done";
-    const skip = [this.reach.own, ...changing, ...this.reach.artifacts.remade];
+    const skip = [this.reach.own, ...this.reach.artifacts.remade];
     let after = this.setting(`walked:${pass}`) ?? "";
     let kept = Date.now();
     for (;;) {
@@ -421,25 +413,24 @@ export class Run {
   }
 
   /**
-   * Keeps that the backup that began `at` holds the objects of `blobs` (but those under `changing`), as the next after
+   * Keeps that the backup that began `at` holds the objects of `blobs`, as the next after
    * the one `held` names, which the caller sets to `at` in the turn this ends in: a run of backups that hold it begins
    * for each object the one before didn't hold, and ends with that one for each it held that this doesn't. It goes a
    * range of objects a turn; one cut short is done again whole by the next, which finds what it did done.
    */
-  async hold(at: number, changing: readonly string[]) {
+  async hold(at: number) {
     const before = this.setting("held");
-    const skip = marks(changing);
     for (let after = ""; after !== END; ) {
       const end = [
         this.nth("select object as at from held where last is null and object > ? order by object", after),
         this.nth("select object as at from blobs where object > ? order by object", after),
       ].sort()[0]!;
-      const holds = `select object from blobs where object > ?2 and object <= ?3 and ${unchanged.replace("?", "?4")}`;
-      if (before) this.sql.exec(`update held set last = ?1 where last is null and object > ?2 and object <= ?3 and object not in (${holds})`, Number(before), after, end, skip);
+      const holds = `select object from blobs where object > ?2 and object <= ?3`;
+      if (before) this.sql.exec(`update held set last = ?1 where last is null and object > ?2 and object <= ?3 and object not in (${holds})`, Number(before), after, end);
       this.sql.exec(
         `insert into held (object, first) select distinct object, ?1 from (${holds})
          where object not in (select object from held where last is null and object > ?2 and object <= ?3)`,
-        at, after, end, skip,
+        at, after, end,
       );
       after = end;
       if (after !== END) await turn();

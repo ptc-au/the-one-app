@@ -11,7 +11,7 @@ import { moved, Snapshots } from "../snapshots.ts";
 import { platformCall } from "../platform.ts";
 import * as bucket from "../bucket.ts";
 import { Refused, SCHEMA, groupsOf, may, usersWith, type Principal, type Row } from "./graph.ts";
-import { ensureOwner, reach, renamed, tool, type Host } from "./tools.ts";
+import { ensureOwner, reach, renamed, setDeleted, tool, type Host } from "./tools.ts";
 
 /** A call of the service, as a server passes it (`POST /network/service`). */
 export type ServiceCall = { service: string; tool: string; args: Record<string, unknown>; subject: string | null; caller: Principal["caller"] };
@@ -104,6 +104,9 @@ export class Permissions extends DurableObject<Env> {
           break;
         case "renamed":
           value = renamed(host, String(args.old), String(args.to)) ?? null;
+          break;
+        case "set_deleted":
+          value = setDeleted(host, args.artifacts as string[], args.at as number | null) ?? null;
           break;
         default:
           value = await tool(host, name, args, who);

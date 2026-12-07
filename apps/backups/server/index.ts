@@ -19,7 +19,7 @@ const FAILING = 600_000;
 const AGAIN = 60_000;
 const RETENTION = "Every backup is kept for a day, then one a day for a week, one a week for a month and one a month for a year.";
 
-type Bound = Env<"ARTIFACTS" | "FETCH" | "ENVIRONMENT" | "HOOKS" | "NETWORK" | "NOTIFY" | "TELEMETRY" | "BLOBS">;
+type Bound = Env<"ARTIFACTS" | "FETCH" | "ENVIRONMENT" | "NETWORK" | "NOTIFY" | "TELEMETRY" | "BLOBS">;
 
 /** The network's one database of Backups, where backups are made, one at a time (`run.ts`). */
 export class Backups extends Actor<Bound> {
@@ -32,9 +32,6 @@ export class Backups extends Actor<Bound> {
       sql: this.ctx.storage.sql,
       artifacts: env.ARTIFACTS,
       storage: () => storage(env),
-      // What an app is changing a blob at a time, as Recently Deleted's items move. One that can't say fails the backup,
-      // which can't know what of the bucket it would hold only part of.
-      changing: async () => Object.values(await env.HOOKS.collect<string[]>("changing", {})).flat(),
       own: `${env.BLOBS.name}/`,
       server: env.NETWORK.self ?? "workers",
       progress: (message) => console.info(message),
@@ -184,16 +181,6 @@ export const app = defineApp({
   database: Backups,
   environment: ENVIRONMENT,
   requires: { notifications: "to tell you when a backup couldn't be made" },
-  hooks: [
-    {
-      name: "changing",
-      kind: "collect",
-      description:
-        "What of the bucket an app may be changing as a backup reads it, a blob at a time, as soft-delete erases " +
-        "what was deleted: key prefixes, each ending in `/`. A backup leaves out every prefix named as it begins " +
-        "or as it ends, so it never holds part of one.",
-    },
-  ],
   // Backups is a section of Settings, for the network's owners, who alone see and change them.
   settings: [{ in: "settings", name: "Backups", component: "backups", icon: "client/icon.svg", group: "system", order: 1, badge: "badge", owner: true }],
 });

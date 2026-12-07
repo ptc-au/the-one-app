@@ -31,7 +31,7 @@ interface Item {
 }
 
 interface Restored {
-  restored: { artifact: string; as: string }[]
+  restored: { artifact: string }[]
   opens: boolean
   title: string
 }
@@ -108,9 +108,7 @@ async function doing<T>(does: () => Promise<T>): Promise<T | undefined> {
 async function restore(item: Item) {
   const restored = await doing(() => json<Restored>("soft-delete_restore", { item: item.item }))
   if (!restored) return
-  const moved = restored.restored.filter((one) => one.as !== one.artifact)
-  if (moved.length) toast(`${named(moved[0].artifact)} is back as ${named(moved[0].as)}, beside the one made since.`)
-  else if (!restored.opens) toast(`${heading(item)} is back. It opens once you have ${restored.title} again.`)
+  if (!restored.opens) toast(`${heading(item)} is back. It opens once you have ${restored.title} again.`)
 }
 
 async function purge(item: Item) {

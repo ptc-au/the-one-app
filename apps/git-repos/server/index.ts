@@ -1025,8 +1025,7 @@ export const gitRequest = mutation({
 
 // ---- Hooks
 
-const indexed = async (env: Env<"BLOBS" | "APPS" | "NETWORK" | "GIT">, name: string, to: string, as: string) => {
-  if (to === "active" && as !== name) return setEntry(env, as, (was) => was ?? { pushed: Date.now() });
+const indexed = async (env: Env<"BLOBS" | "APPS" | "NETWORK" | "GIT">, name: string, to: string) => {
   await setEntry(env, name, (was) => {
     if (!was) return null;
     if (to === "deleted") return { ...was, removed: was.removed ?? Date.now() };
@@ -1048,8 +1047,8 @@ const indexed = async (env: Env<"BLOBS" | "APPS" | "NETWORK" | "GIT">, name: str
 export const softDeleteMoved = onHook({
   hook: "soft-delete.moved",
   async handler(about: JsonObject, env: Env<"BLOBS" | "APPS" | "NETWORK" | "GIT">) {
-    const { artifact, to, as } = about as { artifact: string; to: string; as?: string };
-    if (REPO.test(artifact)) await indexed(env, artifact, to, as ?? artifact);
+    const { artifact, to } = about as { artifact: string; to: string };
+    if (REPO.test(artifact)) await indexed(env, artifact, to);
   },
 });
 

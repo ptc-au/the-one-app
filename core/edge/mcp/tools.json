@@ -4742,7 +4742,7 @@
  },
  {
   "name": "soft-delete_restore",
-  "description": "Restores a deleted item as it was: each artifact at its name, or beside it as notes-2 where something new is there since. One whose app doesn't run for its owner opens once it does",
+  "description": "Restores a deleted item as it was, at its name. One whose app doesn't run for its owner opens once it does",
   "inputSchema": {
    "type": "object",
    "required": [
@@ -4772,16 +4772,11 @@
      "items": {
       "type": "object",
       "required": [
-       "artifact",
-       "as"
+       "artifact"
       ],
       "properties": {
        "artifact": {
         "type": "string"
-       },
-       "as": {
-        "type": "string",
-        "description": "Where it is now: its name, or beside it, as notes-2"
        }
       }
      }

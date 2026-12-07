@@ -505,17 +505,6 @@ export async function heard(env: Env, kind: "collect" | "validate" | "mutate", h
   };
   if (kind === "collect") {
     const tasks: Promise<void>[] = [];
-    if (hook === "backups.changing") {
-      tasks.push(
-        callCoreService(env, "soft-delete", "changing", {}, { app: "soft-delete", subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } })
-          .then((res) => {
-            collected["soft-delete"] = res;
-          })
-          .catch((error) => {
-            unheard.push(["soft-delete", parseWhy(error)]);
-          }),
-      );
-    }
     for (const app of visible) {
       const subscribed = (app.described!.triggers ?? [])
         .filter((t) => t.kind === "hook" && t.hook === hook && typeof t.export === "string")

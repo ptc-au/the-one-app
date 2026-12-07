@@ -1,5 +1,4 @@
-// Runs cron schedules (`schedule({ cron })`) for all trusted apps and core services (Encryption telemetry check,
-// Soft Delete daily expiry) from one network-scoped Durable Object alarm.
+// Runs cron schedules (`schedule({ cron })`) for all trusted apps and core services (Encryption's check) from one network-scoped Durable Object alarm.
 import { DurableObject } from "cloudflare:workers";
 import { Cron } from "croner";
 import { durable } from "../durable.ts";
@@ -12,9 +11,8 @@ import { stored } from "../platform.ts";
 
 type Deployed = { apps(): Promise<{ apps: Built[]; workers: string[] }> };
 
-const CORE_SCHEDULES: readonly { service: "encryption" | "soft-delete"; export: string; tool: string; cron: string }[] = [
+const CORE_SCHEDULES: readonly { service: "encryption"; export: string; tool: string; cron: string }[] = [
   { service: "encryption", export: "checkEvery10Minutes", tool: "check", cron: "*/10 * * * *" },
-  { service: "soft-delete", export: "daily", tool: "expire_all", cron: "17 3 * * *" },
 ];
 
 export class Schedules extends DurableObject<Env> {

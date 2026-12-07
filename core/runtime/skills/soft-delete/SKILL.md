@@ -12,14 +12,13 @@ Soft delete keeps what's deleted for 30 days, as it was, and then purges it for 
 Deleted in Settings. Anything an app made for someone is named by where it is, like `users/alice/made/git-repos/notes`, and its
 owner deletes and restores it.
 
-Its words: an item is **deleted** for 30 days, **purging** while it's being deleted for good, then **purged**. A
-restored one is **active** again.
+Its words: an item is **deleted** for 30 days, where it stays as it was, hidden, then **purging** while it's being
+deleted for good, then **purged**. A restored one is **active** again.
 
 - `list` lists what you own that's deleted, the latest first: each item's artifacts, who deleted it, and when it's
   purged. For a group's things, ask for the group (`ONE_SUBJECT=groups/<name>`).
-- `restore --item <id>` restores one as it was. Where something new was made at its name since, it's restored beside
-  it as `notes-2` (then `notes-3`), and the answer says where. One whose app doesn't run for them any more is restored
-  anyway and opens once it does again.
+- `restore --item <id>` restores one as it was, at its name. While it's deleted nothing else can be made at that name.
+  One whose app doesn't run for them any more is restored anyway and opens once it does again.
 - `delete --artifact <name>` deletes one. An app's own way of deleting, such as `git-repos remove`, does the same and
   keeps its own list true, so use the app's when it has one. Delete only when asked.
 - An app someone deployed is deleted the same way, by its artifact (`users/alice/apps/notes`): it stops running for

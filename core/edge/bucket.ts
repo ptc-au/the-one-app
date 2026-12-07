@@ -112,7 +112,11 @@ export async function moved(env: Env, from: string, to: string): Promise<void> {
     const there = await read(env, at);
     if (there && !same(there, data)) throw new Error(`${at} is there already, and isn't the same`);
   }
-  // R2 deletes at most 1000 keys at once.
+  await removed(env, keys);
+}
+
+/** Removes the blobs `keys`: R2 deletes at most 1000 at once. */
+export async function removed(env: Env, keys: string[]): Promise<void> {
   for (let start = 0; start < keys.length; start += 1000) await env.R2.delete(keys.slice(start, start + 1000));
 }
 

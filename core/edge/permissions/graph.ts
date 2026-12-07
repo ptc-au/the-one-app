@@ -18,7 +18,7 @@ export class Refused extends Error {
   }
 }
 
-/** The 6 migrations of the network's `permissions` database, as `permissions.rs`'s `SCHEMA`. */
+/** The 7 migrations of the network's `permissions` database, as `permissions.rs`'s `SCHEMA`. The last is `deleted`: what Soft Delete has deleted, which `reach` refuses. */
 export const SCHEMA = [
   `create table tuples (
      artifact text not null, relation text not null, who text not null, primary key (artifact, relation, who)
@@ -28,6 +28,7 @@ export const SCHEMA = [
   "create table transfers (artifact text primary key, receiver text not null, sender text not null, at integer not null) without rowid",
   "create table moved (old text primary key, new text not null) without rowid",
   "create table moving (artifact text primary key, receiver text not null, sender text not null) without rowid",
+  "create table deleted (artifact text primary key, at integer not null) without rowid",
 ];
 
 const MADE = /^(users\/[^/]+|groups\/[^/]+|network)\/made\/([^/]+)\/([A-Za-z0-9_-]+)$/;
@@ -203,6 +204,12 @@ export function may(sql: Sql, who: string, relation: string, artifact: string): 
   return false;
 }
 
+/** The first of `artifact` and what it's in that Soft Delete has deleted, or `null`. */
+export function deletedAt(sql: Sql, artifact: string): string | null {
+  const names = up(artifact);
+  return (sql.exec(`select artifact from deleted where artifact in (${names.map(() => "?").join(", ")}) limit 1`, ...names)[0]?.artifact as string | undefined) ?? null;
+}
+
 export function usersWith(sql: Sql, artifact: string, relation: string): string[] {
   const en = enough(relation);
   if (!en) return [];
@@ -315,7 +322,7 @@ export function moveTuplesTx(sql: Sql, at: string, to: string, now: string): voi
 
 /** Rewrites every tuple, moved and transfer row naming `old` to `to`. */
 export function renameTx(sql: Sql, old: string, to: string): void {
-  for (const [table, column] of [["tuples", "artifact"], ["tuples", "who"], ["moved", "old"], ["moved", "new"], ["transfers", "artifact"], ["transfers", "receiver"], ["transfers", "sender"]]) {
+  for (const [table, column] of [["deleted", "artifact"], ["tuples", "artifact"], ["tuples", "who"], ["moved", "old"], ["moved", "new"], ["transfers", "artifact"], ["transfers", "receiver"], ["transfers", "sender"]]) {
     sql.exec(`update or replace ${table} set ${column} = ? || substr(${column}, length(?) + 1) where ${under(column)}`, to, old, old, old, old);
   }
 }

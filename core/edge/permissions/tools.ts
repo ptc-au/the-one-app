@@ -3,7 +3,7 @@
 // an artifact's blobs move, and the platform (the apps and hooks that live on a server). Each step that touches more
 // than one of those is its own transaction, as there, so one cut short is finished by asking again.
 import {
-  HAVING, Refused, USER_NAME, appOf, article, asking, enough, followed, groupSlug, groupsOf, isUser, keepsAnOwner, madeBy, may, member, mine, movable, movedCandidates, movingTx,
+  HAVING, Refused, deletedAt, USER_NAME, appOf, article, asking, enough, followed, groupSlug, groupsOf, isUser, keepsAnOwner, madeBy, may, member, mine, movable, movedCandidates, movingTx,
   moveTuplesTx, named, ownerOf, receivers, reachesTx, renameTx, renamedTo, sharesTx, short, usersNamed, usersWith, waitingForTx, whom, whose,
   type Moving, type Principal, type Row, type Sql, type TransferFacts,
 } from "./graph.ts";
@@ -52,6 +52,8 @@ export async function reach(host: Host, who: string, relation: string, artifact:
         ? { ok: true }
         : { deny: `${who} can't deploy apps for ${artifact}. Whoever can deploys it for them, or its owner lets them, with permissions_share --relation deployer.` };
     }
+    const deleted = deletedAt(sql, artifact);
+    if (deleted !== null) return { deny: `${deleted} is in Recently Deleted. \`soft-delete restore\` brings it back, and nothing else reaches it until then.` };
     const moved = movedCandidates(sql, artifact);
     const allowed = may(sql, who, relation, artifact);
     if (moved.length === 0) return allowed ? { ok: true } : { deny: `${who} isn't ${article(relation)} of ${artifact}. Whoever owns it shares it, with permissions_share.` };
@@ -80,6 +82,15 @@ export async function ensureOwner(host: Host, who: string): Promise<void> {
   if (first !== who) throw new Error(`${who} isn't the network's first owner`);
   host.transaction((sql) => void sql.exec("insert or ignore into tuples (artifact, relation, who) values ('network', 'owner', ?)", who));
 }
+
+/** Soft Delete's: `reach` refuses `artifacts` from `at` on, or stops refusing them where `at` is `null`. */
+export const setDeleted = (host: Host, artifacts: string[], at: number | null) =>
+  host.transaction((sql) => {
+    for (const artifact of artifacts) {
+      if (at === null) sql.exec("delete from deleted where artifact = ?", artifact);
+      else sql.exec("insert or replace into deleted (artifact, at) values (?, ?)", artifact, at);
+    }
+  });
 
 export const renamed = (host: Host, old: string, to: string) => host.transaction((sql) => renameTx(sql, old, to));
 

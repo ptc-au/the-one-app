@@ -1,12 +1,12 @@
-// Soft Delete on Workers (all-Workers step 5): Recently Deleted's items in a Durable Object's SQLite, one for the
-// network (`env.SOFT_DELETE`, named `network`), with the rules and tools of `serve/soft_delete.rs` (`items.ts`,
-// `tools.ts`). The network's servers ask it (`/network/service`, `service.ts`); what it can't do here, the apps and
-// hooks, it asks of a server back (`one/platform`), and who owns what of Permissions (`env.PERMISSIONS`). Its data is
-// the network's `soft-delete` database from the bucket (`network/own/soft-delete/`), which `apps_move_data soft-delete`
-// copies in (`actor/move.js`).
+// Soft Delete on Workers: Recently Deleted's items in a Durable Object's SQLite, one for the network
+// (`env.SOFT_DELETE`, named `network`), with the rules and tools of `tools.ts`. A deleted artifact stays where it is:
+// Permissions refuses it (`set_deleted`) until it's restored or purged, and the object's alarm purges what's past
+// 30 days. The network's servers ask it (`/network/service`, `service.ts`); what it can't do here, the apps and hooks,
+// it asks of a server back (`one/platform`). Its data is the network's `soft-delete` database from the bucket
+// (`network/own/soft-delete/`), which `apps_move_data soft-delete` copies in (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
 import { dumpMove } from "../actor/move.js";
-import { moved, Snapshots } from "../snapshots.ts";
+import { moved, Snapshots, type Folder } from "../snapshots.ts";
 import * as bucket from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { durable } from "../durable.ts";
@@ -14,12 +14,13 @@ import { platformCall } from "../platform.ts";
 import { Refused, type Principal, type Row } from "../permissions/graph.ts";
 import type { Answer, ServiceCall } from "../permissions/permissions.ts";
 import { SCHEMA } from "./items.ts";
-import { changing, expireAll, renamed, tool, type Host } from "./tools.ts";
+import { expireAll, nextDue, renamed, tool, type Host } from "./tools.ts";
 
 const failure = (error: unknown) => (error instanceof Refused ? JSON.stringify({ name: "RefusedError", message: error.message }) : error instanceof Error ? error.message : String(error));
 
 export class SoftDelete extends DurableObject<Env> {
-  #snapshots = new Snapshots(this.ctx.storage);
+  // The object's one alarm is whichever is sooner of the next purge and the next snapshot.
+  #snapshots = new Snapshots(this.ctx.storage, async () => nextDue({ exec: (query, ...params) => this.ctx.storage.sql.exec(query, ...(params as SqlStorageValue[])).toArray() }));
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -39,26 +40,32 @@ export class SoftDelete extends DurableObject<Env> {
     });
   }
 
-  #host(): Host {
+  /** What the tools reach, for a call that keeps its data under `prefix`. */
+  #host(prefix: string): Host {
     const { storage } = this.ctx;
     const sql = { exec: this.#snapshots.sql() as (query: string, ...params: unknown[]) => Row[] };
+    const deployChanged = (keys: string[]) => (keys.some((key) => key.startsWith("network/deployed/")) ? durable(this.env.DEPLOY, "network", (d) => d.changed()).catch(() => {}) : undefined);
     return {
       transaction: (work) => storage.transactionSync(() => work(sql)),
       bucket: {
         list: (prefix) => bucket.list(this.env, prefix),
         moved: (from, to) => bucket.moved(this.env, from, to),
-        remove: async (key) => {
-          await bucket.remove(this.env, key);
-          if (key.startsWith("network/deployed/")) await durable(this.env.DEPLOY, "network", (d) => d.changed()).catch(() => {});
+        remove: async (keys) => {
+          await bucket.removed(this.env, keys);
+          await deployChanged(keys);
         },
         read: async (key) => (await readBlob(this.env, key))?.text ?? null,
         writeIfAbsent: async (key, text) => {
           await writeBlob(this.env, key, text, null);
-          if (key.startsWith("network/deployed/")) await durable(this.env.DEPLOY, "network", (d) => d.changed()).catch(() => {});
+          await deployChanged([key]);
         },
       },
-      reach: async (who, relation, artifact) => {
-        return (await durable(this.env.PERMISSIONS, "network", (permissions) => permissions.reach(who, relation, artifact))).refused;
+      may: (who, relation, artifact) => durable(this.env.PERMISSIONS, "network", (permissions) => permissions.may(who, relation, artifact)),
+      setDeleted: async (artifacts, at) => {
+        const answer = await durable(this.env.PERMISSIONS, "network", (permissions) =>
+          permissions.run({ service: "permissions", tool: "set_deleted", args: { artifacts, at }, subject: "network", caller: null, prefix }),
+        );
+        if ("error" in answer) throw new Error(answer.error);
       },
       platform: async (what, args, who) => (await platformCall(this.env, what, args, { app: "soft-delete", subject: who.subject, actor: who.actor, caller: who.caller })).value,
     };
@@ -74,15 +81,13 @@ export class SoftDelete extends DurableObject<Env> {
     }
   }
 
-  /** A service call of a server: one of the 6 `soft-delete_*` tools, or `changing`, `renamed`, `expire`. */
-  async #run({ tool: name, args, subject, caller }: ServiceCall): Promise<Answer> {
-    const host = this.#host();
+  /** A service call of a server: one of the 6 `soft-delete_*` tools, or `renamed`. */
+  async #run({ tool: name, args, subject, caller, prefix }: ServiceCall & { prefix?: string }): Promise<Answer> {
+    const host = this.#host(prefix ?? "");
     const who: Principal = { actor: caller?.kind === "person" ? (caller.user ?? null) : caller?.kind === "link" ? (caller.link ?? null) : null, subject, caller };
     try {
       switch (name) {
-        case "changing": return { value: changing(host) };
         case "renamed": return { value: renamed(host, String(args.old), String(args.to)) ?? null };
-        case "expire_all": return { value: await expireAll(host) };
         default: return { value: await tool(host, name, args, who) };
       }
     } catch (error) {
@@ -95,8 +100,15 @@ export class SoftDelete extends DurableObject<Env> {
     return moved(this.env, this.ctx.storage, this.#snapshots, "soft-delete", message);
   }
 
-  /** Its snapshot where it's due. */
+  /** Purges what's past 30 days, and takes the snapshot where it's due. */
   async alarm(): Promise<void> {
-    await this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
+    const folder = await this.ctx.storage.get<Folder>("folder");
+    try {
+      if (folder !== undefined) await expireAll(this.#host(folder.prefix));
+      await this.#snapshots.wrote();
+    } finally {
+      await this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
+      await this.#snapshots.arm();
+    }
   }
 }

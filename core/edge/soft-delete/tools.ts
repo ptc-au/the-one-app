@@ -1,25 +1,25 @@
-// What Soft Delete does: the 6 `soft-delete_*` tools, `changing` (what Backups must skip) and `renamed`, as
-// `serve/soft_delete.rs` has them on a server, over `Host`: its database in transactions, the bucket where an
-// artifact's blobs wait aside, and the platform (who owns what, the apps deployed, the hook an app hears). Each step
-// that touches more than one of those is its own transaction, so a purge or a move cut short is finished by the daily
-// `expire`.
+// What Soft Delete does: the 6 `soft-delete_*` tools and `renamed`, over `Host`: its database in transactions, the
+// bucket, Permissions (which hides a deleted artifact: `setDeleted`) and the platform (who owns what, the apps
+// deployed, the hook an app hears). A deleted artifact's blobs stay where they are. Each step that touches more than
+// one of those is its own transaction, and one cut short is finished by asking again.
 import type { Principal, Row, Sql } from "../permissions/graph.ts";
-import { Refused, asking } from "../permissions/graph.ts";
-import {
-  APP, MADE, RETENTION, STALE, appOf, asidePrefix, changingPrefixes, freeName, listingKey, moveItem, ownerOf, purgeDue, renamedIn, type Event, type Item,
-} from "./items.ts";
+import { Refused, article, asking } from "../permissions/graph.ts";
+import { APP, MADE, RETENTION, RETRY, appOf, listingKey, ownerOf, renamedIn, type Item } from "./items.ts";
 
 export type Host = {
   transaction<T>(work: (sql: Sql) => T): T;
   bucket: {
     list(prefix: string): Promise<string[]>;
-    moved(from: string, to: string): Promise<void>;
-    remove(key: string): Promise<void>;
+    remove(keys: string[]): Promise<void>;
     read(key: string): Promise<string | null>;
     writeIfAbsent(key: string, text: string): Promise<void>;
+    // Only for `migrateOld`.
+    moved(from: string, to: string): Promise<void>;
   };
-  /** Why `who` isn't `relation` of `artifact`, or `null` where they are (`Permissions.reach`). */
-  reach(who: string, relation: string, artifact: string): Promise<string | null>;
+  /** Whether `who` is `relation` of `artifact`, as the tuples say (`Permissions.may`). */
+  may(who: string, relation: string, artifact: string): Promise<boolean>;
+  /** Has Permissions refuse `artifacts` from `at` on, or `null` to stop refusing them. */
+  setDeleted(artifacts: string[], at: number | null): Promise<void>;
   /** What a server answers of the platform (`one/platform`, as `app` soft-delete), for `who`. */
   platform(what: string, args: unknown, who: Principal): Promise<any>;
 };
@@ -27,25 +27,14 @@ export type Host = {
 const refused = (why: string) => new Refused(why);
 const housekeeping = (subject = "network"): Principal => ({ actor: null, subject, caller: { kind: "housekeeping" } });
 
-const parse = (row: Row) => JSON.parse(row.record as string) as Item;
-
 const get = (sql: Sql, id: string): Item | null => {
   const row = sql.exec("select record from items where id = ?", id)[0];
-  return row ? parse(row) : null;
+  return row ? (JSON.parse(row.record as string) as Item) : null;
 };
 
-const all = (sql: Sql): [string, Item][] => sql.exec("select id, record from items").map((r) => [r.id as string, parse(r)]);
+const all = (sql: Sql): [string, Item][] => sql.exec("select id, record from items").map((r) => [r.id as string, JSON.parse(r.record as string) as Item]);
 
-function change(sql: Sql, id: string, event: Event, now: number): Item {
-  const next = moveItem(get(sql, id), event, now);
-  sql.exec("insert or replace into items (id, record) values (?, ?)", id, JSON.stringify(next));
-  return next;
-}
-
-const taken = async (host: Host, name: string) => (await host.bucket.list(`${name}/`)).length > 0;
-
-/** What Backups skips because Soft Delete is moving or erasing it (`backups.changing`). */
-export const changing = (host: Host) => changingPrefixes(host.transaction(all));
+const put = (sql: Sql, id: string, item: Item) => void sql.exec("insert or replace into items (id, record) values (?, ?)", id, JSON.stringify(item));
 
 /** Rewrites `old` to `to` across every record (`renames.rs::rename`). */
 export const renamed = (host: Host, old: string, to: string) =>
@@ -55,9 +44,12 @@ export const renamed = (host: Host, old: string, to: string) =>
     }
   });
 
+/** When the next item is due to be purged, or `null` where none is. */
+export const nextDue = (sql: Sql): number | null => (sql.exec("select min(json_extract(record, '$.due')) as due from items")[0]?.due as number | null | undefined) ?? null;
+
 async function owner(host: Host, who: Principal, name: string): Promise<void> {
-  const why = await host.reach(asking(who), "owner", name);
-  if (why !== null) throw new Error(why);
+  const asker = asking(who);
+  if (!(await host.may(asker, "owner", name))) throw new Error(`${asker} isn't ${article("owner")} of ${name}. Whoever owns it shares it, with permissions_share.`);
 }
 
 async function owns(host: Host, who: Principal, item: Item): Promise<boolean> {
@@ -87,115 +79,77 @@ async function shown(host: Host, who: Principal): Promise<[string, Item][]> {
 /** Tells the apps `item` moved to `to` (`soft-delete.moved`), for each artifact. */
 async function notify(host: Host, item: Item, to: string, extra: Record<string, unknown> = {}): Promise<void> {
   for (const name of item.artifacts) {
-    const about: Record<string, unknown> = { ...extra, artifact: name, to };
-    const as = item.as?.[name];
-    if (to === "active" && as && as !== name) about.as = as;
-    await host.platform("hooks.collect", { hook: "soft-delete.moved", about, subject: item.owner }, housekeeping(item.owner));
+    await host.platform("hooks.collect", { hook: "soft-delete.moved", about: { ...extra, artifact: name, to }, subject: item.owner }, housekeeping(item.owner));
   }
 }
 
-async function movedAside(host: Host, item: Item, id: string): Promise<void> {
-  for (const [n, name] of item.artifacts.entries()) {
-    await host.bucket.moved(`${name}/`, asidePrefix(item, id, n));
-    if (APP.test(name)) await host.bucket.remove(listingKey(name));
-  }
+/** Hides what `item` names: Permissions refuses it, and an app's listing comes off, so it stops running. */
+async function hide(host: Host, item: Item): Promise<void> {
+  await host.setDeleted(item.artifacts, item.at);
+  await host.bucket.remove(item.artifacts.filter((name) => APP.test(name)).map(listingKey));
 }
 
-async function back(host: Host, id: string): Promise<Item> {
+/** Purges `id` for good: its blobs, then its flag and record. One that fails is tried again tomorrow. */
+async function purgeOne(host: Host, id: string): Promise<string[]> {
   const item = host.transaction((sql) => get(sql, id));
-  if (!item) throw new Error("item disappeared");
-  const as = item.as ?? (() => { throw new Error("missing restore target"); })();
-  for (const [n, name] of item.artifacts.entries()) await host.bucket.moved(asidePrefix(item, id, n), `${as[name] ?? name}/`);
-  for (const name of item.artifacts.filter((a) => APP.test(a))) {
-    const target = as[name] ?? name;
-    const listed = item.listings?.[name] ?? (await host.bucket.read(`${target}/latest`).catch(() => null));
-    if (listed !== null && listed !== undefined) await host.bucket.writeIfAbsent(listingKey(target), listed);
-  }
-  host.transaction((sql) => void sql.exec("delete from items where id = ?", id));
-  await notify(host, item, "active");
-  return item;
-}
-
-async function aside(host: Host, id: string): Promise<void> {
-  const item = host.transaction((sql) => get(sql, id));
-  if (!item) throw new Error("item disappeared");
-  await movedAside(host, item, id);
+  if (!item) throw refused("That isn't in Recently Deleted.\n\n`soft-delete list` lists what is.");
+  host.transaction((sql) => put(sql, id, { ...item, erasing: true }));
   try {
-    const done = host.transaction((sql) => change(sql, id, { kind: "moved" }, Date.now()));
-    await notify(host, done, "deleted", { item: id, agent: done.agent });
-  } catch (why) {
-    if (host.transaction((sql) => get(sql, id))?.state === "active") return void (await back(host, id));
-    throw why;
+    for (const name of item.artifacts) await host.bucket.remove(await host.bucket.list(`${name}/`));
+    await host.bucket.remove(item.artifacts.filter((name) => APP.test(name)).map(listingKey));
+    await host.setDeleted(item.artifacts, null);
+  } catch (error) {
+    const why = error instanceof Error ? error.message : String(error);
+    host.transaction((sql) => put(sql, id, { ...item, erasing: true, why, due: Date.now() + RETRY }));
+    throw new Error(`It couldn't be deleted for good yet. It's tried again tomorrow.\n\n${why}`);
   }
-}
-
-async function gone(host: Host, id: string, item: Item): Promise<void> {
   host.transaction((sql) => void sql.exec("delete from items where id = ?", id));
   await notify(host, item, "purged");
+  return item.artifacts;
 }
 
-function failed(host: Host, id: string, why: string, how: "partly" | "whole"): Error {
-  try {
-    host.transaction((sql) => change(sql, id, { kind: "fail", why, how }, Date.now()));
-  } catch {
-    // The record is as it was.
-  }
-  return new Error(`It couldn't be deleted for good yet. It's tried again tomorrow.\n\n${why}`);
-}
-
-async function purgeOne(host: Host, id: string, event: Event): Promise<string[]> {
-  const item = host.transaction((sql) => change(sql, id, event, Date.now()));
-  if (!item.moved) {
-    try {
-      await movedAside(host, item, id);
-    } catch (why) {
-      throw failed(host, id, String(why instanceof Error ? why.message : why), "whole");
-    }
-  }
-  let erasing: Item;
-  try {
-    erasing = host.transaction((sql) => change(sql, id, { kind: "erasing" }, Date.now()));
-  } catch (why) {
-    throw failed(host, id, String(why instanceof Error ? why.message : why), "whole");
-  }
-  try {
-    for (const n of erasing.artifacts.keys()) {
-      for (const blob of await host.bucket.list(asidePrefix(erasing, id, n))) {
-        await host.bucket.remove(blob).catch((error) => { throw new Error(`${blob} wasn't removed: ${error.message}`); });
-      }
-    }
-    for (const name of erasing.artifacts.filter((a) => APP.test(a))) await host.bucket.remove(listingKey(name));
-  } catch (why) {
-    throw failed(host, id, String(why instanceof Error ? why.message : why), "partly");
-  }
-  let purged: Item;
-  try {
-    purged = host.transaction((sql) => change(sql, id, { kind: "purged" }, Date.now()));
-  } catch (why) {
-    throw failed(host, id, String(why instanceof Error ? why.message : why), "partly");
-  }
-  await gone(host, id, purged);
-  return purged.artifacts;
-}
-
-/** Expires items past 30 days and finishes cut-short moves (`soft-delete_expire` and the daily schedule). */
+/** Purges what's past 30 days (`soft-delete_expire`, and the object's alarm). */
 export async function expireAll(host: Host): Promise<string[]> {
   const now = Date.now();
-  const stale = now - STALE;
   const purged: string[] = [];
   for (const [id, item] of host.transaction(all)) {
-    const since = item.since ?? 0;
+    if (item.due > now) continue;
     try {
-      if (item.state === "active" && since < stale) await back(host, id);
-      else if (item.state === "purged") await gone(host, id, item);
-      else if (item.state === "purging" && since < stale) purged.push(...(await purgeOne(host, id, { kind: "resume", stale })));
-      else if (item.state === "deleted" && !item.moved && item.at < stale) await aside(host, id);
-      else if (purgeDue(item, now)) purged.push(...(await purgeOne(host, id, { kind: "purge" })));
-    } catch (why) {
-      console.log(`soft-delete couldn't expire ${id}: ${why instanceof Error ? why.message : why}`);
+      purged.push(...(await purgeOne(host, id)));
+    } catch (error) {
+      console.log(`soft-delete couldn't expire ${id}: ${error instanceof Error ? error.message : error}`);
     }
   }
   return purged;
+}
+
+/**
+ * Temporary, once per network: items deleted the old way, with their blobs moved to `<owner>/made/soft-delete/<id>/<n>/`,
+ * have them moved back and are rewritten as the new records, and Permissions told. Does `limit` items per call.
+ */
+export async function migrateOld(host: Host, limit: number): Promise<number> {
+  type Old = Item & { state?: string; moved?: boolean };
+  let left = 0;
+  let done = 0;
+  for (const [id, record] of host.transaction(all)) {
+    const old = record as Old;
+    if (old.state === undefined) continue;
+    if (old.state !== "deleted" || done >= limit) {
+      left++;
+      if (old.state !== "deleted") console.log(`soft-delete: ${id} is ${old.state}, left as it is`);
+      continue;
+    }
+    if (old.moved) {
+      for (const [n, name] of old.artifacts.entries()) await host.bucket.moved(`${old.owner}/made/soft-delete/${id}/${n}/`, `${name}/`);
+    }
+    const { state: _s, moved: _m, since: _i, as: _a, retry: _r, partly: _p, erasing: _e, why: _w, ...rest } = old as Old & Record<string, unknown>;
+    const item: Item = { ...(rest as Item), due: old.at + RETENTION };
+    host.transaction((sql) => put(sql, id, item));
+    await hide(host, item);
+    done++;
+  }
+  console.log(`soft-delete: moved ${done} items to the new form, ${left} left`);
+  return left;
 }
 
 const deployedBy = (apps: any[], name: string | undefined) => (name ? apps.find((one) => String(one.app).split("/").at(-1) === name) : undefined);
@@ -218,70 +172,73 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
       }
       if (APP.test(artifact) && app && (await host.platform("core.ownsNamespace", { name: app }, who)) === true) throw refused(`${artifact} is part of One Core and can't be deleted.`);
       await owner(host, who, artifact).catch((why) => { throw refused(why.message); });
-      if (!(await taken(host, artifact))) throw refused(`There's nothing at ${artifact}.\n\n\`soft-delete list\` lists what's deleted.`);
-      const isApp = APP.test(artifact);
-      const listings: Record<string, string> = {};
-      if (isApp) {
-        const listed = await host.bucket.read(listingKey(artifact));
-        if (listed !== null) listings[artifact] = listed;
-      }
+      // Asking again for one a call cut short is how it's finished.
+      const began = host.transaction(all).find(([, one]) => one.artifacts.includes(artifact));
+      if (!began && (await host.bucket.list(`${artifact}/`)).length === 0) throw refused(`There's nothing at ${artifact}.\n\n\`soft-delete list\` lists what's deleted.`);
       const caller = who.caller ?? {};
       const agent = caller.kind === "person" && caller.agent === true && caller.app == null;
-      const by = caller.kind === "person" ? (caller.user ?? "network") : (who.subject ?? "network");
-      const deployed = (await host.platform("apps.deployed", {}, who)) as any[];
-      const title = (deployedBy(deployed, app)?.title as string | undefined) ?? app ?? artifact;
-      const id = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
-      const item: Item = { owner: ownerOf(artifact), artifacts: [artifact], listings, title, by, agent, at: Date.now(), state: "deleted", moved: false };
-      host.transaction((sql) => change(sql, id, { kind: "delete", item }, Date.now()));
-      await aside(host, id);
+      let id = began?.[0];
+      let item = began?.[1];
+      if (!id || !item) {
+        const listings: Record<string, string> = {};
+        if (APP.test(artifact)) {
+          const listed = await host.bucket.read(listingKey(artifact));
+          if (listed !== null) listings[artifact] = listed;
+        }
+        const deployed = (await host.platform("apps.deployed", {}, who)) as any[];
+        const at = Date.now();
+        id = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
+        item = {
+          owner: ownerOf(artifact), artifacts: [artifact], listings,
+          title: (deployedBy(deployed, app)?.title as string | undefined) ?? app ?? artifact,
+          by: caller.kind === "person" ? (caller.user ?? "network") : (who.subject ?? "network"), agent, at, due: at + RETENTION,
+        };
+        host.transaction((sql) => put(sql, id!, item!));
+      }
+      await hide(host, item);
+      await notify(host, item, "deleted", { item: id, agent: item.agent });
       return { item: id, artifact };
     }
     case "list": {
       const deployed = (await host.platform("apps.deployed", {}, who)) as any[];
-      const rows: [number, unknown][] = (await shown(host, who))
-        .filter(([, one]) => one.state === "deleted" || one.state === "purging")
-        .map(([id, one]) => {
-          const first = one.artifacts[0] ?? "";
-          const of = appOf(first);
-          const names = !one.app && one.artifacts.length === 1 && (deployedBy(deployed, of)?.tools as unknown[] | undefined)?.includes("names") ? of : null;
-          const iconApp = one.app?.name ?? of;
-          return [one.at, {
-            item: id, state: one.state, artifacts: one.artifacts, app: one.app?.name ?? null, title: one.title,
-            icon: (deployedBy(deployed, iconApp)?.icon as string | undefined) ?? null, opens: opens(deployed, one), owner: one.owner, names,
-            by: one.by, at: one.at, purges: one.at + RETENTION, why: one.why ?? null,
-          }];
-        });
-      rows.sort((a, b) => b[0] - a[0]);
-      return { deleted: rows.map(([, v]) => v) };
+      const rows = (await shown(host, who)).map(([id, one]) => {
+        const first = one.artifacts[0] ?? "";
+        const of = appOf(first);
+        const names = !one.app && one.artifacts.length === 1 && (deployedBy(deployed, of)?.tools as unknown[] | undefined)?.includes("names") ? of : null;
+        const iconApp = one.app?.name ?? of;
+        return {
+          item: id, state: one.erasing ? "purging" : "deleted", artifacts: one.artifacts, app: one.app?.name ?? null, title: one.title,
+          icon: (deployedBy(deployed, iconApp)?.icon as string | undefined) ?? null, opens: opens(deployed, one), owner: one.owner, names,
+          by: one.by, at: one.at, purges: one.due, why: one.why ?? null,
+        };
+      });
+      return { deleted: rows.sort((a, b) => b.at - a.at) };
     }
     case "restore": {
       const id = arg("item");
       const item = await owned(host, who, id);
-      const isApp = item.artifacts.some((a) => APP.test(a));
-      void isApp;
-      const as: Record<string, string> = {};
-      for (const name of item.artifacts) as[name] = item.moved && (await taken(host, name)) ? await freeName(name, (n) => taken(host, n)) : name;
-      const done = host.transaction((sql) => change(sql, id, { kind: "restore", as }, Date.now()));
-      const restored = done.moved ? await back(host, id) : done;
+      if (item.erasing) throw refused("It's being deleted for good right now, and can't come back.");
+      await host.setDeleted(item.artifacts, null);
+      for (const name of item.artifacts.filter((a) => APP.test(a))) {
+        const listed = item.listings?.[name];
+        if (listed !== undefined) await host.bucket.writeIfAbsent(listingKey(name), listed);
+      }
+      host.transaction((sql) => void sql.exec("delete from items where id = ?", id));
+      await notify(host, item, "active");
       const deployed = (await host.platform("apps.deployed", {}, who)) as any[];
-      return {
-        restored: restored.artifacts.map((artifact) => ({ artifact, as: restored.as?.[artifact] ?? artifact })),
-        opens: opens(deployed, restored),
-        title: restored.title,
-      };
+      return { restored: item.artifacts.map((artifact) => ({ artifact })), opens: opens(deployed, item), title: item.title };
     }
     case "purge": {
       const id = arg("item");
       await owned(host, who, id);
-      return { purged: await purgeOne(host, id, { kind: "purge" }) };
+      return { purged: await purgeOne(host, id) };
     }
     case "purge_all": {
       const purged: string[] = [];
       let anyFailed = false;
-      for (const [id, one] of await shown(host, who)) {
-        if (one.state !== "deleted") continue;
+      for (const [id] of await shown(host, who)) {
         try {
-          purged.push(...(await purgeOne(host, id, { kind: "purge" })));
+          purged.push(...(await purgeOne(host, id)));
         } catch {
           anyFailed = true;
         }
@@ -289,8 +246,11 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
       if (anyFailed) throw new Error("Some couldn't be deleted for good yet. They're tried again tomorrow.");
       return { purged };
     }
-    case "expire":
-      return { purged: await expireAll(host) };
+    case "expire": {
+      // Temporary, with `migrateOld`.
+      const left = await migrateOld(host, 3);
+      return { purged: await expireAll(host), migrating: left };
+    }
     default:
       throw refused(`There's no tool soft-delete_${name}.`);
   }
