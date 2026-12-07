@@ -88,6 +88,11 @@ export class Encryption extends DurableObject<Env> {
 
   /** A message of a move of this owner's database from the bucket (`apps_move_data`), which is taken in as an Actor's is (`actor/move.js`). */
   async move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
+    if (message.op === "purge") {
+      await this.ctx.storage.deleteAlarm();
+      await this.ctx.storage.deleteAll();
+      return { purged: true };
+    }
     const answer = await moved(this.env, this.ctx.storage, this.#snapshots, "encryption", message);
     if (message.op === "restore" || message.op === "finish") this.#migrate();
     return answer;

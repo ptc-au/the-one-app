@@ -739,7 +739,7 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
     actors = [...found].sort();
   }
 
-  const op = restore ? "restore" : "snapshot";
+  const op = args.purge === true ? "purge" : restore ? "restore" : "snapshot";
   const done: Json[] = [];
   for (const actor of actors) {
     // Prefer root prefix (edge-native); fall back to legacy `runtime/` prefix when restoring older snapshots.
