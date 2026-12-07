@@ -5,14 +5,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# What runs apps' code in V8 (a server's), which a device's program leaves out: its apps' functions run in QuickJS
+# (`quick`), and V8 has no build for an iPhone's app.
+default = ["v8"]
+v8 = ["dep:deno_core", "dep:deno_error", "dep:deno_web", "dep:deno_webidl", "dep:deno_crypto"]
+
 [dependencies]
 anyhow.workspace = true
-deno_core = "0.413"
-deno_error = "=0.7.1"
-deno_web = "0.291"
-deno_webidl = "0.260"
+deno_core = { version = "0.413", optional = true }
+deno_error = { version = "=0.7.1", optional = true }
+deno_web = { version = "0.291", optional = true }
+deno_webidl = { version = "0.260", optional = true }
 dotenvy = "0.15"
-deno_crypto = "0.274"
+deno_crypto = { version = "0.274", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_bytes = "0.11"
 serde_json.workspace = true
@@ -88,10 +94,17 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 sd-notify = "0.5"
 
-# DrumBrake, V8's interpreter for WebAssembly on a phone, needs pointer compression, which rusty_v8 has no prebuilt iOS
-# for: `.github/workflows/v8-ios.yml` builds it, `tooling/rusty-v8-ios` fetches it. Other targets keep the prebuilt.
-[target.'cfg(target_os = "ios")'.dependencies]
-v8 = { version = "150.4", features = ["v8_enable_pointer_compression"] }
+[[bin]]
+name = "serve"
+required-features = ["v8"]
+
+[[bin]]
+name = "explore"
+required-features = ["v8"]
+
+[[bin]]
+name = "data_move"
+required-features = ["v8"]
 
 [dev-dependencies]
 stateright = "0.31"

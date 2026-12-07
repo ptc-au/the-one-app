@@ -121,7 +121,7 @@ notify = { version = "8", optional = true }
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # The apps' functions that run on a device, which a computer's or an iPhone's app runs for its servers on the runtime,
 # with its own windows for the Inspector's (`session::open`).
-runtime = { path = "../../core/runtime", optional = true }
+runtime = { path = "../../core/runtime", default-features = false, optional = true }
 # Each app's icon where the device lists it (`shortcuts`), which is an SVG or a PNG, drawn as a PNG of the size it
 # wants there.
 resvg = { version = "0.47", default-features = false, optional = true }

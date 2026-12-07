@@ -1,6 +1,7 @@
 //! The primitives `one.js` builds a call's or an actor's `env` on, as ops: each does its effect in the host, or, under
 //! the model checker, hands back what it chose (`Answers`); `one.js` records what each got. A binding that waits is aborted when its task is killed or cut off: its work is dropped (a request in flight is closed), and what
 //! follows its `await` never runs.
+#[cfg(feature = "v8")]
 pub mod container;
 pub mod edge;
 pub mod fetch;
@@ -8,15 +9,24 @@ pub mod program;
 pub mod push;
 pub mod telemetry;
 
+#[cfg(feature = "v8")]
 use crate::engine::{ActorKey, Got, Shared};
+#[cfg(feature = "v8")]
 use crate::scheduler::{Action, Event, Task};
+#[cfg(feature = "v8")]
 use deno_core::{OpState, op2};
+#[cfg(feature = "v8")]
 use deno_error::JsErrorBox;
 use serde_json::{Value, json};
+#[cfg(feature = "v8")]
 use std::cell::{Cell, RefCell};
+#[cfg(feature = "v8")]
 use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(feature = "v8")]
 use std::rc::Rc;
+#[cfg(feature = "v8")]
 use std::sync::{Arc, Mutex};
+#[cfg(feature = "v8")]
 use tokio::sync::Notify;
 
 /// Whose an app's database is (a subject's, or the network's for `own: "network"`), its migrations, and the artifact
@@ -77,6 +87,7 @@ pub trait Platform: Send + Sync {
     }
 }
 
+#[cfg(feature = "v8")]
 /// Aborts one binding's work.
 #[derive(Default)]
 pub struct Abort {
@@ -84,6 +95,7 @@ pub struct Abort {
     notify: Notify,
 }
 
+#[cfg(feature = "v8")]
 impl Abort {
     pub fn abort(&self) {
         self.done.set(true);
@@ -97,6 +109,7 @@ impl Abort {
     }
 }
 
+#[cfg(feature = "v8")]
 /// What hands a task back what its bindings got, in place of the host doing them: the model checker
 /// (`src/bin/explore.rs`), which answers each as a step it chooses. The bindings it doesn't `answer` the host does for
 /// real. (A recorded call is replayed by `one.js` itself.)
@@ -109,6 +122,7 @@ pub trait Answers {
     fn now(&self, task: Task, name: &str, args: &Value) -> Got;
 }
 
+#[cfg(feature = "v8")]
 /// Tracks which actor is currently awaiting another actor across all threads of a node, so a cycle (`A -> B -> A`,
 /// self-call `A -> A`, or concurrent `A <-> B`) fails fast with a clear error instead of hanging.
 #[derive(Default)]
@@ -116,6 +130,7 @@ pub struct ActorWaits {
     edges: Mutex<HashMap<ActorKey, HashMap<ActorKey, usize>>>,
 }
 
+#[cfg(feature = "v8")]
 /// Removes one `from -> to` wait edge on first release or drop (whichever happens first: target replies or caller is
 /// killed).
 pub struct WaitGuard {
@@ -123,6 +138,7 @@ pub struct WaitGuard {
     edge: Mutex<Option<(ActorKey, ActorKey)>>,
 }
 
+#[cfg(feature = "v8")]
 impl WaitGuard {
     pub fn release(&self) {
         if let Some((from, to)) = self.edge.lock().unwrap().take() {
@@ -131,16 +147,19 @@ impl WaitGuard {
     }
 }
 
+#[cfg(feature = "v8")]
 impl Drop for WaitGuard {
     fn drop(&mut self) {
         self.release();
     }
 }
 
+#[cfg(feature = "v8")]
 fn actor_label(k: &ActorKey) -> String {
     format!("{}/{}/{}", k.app, k.class, k.name)
 }
 
+#[cfg(feature = "v8")]
 impl ActorWaits {
     /// Registers `from` awaiting `to`, or returns an error naming the cycle if `to` already waits on `from`.
     pub fn enter(self: &Arc<Self>, from: ActorKey, to: ActorKey) -> Result<Arc<WaitGuard>, String> {
@@ -194,6 +213,7 @@ impl ActorWaits {
     }
 }
 
+#[cfg(feature = "v8")]
 /// A table every isolate on every thread reads at once, held by the host: what ETS and persistent_term are for, since
 /// isolates share no JavaScript objects. Values are structured-clone bytes, so any plain data, bytes too. Kept for the
 /// runtime's own shared state, not exposed to apps in `env`.
@@ -202,6 +222,7 @@ pub struct Table {
     rows: dashmap::DashMap<(String, String), Arc<[u8]>>,
 }
 
+#[cfg(feature = "v8")]
 impl Table {
     pub fn get(&self, table: &str, key: &str) -> Option<Arc<[u8]>> {
         self.rows.get(&(table.to_string(), key.to_string())).map(|r| r.clone())
@@ -216,6 +237,7 @@ impl Table {
     }
 }
 
+#[cfg(feature = "v8")]
 /// Big bytes, kept in the host where a task reads them in parts and a binding streams them, so none lands in an
 /// isolate's heap whole. Each belongs to the task that made it, and goes when its task is answered.
 #[derive(Default)]
@@ -224,6 +246,7 @@ pub struct Blobs {
     blobs: RefCell<std::collections::HashMap<u64, (Task, bytes::Bytes)>>,
 }
 
+#[cfg(feature = "v8")]
 impl Blobs {
     pub fn put(&self, task: Task, bytes: bytes::Bytes) -> u64 {
         let id = self.next.get() + 1;
@@ -249,10 +272,12 @@ impl Blobs {
     }
 }
 
+#[cfg(feature = "v8")]
 fn host(state: &OpState) -> Shared {
     state.borrow::<Shared>().clone()
 }
 
+#[cfg(feature = "v8")]
 fn killed() -> JsErrorBox {
     JsErrorBox::generic("killed")
 }
@@ -287,6 +312,7 @@ pub(crate) async fn fetch(
     Ok((json!({ "status": status, "headers": headers }), bytes))
 }
 
+#[cfg(feature = "v8")]
 /// Starts a binding's work for a task: its id, by which the engine hands its answer to the task's JavaScript, alone
 /// in a turn of its own (`Engine::turn`). If the task ends first, the work is dropped (a request in flight is closed)
 /// and its JavaScript never hears back. Handed back by the model checker, where it answers it.
@@ -321,6 +347,7 @@ pub(crate) fn ask(
     Ok(binding as f64)
 }
 
+#[cfg(feature = "v8")]
 /// A binding that waits: sleep and fetch. Its id; its answer comes by `resume`.
 #[op2]
 pub fn op_binding(
@@ -426,6 +453,7 @@ pub fn op_binding(
     ask(&host, task, &name, args, work)
 }
 
+#[cfg(feature = "v8")]
 /// The database a task's call is for, its transaction opened this turn if it isn't yet.
 fn database(host: &Shared, task: Task) -> Result<(Arc<crate::actor::ActorHost>, crate::actor::ActorId), String> {
     let (actors, id, of, open, cached_codec, platform, app_name, caller) = {
@@ -468,6 +496,7 @@ fn database(host: &Shared, task: Task) -> Result<(Arc<crate::actor::ActorHost>, 
     Ok((actors, id))
 }
 
+#[cfg(feature = "v8")]
 /// `ctx.storage.sql.exec(query, ...bindings)` in the call's database: its rows, and how many it wrote. What a turn
 /// writes commits as it ends (`Engine::end_turn`).
 #[op2]
@@ -494,6 +523,7 @@ pub fn op_sql(
     }
 }
 
+#[cfg(feature = "v8")]
 /// `ctx.storage.getAlarm()` (`op` 0), `setAlarm(at)` (1) or `deleteAlarm()` (2) in the call's database.
 #[op2]
 #[serde]
@@ -517,6 +547,7 @@ pub fn op_alarm(state: &mut OpState, #[number] task: u64, op: u32, at: f64) -> R
     }
 }
 
+#[cfg(feature = "v8")]
 /// A method of an actor, wherever it is: the binding's id; its answer comes as structured-clone bytes.
 #[op2]
 pub fn op_actor(
@@ -571,6 +602,7 @@ pub fn op_actor(
     Ok(id)
 }
 
+#[cfg(feature = "v8")]
 /// A binding that answers at once: done by the host, or answered by the model checker.
 fn answered(
     state: &OpState,
@@ -594,6 +626,7 @@ fn answered(
     })
 }
 
+#[cfg(feature = "v8")]
 /// Part of a blob held in the host: `len` bytes from `at`, fewer at its end.
 #[op2]
 #[buffer]
@@ -612,6 +645,7 @@ pub fn op_blob_read(
     Ok(b[at..(at + len).min(b.len())].to_vec())
 }
 
+#[cfg(feature = "v8")]
 /// A blob's size, or a new blob made from bytes a task wrote.
 #[op2(fast)]
 #[number]
@@ -619,6 +653,7 @@ pub fn op_blob_size(state: &mut OpState, #[number] blob: u64) -> Result<u64, JsE
     host(state).borrow().blobs.get(blob).map(|b| b.len() as u64).ok_or_else(|| JsErrorBox::generic("no such blob"))
 }
 
+#[cfg(feature = "v8")]
 /// Joins parts a task wrote into one blob in the host; the parts' memory is the isolate's until they're collected.
 #[op2]
 #[number]
@@ -630,6 +665,7 @@ pub fn op_blob_make(state: &mut OpState, #[number] task: u64, #[serde] parts: Ve
     host(state).borrow().blobs.put(task, out.freeze())
 }
 
+#[cfg(feature = "v8")]
 /// Nanoseconds since the Unix epoch.
 #[op2(fast)]
 #[bigint]
@@ -645,6 +681,7 @@ pub fn op_time(state: &mut OpState, #[number] task: u64) -> Result<u64, JsErrorB
     }
 }
 
+#[cfg(feature = "v8")]
 #[op2(fast)]
 pub fn op_random(state: &mut OpState, #[number] task: u64) -> Result<f64, JsErrorBox> {
     let got = answered(state, task, "random", Value::Null, |_| {
@@ -658,6 +695,7 @@ pub fn op_random(state: &mut OpState, #[number] task: u64) -> Result<f64, JsErro
     }
 }
 
+#[cfg(feature = "v8")]
 #[op2(fast)]
 pub fn op_random_bytes(state: &mut OpState, #[number] task: u64, #[buffer] out: &mut [u8]) -> Result<(), JsErrorBox> {
     let len = out.len();
@@ -675,6 +713,7 @@ pub fn op_random_bytes(state: &mut OpState, #[number] task: u64, #[buffer] out: 
     }
 }
 
+#[cfg(feature = "v8")]
 /// `env.ENVIRONMENT.get(name)`: what this server's environment gives for `name`, which the app's manifest lists (as
 /// its JavaScript checks first).
 #[op2]
@@ -691,6 +730,7 @@ pub fn op_environment(state: &mut OpState, #[number] task: u64, #[string] name: 
     }
 }
 
+#[cfg(feature = "v8")]
 /// What `one.js` recorded of a task's primitives (JSON), as it ends: its log, to replay it (`Engine::replay`).
 #[op2(fast)]
 pub fn op_recorded(state: &mut OpState, #[number] task: u64, #[string] log: &str) {
@@ -699,6 +739,7 @@ pub fn op_recorded(state: &mut OpState, #[number] task: u64, #[string] log: &str
     }
 }
 
+#[cfg(feature = "v8")]
 /// A task's promise settled: what it returned as structured-clone bytes, or why it threw.
 #[op2(fast)]
 pub fn op_settled(state: &mut OpState, #[number] task: u64, ok: bool, #[buffer] value: &[u8]) {
@@ -706,6 +747,7 @@ pub fn op_settled(state: &mut OpState, #[number] task: u64, ok: bool, #[buffer] 
     host(state).borrow_mut().settled.push((task, answer));
 }
 
+#[cfg(feature = "v8")]
 /// A call's answer, before its task ends: the task goes on with the work it handed `ctx.waitUntil`, as a Worker's
 /// invocation does after it responds.
 #[op2(fast)]

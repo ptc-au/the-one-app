@@ -2,57 +2,103 @@
 //! `Node`, and answers MCP's JSON-RPC as One Core's server does (`mcp`), at the address the network's edge forwards
 //! a client's request to (`POST /server/call`, as `core/edge/mcp/origin.ts` sends it) and at `POST /mcp` for an agent.
 //! Every call carries its caller and subject, which a request says in `_meta`.
+#[cfg(feature = "v8")]
 pub mod bindings;
+#[cfg(feature = "v8")]
 pub mod code;
+#[cfg(feature = "v8")]
 pub mod builds;
+#[cfg(feature = "v8")]
 pub mod daemon;
 pub mod device;
+#[cfg(feature = "v8")]
 pub mod events;
+#[cfg(feature = "v8")]
 pub mod images;
+#[cfg(feature = "v8")]
 pub mod iroh;
+#[cfg(feature = "v8")]
 pub mod library;
+#[cfg(feature = "v8")]
 pub mod listen;
+#[cfg(feature = "v8")]
 pub mod listed;
-#[cfg(target_os = "linux")]
+#[cfg(all(feature = "v8", target_os = "linux"))]
 pub mod watchdog;
+#[cfg(feature = "v8")]
 pub mod visible;
+#[cfg(feature = "v8")]
 pub mod network;
+#[cfg(feature = "v8")]
 pub mod permissions;
+#[cfg(feature = "v8")]
 pub mod platform;
+#[cfg(feature = "v8")]
 pub mod presence;
+#[cfg(feature = "v8")]
 pub mod reach;
+#[cfg(feature = "v8")]
 pub mod renames;
+#[cfg(feature = "v8")]
 pub mod resources;
+#[cfg(feature = "v8")]
 pub mod search;
+#[cfg(feature = "v8")]
 pub mod security;
+#[cfg(feature = "v8")]
 pub mod servers;
+#[cfg(feature = "v8")]
 pub mod skills;
+#[cfg(feature = "v8")]
 pub mod soft_delete;
+#[cfg(feature = "v8")]
 pub mod sweep;
+#[cfg(feature = "v8")]
 pub mod tasks;
+#[cfg(feature = "v8")]
 pub mod timer;
+#[cfg(feature = "v8")]
 pub mod tools;
+#[cfg(feature = "v8")]
 pub mod tunnel;
+#[cfg(feature = "v8")]
 pub mod vault;
+#[cfg(feature = "v8")]
 pub mod workers;
+#[cfg(feature = "v8")]
 pub mod writes;
 
-use crate::apps::{Built, Route};
+use crate::apps::Route;
+#[cfg(feature = "v8")]
+use crate::apps::Built;
+#[cfg(feature = "v8")]
 use crate::database::bucket::Codec;
+#[cfg(feature = "v8")]
 use crate::mcp;
+#[cfg(feature = "v8")]
 use crate::node::Node;
-use anyhow::{Context, Result};
+#[cfg(feature = "v8")]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(feature = "v8")]
 use axum::body::{Body, Bytes};
+#[cfg(feature = "v8")]
 use axum::extract::State;
+#[cfg(feature = "v8")]
 use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
+#[cfg(feature = "v8")]
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
+#[cfg(feature = "v8")]
 use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
+#[cfg(feature = "v8")]
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+#[cfg(feature = "v8")]
 use std::sync::{Arc, OnceLock, RwLock, Weak};
 
+#[cfg(feature = "v8")]
 /// What a server is started with.
 pub struct Config {
     /// Where builds are made and databases' copies kept.
@@ -148,6 +194,7 @@ impl Served {
     }
 }
 
+#[cfg(feature = "v8")]
 /// Why a request by a device that's nobody's is refused (`Server::principal`).
 const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
 
@@ -168,6 +215,7 @@ pub fn crons(app: &str, described: &Value) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "v8")]
 /// Who a request is by and for, and who made it, as `ctx.caller` says.
 #[derive(Clone, Debug)]
 pub struct Principal {
@@ -176,6 +224,7 @@ pub struct Principal {
     pub caller: Value,
 }
 
+#[cfg(feature = "v8")]
 pub struct Server {
     pub config: Config,
     /// The code it runs (`code.rs`), which each call holds as it begins.
@@ -227,6 +276,7 @@ pub struct Server {
     pub(super) me: Arc<OnceLock<Weak<Server>>>,
 }
 
+#[cfg(feature = "v8")]
 impl Server {
     /// Starts the runtime's threads and loads every app the network has deployed (`listings`).
     pub async fn start(config: Config, code: code::Code, rt: tokio::runtime::Handle) -> Result<Arc<Server>> {
@@ -1007,6 +1057,7 @@ impl Server {
     }
 }
 
+#[cfg(feature = "v8")]
 /// The address of an app's icon, the file `path` in its folder: `ui://icons/<sha256>/icon.<ext>`, named for what's in
 /// it.
 pub fn icon(folder: &std::path::Path, path: &str) -> Option<String> {
@@ -1018,6 +1069,7 @@ pub fn icon(folder: &std::path::Path, path: &str) -> Option<String> {
     Some(format!("ui://icons/{}/icon.{ext}", hex::encode(Sha256::digest(&data))))
 }
 
+#[cfg(feature = "v8")]
 /// The holder of a sharing link, as tuples name it: named after whose the link leads to (what
 /// it starts with) and by the link's hash, so a tuple that names the holder doesn't hold the link.
 pub fn link_holder(link: &str) -> String {
@@ -1031,20 +1083,24 @@ pub fn link_holder(link: &str) -> String {
     owner.map_or_else(|| format!("links/{hash}"), |o| format!("{o}/links/{hash}"))
 }
 
+#[cfg(feature = "v8")]
 /// Whether `who` is a sharing link's holder.
 pub fn is_link(who: &str) -> bool {
     who.starts_with("links/") || who.contains("/links/")
 }
 
+#[cfg(feature = "v8")]
 /// Who the sharing link `who` holds leads to, its owner, whose apps it reaches through the tools that say `byLink`, and
 /// for whom such a tool's code may ask to run once it has checked the link (`for_subject`).
 pub fn led(who: &str) -> Option<&str> {
     who.split_once("/links/").map(|(owner, _)| owner)
 }
 
+#[cfg(feature = "v8")]
 /// A call's task, killed if its future is dropped before it answers.
 struct KillOnDrop<'a>(Option<(&'a Node, crate::scheduler::Task)>);
 
+#[cfg(feature = "v8")]
 impl Drop for KillOnDrop<'_> {
     fn drop(&mut self) {
         if let Some((node, task)) = self.0.take() {
@@ -1053,13 +1109,16 @@ impl Drop for KillOnDrop<'_> {
     }
 }
 
+#[cfg(feature = "v8")]
 /// The MCP version this server speaks: what `initialize` answers a client that names none.
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
+#[cfg(feature = "v8")]
 fn capabilities() -> Value {
     json!({ "tools": {}, "resources": {}, "extensions": { tasks::EXTENSION: {}, events::EXTENSION: {} } })
 }
 
+#[cfg(feature = "v8")]
 fn server_info() -> Value {
     json!({ "name": "one-runtime", "version": env!("CARGO_PKG_VERSION") })
 }

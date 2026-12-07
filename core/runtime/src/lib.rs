@@ -7,12 +7,17 @@ pub mod bindings;
 pub mod code;
 pub mod database;
 pub mod device;
+#[cfg(feature = "v8")]
 pub mod engine;
 pub mod mcp;
 pub mod modules;
+#[cfg(feature = "v8")]
 pub mod node;
+#[cfg(feature = "v8")]
 pub mod pool;
 pub mod quick;
+#[cfg(feature = "v8")]
 pub mod scheduler;
 pub mod serve;
+#[cfg(feature = "v8")]
 pub mod watchdog;

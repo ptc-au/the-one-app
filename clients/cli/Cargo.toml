@@ -40,7 +40,7 @@ client = { path = "../../core/client", features = ["relay"] }
 
 # The apps' functions that run on a device, which a computer runs for its servers, on the runtime (`device_tools`).
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
-runtime = { path = "../../core/runtime" }
+runtime = { path = "../../core/runtime", default-features = false }
 
 # Whose a Mac's app bundle is, by its Info.plist (`serving::builds`).
 [target.'cfg(target_os = "macos")'.dependencies]

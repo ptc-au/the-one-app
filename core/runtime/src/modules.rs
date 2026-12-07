@@ -3,13 +3,17 @@
 //! old version runs. TypeScript has its types removed in place (swc's strip-only mode, Node's), so a stack trace's
 //! lines and columns are the source's. These modules are kept here, not in deno_core's module map, which never
 //! forgets one: a version's modules go when no process holds it.
+#[cfg(feature = "v8")]
 use deno_core::v8;
 use sha2::{Digest, Sha256};
+#[cfg(feature = "v8")]
 use std::cell::RefCell;
+#[cfg(feature = "v8")]
 use std::collections::{BTreeMap, HashMap};
 
 pub type Hash = [u8; 32];
 
+#[cfg(feature = "v8")]
 /// What an app imports from "one": the runtime's, from `js/runtime.js`.
 const ONE: &str = "export const { query, mutation, fn, defineApp, Actor, schedule, onEvent, onHook, webhook, RefusedError, StatusError, ToolResult, CATEGORIES } = globalThis[Symbol.for(\"one.app\")];";
 
@@ -45,12 +49,14 @@ pub fn strip(path: &str, source: &str) -> anyhow::Result<String> {
         .map_err(|e| anyhow::anyhow!("{path}: {e:?} {}", String::from_utf8_lossy(&errors.lock().unwrap())))
 }
 
+#[cfg(feature = "v8")]
 struct Linked {
     module: v8::Global<v8::Module>,
     url: String,
     imports: HashMap<String, v8::Global<v8::Module>>,
 }
 
+#[cfg(feature = "v8")]
 thread_local! {
     /// Each module's imports and URL, by its identity hash, for V8's resolve and `import.meta` callbacks; one isolate
     /// per thread.
@@ -59,6 +65,7 @@ thread_local! {
     static WASM: RefCell<HashMap<i32, Vec<(v8::Global<v8::Module>, v8::Global<v8::Value>)>>> = RefCell::new(HashMap::new());
 }
 
+#[cfg(feature = "v8")]
 /// A `.wasm` file imported as Workers have it: its default export a `WebAssembly.Module`, compiled once per isolate.
 fn wasm<'s>(scope: &mut v8::PinScope<'s, '_>, path: &str, bytes: &[u8]) -> anyhow::Result<v8::Local<'s, v8::Module>> {
     let compiled =
@@ -76,6 +83,7 @@ fn wasm<'s>(scope: &mut v8::PinScope<'s, '_>, path: &str, bytes: &[u8]) -> anyho
     Ok(module)
 }
 
+#[cfg(feature = "v8")]
 fn wasm_exports<'s>(
     context: v8::Local<'s, v8::Context>,
     module: v8::Local<v8::Module>,
@@ -93,6 +101,7 @@ fn wasm_exports<'s>(
     Some(v8::undefined(scope).into())
 }
 
+#[cfg(feature = "v8")]
 /// Populates `import.meta.url` (e.g. `app:///server/index.ts`) so `new URL("./heavy.ts", import.meta.url)` resolves
 /// relative to the module's path in the app's files.
 pub extern "C" fn import_meta(
@@ -116,6 +125,7 @@ pub extern "C" fn import_meta(
     }
 }
 
+#[cfg(feature = "v8")]
 fn resolve<'s>(
     context: v8::Local<'s, v8::Context>,
     specifier: v8::Local<'s, v8::String>,
@@ -140,12 +150,14 @@ fn resolve<'s>(
     found
 }
 
+#[cfg(feature = "v8")]
 struct Module {
     global: v8::Global<v8::Module>,
     /// How many loaded versions' graphs hold it.
     held: usize,
 }
 
+#[cfg(feature = "v8")]
 struct Version {
     entry: Hash,
     namespace: v8::Global<v8::Object>,
@@ -160,6 +172,7 @@ pub trait CodeCache {
     fn put(&self, source: &Hash, cache: &[u8]);
 }
 
+#[cfg(feature = "v8")]
 #[derive(Default)]
 pub struct Modules {
     modules: HashMap<Hash, Module>,
@@ -172,6 +185,7 @@ pub struct Modules {
     pub cached: usize,
 }
 
+#[cfg(feature = "v8")]
 impl Modules {
     /// Modules whose versions' ids start after `next`.
     pub fn after(next: u32) -> Self {
@@ -391,6 +405,7 @@ impl Modules {
     }
 }
 
+#[cfg(feature = "v8")]
 /// `specifier` from the file at `from`, as a path among an app's files.
 fn join(from: &str, specifier: &str) -> String {
     let mut parts: Vec<&str> = from.split('/').collect();

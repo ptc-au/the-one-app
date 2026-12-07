@@ -9668,7 +9668,6 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "url",
- "v8",
  "zip",
  "zstd",
 ]

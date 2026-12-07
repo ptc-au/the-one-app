@@ -142,9 +142,6 @@ profile() {
   fi
   base64 -d <<<"$content" | grep -qaF "group.$identifier" ||
     { echo "$1's App Store profile has no App Group: its owner ticks group.$identifier on its App ID on the website (Certificates, Identifiers & Profiles), and this makes the profile again" >&2 && return 1; }
-  # The runtime's V8 reserves its heap at launch with Extended Virtual Addressing, which only the app's own profile needs.
-  [[ $1 != "$identifier" ]] || base64 -d <<<"$content" | grep -qaF "com.apple.developer.kernel.extended-virtual-addressing" ||
-    { echo "$1's App Store profile has no Extended Virtual Addressing, without which the app stops as it opens: its owner ticks it on its App ID on the website, which the API can't, and this makes the profile again" >&2 && return 1; }
   echo "$content"
 }
 
