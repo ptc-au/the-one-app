@@ -24,15 +24,21 @@ address=$(<"$work/app/address")
 ONE_HOME=$(grep -lFm1 "\"address\":\"$address\"" "$HOME"/.local/share/*/network "$HOME"/*/client/network 2>/dev/null | head -1 | xargs dirname) || exit 1
 export ONE_HOME
 published=$(one software-update installers)
-# The core's latest build of `$2` for a kind of machine `$1`, as every network's devices take it (`core/edge/updater/core.ts`).
-latest() { curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/$1.json" | jq -e ".[\"$2\"]"; }
+# Latest core manifest entry for `$2` on target `$1`, with cache-busting so a fresh release is read immediately.
+latest() { curl -fsSL "https://github.com/ptc-au/the-one-app/releases/latest/download/$1.json?$(date +%s%N)" | jq -e ".[\"$2\"]"; }
 # It downloaded, checked against its SHA-256 and unpacked, in `$2`.
 fetched() {
   curl -fsSL -o "$2.gz" "$(jq -r .link.url <<<"$1")"
   sha256sum -c --quiet <<<"$(jq -r .sha256 <<<"$1")  $2.gz"
   gunzip -c "$2.gz" >"$2"
 }
-has() { jq -e --arg platform "$1" --arg build "$2" 'any(.installers[]; .platform == $platform and .build == $build)' <<<"$published" >/dev/null; }
+# True when the published installer for `$1` is already at `$2` or a newer commit count (never downgrade).
+has() {
+  jq -e --arg platform "$1" --arg build "$2" '
+    def count: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0;
+    any(.installers[]; .platform == $platform and ((.build | count) >= ($build | count)))
+  ' <<<"$published" >/dev/null
+}
 
 # Windows: the One App's installer (`clients/app/installer.nsi`), the network's own app, as Tauri's config says it, with
 # `tauri.windows.conf.json` over it where there is one, as Tauri merges a platform's: its address, and its name,
@@ -156,24 +162,42 @@ sign() {
   openssl pkeyutl -sign -rawin -in "$message" -inkey <(base64 -d <<<"$BUILD_SIGNING_KEY" | openssl pkey -inform DER) | base64 -w0
 }
 published=$(one software-update installers)
-# What an installer's file is updated to: the installer of platform `$1` is the feed's target `$2`, signed by the name `$3`.
+feed=$(curl -fsSL "$address/download/latest.json?$(date +%s%N)" 2>/dev/null) || feed='{}'
+[[ -n $feed ]] || feed='{}'
+# Prints the current feed version for target `$1` if it has a higher commit count than `$2`.
+newer_in_feed() {
+  jq -r --arg target "$1" --arg build "$2" '
+    def count: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0;
+    .platforms[$target].version // empty | select((. | count) > ($build | count))
+  ' <<<"$feed"
+}
+# Publish an installer-backed target to `/download/latest.json`, refusing to downgrade an already newer entry.
 installed() {
-  local row build sha
+  local row build sha kept
   row=$(jq -c --arg platform "$1" '.installers[] | select(.platform == $platform and .sha256 != null)' <<<"$published")
   if [[ -z $row ]]; then echo "update: no $1 with a SHA-256 yet, so none in the feed" && return; fi
   build=$(jq -r .build <<<"$row") sha=$(jq -r .sha256 <<<"$row")
+  if kept=$(newer_in_feed "$2" "$build") && [[ -n $kept ]]; then
+    echo "update: keeping $2 at $kept (newer than $build)" >&2
+    return
+  fi
   one software-update publish_update --target "$2" --version "$build" --url "update/$(jq -r .name <<<"$row")" --sha256 "$sha" \
     --signature "$(sign "$3" "$build" "$sha")" --size "$(jq -r .size <<<"$row")" >/dev/null
   echo "update: $2 is $build"
 }
-# What the core's build of `one` for a kind of machine `$1` is updated to: the feed's target `$2`, as its release signed it.
+# Publish a core-released `one` binary to `/download/latest.json`, refusing to downgrade an already newer entry.
 released() {
-  local one bundle=()
+  local one build kept bundle=()
   one=$(latest "$1" one)
+  build=$(jq -r .build <<<"$one")
+  if kept=$(newer_in_feed "$2" "$build") && [[ -n $kept ]]; then
+    echo "update: keeping $2 at $kept (newer than $build)" >&2
+    return
+  fi
   if jq -e .bundle <<<"$one" >/dev/null; then bundle=(--bundle "$(jq -c .bundle <<<"$one")"); fi
-  one software-update publish_update --target "$2" --version "$(jq -r .build <<<"$one")" --url "$(jq -r .link.url <<<"$one")" \
+  one software-update publish_update --target "$2" --version "$build" --url "$(jq -r .link.url <<<"$one")" \
     --sha256 "$(jq -r .sha256 <<<"$one")" --signature "$(jq -r .signature <<<"$one")" --size "$(jq -r .size <<<"$one")" "${bundle[@]}" >/dev/null
-  echo "update: $2 is $(jq -r .build <<<"$one")"
+  echo "update: $2 is $build"
 }
 installed mac darwin-aarch64 one/macos-aarch64
 installed windows-program windows-x86_64 one/windows-x86_64

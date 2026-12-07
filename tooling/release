@@ -96,19 +96,14 @@ export BUILD_SIGNING_KEY
 [[ -n $dry ]] || [[ $(base64 -d <<<"${BUILD_SIGNING_KEY:-}" 2>/dev/null | openssl pkey -inform DER -pubout -outform DER 2>/dev/null |
   tail -c 32 | xxd -p -c 64) == "$key" ]] || { echo "BUILD_SIGNING_KEY isn't the platform's build signing key." >&2 && exit 1; }
 
-# Publishes the builds in each of the folders given as a GitHub Release of their own, tagged `server-v<build>` where
-# it has a server's and `client-v<build>` where it has only clients', which is never edited once it's published, and
-# which is GitHub's latest: every network reads what it takes from `releases/latest/download/<target>.json`. Readers
-# with no GitHub token (each network's edge, on Cloudflare's shared addresses, and a server in the network's
-# Cloudflare server) can't list releases through GitHub's API, so the latest's lists carry the newest of everything:
-# its own builds, and each other one from the newest server and client releases, linked where it was published. A
-# build older than the one already published is left out, so a release that ends late takes nothing back. It's made
-# a draft, which no one reads, its files uploaded, and published once it's whole: a run cut off leaves the draft, which
-# the run again fills in. Two releases publishing in the same second may leave the second's lists without the
-# first's builds: it says so, and the next release of either carries both.
+# Publishes the builds in each folder as an immutable GitHub Release (`edge-v<build>` or `client-v<build>`, with a
+# `-2`, `-3`, ... suffix when another target from the same commit was already published) and marks it `latest`.
+# Unauthenticated readers (each network's edge and `tooling/installers`) fetch `releases/latest/download/<target>.json`,
+# so every release's manifests carry the newest build of every target: the current `releases/latest` manifests merged
+# with any recent concurrent releases and this release's own builds, never moving any entry backward.
 publish() {
-  REPO=$repo BUILD=$build COMMIT=$commit bun -e '
-    const { REPO, BUILD, COMMIT, BUILD_SIGNING_KEY } = process.env;
+  REPO=$repo BUILD=$build COMMIT=$commit TAG=${release_tag:-} bun -e '
+    const { REPO, BUILD, COMMIT, BUILD_SIGNING_KEY, TAG } = process.env;
     const { readdirSync, mkdtempSync, writeFileSync, rmSync } = require("node:fs");
     const { tmpdir } = require("node:os");
     const { createPrivateKey, sign } = require("node:crypto");
@@ -118,10 +113,18 @@ publish() {
       return ran.stdout.toString();
     };
     const api = (...args) => run(["api", ...args]);
+    const maybeApi = (...args) => {
+      const ran = Bun.spawnSync(["gh", "api", ...args]);
+      if (ran.exitCode === 0) return JSON.parse(ran.stdout.toString());
+      const err = ran.stderr.toString();
+      if (/HTTP 404\b|Not Found/.test(err)) return null;
+      process.stderr.write(err);
+      throw new Error(`gh api ${args[0]} failed`);
+    };
     const count = (build) => Number(/\+(\d+)\./.exec(build)?.[1] ?? 0);
     const key = createPrivateKey({ key: Buffer.from(BUILD_SIGNING_KEY, "base64"), format: "der", type: "pkcs8" });
     const files = process.argv.slice(1).flatMap((out) => readdirSync(out).filter((file) => /\.(gz|exe)$/.test(file)).map((file) => `${out}/${file}`));
-    const tag = `${files.some((path) => /\/edge\.[^/]*$/.test(path)) ? "edge" : "client"}-v${BUILD}`;
+    const tag = TAG || `${files.some((path) => /\/edge\.[^/]*$/.test(path)) ? "edge" : "client"}-v${BUILD}`;
     const at = `https://github.com/${REPO}/releases/download/${encodeURIComponent(tag)}`;
     const builds = await Promise.all(files.map(async (path) => {
       const bytes = await Bun.file(path).bytes();
@@ -135,12 +138,37 @@ publish() {
       return { path, file, what, kind, build: BUILD, inputs: await said(".inputs"), bundle, sha256, signature, size: bytes.length };
     }));
     const TARGETS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64", "android-aarch64"];
-    // The newest 100 releases, drafts too, by the API, which lists them newest first.
-    const releases = () => JSON.parse(api(`repos/${REPO}/releases?per_page=100`));
+    const [owner, repoName] = REPO.split("/");
+    const byId = (id) => JSON.parse(api(`repos/${REPO}/releases/${id}`));
     const asset = (one) => JSON.parse(api("-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${one.id}`));
-    // The newest published client and edge releases.
-    const newest = (all) => ["client-v", "edge-v"].map((prefix) =>
-      all.filter((one) => !one.draft && one.tag_name.startsWith(prefix)).sort((a, b) => count(b.tag_name) - count(a.tag_name))[0]).filter(Boolean);
+    // List recent releases chronologically by creation time (including drafts). REST /releases sorts by tag name
+    // and can push client-v releases off page 1.
+    const recent = () => {
+      const query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){releases(first:20,orderBy:{field:CREATED_AT,direction:DESC}){nodes{databaseId tagName isDraft publishedAt}}}}";
+      const res = JSON.parse(api("graphql", "-f", `query=${query}`, "-f", `owner=${owner}`, "-f", `name=${repoName}`));
+      return res.data.repository.releases.nodes.map((r) => ({ id: r.databaseId, tag_name: r.tagName, draft: r.isDraft, published_at: r.publishedAt }));
+    };
+    // Read the current latest release directly, plus the newest recent client-v/edge-v releases and any release
+    // published within 60s of latest so concurrent releases never drop each other'\''s builds.
+    const sources = (all) => {
+      const current = maybeApi(`repos/${REPO}/releases/latest`);
+      const out = current ? [current] : [];
+      const seen = new Set(out.map(({ id }) => id));
+      const add = (one) => {
+        if (!one || seen.has(one.id)) return;
+        seen.add(one.id);
+        out.push(byId(one.id));
+      };
+      const published = all.filter((one) => !one.draft && /^(client|edge)-v/.test(one.tag_name));
+      for (const prefix of ["client-v", "edge-v"]) {
+        add(published.filter((one) => one.tag_name.startsWith(prefix)).sort((a, b) => count(b.tag_name) - count(a.tag_name))[0]);
+      }
+      if (current?.published_at) {
+        const cutoff = Date.parse(current.published_at) - 60_000;
+        for (const one of published) if (Date.parse(one.published_at) >= cutoff) add(one);
+      }
+      return out;
+    };
     const read = (from) => {
       const lists = Object.fromEntries(TARGETS.map((target) => [target, null]));
       for (const source of from) for (const target of TARGETS) {
@@ -154,7 +182,7 @@ publish() {
       }
       return lists;
     };
-    // What this release adds to the lists `lists`: each build newer than the one it has, by the count in its name.
+    // Merge this release'\''s builds into `lists`, skipping any target entry already at the same or newer build count.
     const merged = (lists) => {
       const mine = new Set();
       for (const { file, what, kind, build, inputs, bundle, sha256, signature, size } of builds) {
@@ -164,39 +192,45 @@ publish() {
         for (const target of targets) {
           const list = (lists[target] ??= {});
           const was = list[what];
-          if (was && count(was.build) > count(build)) continue;
+          if (was && count(was.build) >= count(build)) continue;
           mine.add(file);
           list[what] = { build, sha256, size, signature, ...(inputs && { inputs }), ...(bundle && { bundle }), link: { method: "GET", url: `${at}/${file}`, headers: {} } };
         }
       }
       return mine;
     };
-    let all = releases();
-    let from = newest(all);
+    let all = recent();
+    let from = sources(all);
     let lists = read(from);
     const mine = merged(lists);
+    const deleteOwnDraft = () => {
+      for (const one of all) if (one.draft && one.tag_name === tag) api("-X", "DELETE", `repos/${REPO}/releases/${one.id}`);
+    };
     if (!mine.size) {
+      deleteOwnDraft();
       console.log(`${tag}: every build is published already, or a newer one is`);
       process.exit(0);
     }
-    if (all.some((one) => one.tag_name === tag && !one.draft)) {
+    const existing = maybeApi(`repos/${REPO}/releases/tags/${encodeURIComponent(tag)}`);
+    if (existing && !existing.draft) {
+      deleteOwnDraft();
       console.log(`${tag} is published already`);
       process.exit(0);
     }
-    // A draft of an older build of the same part is one a run left that a newer has replaced.
+    // Delete superseded drafts for older builds of the same part.
     for (const one of all) if (one.draft && one.tag_name.split("-v")[0] === tag.split("-v")[0] && count(one.tag_name) < count(BUILD)) api("-X", "DELETE", `repos/${REPO}/releases/${one.id}`);
-    // The one draft of the tag, made by `tooling/signoff`, which every part signing off a build uses too.
+    // Reuse or create the single draft for this tag via `tooling/signoff`.
     const made = Bun.spawnSync(["tooling/signoff", "draft", tag, COMMIT], { stderr: "inherit" });
     if (made.exitCode !== 0) throw new Error("no draft was made for the release");
-    const draft = JSON.parse(api(`repos/${REPO}/releases/${made.stdout.toString().trim()}`));
+    const draft = byId(made.stdout.toString().trim());
     const there = new Map(draft.assets.map(({ name, digest }) => [name, digest]));
-    // A file already there, as a machine that signed it off uploaded it, counts as uploaded if it is the same.
+    // Reuse a signed-off asset already in the draft if its digest matches.
     for (const { file, sha256 } of builds) if (mine.has(file) && there.has(file) && there.get(file) && there.get(file) !== `sha256:${sha256}`) throw new Error(`${file} is in the draft of ${tag} as a different build of it: delete it there, or take it from there`);
     const out = mkdtempSync(`${tmpdir()}/release-`);
     try {
       const uploads = builds.filter(({ file }) => mine.has(file) && !there.has(file)).map(({ path }) => path);
       if (uploads.length) run(["release", "upload", tag, ...uploads, "-R", REPO]);
-      // Its lists, as they are just before it is published: replaced in the draft while another release published since.
+      // Re-read manifests before publishing if another release published while assets were uploading.
       for (;;) {
         for (const one of draft.assets.filter(({ name }) => /^[a-z0-9_-]+\.json$/.test(name))) api("-X", "DELETE", `repos/${REPO}/releases/assets/${one.id}`);
         const written = TARGETS.filter((target) => lists[target]).map((target) => {
@@ -204,18 +238,18 @@ publish() {
           return `${out}/${target}.json`;
         });
         run(["release", "upload", tag, ...written, "--clobber", "-R", REPO]);
-        all = releases();
-        const now = newest(all);
+        all = recent();
+        const now = sources(all);
         if (now.map(({ id }) => id).join() === from.map(({ id }) => id).join()) break;
         console.log(`${now.map(({ tag_name }) => tag_name).join(" and ")} published as this did: its lists are read again`);
         from = now;
         lists = read(from);
         merged(lists);
-        draft.assets = all.find((one) => one.id === draft.id).assets;
+        draft.assets = byId(draft.id).assets;
       }
       const began = Date.now();
       api("-X", "PATCH", `repos/${REPO}/releases/${draft.id}`, "-F", "draft=false", "-f", "make_latest=true");
-      const raced = releases().filter((one) => !one.draft && one.id !== draft.id && !from.some(({ id }) => id === one.id) && /^(client|edge)-v/.test(one.tag_name) && Date.parse(one.published_at) >= began - 5000);
+      const raced = recent().filter((one) => !one.draft && one.id !== draft.id && !from.some(({ id }) => id === one.id) && /^(client|edge)-v/.test(one.tag_name) && Date.parse(one.published_at) >= began - 5000);
       if (raced.length) console.error(`${raced.map(({ tag_name }) => tag_name).join(", ")} published in the same seconds, so the latest may lack the builds of one of them: the next release of either carries both`);
     } finally {
       rmSync(out, { recursive: true, force: true });
@@ -318,12 +352,14 @@ getting_dev_builds() {
 # core has then (`tooling/installers`), while the uploads go on: a desktop app takes its network's installer, so
 # waiting for Apple first (24 Nov: 17 min) held it back that long.
 iphones=() networks=()
-if [[ $part == client && " ${wanted[*]} " == *" client "* && -z $dry ]]; then
+if [[ $part == client && -z $dry ]]; then
   mapfile -t networks < <(network_repos)
-  for network in "${networks[@]}"; do
-    tooling/testflight "$network" > >(sed -u "s|^|iphone $(basename "$network"): |") 2>&1 &
-    iphones+=($!)
-  done
+  if [[ " ${wanted[*]} " == *" client "* ]]; then
+    for network in "${networks[@]}"; do
+      tooling/testflight "$network" > >(sed -u "s|^|iphone $(basename "$network"): |") 2>&1 &
+      iphones+=($!)
+    done
+  fi
 fi
 # The machine's lock goes first, as waiting for Apple holds up nothing here: the next client release (19 Nov: 164 s).
 # It's given the status the release ends with. A network's installers don't depend on its iPhone's upload, or on any
@@ -636,16 +672,25 @@ mac_client() {
 signed() {
   local parts=$1
   shift
-  if tooling/signoff get "$part-v$build" "$commit" "$out" $parts 2>/dev/null; then
+  if tooling/signoff get "$release_tag" "$commit" "$out" $parts 2>/dev/null; then
     echo "$parts  signed off already, built on another machine: its files are taken from the draft"
     return 0
   fi
   "$@" || return 1
-  tooling/signoff post "$part-v$build" "$commit" "$out" $parts || echo "The commit wasn't signed off for $parts" >&2
+  tooling/signoff post "$release_tag" "$commit" "$out" $parts || echo "The commit wasn't signed off for $parts" >&2
 }
 
-# The release's draft is made once, here, before the parts that sign off do it at once.
-tooling/signoff draft "$part-v$build" "$commit" >/dev/null
+# Pick an unused release tag so a follow-up single-target release on the same commit
+# (e.g. after one platform failed) publishes cleanly without editing an existing release.
+release_tag="$part-v$build"
+n=1
+while gh api "repos/$repo/releases/tags/${release_tag//+/%2B}" --jq 'select(.draft | not) | .id' 2>/dev/null | grep -q .; do
+  n=$((n + 1))
+  release_tag="$part-v$build-$n"
+done
+
+# Create the release draft once before parallel sign-off uploads begin.
+tooling/signoff draft "$release_tag" "$commit" >/dev/null
 clients=() client_names=()
 for name in "${mine[@]}"; do
   file=$(tr / - <<<"$name")

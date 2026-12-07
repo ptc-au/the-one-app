@@ -17,7 +17,11 @@ repo=ptc-au/the-one-app
 action=$1 tag=$2 commit=$3 && shift 3
 
 found() {
-  gh api "repos/$repo/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$tag\" and .draft)] | sort_by(.id)[0].id // empty"
+  local owner=${repo%/*} name=${repo#*/}
+  gh api graphql \
+    -f query='query($owner:String!,$name:String!){repository(owner:$owner,name:$name){releases(first:50,orderBy:{field:CREATED_AT,direction:DESC}){nodes{databaseId tagName isDraft}}}}' \
+    -f owner="$owner" -f name="$name" \
+    --jq "[.data.repository.releases.nodes[] | select(.tagName == \"$tag\" and .isDraft)] | sort_by(.databaseId)[0].databaseId // empty"
 }
 
 # The draft of the tag, made if there's none: one, whatever else makes it at the same moment (parts built at once each
