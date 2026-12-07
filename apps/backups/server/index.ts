@@ -36,16 +36,9 @@ export class Backups extends Actor<Bound> {
       // which can't know what of the bucket it would hold only part of.
       changing: async () => Object.values(await env.HOOKS.collect<string[]>("changing", {})).flat(),
       own: `${env.BLOBS.name}/`,
-      server: env.NETWORK.self,
+      server: env.NETWORK.self ?? "workers",
       progress: (message) => console.info(message),
-      // Off this thread: the list of a whole bucket takes longer to parse than a step may run.
-      split: (data, page) =>
-        new Promise((resolve, reject) => {
-          const worker = new Worker(new URL("./lists.worker.ts", import.meta.url), { type: "module" });
-          worker.onmessage = (event) => (worker.terminate(), resolve(event.data));
-          worker.onerror = (event) => (worker.terminate(), reject(new Error(event.message)));
-          worker.postMessage({ data, page });
-        }),
+      split,
     });
   }
 
@@ -156,6 +149,14 @@ export class Backups extends Actor<Bound> {
 
 const since = (ms: number) => (ms < 2 * 3_600_000 ? `${Math.floor(ms / 60_000)} minutes ago` : ms < 2 * 86_400_000 ? `${Math.floor(ms / 3_600_000)} hours ago` : `${Math.floor(ms / 86_400_000)} days ago`);
 
+/** `data`, a backup's list, as pages of `page` blobs each in JSON, how many blobs it has and their size. */
+async function split(data: Uint8Array, page: number) {
+  const blobs = (JSON.parse(new TextDecoder().decode(data)) as { blobs: { size: number }[] }).blobs;
+  const pages: string[] = [];
+  for (let at = 0; at < blobs.length; at += page) pages.push(JSON.stringify(blobs.slice(at, at + page)));
+  return { pages, blobs: blobs.length, bytes: blobs.reduce((all, blob) => all + blob.size, 0) };
+}
+
 export const app = defineApp({
   name: "backups",
   title: "Backups",
@@ -225,6 +226,12 @@ export const status = query({
       retention: { type: "string", description: "Which backups are kept" },
       where: { type: "string", description: "Its storage and bucket" },
       size: { type: "integer", description: "How much it holds, in bytes" },
+      snapshots: {
+        type: "object",
+        description: "The Actors' hourly R2 snapshots (`*/workers/snapshot`) held in the newest backup",
+        properties: { count: { type: "integer" }, bytes: { type: "integer" } },
+        required: ["count", "bytes"],
+      },
       last: { anyOf: [backup, { type: "null" }], description: "The newest backup" },
       backups: { type: "array", items: backup, description: "Newest first" },
       overdue: { type: "boolean", description: "No backup has finished within its schedule and a day" },
@@ -253,11 +260,13 @@ export const status = query({
       "select name, at, took, blobs, bytes, sent, sent_bytes from backups order by at desc",
     ).toArray();
     const size = sql.exec<{ size: number }>("select (select coalesce(sum(stored), 0) from objects) + (select coalesce(sum(stored), 0) from backups) as size").one().size;
+    const snapshots = sql.exec<{ count: number; bytes: number }>("select count(*) as count, coalesce(sum(size), 0) as bytes from blobs where key like '%/workers/snapshot'").one();
     return {
       every: (sql.exec<{ value: string }>("select value from settings where name = 'every'").toArray()[0]?.value ?? "day") as "hour" | "day" | "week" | "never",
       retention: RETENTION,
       where: storage(env).where,
       size,
+      snapshots,
       last: backups[0] ?? null,
       backups,
       overdue: standing.overdue,

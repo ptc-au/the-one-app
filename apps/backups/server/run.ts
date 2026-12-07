@@ -50,11 +50,11 @@ export const MIGRATIONS = [
 // the round trips that cost. Whatever goes over every blob goes a page at a time too, each in a turn of its own: the
 // runtime stops a step that runs 50 ms without an `await`, which SQLite takes for some 10,000 rows.
 const PAGE = 1000;
-const READS = 32;
+const READS = 8;
 // How many objects are sent to the storage at once, and how big a blob is that's read again to send, rather than held
-// whole.
-const UPLOADS = 8;
-const WHOLE = 8_000_000;
+// whole, so a Durable Object's memory stays bounded.
+const UPLOADS = 4;
+const WHOLE = 2_000_000;
 // How often a walk keeps how far it got when no page changed anything, so a cut-short one lists little again.
 const FLUSH = 60_000;
 // How much older than the backup that's pruning an object nothing keeps has to be, to be an orphan of one that's over.
@@ -76,7 +76,7 @@ export interface Reach {
   /** This server, where a backup runs. */
   readonly server: string;
   progress(message: string): void;
-  /** A backup's list of blobs (its bytes) as pages of `page` blobs in JSON, how many and their size (`lists.worker.ts`'s `split`). */
+  /** A backup's list of blobs (its bytes) as pages of `page` blobs in JSON, how many and their size. */
   split(data: Uint8Array, page: number): Promise<{ pages: string[]; blobs: number; bytes: number }>;
 }
 
@@ -92,8 +92,8 @@ export interface Made {
 
 type Blob = { key: string; tag: string; object: string; size: number; sha256: string };
 
-/** Whether a key is a database's log entry or snapshot, which are listed last. */
-const logged = (key: string) => /\/(log|snapshot)\/\d+$/.test(key);
+/** Whether a key is an Actor's R2 snapshot (`workers/snapshot`) or a database's log/snapshot, which are listed last. */
+const logged = (key: string) => /\/(log|snapshot)\/\d+$|\/workers\/snapshot$/.test(key);
 const marks = (values: readonly unknown[]) => JSON.stringify(values);
 // The highest a key or an object's name sorts.
 const END = "\u{10FFFF}";
@@ -352,8 +352,8 @@ export class Run {
         this.sql.exec(
           `insert or replace into blobs (key, tag, object, size, sha256, pass)
            select value->>'key', trim(value->>'tag', '"'), value->>'object', value->>'size', value->>'sha256',
-             case when rtrim(value->>'key', '0123456789') != value->>'key'
-               and (rtrim(value->>'key', '0123456789') glob '*/log/' or rtrim(value->>'key', '0123456789') glob '*/snapshot/') then 'log' else 'other' end
+             case when value->>'key' like '%/workers/snapshot' or (rtrim(value->>'key', '0123456789') != value->>'key'
+               and (rtrim(value->>'key', '0123456789') glob '*/log/' or rtrim(value->>'key', '0123456789') glob '*/snapshot/')) then 'log' else 'other' end
            from json_each(?)`,
           page,
         );

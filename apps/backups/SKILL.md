@@ -9,16 +9,18 @@ metadata:
 ---
 
 Backups are copies of the whole network, every person's and group's data, to the network's own S3-compatible storage:
-its servers' environment has `BACKUPS_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`),
-`BACKUPS_ACCESS_KEY_ID` and `BACKUPS_SECRET_ACCESS_KEY`, which its secrets manager gives each server. They're the
-network's: only its owners use these tools.
+its environment has `BACKUPS_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`),
+`BACKUPS_ACCESS_KEY_ID` and `BACKUPS_SECRET_ACCESS_KEY`. Every Actor on Workers snapshots its SQLite database to the
+bucket hourly (`<subject>/own/<app>/workers/snapshot`), so each backup holds those snapshots alongside every other blob
+in the bucket. They're the network's: only its owners use these tools.
 
 - A backup holds the network's blobs as they are, so it's trusted as the network's own storage is: what's encrypted
   there, like a Vault item, is encrypted in the backup too, and the rest isn't. Whoever can reach the storage
   restores from it; no key is needed. What's in Recently Deleted as a backup begins or ends isn't in it, since it may
   be moving or being erased a blob at a time, and a restore would bring back part of it.
-- `status` says when the last backup finished, how long it took, how big the backups are, the backups, and what's
-  wrong if anything is. It says how often backups are made and which are kept.
+- `status` says when the last backup finished, how long it took, how big the backups are, how many Actor snapshots are
+  in the newest backup, the backups, and what's wrong if anything is. It says how often backups are made and which are
+  kept.
 - `now` backs up at once and answers with what was sent. `schedule` sets how often it happens by itself: every
   `hour`, `day` (the usual) or `week`, or `never`. Every backup is kept for a day, then one a day for a week, one
   a week for a month and one a month for a year.
@@ -27,7 +29,9 @@ network's: only its owners use these tools.
 - `restore` brings back what a backup holds that's gone from the network, by how its names start: `users/alice/`
   for a person, `users/alice/own/notes/` for what one app keeps for them (and `users/alice/made/notes/` for
   what it made them), or one blob's whole name. It changes nothing that's there, so it can't put a database back
-  to an earlier moment over what's there now. Settings › Backups does the same, for a person, an app or a file.
+  to an earlier moment over what's there now. After restoring a missing Actor snapshot (`*/workers/snapshot`),
+  `one apps restore --app <app> --subject <subject>` reloads it into its Durable Object. Settings › Backups does the
+  same, for a person, an app or a file.
 - When backups have kept failing for 10 minutes (a retry a minute later that works tells no one), or none finished
   within its schedule and a day, it needs the network's owners: it's
   the red count on Backups in Settings (`badge`), a `one.backup` record in the network's telemetry, and the network's owner is notified once, until
