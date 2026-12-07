@@ -77,13 +77,16 @@ export const desktopStatus = query({
   handler: async (_args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => ({ ...(await Desktop.status(env)), used: await lastUse(env) }),
 });
 
-/** One of Computer Use's actions on this computer's screen, noting its use where it's one. */
+/** One of Computer Use's actions on this computer's screen, noting its use and formatting its result directly on the device. */
 export const desktopAct = mutation({
   internal: true,
   args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
   handler: async (args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => {
     await noteUse(env, args.used as Use | undefined);
-    return Desktop.act(env, args.action, args.inputs as JsonObject);
+    const done = (await Desktop.act(env, args.action, args.inputs as JsonObject)) as JsonObject & { png?: string };
+    if (args.action === "screenshot") return picture(done.png!);
+    if (args.action === "windows" || args.action === "elements") return done;
+    return { ...done, done: did(args.action, args.inputs as Parameters<typeof did>[1]) };
   },
 });
 
@@ -101,13 +104,14 @@ export const phoneStatus = query({
   handler: async (_args, env: Env<"ACCESSIBILITY" | "FILES">) => ({ ...(await env.ACCESSIBILITY.screen()), used: await lastUse(env) }),
 });
 
-/** One of Computer Use's actions on this phone's screen, noting its use where it's one. */
+/** One of Computer Use's actions on this phone's screen, noting its use and formatting its result directly on the device. */
 export const phoneAct = mutation({
   internal: true,
   args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
   handler: async (args, env: Env<"ACCESSIBILITY" | "FILES">) => {
     await noteUse(env, args.used as Use | undefined);
-    return env.ACCESSIBILITY.perform(args.action, args.inputs as JsonObject);
+    const done = (await env.ACCESSIBILITY.perform(args.action, args.inputs as JsonObject)) as { png?: string; done?: string };
+    return args.action === "screenshot" ? picture(done.png!) : { done: done.done ?? did(args.action, args.inputs as Parameters<typeof did>[1]) };
   },
 });
 
@@ -313,16 +317,12 @@ async function use(env: Dependencies, ctx: CallContext, screenName: string, acti
   const used = !LOOKS.includes(action) || doing ? { by: ctx.caller.kind === "person" ? ctx.caller.user : null, doing: doing ?? null } : undefined;
   const aimed = ["pid", "window_id", "element_token"].some((name) => inputs[name] !== undefined);
   if (s.kind === "desktop") {
-    const done = await env.DEVICES.call<JsonObject & { png?: string }>(s.device!, "desktopAct", { action, inputs, ...(used && { used }) });
-    if (action === "screenshot") return picture(done.png!);
-    if (action === "windows" || action === "elements") return done;
-    return { ...done, done: did(action, inputs) };
+    return env.DEVICES.call(s.device!, "desktopAct", { action, inputs, ...(used && { used }) }, { direct: true });
   }
   if (["windows", "elements", "set_value"].includes(action) || aimed) throw new RefusedError(`Only a computer's own screen has windows and elements to aim at: ${s.name} is used whole`);
   if (["click", "double_click", "scroll"].includes(action) && (inputs.x === undefined || inputs.y === undefined)) throw new RefusedError(`Give x and y: on ${s.name} it's at a point`);
   if (s.kind === "phone") {
-    const done = await env.DEVICES.call<{ png?: string; done?: string }>(s.device!, "phoneAct", { action, inputs, ...(used && { used }) });
-    return action === "screenshot" ? picture(done.png!) : { done: done.done ?? did(action, inputs) };
+    return env.DEVICES.call(s.device!, "phoneAct", { action, inputs, ...(used && { used }) }, { direct: true });
   }
   // Another app's screen, acted on by its own tool, as the same caller. Its use is noted by an action, which is a
   // mutation; a look (a query) only reads.
@@ -602,7 +602,7 @@ export const stream = mutation({
     const ice = await env.APPS.call<JsonObject>("webrtc", "ice_servers");
     if (args.offer === undefined) return ice;
     const sender = await env.APPS.call<JsonObject>("webrtc", "sender");
-    return env.DEVICES.call<JsonObject>(s.device!, "desktopStream", { request: { ...ice, offer: args.offer, sender } });
+    return env.DEVICES.call<JsonObject>(s.device!, "desktopStream", { request: { ...ice, offer: args.offer, sender } }, { direct: true });
   },
 });
 

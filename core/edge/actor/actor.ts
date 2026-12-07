@@ -32,7 +32,7 @@ export type Caller = {
   agent?: boolean;
   app?: string;
   xWing?: string;
-  client?: { name?: string | null; web?: boolean; signed?: unknown };
+  client?: { name?: string | null; web?: boolean; direct?: boolean; signed?: unknown };
   calling?: { screen?: boolean; cli?: boolean };
   permissions?: string[];
 } | null;
@@ -236,17 +236,32 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       await recordTelemetry(this.env, records, over, owner);
       return { value: null };
     }
-    if (what === "devices.call") return { value: await this.#deviceCall(String(a.device ?? ""), String(a.tool ?? ""), a.args) };
+    if (what === "devices.call") return { value: await this.#deviceCall(String(a.device ?? ""), String(a.tool ?? ""), a.args, a.direct === true) };
     return platformCall(this.env, what, a, this.ctx.props, body, stream);
   }
 
-  async #deviceCall(device: string, named: string, args: unknown): Promise<unknown> {
+  async #deviceCall(device: string, named: string, args: unknown, direct = false): Promise<unknown> {
     const built = await durable(this.env.DEPLOY, "network", (d) =>
       (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
     );
     const def = built?.described?.tools.find((t) => t.export === named);
+    const canDirect = direct && this.ctx.props.caller?.client?.direct === true && Boolean(this.ctx.props.caller?.device);
     if (built && def) {
       if (onDevice(built, def)) {
+        if (canDirect) {
+          return {
+            $handoff: {
+              kind: "function",
+              device,
+              app: built.name,
+              export: def.export,
+              code: built.ui,
+              args: args ?? {},
+              subject: this.ctx.props.subject,
+              caller: this.ctx.props.caller ?? null,
+            },
+          };
+        }
         return callDeviceFunction(this.env, built, def.export, args ?? {}, device, this.ctx.props);
       }
       // Mixed function (uses both device bindings and BLOBS/ASSETS, no DB): run in a stateless Dynamic Worker entrypoint
@@ -265,6 +280,9 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       );
       if ("error" in answer) throw new Error(answer.error);
       return answer.value;
+    }
+    if (canDirect) {
+      return { $handoff: { kind: "tool", device, app: this.ctx.props.app, tool: named, args: args ?? {} } };
     }
     return callDeviceTool(this.env, named, args ?? {}, device, this.ctx.props);
   }

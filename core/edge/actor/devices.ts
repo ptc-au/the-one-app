@@ -6,12 +6,13 @@
 // - Mixed functions (`onDevice === false` but using device bindings alongside `BLOBS`/`ASSETS`/etc.): they run in `AppActor`
 //   on Workers with `device` carried in `Whose`, and each `DEVICE_OPS` call (`files.*`, `chrome.*`, `shell.*`, ...) goes
 //   over `DeviceLink` via `runtime_op` with binary frames for streaming bytes.
+import { syncAccessStamp } from "../access.ts";
 import { durable } from "../durable.ts";
 import { cachedDevice, cachedDeviceBlob, cachedDevices, cachedOwners } from "../network.ts";
-import { callDevice, type Answered } from "../relay/link.ts";
+import { callDevice, type Answered, type PeerAddr } from "../relay/link.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Tool } from "../mcp/shape.ts";
-import type { Whose } from "./actor.ts";
+import type { Caller, Whose } from "./actor.ts";
 
 /** The bindings only a device gives (`core/runtime/src/serve/mod.rs`'s `DEVICE_BINDINGS`). */
 export const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"] as const;
@@ -167,6 +168,105 @@ export function unwrapDeviceAnswer(answered: Answered, isRuntimeOp: boolean): { 
   } catch {
     return { value: text, stream: bytes };
   }
+}
+
+/** Descriptor returned by `env.DEVICES.call(..., { direct: true })` so `front.ts` can hand off the call to iroh. */
+export type DirectHandoffSpec =
+  | {
+      kind: "function";
+      device: string;
+      app: string;
+      export: string;
+      code: string;
+      args: unknown;
+      subject: string | null;
+      caller: Caller;
+    }
+  | {
+      kind: "tool";
+      device: string;
+      app: string;
+      tool: string;
+      args: unknown;
+    };
+
+/** Wire payload returned in `_meta["one/direct"]` telling a native client to invoke a peer device directly over iroh. */
+export type DirectHandoff = {
+  device: string;
+  addr: PeerAddr;
+  grant: unknown;
+  request: { jsonrpc: "2.0"; id: number; method: "tools/call"; params: { name: string; arguments: unknown; _meta: Record<string, unknown> } };
+  isRuntimeOp: boolean;
+};
+
+/**
+ * Authorizes a direct device-to-device call, wakes the target's on-demand iroh endpoint via `DeviceLink`,
+ * and returns an edge-signed peer grant plus the exact JSON-RPC request for the caller to send over iroh.
+ * Returns `null` if the target is not peer-capable or R2 access stamp cannot be verified (caller falls back to `DeviceLink`).
+ */
+export async function prepareDirectCall(
+  env: Env,
+  whose: Whose,
+  spec: DirectHandoffSpec,
+  timeoutMs?: number,
+): Promise<DirectHandoff | null> {
+  if (!env.WHO?.peerGrant || !env.WHO?.attest) return null;
+  const callerDevice = whose.caller?.device;
+  if (!callerDevice) return null;
+  const origin = await originOf(env);
+  const target = await cachedDevice(env, origin, spec.device);
+  if (!target) throw refused(`${spec.device} isn't a device of ${whose.actor ?? "this network"}'s.`);
+  if (whose.actor !== null && target.who !== whose.actor) {
+    const owner = whose.subject === "network" && (await cachedOwners(env)).includes(whose.actor);
+    if (!owner) throw refused(`${spec.device} isn't a device of ${whose.actor}'s.`);
+  }
+  const stamp = await syncAccessStamp(env);
+  if (stamp === null) return null;
+  const addr = await durable(env.LINK, spec.device, (link) => link.peer(), { repeat: false }).catch(() => null);
+  if (!addr) return null;
+  // Ensure the relay URL always points to our edge DO.
+  if (!addr.relay && origin) addr.relay = origin;
+  const grant = await env.WHO.peerGrant(callerDevice, spec.device, target.who, stamp);
+  const sameOwner = whose.actor !== null && target.who === whose.actor;
+  const callerSigned = whose.caller?.client?.signed;
+  const isRuntimeOp = spec.kind === "function";
+  let signed: unknown;
+  if (isRuntimeOp && sameOwner && callerSigned) {
+    signed = callerSigned;
+  } else {
+    signed = await env.WHO.attest(
+      target.who,
+      spec.device,
+      spec.kind === "tool" ? `${spec.app}_${spec.tool}` : "runtime_op",
+      spec.kind === "tool"
+        ? ((spec.args as Record<string, unknown>) ?? {})
+        : { app: spec.app, what: "function.call", args: { export: spec.export, args: spec.args ?? {}, subject: spec.subject, caller: spec.caller ?? null, code: spec.code } },
+    );
+  }
+  const meta: Record<string, unknown> = {
+    "one/signed": signed,
+    timeout: timeoutMs ?? DEVICE_TIMEOUT_MS,
+  };
+  const request =
+    spec.kind === "tool"
+      ? { jsonrpc: "2.0" as const, id: 1, method: "tools/call" as const, params: { name: spec.tool, arguments: spec.args ?? {}, _meta: meta } }
+      : {
+          jsonrpc: "2.0" as const,
+          id: 1,
+          method: "tools/call" as const,
+          params: {
+            name: "runtime_op",
+            arguments: {
+              args: {
+                app: spec.app,
+                what: "function.call",
+                args: { export: spec.export, args: spec.args ?? {}, subject: spec.subject, caller: spec.caller ?? null, code: spec.code },
+              },
+            },
+            _meta: meta,
+          },
+        };
+  return { device: spec.device, addr, grant, request, isRuntimeOp };
 }
 
 /** Runs an app's pure-device function (`onDevice === true`) in QuickJS on `device` over `DeviceLink`. */

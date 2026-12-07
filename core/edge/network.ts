@@ -84,14 +84,17 @@ export class Network extends WorkerEntrypoint<Env> {
     return unsigned(new Request(url, { headers }));
   }
 
-  /** Advances the global access stamp after a Sign-In change and drops active sockets for removed devices. */
+  /** Advances the global access stamp after a Sign-In change, drops removed device sockets, and notifies active peers. */
   async accessChanged(revoked?: { devices?: string[] }): Promise<void> {
-    await bumpAccessStamp(this.env);
+    const nextStamp = await bumpAccessStamp(this.env);
     const devices = revoked?.devices?.filter((d): d is string => typeof d === "string" && d.length > 0) ?? [];
-    if (!devices.length) return;
+    const removed = new Set(devices);
+    const linked = await durable(this.env.PRESENCE, "network", (presence) => presence.linkedIds()).catch(() => [] as string[]);
+    const remaining = linked.filter((device) => !removed.has(device));
     await Promise.allSettled([
       ...devices.map((device) => durable(this.env.LINK, device, (link) => link.disconnect(device))),
-      durable(this.env.RELAY, "network", (relay) => relay.disconnect(devices)),
+      ...(devices.length ? [durable(this.env.RELAY, "network", (relay) => relay.disconnect(devices))] : []),
+      ...remaining.map((device) => durable(this.env.LINK, device, (link) => link.accessChanged(nextStamp, devices))),
     ]);
   }
 }

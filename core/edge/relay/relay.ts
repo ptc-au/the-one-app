@@ -1,5 +1,6 @@
 // Edge relay, device links (`/relay/link`, `/relay/call/*`), presence query (`/presence`),
 // update status (`/relay/update`), and release hook (`/relay/released`).
+import { syncAccessStamp } from "../access.ts";
 import { isKey, unsigned, verifiedKey } from "../ask.ts";
 import { admits, cachedDevice } from "../network.ts";
 import { followCore } from "../updater/core.ts";
@@ -25,6 +26,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/presence" || url.pathname === "/relay/seen") return handleSeen(env, request, url);
     if (url.pathname === "/relay/link") return handleLink(env, request);
+    if (url.pathname === "/relay/stamp") return handleStamp(env, request);
     if (url.pathname.startsWith("/relay/call/")) return handleCall(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
     if (url.pathname === "/relay/released") return handleReleased(env, request);
@@ -50,7 +52,16 @@ async function handleLink(env: Env, request: Request) {
   const passed = new Request(request);
   passed.headers.set("one-device", device);
   passed.headers.set("one-until", String(admitted.admitted.until));
+  const stamp = await syncAccessStamp(env);
+  if (stamp !== null) passed.headers.set("one-stamp", stamp);
   return durable(env.LINK, device, (link) => link.fetch(passed), { repeat: false });
+}
+
+async function handleStamp(env: Env, request: Request) {
+  const admitted = await admit(env, request, "");
+  if (admitted instanceof Response) return admitted;
+  const stamp = await syncAccessStamp(env);
+  return Response.json({ stamp }, { headers: { "cache-control": "no-store" } });
 }
 
 async function handleCall(env: Env, request: Request, url: URL) {

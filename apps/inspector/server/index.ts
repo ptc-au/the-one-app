@@ -45,8 +45,21 @@ interface Answer {
 /** The device's end: the protocol's `op`, answered by its native windows. Not for a person or an agent. */
 export const inspect = mutation({
   internal: true,
-  args: { type: "object", properties: { op: { type: "string" }, args: anything }, required: ["op"] },
-  handler: (args, env: Env<"INSPECTOR">): Promise<Answer> => env.INSPECTOR.call(args.op, (args.args ?? {}) as JsonObject),
+  args: { type: "object", properties: { op: { type: "string" }, args: anything, format: { type: "string" } }, required: ["op"] },
+  handler: async (args, env: Env<"INSPECTOR">) => {
+    const answer = await env.INSPECTOR.call(args.op, (args.args ?? {}) as JsonObject);
+    if (args.format === "drive") {
+      return answer.pictures.length > 0
+        ? new ToolResult(answer.result, answer.pictures.map((data) => ({ data, mimeType: "image/png" })))
+        : answer.result;
+    }
+    if (args.format === "snap") {
+      const picture = answer.pictures[0];
+      if (picture === undefined) throw new RefusedError("The window gave no picture.");
+      return new Response(Uint8Array.from(atob(picture), (c) => c.charCodeAt(0)), { headers: { "content-type": "image/png" } });
+    }
+    return answer;
+  },
 });
 
 // A device whose app didn't answer within this has failed, as `windows` says.
@@ -129,10 +142,7 @@ export const windows = query({
 // What a tool of the protocol gives: the result, with each picture after it, as an agent sees pictures.
 async function drive(env: Env<"DEVICES">, args: { readonly device?: string } & JsonObject, op: string) {
   const { device: named, ...rest } = args;
-  const answer = await ask(env, await pick(env, named as string | undefined), op, rest);
-  return answer.pictures.length > 0
-    ? new ToolResult(answer.result, answer.pictures.map((data) => ({ data, mimeType: "image/png" })))
-    : answer.result;
+  return env.DEVICES.call(await pick(env, named as string | undefined), "inspect", { op, args: rest, format: "drive" }, { direct: true });
 }
 
 type Properties = { readonly [key: string]: JsonSchema };
@@ -162,11 +172,8 @@ export const snap = query({
   description: "A PNG of the window as drawn.",
   args: { type: "object", properties: { device, window } },
   returns: { type: "object", properties: { mimeType: { type: "string" }, size: { type: "integer" } }, required: ["mimeType"] },
-  handler: async (args, env: Env<"DEVICES">) => {
-    const picture = (await ask(env, await pick(env, args.device), "snap", args.window === undefined ? {} : { window: args.window })).pictures[0];
-    if (picture === undefined) throw new RefusedError("The window gave no picture.");
-    return new Response(Uint8Array.from(atob(picture), (c) => c.charCodeAt(0)), { headers: { "content-type": "image/png" } });
-  },
+  handler: async (args, env: Env<"DEVICES">) =>
+    env.DEVICES.call(await pick(env, args.device), "inspect", { op: "snap", args: args.window === undefined ? {} : { window: args.window }, format: "snap" }, { direct: true }),
 });
 
 export const profile = mutation({

@@ -224,9 +224,15 @@ const running = (env: Env<"DB">, name: string): Browser => {
   return found;
 };
 
-async function ask<T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine">, tool: string, args: JsonObject = {}): Promise<T> {
+async function ask<T>(
+  env: Env<"DEVICES">,
+  browser: Pick<Browser, "device" | "machine">,
+  tool: string,
+  args: JsonObject = {},
+  options?: { readonly direct?: boolean },
+): Promise<T> {
   try {
-    return await env.DEVICES.call<T>(browser.device, tool, args);
+    return await env.DEVICES.call<T>(browser.device, tool, args, options);
   } catch (why) {
     if (why instanceof RefusedError) throw why;
     throw new RefusedError(`${browser.machine}: ${why instanceof Error ? why.message : String(why)}`);
@@ -280,7 +286,7 @@ async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undef
 async function drives<T = JsonObject>(env: Env<"DB" | "DEVICES">, name: string, tool: string, args: JsonObject): Promise<T> {
   const browser = running(env, name);
   const { session: _, ...rest } = args;
-  return ask<T>(env, browser, "drive", { session: name, tool, args: rest });
+  return ask<T>(env, browser, "drive", { session: name, tool, args: rest }, { direct: true });
 }
 
 export const open = mutation({

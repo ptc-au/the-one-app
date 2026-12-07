@@ -26,6 +26,12 @@ async function signedBy(key: unknown, signature: unknown, message: string) {
 /** What a device signs, before the call it made, so its signature can't be taken for any other it makes (`one/ask/1`). */
 export const SIGNED = "one/signed/1\n";
 
+/** Domain prefix for edge-signed peer grants allowing one device to call another directly over iroh. */
+export const PEER_GRANT = "one/peer-grant/1\n";
+
+/** Peer grant lifetime in ms (revocations also invalidate earlier grants immediately via the R2 access stamp). */
+const PEER_GRANT_TTL = 5 * 60_000;
+
 /** What this edge signs before a D1 snapshot's JSON payload (`signSnapshot`), so it can't be taken for a call or key. */
 export const SNAPSHOT = "one/sign-in/snapshot/1\n";
 
@@ -175,6 +181,15 @@ export async function attest(who: string, device: string, name: string, args: Re
   const { key, public: by } = await edgeKey();
   const payload = JSON.stringify({ name, arguments: args, at: Date.now(), nonce: bytesToHex(randomBytes(16)), who, device });
   const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(SIGNED + payload))));
+  return { by, payload, signature };
+}
+
+/** Signs a short-lived peer grant authorizing `caller` to invoke device tools on `target` over iroh. */
+export async function peerGrant(caller: string, target: string, who: string, stamp: string): Promise<Signed> {
+  const { key, public: by } = await edgeKey();
+  const at = Date.now();
+  const payload = JSON.stringify({ caller, target, who, stamp, at, exp: at + PEER_GRANT_TTL, nonce: bytesToHex(randomBytes(16)) });
+  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(PEER_GRANT + payload))));
   return { by, payload, signature };
 }
 

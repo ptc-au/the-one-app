@@ -75,4 +75,12 @@ export class Writes extends DurableObject<Env> {
     const record = { actor, asked, status: "done", ...(answered && { answered }), ...(sealed && { sealed }) };
     this.ctx.storage.sql.exec("update writes set record = ? where key = ?", JSON.stringify(record), key);
   }
+
+  /** Releases an in-flight claim when a write was handed off to execute directly on a peer device. */
+  release(key: string, actor: string) {
+    const row = this.ctx.storage.sql.exec("select record from writes where key = ?", key).toArray()[0];
+    if (row && JSON.parse(row.record as string).actor === actor) {
+      this.ctx.storage.sql.exec("delete from writes where key = ?", key);
+    }
+  }
 }

@@ -909,11 +909,26 @@ async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Pr
 }
 
 /** `env.DEVICES.call(device, tool, args)`: runs pure-device functions on the device, mixed functions in `AppActor` with `device` bound, else built-in device tools. */
-async function devicesCall(env: Env, whose: Whose, device: string, named: string, args: Json): Promise<unknown> {
+async function devicesCall(env: Env, whose: Whose, device: string, named: string, args: Json, direct = false): Promise<unknown> {
   const built = await deployDo(env, (d) => d.app(whose.app));
   const def = built?.described?.tools.find((t) => t.export === named);
+  const canDirect = direct && whose.caller?.client?.direct === true && Boolean(whose.caller?.device);
   if (built && def) {
     if (onDevice(built, def)) {
+      if (canDirect) {
+        return {
+          $handoff: {
+            kind: "function",
+            device,
+            app: built.name,
+            export: def.export,
+            code: built.ui,
+            args: args ?? {},
+            subject: whose.subject,
+            caller: whose.caller ?? null,
+          },
+        };
+      }
       return callDeviceFunction(env, built, def.export, args ?? {}, device, whose);
     }
     const actorName = ownerOfApp(built, whose.subject);
@@ -932,6 +947,9 @@ async function devicesCall(env: Env, whose: Whose, device: string, named: string
     const answer = (await durable(env.ACTORS, `${built.name}/${actorName}`, (a) => a.run(call), { repeat: false })) as Answer;
     if ("error" in answer) throw new Error(answer.error);
     return answer.value;
+  }
+  if (canDirect) {
+    return { $handoff: { kind: "tool", device, app: whose.app, tool: named, args: args ?? {} } };
   }
   return callDeviceTool(env, named, args ?? {}, device, whose);
 }
@@ -1384,7 +1402,7 @@ async function runPlatformCall(
     case "devices.owner":
       return { value: await deviceOwner(env, String(a.device ?? "")) };
     case "devices.call":
-      return { value: await devicesCall(env, whose, String(a.device ?? ""), String(a.tool ?? ""), a.args) };
+      return { value: await devicesCall(env, whose, String(a.device ?? ""), String(a.tool ?? ""), a.args, a.direct === true) };
     case "events.emit":
       return { value: await eventsEmit(env, whose, a) };
     case "events.subscribed": {

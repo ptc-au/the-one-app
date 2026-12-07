@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { Code, problem, status } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, sealedTo, secretInfo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, peerGrant, sealedTo, secretInfo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, backupEdgeSecret, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -207,6 +207,11 @@ export class Who extends WorkerEntrypoint {
    */
   attest(who: string, device: string, name: string, args: Record<string, unknown>): Promise<SignedCall> {
     return said(() => attest(who, device, name, args), "Who/attest");
+  }
+
+  /** Signs a short-lived grant allowing `caller` to call `target` directly over iroh. */
+  peerGrant(caller: string, target: string, who: string, stamp: string): Promise<SignedCall> {
+    return said(() => peerGrant(caller, target, who, stamp), "Who/peerGrant");
   }
 
   /**

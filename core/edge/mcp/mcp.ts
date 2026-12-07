@@ -46,6 +46,8 @@ declare global {
       devices?(user?: string): Promise<{ id: string; who: string; name: string; command: string | null }[]>;
       /** A tool call the browser or assistant `device`, which is `who`'s, makes, signed for it (`client::signed`). */
       attest?(who: string, device: string, name: string, args: Record<string, unknown>): Promise<unknown>;
+      /** A short-lived edge-signed grant allowing `caller` to call `target` directly over iroh. */
+      peerGrant?(caller: string, target: string, who: string, stamp: string): Promise<unknown>;
       /** A value of the servers' environment sealed to the edge's key, and opened, for its name (`relay/presence.ts`). */
       environmentSealed?(name: string, value: string): Promise<string>;
       environmentOpened?(name: string, sealed: string): Promise<string | null>;

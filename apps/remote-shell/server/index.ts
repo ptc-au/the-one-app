@@ -132,13 +132,19 @@ interface Device {
   readonly folder: string;
 }
 
-// The caller's devices that are up and answer `about`, each asked together: one that doesn't answer in 5 s, as a
-// phone, has none, and no why. Refused where none answers, saying why each didn't.
-async function pick(env: Env<"DEVICES">, name: string | undefined): Promise<Device> {
-  const asked = (await env.DEVICES.list()).filter((d) => d.online);
+// Resolves the target computer from `DEVICES.list()`, avoiding per-device `about` calls when `needAbout` is false
+// (e.g. `run` without Vault secrets). Falls back to probing `about` when `sealingKey`/`folder` is needed or name isn't matched.
+async function pick(env: Env<"DEVICES">, name: string | undefined, needAbout = true): Promise<Device> {
+  const asked = (await env.DEVICES.list()).filter((d) => d.online && ["macos", "linux", "windows"].includes(d.os));
+  if (!needAbout && asked.length > 0) {
+    const named = asked.filter((d) => typeof d.name === "string" && d.name.length > 0);
+    const found = name === undefined ? named[0] : named.find((d) => d.name!.toLowerCase() === name.toLowerCase());
+    if (found) return { id: found.id, name: found.name!, sealingKey: "", folder: "" };
+  }
+  const allOnline = (await env.DEVICES.list()).filter((d) => d.online);
   const whys = new Set<string>();
   const answers = await Promise.all(
-    asked.map(async (d): Promise<Device | null> => {
+    allOnline.map(async (d): Promise<Device | null> => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const about = await Promise.race([
@@ -166,8 +172,8 @@ async function pick(env: Env<"DEVICES">, name: string | undefined): Promise<Devi
   );
 }
 
-const call = <T>(env: Env<"DEVICES">, device: Device, tool: string, args: JsonObject) =>
-  env.DEVICES.call<T>(device.id, tool, args).catch((why: unknown) => {
+const call = <T>(env: Env<"DEVICES">, device: Device, tool: string, args: JsonObject, options?: { readonly direct?: boolean }) =>
+  env.DEVICES.call<T>(device.id, tool, args, options).catch((why: unknown) => {
     if (why instanceof RefusedError) throw why;
     throw new RefusedError(`${device.name}: ${why instanceof Error ? why.message : String(why)}`);
   });
@@ -235,13 +241,20 @@ export const run = mutation({
   },
   handler: async (args, env: Env<"DEVICES" | "APPS">) => {
     if (args.command.trim() === "") throw new RefusedError("Give a command");
-    const device = await pick(env, args.device);
-    return call(env, device, "runCommand", {
-      command: args.command,
-      ...(args.dir === undefined ? {} : { dir: args.dir }),
-      timeout: args.timeout ?? 60,
-      secrets: await sealed(env, (args.secrets ?? {}) as Record<string, string>, device),
-    });
+    const hasSecrets = Object.keys((args.secrets ?? {}) as Record<string, string>).length > 0;
+    const device = await pick(env, args.device, hasSecrets);
+    return call(
+      env,
+      device,
+      "runCommand",
+      {
+        command: args.command,
+        ...(args.dir === undefined ? {} : { dir: args.dir }),
+        timeout: args.timeout ?? 60,
+        secrets: hasSecrets ? await sealed(env, (args.secrets ?? {}) as Record<string, string>, device) : {},
+      },
+      { direct: true },
+    );
   },
 });
 

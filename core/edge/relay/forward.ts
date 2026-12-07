@@ -186,6 +186,10 @@ export class Relay extends DurableObject<Env> {
       }
     }
     await this.report();
+    // Cancel the idle check alarm once no sockets remain so the DO stays hibernated.
+    if (this.ctx.getWebSockets().length === 0) {
+      await this.ctx.storage.deleteAlarm();
+    }
   }
 
   /** The open sockets by their endpoint's key and relay query slot. */

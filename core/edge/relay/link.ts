@@ -34,7 +34,12 @@ type Session = {
   open: Map<number, { caller: string; answer: (answered: Answered) => void; fail: (error: Error) => void; bytes?: WritableStreamDefaultWriter<Uint8Array> }>;
 };
 
-type Attached = { device: string; run: string; until: number; at: number };
+/** Live iroh endpoint address reported by a device when woken on demand. */
+export type PeerAddr = { id: string; addrs: string[]; relay?: string | null };
+
+type Attached = { device: string; run: string; until: number; at: number; peer?: boolean };
+
+const PEER_WAKE_MS = 4_000;
 
 const frame = (id: number, bytes: Uint8Array) => {
   const out = new Uint8Array(4 + bytes.length);
@@ -52,6 +57,8 @@ export class DeviceLink extends DurableObject<Env> {
   #sessions = new Map<WebSocket, Session>();
   /** The call each caller's id is, while it's open. */
   #ids = new Map<string, { id: number; socket: WebSocket }>();
+  /** Pending on-demand iroh peer-address wakes, keyed by request id. */
+  #peerWaits = new Map<number, { socket: WebSocket; resolve: (addr: PeerAddr | null) => void; timer: ReturnType<typeof setTimeout> }>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -67,9 +74,14 @@ export class DeviceLink extends DurableObject<Env> {
       run: request.headers.get("one-key")!,
       until: Number(request.headers.get("one-until")),
       at: Date.now(),
+      peer: request.headers.get("one-peer") === "1",
     };
     this.ctx.acceptWebSocket(server, [attached.run]);
     server.serializeAttachment(attached);
+    const stamp = request.headers.get("one-stamp");
+    if (attached.peer && stamp !== null) {
+      server.send(JSON.stringify({ access: { stamp, revoked: [] } }));
+    }
     say("edge link opened", { "one.device": attached.device, "one.run": attached.run, "link.until": attached.until, "link.sockets": this.ctx.getWebSockets().length });
     this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, true)).catch(() => {}));
     return new Response(null, { status: 101, webSocket: client });
@@ -120,6 +132,51 @@ export class DeviceLink extends DurableObject<Env> {
     return result;
   }
 
+  /** Wakes the device's on-demand iroh endpoint and returns its current address, or null if unsupported or offline. */
+  async peer(): Promise<PeerAddr | null> {
+    const socket = this.#socket();
+    if (!socket) return null;
+    const attached = socket.deserializeAttachment() as Attached | null;
+    if (!attached?.peer) return null;
+    const id = this.#next++;
+    return new Promise<PeerAddr | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.#peerWaits.delete(id)) resolve(null);
+      }, PEER_WAKE_MS);
+      this.#peerWaits.set(id, { socket, resolve, timer });
+      try {
+        socket.send(JSON.stringify({ peer: id }));
+      } catch {
+        clearTimeout(timer);
+        this.#peerWaits.delete(id);
+        resolve(null);
+      }
+    });
+  }
+
+  /** Pushes a new global R2 access stamp and revoked device list to connected peer-capable sockets. */
+  accessChanged(stamp: string, revoked: string[]) {
+    const payload = JSON.stringify({ access: { stamp, revoked } });
+    for (const socket of this.ctx.getWebSockets()) {
+      const attached = socket.deserializeAttachment() as Attached | null;
+      if (socket.readyState === WebSocket.OPEN && attached?.peer) {
+        try {
+          socket.send(payload);
+        } catch {}
+      }
+    }
+  }
+
+  #dropPeerWaits(socket: WebSocket) {
+    for (const [id, wait] of this.#peerWaits) {
+      if (wait.socket === socket) {
+        clearTimeout(wait.timer);
+        this.#peerWaits.delete(id);
+        wait.resolve(null);
+      }
+    }
+  }
+
   /** Has the device drop the call its caller named `caller`, which fails with it. */
   cancel(caller: string) {
     const at = this.#ids.get(caller);
@@ -148,10 +205,19 @@ export class DeviceLink extends DurableObject<Env> {
 
   async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
     if (typeof message === "string") {
-      let said: { id?: unknown; response?: Answered["response"]; bytes?: unknown };
+      let said: { id?: unknown; peer?: unknown; addr?: PeerAddr | null; response?: Answered["response"]; bytes?: unknown };
       try {
         said = JSON.parse(message);
       } catch {
+        return;
+      }
+      if (typeof said.peer === "number") {
+        const wait = this.#peerWaits.get(said.peer);
+        if (wait) {
+          clearTimeout(wait.timer);
+          this.#peerWaits.delete(said.peer);
+          wait.resolve(said.addr && typeof said.addr.id === "string" && Array.isArray(said.addr.addrs) ? said.addr : null);
+        }
         return;
       }
       if (typeof said.id === "number") this.#apply(socket, { kind: "response", id: said.id, bytes: said.bytes === true }, said.response);
@@ -165,6 +231,7 @@ export class DeviceLink extends DurableObject<Env> {
   async webSocketClose(socket: WebSocket, code: number, reason: string, wasClean: boolean) {
     const attached = socket.deserializeAttachment() as Attached | null;
     say("edge link closed", { "one.device": attached?.device ?? "", "link.code": code, "link.reason": reason, "link.clean": wasClean });
+    this.#dropPeerWaits(socket);
     this.#apply(socket, { kind: "close" });
     socket.close();
     if (attached?.device && !this.connected()) {
@@ -175,6 +242,7 @@ export class DeviceLink extends DurableObject<Env> {
   async webSocketError(socket: WebSocket, error: unknown) {
     const attached = socket.deserializeAttachment() as Attached | null;
     say("edge link error", { "one.device": attached?.device ?? "", "link.error": String(error) });
+    this.#dropPeerWaits(socket);
     this.#apply(socket, { kind: "close" });
     if (attached?.device && !this.connected()) {
       this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
