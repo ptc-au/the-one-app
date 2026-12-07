@@ -502,6 +502,15 @@ function oldestBuild(env: Env): Promise<number> {
 }
 
 /**
+ * Whether `call` is one an app's update is made of: its token (`one/token`), and `builds`, `download` and `update`,
+ * which a client of any build can always make, as Software Update says, so an app older than the network's oldest is
+ * never refused the way to a newer one (the app "too old to update itself" of Edwin's Mac, 7 Dec). An app that reads
+ * the network's update feed (`apps/software-update`) asks none of them.
+ */
+const updating = (call: { method?: unknown; params?: { name?: unknown } }) =>
+  call.method === "one/token" || (call.method === "tools/call" && ["builds", "download", "update"].includes(call.params?.name as string));
+
+/**
  * The refusal of a client built before the network's oldest, which it's answered at the edge, as a server answers it
  * (`core/runtime/src/mcp/mod.rs`), so no call of it holds for a sleeping server or wakes one: it's refused as one
  * whose protocol the network no longer speaks, saying the newest it speaks, which a client that shows that for a
@@ -549,7 +558,7 @@ async function forward(
   if ("device" in from) {
     // A call says its build in its `_meta`, and a device's ask for its token (`one/token`) in its `build`, which no `_meta` carries.
     const built = meta.version ?? (call.params as { build?: { build?: unknown } } | undefined)?.build?.build;
-    const refused = await tooOld(env, headers?.get("host"), call.id, built, modern);
+    const refused = updating(call) ? undefined : await tooOld(env, headers?.get("host"), call.id, built, modern);
     if (refused) return refused;
   }
   const mismatch = modern && mismatched(headers, call);
