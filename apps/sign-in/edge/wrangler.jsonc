@@ -17,16 +17,13 @@
   // The apps that use this network's passkeys, and open its links, which iOS and Android check against the files this
   // serves (`/.well-known/apple-app-site-association`, `/.well-known/assetlinks.json`).
   // They're the One App's own build: on iPhone, its team and bundle ID, beside the network's own iPhone app (`apple_app`
-  // in `network`); on Android, its package, beside the network's own Android app (`android_package` in `network`), and the SHA-256 of the certificates they're signed with: the
-  // platform's Android release key, which signs every network's APK (`tooling/android-apk`), and the Android SDK's
-  // debug keystore on the Linux machine that builds a developer's.
+  // in `network`); on Android, its package, beside the network's own Android app (`android_package` in `network`), and the SHA-256 of the certificate they're signed with: the
+  // platform's Android release key, which signs every network's APK (`tooling/android-apk`). A debug-signed build isn't
+  // listed, so it gets no passkeys from a deployed network.
   "vars": {
     "APPLE_APPS": ["X96JC3HCV7.app.theone.client"],
     "ANDROID_APPS": ["app.theone.client"],
-    "ANDROID_KEYS": [
-      "3F:61:03:F3:33:E3:F9:C8:B9:34:1D:F3:61:83:14:C1:C0:C2:73:4B:DD:C5:EF:A5:0F:D0:89:85:F0:2E:BE:65",
-      "0D:54:3D:D7:FC:04:A3:56:BE:47:9F:60:17:A5:7A:DD:23:17:7E:7F:D1:BC:FC:74:36:E8:66:FE:E5:4A:3A:55"
-    ]
+    "ANDROID_KEYS": ["3F:61:03:F3:33:E3:F9:C8:B9:34:1D:F3:61:83:14:C1:C0:C2:73:4B:DD:C5:EF:A5:0F:D0:89:85:F0:2E:BE:65"]
   },
   // The sign-in page as it's built (`page/`, an app's page built against the UI library), which the Worker hands out
   // itself: every request comes to it first.
