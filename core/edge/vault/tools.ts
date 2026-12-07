@@ -867,13 +867,15 @@ async function contentsRead(host: Host, args: Record<string, any>, who: Who) {
 
 /**
  * Contents kept before Vault was folded into One Core (7 Dec), whose key is an AES key rather than a blob's: a server
- * opens each with it and seals it again with the Vault's key (`vault.contents`), so no key to them stays here, where
+ * opens each with it and a device seals it again with the Vault's key (`vault.contents`), so no key to them stays here, where
  * Cloudflare reads what's kept. Contents whose blob is gone go too.
  */
 export async function resealContents(host: Host, subject: string) {
   const old = host.transaction((sql) => sql.exec("select item, name, key from contents where key not like 'contents/%'"));
   for (const row of old) {
     const sealed = await host.platform("vault.contents", { item: row.item, name: row.name, key: row.key }, { app: "vault", subject, actor: null });
+    // Where none of their devices is online to seal it, it's left for the next call.
+    if (sealed.pending) continue;
     host.transaction((sql) =>
       sealed.gone
         ? sql.exec("delete from contents where item = ? and name = ? and key = ?", row.item, row.name, row.key)

@@ -41,6 +41,14 @@ impl Device {
         }
     }
 
+    /// What the blob `name`, of `artifact`, is kept as for `plain`: sealed with the keys of what it's encrypted with.
+    pub async fn sealed(&self, artifact: &str, name: &str, plain: &[u8]) -> Result<Vec<u8>, String> {
+        match self.codec(artifact).await? {
+            Some(codec) => codec.seal(name, plain).map(Into::into).map_err(|e| refused(format!("{e:#}"))),
+            None => Ok(plain.to_vec()),
+        }
+    }
+
     /// A call of `env.BLOBS` or `env.ARTIFACTS`: its server's answer, where a blob that's encrypted is put sealed and got opened.
     pub(super) async fn blobs(self: Arc<Self>, call: PlatformCall) -> PlatformAnswer {
         let client = self.client.get().ok_or_else(|| refused("This device's client isn't open yet."))?;

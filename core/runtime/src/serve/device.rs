@@ -127,6 +127,12 @@ impl OnDevice {
             let opened = self.device.opened(&text("artifact"), &text("name"), &body.unwrap_or_default()).await?;
             return Ok(json!({ "value": null, "body": b64.encode(opened) }));
         }
+        // What a server asks sealed for a blob it holds the plaintext of (`vault.contents`), with the keys of what it's encrypted with.
+        if asked["what"] == "keys.seal" {
+            let text = |k: &str| asked["args"][k].as_str().unwrap_or_default().to_string();
+            let sealed = self.device.sealed(&text("artifact"), &text("name"), &body.unwrap_or_default()).await?;
+            return Ok(json!({ "value": null, "body": b64.encode(sealed) }));
+        }
         let call = PlatformCall {
             app: asked["app"].as_str().unwrap_or_default().into(),
             subject: None,

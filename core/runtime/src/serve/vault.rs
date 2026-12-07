@@ -171,41 +171,54 @@ impl Server {
     }
 
     /// `vault.contents`, which the edge's Vault asks for an item's contents kept before Vault was folded into One Core,
-    /// whose key is an AES key rather than a blob's (`vault.sql` copied it so): opens the blob with it, seals it again with
-    /// the Vault's key at `<item>/contents/<id>`, deletes the old one, and gives the new key and size, so no key to it is
-    /// left in the Vault's plain text. `gone` where no blob it opens is left.
+    /// whose key is an AES key rather than a blob's (`vault.sql` copied it so): opens the blob with it, has a device of the
+    /// subject's seal it with the Vault's key (no server holds it) at `<item>/contents/<id>`, deletes the old one, and gives
+    /// the new key and size, so no key to it is left in the Vault's plain text. `gone` where no blob it opens is left,
+    /// `pending` where none of their devices is online to seal it.
     pub(super) async fn vault_contents(&self, args: &Value, who: &Principal) -> Result<Value, String> {
         let subject = who.subject.clone().ok_or_else(|| refused("Whose Vault is it?"))?;
         let (id, name, key) = (args["item"].as_str().unwrap_or_default(), args["name"].as_str().unwrap_or_default(), args["key"].as_str().unwrap_or_default());
-        let (codec, _) = self.open_encrypted(&format!("{subject}/made/vault/items"), who).await?;
         let artifact = format!("{subject}/made/vault/{id}");
+        let bucket = self.config.bucket.clone();
+        let (b64, listed) = (base64::engine::general_purpose::STANDARD, artifact.clone());
+        // Where Elixir's item said it is (`$.contents.<name>.blob`), else whatever is under the item's `contents/`.
+        let mut candidates = Vec::new();
+        let item = format!("{artifact}/item");
+        let (read, at) = (bucket.clone(), item.clone());
+        let sealed_item = tokio::task::spawn_blocking(move || read.read(&at)).await.map_err(|e| e.to_string())?.ok().flatten();
+        let Some(device) = self.device_for(who, "vault", args).await.ok() else { return Ok(json!({ "pending": true })) };
+        let sealing = |what: &str, artifact: &str, name: &str, body: &[u8]| {
+            json!({ "app": "vault", "what": what, "args": { "artifact": artifact, "name": name }, "body": b64.encode(body) })
+        };
+        let device = &device;
+        let call = |asked: Value| async move {
+            let answer = self.device_call(device, "runtime_op", asked, who, std::time::Duration::from_secs(60)).await?;
+            base64::engine::general_purpose::STANDARD.decode(answer["body"].as_str().unwrap_or_default()).map_err(|e| e.to_string())
+        };
+        if let Some((raw, _)) = sealed_item
+            && let Ok(plain) = call(sealing("keys.open", &format!("{subject}/made/vault/items"), &item, &raw)).await
+            && let Ok(v) = serde_json::from_slice::<Value>(&plain)
+            && let Some(blob) = v["contents"][name]["blob"].as_str()
+        {
+            candidates.push(format!("{subject}/made/vault/{blob}"));
+        }
+        let read = bucket.clone();
+        candidates.extend(tokio::task::spawn_blocking(move || read.list(&format!("{listed}/contents/")).unwrap_or_default()).await.map_err(|e| e.to_string())?);
         let mut fresh = [0u8; 12];
         getrandom::fill(&mut fresh).map_err(|e| e.to_string())?;
         let new_key = format!("contents/{}", base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(fresh));
-        let (bucket, name, key, subject, new_full) = (self.config.bucket.clone(), name.to_string(), key.to_string(), subject.clone(), format!("{artifact}/{new_key}"));
-        tokio::task::spawn_blocking(move || -> Result<Value, String> {
-            // Where Elixir's item said it is (`$.contents.<name>.blob`), else whatever is under the item's `contents/`.
-            let item = format!("{artifact}/item");
-            let mut candidates = Vec::new();
-            if let Ok(Some((raw, _))) = bucket.read(&item)
-                && let Ok(plain) = codec.open(&item, &raw)
-                && let Ok(v) = serde_json::from_slice::<Value>(&plain)
-                && let Some(blob) = v["contents"][&name]["blob"].as_str()
-            {
-                candidates.push(format!("{subject}/made/vault/{blob}"));
-            }
-            candidates.extend(bucket.list(&format!("{artifact}/contents/")).unwrap_or_default());
-            for old in candidates {
-                let Ok(Some((raw, _))) = bucket.read(&old) else { continue };
-                let Ok(plain) = open_chunked(&raw, &key) else { continue };
-                bucket.write(&new_full, &codec.seal(&new_full, &plain).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-                bucket.remove(&old).map_err(|e| e.to_string())?;
-                return Ok(json!({ "key": new_key, "size": plain.len() }));
-            }
-            Ok(json!({ "gone": true }))
-        })
-        .await
-        .map_err(|e| e.to_string())?
+        let new_full = format!("{artifact}/{new_key}");
+        for old in candidates {
+            let (read, at, key) = (bucket.clone(), old.clone(), key.to_string());
+            let opened = tokio::task::spawn_blocking(move || read.read(&at).ok().flatten().and_then(|(raw, _)| open_chunked(&raw, &key).ok())).await.map_err(|e| e.to_string())?;
+            let Some(plain) = opened else { continue };
+            let sealed = call(sealing("keys.seal", &format!("{subject}/made/vault/items"), &new_full, &plain)).await?;
+            let size = plain.len();
+            let (write, at) = (bucket.clone(), new_full.clone());
+            tokio::task::spawn_blocking(move || write.write(&at, &sealed).and_then(|_| write.remove(&old))).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+            return Ok(json!({ "key": new_key, "size": size }));
+        }
+        Ok(json!({ "gone": true }))
     }
 
     /// The item types of the apps whoever this runs for has (`vault.types`).
