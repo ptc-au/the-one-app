@@ -96,8 +96,9 @@ export class Presence extends DurableObject<Env> {
     return { ...Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string")), BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY };
   }
 
+  /** Starts the device count's alarm, which runs only while a device is connected. */
   async ensureMetricAlarm() {
-    await this.wake(Date.now() + DEVICES_METRIC);
+    if (this.connectedCount() > 0) await this.wake(Date.now() + DEVICES_METRIC);
   }
 
   async emitDeviceCount() {
@@ -141,6 +142,7 @@ export class Presence extends DurableObject<Env> {
     this.via = now;
     await this.ctx.storage.put("via", devices);
     for (const device of moved) await this.moved(device);
+    await this.ensureMetricAlarm();
   }
 
   async updated(input: Input): Promise<object | null> {
@@ -255,7 +257,8 @@ export class Presence extends DurableObject<Env> {
   async alarm() {
     await this.look();
     await this.emitDeviceCount().catch((error) => told("edge device count metric failed", {}, String(error)));
-    await this.wake(Date.now() + DEVICES_METRIC);
+    // The last count, 0, is sent above; with no device connected the next alarm is `linked` or `relayed`'s.
+    await this.ensureMetricAlarm();
   }
 }
 

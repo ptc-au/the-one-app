@@ -7,7 +7,7 @@ import mime from "mime";
 import CORE_TOOLS from "./mcp/tools.json";
 import { currentAccessStamp, ensureAccessScope, invalidateAccessScope, onAccessChange, syncAccessStamp } from "./access.ts";
 import { durable } from "./durable.ts";
-import { blob as blobUrl, bucket as s3Client, readBlob, writeBlob } from "./network.ts";
+import { blob as blobUrl, presigner, readBlob, writeBlob } from "./network.ts";
 import * as bucket from "./bucket.ts";
 import { signedBy } from "./ask.ts";
 import { service } from "./service.ts";
@@ -1122,7 +1122,7 @@ async function blobsCall(env: Env, whose: Whose, isArtifacts: boolean, op: strin
       const filename = (typeof a.filename === "string" && a.filename) || key.split("/").pop() || "";
       url.searchParams.set("response-content-disposition", `attachment; filename="${filename.replaceAll('"', "")}"`);
       url.searchParams.set("X-Amz-Expires", String(typeof a.expiresIn === "number" ? a.expiresIn : 3600));
-      const signed = await s3Client(env).sign(url, { aws: { signQuery: true } });
+      const signed = await presigner(env).sign(url, { aws: { signQuery: true } });
       return { value: { url: signed.url } };
     }
     default:

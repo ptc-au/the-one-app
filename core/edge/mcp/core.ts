@@ -4,7 +4,7 @@
 import { durable } from "../durable.ts";
 import CORE_TOOLS from "./tools.json";
 import * as bucket from "../bucket.ts";
-import { blob as blobUrl, bucket as s3Client, readBlob } from "../network.ts";
+import { blob as blobUrl, presigner, readBlob } from "../network.ts";
 import { hex } from "../ask.ts";
 import { presence, SPEAKS } from "../relay/common.ts";
 import { RELEASES } from "../updater/releases.ts";
@@ -387,7 +387,7 @@ async function uploadUrl(env: Env, appName: string, who: Principal): Promise<Jso
   const key = `${ownerOfApp(app, who.subject)}/own/${appName}/${upload}`;
   const url = new URL(blobUrl(env, key));
   url.searchParams.set("X-Amz-Expires", "60");
-  const signed = await s3Client(env).sign(url, {
+  const signed = await presigner(env).sign(url, {
     method: "PUT",
     headers: { "if-none-match": "*" },
     aws: { signQuery: true, allHeaders: true },

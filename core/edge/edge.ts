@@ -96,7 +96,6 @@ export default {
     ctx.waitUntil(followCore(env));
     ctx.waitUntil(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
     ctx.waitUntil(durable(env.SCHEDULES, "network", (schedules) => schedules.wake()));
-    ctx.waitUntil(durable(env.PRESENCE, "network", (presence) => presence.ensureMetricAlarm()));
   },
 } satisfies ExportedHandler<Env>;
 

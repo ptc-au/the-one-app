@@ -56,6 +56,10 @@
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "one" }],
-  // Bucket S3 endpoint and credentials. `wrangler dev` takes them from its environment.
+  // The network's bucket, bound natively. The deploy names the bucket (`deployer/deploy.ts`'s `bucketName`); the name
+  // here is only for `wrangler dev`'s local bucket.
+  "r2_buckets": [{ "binding": "R2", "bucket_name": "network" }],
+  // Bucket S3 endpoint and credentials, kept for the presigned links a browser reads and writes a blob by, and for the
+  // bucket's name. `wrangler dev` takes them from its environment.
   "secrets": { "required": ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"] }
 }

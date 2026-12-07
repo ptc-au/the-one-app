@@ -2,6 +2,7 @@
 // plus device token verification (`admits`) and direct R2 bucket reads/writes.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { AwsClient } from "aws4fetch";
+import * as bucket from "./bucket.ts";
 import { bumpAccessStamp, currentAccessStamp, onAccessChange, syncAccessStamp, withAccessScope } from "./access.ts";
 import { durable } from "./durable.ts";
 import { front } from "./mcp/front.ts";
@@ -98,70 +99,54 @@ export class Network extends WorkerEntrypoint<Env> {
 /** Scoped R2 access for an app's edge Worker under `network/own/<app>/`. */
 export class Own extends WorkerEntrypoint<Env, { app: string }> {
   async write(name: string, data: BodyInit): Promise<boolean> {
-    const wrote = await bucket(this.env).fetch(this.blob(name), { method: "PUT", body: data, headers: { "if-none-match": "*" } });
-    if (!wrote.ok && wrote.status !== 412) throw new Error(`The bucket answered ${wrote.status} for ${name}`);
-    return wrote.ok;
+    const body = typeof data === "string" ? data : await new Response(data).arrayBuffer();
+    return (await this.env.R2.put(this.key(name), body, { onlyIf: { etagDoesNotMatch: "*" } })) !== null;
   }
 
   async update(name: string, change: (was: string | null) => string | null | Promise<string | null>): Promise<string | null> {
-    const at = this.blob(name);
+    const key = this.key(name);
     for (;;) {
-      const got = await bucket(this.env).fetch(at);
-      if (!got.ok && got.status !== 404) throw new Error(`The bucket answered ${got.status} for ${name}`);
-      const was = got.ok ? await got.text() : null;
+      const got = await this.env.R2.get(key);
+      const was = got ? await got.text() : null;
       const now = await change(was);
       if (now === was || now === null) return now;
-      const condition: Record<string, string> = was === null ? { "if-none-match": "*" } : { "if-match": got.headers.get("etag")! };
-      const wrote = await bucket(this.env).fetch(at, { method: "PUT", body: now, headers: condition });
-      if (wrote.ok) return now;
-      if (wrote.status !== 412 && wrote.status !== 404) throw new Error(`The bucket answered ${wrote.status} for ${name}`);
+      if (await this.env.R2.put(key, now, { onlyIf: got ? { etagMatches: got.etag } : { etagDoesNotMatch: "*" } })) return now;
     }
   }
 
-  async read(name: string, range?: string): Promise<Response | null> {
-    const got = await bucket(this.env).fetch(this.blob(name), { headers: range ? { range } : {} });
-    if (got.status === 404) return null;
-    if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${name}`);
-    return got;
+  read(name: string, range?: string): Promise<Response | null> {
+    return bucket.response(this.env, this.key(name), range);
   }
 
-  async remove(name: string): Promise<void> {
-    const removed = await bucket(this.env).fetch(this.blob(name), { method: "DELETE" });
-    if (!removed.ok && removed.status !== 404) throw new Error(`The bucket answered ${removed.status} for ${name}`);
+  remove(name: string): Promise<void> {
+    return bucket.remove(this.env, this.key(name));
   }
 
-  blob(name: string) {
+  key(name: string) {
     if (!isBlob(name)) throw new Error("That isn't a blob's name");
-    return blob(this.env, `${NETWORK}own/${this.ctx.props.app}/${name}`);
+    return `${NETWORK}own/${this.ctx.props.app}/${name}`;
   }
 }
 
 export async function getKept(env: Env, key: string): Promise<ArrayBuffer | null> {
-  const got = await bucket(env).fetch(blob(env, key));
-  if (got.status === 404) return null;
-  if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${key}`);
-  return got.arrayBuffer();
+  const got = await env.R2.get(key);
+  return got && got.arrayBuffer();
 }
 
 export async function putKept(env: Env, key: string, body: ArrayBuffer): Promise<void> {
-  const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body });
-  if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
+  await env.R2.put(key, body);
 }
 
 export async function readBlob(env: Env, key: string): Promise<{ text: string; tag: string } | null> {
-  const got = await bucket(env).fetch(blob(env, key));
-  if (got.status === 404) return null;
-  if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${key}`);
-  return { text: await got.text(), tag: got.headers.get("etag")! };
+  const got = await env.R2.get(key);
+  return got && { text: await got.text(), tag: got.etag };
 }
 
 export async function writeBlob(env: Env, key: string, body: string, tag: string | null): Promise<boolean> {
-  const condition: Record<string, string> = tag === null ? { "if-none-match": "*" } : { "if-match": tag };
-  const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body, headers: condition });
-  if (!wrote.ok && wrote.status !== 412 && wrote.status !== 409) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
-  return wrote.ok;
+  return (await env.R2.put(key, body, { onlyIf: tag === null ? { etagDoesNotMatch: "*" } : { etagMatches: tag } })) !== null;
 }
 
+/** A blob's S3 URL, which `presigner` signs into a link a browser uses. */
 export const blob = (env: Env, key: string) => `${env.BUCKET}/${key.split("/").map(encodeURIComponent).join("/")}`;
 
 type Admitted = { until: number };
@@ -286,14 +271,12 @@ export async function keepDevice(env: Env, user: string, device: string, build: 
 }
 
 export async function networkApp(env: Env, app: string, name: string): Promise<string | null> {
-  const key = `${NETWORK}own/${app}/${name}`;
-  const got = await bucket(env).fetch(blob(env, key));
-  if (got.status === 404) return null;
-  if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${key}`);
-  return got.text();
+  const got = await env.R2.get(`${NETWORK}own/${app}/${name}`);
+  return got && got.text();
 }
 
 let client: AwsClient | undefined;
-export function bucket({ ACCESS_KEY_ID: accessKeyId, SECRET_ACCESS_KEY: secretAccessKey }: Env) {
+/** The only use of the bucket's S3 keys: presigned links, which R2's binding doesn't make. */
+export function presigner({ ACCESS_KEY_ID: accessKeyId, SECRET_ACCESS_KEY: secretAccessKey }: Env) {
   return (client ??= new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" }));
 }
