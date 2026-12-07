@@ -755,7 +755,7 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
     }
     let answer: Json;
     if (isSvc) {
-      answer = await service(env, true, { service: name, subject: actor, message: { op, prefix, name: actor } });
+      answer = await service(env, true, { service: name, subject: actor, message: { op, prefix, name: actor, version: args.version } });
     } else {
       answer = await durable(env.ACTORS, `${name}/${actor}`, (a) =>
         a.move({

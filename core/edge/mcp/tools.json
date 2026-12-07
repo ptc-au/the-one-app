@@ -801,6 +801,10 @@
     "subject": {
      "type": "string",
      "description": "Whose data: users/<name>, groups/<name> or network. Every Actor of the app where it's left out"
+    },
+    "version": {
+      "type": "integer",
+      "description": "Of a service's snapshots (encryption, permissions, soft-delete, vault), the nth newest to put back: 0, the newest, where it's left out; 1 where the newest is a bad one"
     }
    }
   },

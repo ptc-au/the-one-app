@@ -147,11 +147,14 @@ async function* linesOf(body: ReadableStream<Uint8Array>): AsyncGenerator<string
 }
 
 /** Puts the last snapshot back as the database, by the messages of a move `take` takes in. */
-export async function restore(env: Env, folder: Folder, take: (message: unknown) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
+export async function restore(env: Env, folder: Folder, take: (message: unknown) => Promise<Record<string, unknown>>, older = 0): Promise<Record<string, unknown>> {
   const pointerKey = keyOf(folder);
   const pointer = await pointerOf(env, folder);
   if (pointer === null) throw new Error(`there's no snapshot of ${folder.app}'s ${folder.name} at ${pointerKey}`);
-  const { key, at } = pointer;
+  // An older version, where the newest is a bad one: `versions` lists them newest first.
+  const key = older > 0 ? pointer.versions[older] : pointer.key;
+  if (!key) throw new Error(`${folder.app}'s ${folder.name} has ${pointer.versions.length} snapshots, so no version ${older}`);
+  const at = older > 0 ? Number(key.split("/").at(-1)) : pointer.at;
   const version = await open(env, key);
   if (version === null) throw new Error(`${folder.app}'s snapshot ${key} is missing, which ${pointerKey} points at`);
   // Every restore is a move of its own, so a second isn't taken for the first.
@@ -180,7 +183,7 @@ export async function moved(env: Env, storage: DurableObjectStorage, snapshots: 
   const folder = { prefix: String(message.prefix ?? ""), name: String(message.name ?? "network"), app };
   if (message.op === "snapshot") return keep(env, folder, async () => dumpMove(storage, await snapshots.own()));
   if (message.op === "restore") {
-    const restored = await restore(env, folder, (m) => takeMove(storage, m));
+    const restored = await restore(env, folder, (m) => takeMove(storage, m), Number(message.version ?? 0));
     // Taking it in set or cleared the alarm as the snapshot's own is.
     await snapshots.arm();
     return restored;
