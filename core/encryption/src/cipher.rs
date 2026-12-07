@@ -137,6 +137,24 @@ pub fn open_for_owner(owner: &Key, about: &str, sealed: &[u8]) -> Result<Zeroizi
         .map_err(|_| not())
 }
 
+/// Unwraps a group or network key sealed to `personal_owner`'s own key (`apps/sign-in/client/passkey.ts`'s `wrap`).
+pub fn unwrap_scope(personal_key: &Key, personal_owner: &str, scope: &str, wrapped: &[u8]) -> Result<Key> {
+    let about = format!("one/encryption/1/scope\n{scope}\n{personal_owner}");
+    let plain = if is_x_wing(wrapped) {
+        let (encapped, ct) = wrapped[X_WING.len()..].split_at(XWingEncapped::size());
+        let seed = derived(personal_key, "one/encryption/2/wrap");
+        let own = <XWing as Kem>::PrivateKey::from_bytes(seed.as_slice()).map_err(|_| anyhow!("couldn't derive scope unwrap key"))?;
+        let encapped = XWingEncapped::from_bytes(encapped).map_err(|_| anyhow!("invalid wrapped scope key"))?;
+        hpke::single_shot_open::<AesGcm256, HkdfSha256, XWing>(&OpModeR::Base, &own, &encapped, about.as_bytes(), ct, b"")
+            .map(Zeroizing::new)
+            .map_err(|_| anyhow!("couldn't unwrap {scope}'s key with your key"))?
+    } else {
+        let legacy = SecretKey::from_bytes(&derived(personal_key, "one/encryption/1/wrap"));
+        open(&legacy, &about, wrapped)?
+    };
+    key(&plain)
+}
+
 /// AAD binding a device-tier Vault field ciphertext to its artifact and field name.
 pub fn vault_device_aad(artifact: &str, field: &str) -> String {
     format!("one/vault/2/device\n{artifact}\n{field}")

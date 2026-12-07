@@ -115,20 +115,40 @@ async fn owner_key_of(client: &Client, subject: Option<&str>) -> Result<(Key, St
     opened(client, &tool_for(client, HOLDS, json!({}), subject).await?, subject).await
 }
 
-/// The key `holds` (what `encryption_key` answered) is of, opened from this device's copy of it, with whose it is.
+/// The key `holds` (what `encryption_key` answered) is of, opened from this device's copy of it (or unwrapped from
+/// `holds["wrapped"]` using the caller's personal key for group/network scopes), with whose it is.
 async fn opened(client: &Client, holds: &Value, subject: Option<&str>) -> Result<(Key, String)> {
     let (owner, me) =
         (holds["owner"].as_str().unwrap_or_default().to_owned(), client.device_key().public().to_string());
-    let Some(slot) = holds["slot"].as_str() else {
+    let key = if let Some(slot_str) = holds["slot"].as_str() {
+        let slot = BASE64.decode(slot_str.as_bytes()).context("that isn't a key for this device")?;
+        let key = cipher::key(&cipher::open(client.device_key(), &cipher::for_device(&owner, &me), &slot)?)?;
+        if !cipher::is_x_wing(&slot) {
+            let name = holds["devices"].as_array().into_iter().flatten().find(|device| device["device"] == me.as_str());
+            let name = name.and_then(|device| device["name"].as_str()).map_or_else(client::name, str::to_owned);
+            held(client, &key, &owner, &name, holds["check"].as_str().unwrap_or_default(), subject).await?;
+        }
+        key
+    } else if let Some(wrapped_str) = holds["wrapped"].as_str()
+        && subject.is_some()
+    {
+        let personal_holds = tool_for(client, HOLDS, json!({}), None).await?;
+        let personal_owner = personal_holds["owner"].as_str().unwrap_or_default();
+        let personal_slot = personal_holds["slot"]
+            .as_str()
+            .context("This device isn't trusted yet. Approve it from a trusted device, or with your recovery key.")?;
+        let personal_slot = BASE64.decode(personal_slot.as_bytes()).context("that isn't a key for this device")?;
+        let personal_key = cipher::key(&cipher::open(client.device_key(), &cipher::for_device(personal_owner, &me), &personal_slot)?)?;
+        let wrapped = BASE64.decode(wrapped_str.as_bytes()).context("that isn't a wrapped scope key")?;
+        let key = cipher::unwrap_scope(&personal_key, personal_owner, &owner, &wrapped)?;
+        let expected_check = holds["check"].as_str().unwrap_or_default();
+        if !expected_check.is_empty() && cipher::check(&key) != expected_check {
+            bail!("What's kept as {owner}'s key did not verify against its check.");
+        }
+        key
+    } else {
         bail!("This device isn't trusted yet. Approve it from a trusted device, or with your recovery key.")
     };
-    let slot = BASE64.decode(slot.as_bytes()).context("that isn't a key for this device")?;
-    let key = cipher::key(&cipher::open(client.device_key(), &cipher::for_device(&owner, &me), &slot)?)?;
-    if !cipher::is_x_wing(&slot) {
-        let name = holds["devices"].as_array().into_iter().flatten().find(|device| device["device"] == me.as_str());
-        let name = name.and_then(|device| device["name"].as_str()).map_or_else(client::name, str::to_owned);
-        held(client, &key, &owner, &name, holds["check"].as_str().unwrap_or_default(), subject).await?;
-    }
     if holds["owner_x_wing"].is_null() {
         let check = holds["check"].as_str().unwrap_or_default();
         if !check.is_empty() {
@@ -166,7 +186,7 @@ pub async fn publish_owner_x_wing(client: &Client, subject: Option<&str>) -> Res
         return Ok(false);
     }
     let Some(check) = holds["check"].as_str() else { return Ok(false) };
-    if holds["slot"].is_null() {
+    if holds["slot"].is_null() && holds["wrapped"].is_null() {
         return Ok(false);
     }
     let (key, _) = opened(client, &holds, subject).await?;
