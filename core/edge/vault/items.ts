@@ -34,7 +34,11 @@ export const SCHEMA = [
       id text primary key, item text, field text, site text, value text, by text, at integer not null, expires integer not null,
       used integer, used_by text
     ) without rowid`,
+  "alter table items add column tier text",
 ];
+
+/** Storage tier for a Vault item: `cloud` (edge-sealed, usable by Workers/schedules while devices sleep) or `device` (end-to-end sealed to the person's devices + optional recovery key). */
+export type Tier = "cloud" | "device";
 
 /** Who may use an item beside its apps: agents, and agents handing it to a command. */
 export const OWN = ["agents", "commands"];
@@ -54,6 +58,7 @@ export type Item = {
   id: string;
   name: string;
   kind: string;
+  tier: Tier | null;
   type: TypeRef | null;
   app: string | null;
   hosts: string[];
@@ -77,12 +82,13 @@ export type ItemType = {
   name: string;
   prefix: string;
   section: string;
+  tier?: Tier;
   component: string | null;
   create: Record<string, unknown> | null;
 };
 
 /** What a new item is made as. */
-export type Made = { kind: string; type: TypeRef | null; app: string | null; hosts: string[]; access: string[] };
+export type Made = { kind: string; tier?: Tier; type: TypeRef | null; app: string | null; hosts: string[]; access: string[] };
 
 /** What `write` changes on an item, in one transaction: fields kept, sites added, columns set. */
 export type Changes = { fields?: Field[]; hosts?: string[]; set?: [string, unknown][] };
@@ -151,6 +157,85 @@ const parsed = <T>(text: SqlStorageValue | undefined): T | null => {
   }
 };
 
+/** Parsed device-tier E2EE ciphertext envelope stored in `fields.sealed`. */
+export interface DeviceEnvelope {
+  v: 1;
+  tier: "device";
+  ct: string;
+  slots: Record<string, string>;
+  id?: string;
+  length?: number;
+  sha256?: string;
+}
+
+const isBase64 = (s: string) => s.length > 0 && s.length % 4 === 0 && /^[A-Za-z0-9+/]*={0,2}$/.test(s);
+const isHexKey = (s: string) => /^[0-9a-f]{64}$/.test(s);
+
+/** Returns true if `sealed` is a device-tier JSON envelope rather than an edge-sealed base64 ciphertext. */
+export const isDeviceSealed = (sealed: string | null | undefined): boolean =>
+  typeof sealed === "string" && sealed.trimStart().startsWith("{");
+
+/**
+ * Validates a device-tier E2EE ciphertext envelope (`v: 1, tier: "device"`).
+ * Rejects malformed envelopes or any envelope containing a slot for the edge's public key.
+ */
+export function parseDeviceEnvelope(raw: string, edgePublicKey?: string | null): DeviceEnvelope {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw refused("Device-encrypted secret must be a valid ciphertext envelope.");
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw refused("Device-encrypted secret must be a JSON object.");
+  }
+  const env = parsed as Record<string, unknown>;
+  if (env.v !== 1 || env.tier !== "device") throw refused("Unsupported device-encrypted secret format.");
+  if (typeof env.ct !== "string" || !isBase64(env.ct)) throw refused("Device-encrypted ciphertext is invalid.");
+  if (!env.slots || typeof env.slots !== "object" || Array.isArray(env.slots)) throw refused("Device-encrypted secret has no recipient slots.");
+  const slots: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env.slots as Record<string, unknown>)) {
+    if (k !== "recovery" && !isHexKey(k)) throw refused(`Invalid device slot key: ${k}.`);
+    if (edgePublicKey && k.toLowerCase() === edgePublicKey.toLowerCase()) {
+      throw refused("A device-only secret cannot include a slot for the edge.");
+    }
+    if (typeof v !== "string" || !isBase64(v)) throw refused(`Invalid X-Wing slot ciphertext for ${k}.`);
+    slots[k] = v;
+  }
+  if (Object.keys(slots).length === 0) throw refused("Device-encrypted secret must have at least one recipient slot.");
+  const id = typeof env.id === "string" && /^[A-Za-z0-9_-]{8,32}$/.test(env.id) ? env.id : undefined;
+  const length = typeof env.length === "number" && Number.isInteger(env.length) && env.length >= 0 ? env.length : undefined;
+  const sha256 = typeof env.sha256 === "string" && /^[0-9a-f]{8}$/.test(env.sha256) ? env.sha256 : undefined;
+  return { v: 1, tier: "device", ct: env.ct, slots, ...(id && { id }), ...(length !== undefined && { length }), ...(sha256 && { sha256 }) };
+}
+
+/** Strips transient creation metadata (`id`, `length`, `sha256`) so only `{ v, tier, ct, slots }` is stored in `fields.sealed`. */
+export const storedDeviceEnvelope = (env: DeviceEnvelope): string =>
+  JSON.stringify({ v: 1, tier: "device", ct: env.ct, slots: env.slots });
+
+/**
+ * Classifies the default storage tier for an item based on its owner, type, and usage:
+ * - Network and group Vaults are always `cloud`.
+ * - Registered app types use their declared `tier` (defaulting to `cloud`).
+ * - OAuth accounts and app-kept items are `cloud`.
+ * - Plain items (`kind === "password"`) in a user's Vault stay `cloud` if they have websites or app/agent access
+ *   (API keys, OAuth clients); personal passwords, recovery codes, and private secrets default to `device`.
+ */
+export function defaultTier(
+  subject: string,
+  item: Pick<Item, "kind" | "type" | "oauth" | "hosts" | "access">,
+  types: ItemType[],
+): Tier {
+  if (!subject.startsWith("users/")) return "cloud";
+  if (item.type) {
+    const declared = types.find((t) => t.app === item.type!.app && t.name === item.type!.name)?.tier;
+    return declared === "device" ? "device" : "cloud";
+  }
+  if (item.oauth || item.kind === "account" || item.kind === "app_item") return "cloud";
+  if (item.hosts.length > 0 || item.access.length > 0) return "cloud";
+  return "device";
+}
+
 function read(sql: Sql, row: Row): Item {
   const id = String(row.id);
   const fields = sql.exec("select * from fields where item = ? order by position", id).map((f) => ({
@@ -167,6 +252,7 @@ function read(sql: Sql, row: Row): Item {
     id,
     name: String(row.name),
     kind: String(row.kind),
+    tier: row.tier === "cloud" || row.tier === "device" ? row.tier : null,
     type: parsed<TypeRef>(row.type),
     app: (row.app as string | null) ?? null,
     hosts: parsed<string[]>(row.hosts) ?? [],
@@ -245,20 +331,20 @@ export function may(item: Item, by: "agents" | "commands" | { app: string }) {
   return item;
 }
 
-export const passwordMade = (hosts: string[]): Made => ({ kind: "password", type: null, app: null, hosts: sitesOf(hosts), access: [] });
+export const passwordMade = (hosts: string[], tier?: Tier): Made => ({ kind: "password", ...(tier && { tier }), type: null, app: null, hosts: sitesOf(hosts), access: [] });
 
 export const typeOf = (types: ItemType[], app: string, name: string) => types.find((t) => t.app === app && name.startsWith(t.prefix));
 
 /** An item an app keeps: one of its types where its name says so, or an account. */
 export function keptBy(types: ItemType[], app: string, name: string, hosts: string[]): Made {
   const found = typeOf(types, app, name);
-  return { kind: found ? "app_item" : "account", type: found ? { app, name: found.name } : null, app, hosts: sitesOf(hosts), access: [app] };
+  return { kind: found ? "app_item" : "account", tier: found?.tier ?? "cloud", type: found ? { app, name: found.name } : null, app, hosts: sitesOf(hosts), access: [app] };
 }
 
 /** A column's value as it's kept: text as it is, anything else as its JSON. */
 const column = (value: unknown) => (value === null || value === undefined ? null : typeof value === "string" ? value : JSON.stringify(value));
 
-const COLUMNS = new Set(["status", "access", "oauth", "added", "asked_away", "name"]);
+const COLUMNS = new Set(["status", "access", "oauth", "added", "asked_away", "name", "tier"]);
 
 /** Makes or changes an item, in one transaction: made as `made` where it isn't there, with `changes`; its `changed` now. */
 export function write(sql: Sql, id: string, name: string, made: Made | null, changes: Changes = {}): Item {
@@ -267,10 +353,11 @@ export function write(sql: Sql, id: string, name: string, made: Made | null, cha
     if (!name.trim()) throw refused("An item has a name.");
     if (taken(sql, name)) throw refused(`There's an item named ${name} already.`);
     sql.exec(
-      "insert into items (id, name, kind, type, app, hosts, access, changed) values (?, ?, ?, ?, ?, ?, ?, ?)",
+      "insert into items (id, name, kind, tier, type, app, hosts, access, changed) values (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       name,
       made.kind,
+      made.tier ?? null,
       made.type ? JSON.stringify({ app: made.type.app, name: made.type.name }) : null,
       made.app,
       JSON.stringify(made.hosts),
@@ -353,10 +440,14 @@ export const accountsSection = (subject: string, item: string) => `accounts#item
 export function listed(subject: string, item: Item, types: ItemType[]) {
   const type = item.type ? (types.find((k) => k.app === item.type!.app && k.name === item.type!.name)?.id ?? null) : null;
   const apps = unique(item.access.filter((who) => !OWN.includes(who))).sort();
+  const target = defaultTier(subject, item, types);
+  const migrating = item.tier === null && target === "device" && item.fields.some((f) => f.secret && f.sealed && !isDeviceSealed(f.sealed));
   return {
     name: item.name,
     artifact: artifactOf(subject, item.id),
     kind: item.kind,
+    tier: item.tier ?? (migrating ? "cloud" : target),
+    ...(migrating && { migrating: true }),
     type,
     status: item.status,
     fields: item.fields.map((f) => (f.secret ? { name: f.name, secret: true } : { name: f.name, secret: false, value: f.value })),

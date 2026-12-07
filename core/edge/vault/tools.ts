@@ -8,6 +8,7 @@ import {
   artifactOf,
   askAway,
   byId,
+  defaultTier,
   everything,
   field,
   fieldName,
@@ -15,19 +16,24 @@ import {
   found,
   free,
   holds,
+  isDeviceSealed,
   keptBy,
   listed,
   may,
   now,
+  parseDeviceEnvelope,
   passwordMade,
   picked,
   randomId,
   refused,
   sha256Short,
   siteOf,
+  sites,
   sitesOf,
+  statusError,
   statusSet,
   stillSealed,
+  storedDeviceEnvelope,
   taken,
   typeOf,
   unique,
@@ -38,6 +44,7 @@ import {
   type ItemType,
   type Made,
   type Sql,
+  type Tier,
   type TypeRef,
 } from "./items.ts";
 import { signInCallback, signInBegan, signInStart, signInState, signInUsed, parseService } from "./sign_in.ts";
@@ -93,6 +100,8 @@ export interface Host {
   vaultOf(subject: string, call: Call): Promise<unknown>;
   /** Why `who` isn't `relation` of `artifact`, or null where they are (Permissions' `reach`). */
   reach(who: string, relation: string, artifact: string): Promise<string | null>;
+  /** This edge's Ed25519 public key (hex), used to reject device envelopes that attempt to include the edge as a recipient. */
+  edgePublicKey?(): Promise<string | null>;
   /** Tells the clients watching this Vault's owner that it changed. */
   changed(): void;
   /** The network's address, where a sign-in comes back to. */
@@ -215,7 +224,7 @@ export async function sealedFields(host: Host, who: Who, artifact: string, hosts
 async function resealed(host: Host, who: Who, item: Item, artifact: string, more: string[]): Promise<[string[], Field[]]> {
   const hosts = unique([...item.hosts, ...sitesOf(more)]);
   if (hosts.length === item.hosts.length) return [hosts, []];
-  const secret = item.fields.filter((f) => f.secret && f.sealed);
+  const secret = item.fields.filter((f) => f.secret && f.sealed && !isDeviceSealed(f.sealed));
   if (!secret.length) return [hosts, []];
   const all = item.oauth ? unique([...hosts, siteOf(item.oauth.token)]) : hosts;
   const fields = Object.fromEntries(secret.map((f) => [f.name, { sealed: f.sealed }]));
@@ -318,11 +327,173 @@ function fromBrowser(args: Record<string, any>, wanted: string[]): { site: strin
 
 type Tool = (host: Host, args: Record<string, any>, who: Who) => Promise<unknown>;
 
+type RecipientsInfo = {
+  devices: { id: string; name: string | null; online: boolean; x_wing: string | null }[];
+  recovery: { x_wing: string; signer: string; check: string } | null;
+};
+
+/** Error returned when a device-tier item is requested while none of the owner's devices holding its key is online. */
+const deviceAsleep = (name: string) =>
+  statusError(
+    "unavailable",
+    "VAULT_DEVICE_ASLEEP",
+    `${name} is stored on your devices alone, and none of your devices is online right now. Wake a device to use it.`,
+  );
+
+/** Effective tier of an existing item: its explicit `tier` column, or the default from its type/usage. */
+const effectiveTier = (subject: string, item: Item, types: ItemType[]): Tier => item.tier ?? defaultTier(subject, item, types);
+
+/** Fetches the user's device and recovery key recipients from the platform. */
+async function recipientsOf(host: Host, subject: string, who: Who): Promise<RecipientsInfo> {
+  if (!subject.startsWith("users/")) return { devices: [], recovery: null };
+  const got = (await host.platform("vault.recipients", {}, as(who, "vault", subject))) as RecipientsInfo | null;
+  return { devices: got?.devices ?? [], recovery: got?.recovery ?? null };
+}
+
+/**
+ * Moves a cloud-sealed item to the device tier (`tier = "device"`): unseals each cloud secret field directly to an
+ * online device's X-Wing key, asks that device to re-seal it into a multi-device + optional-recovery X-Wing envelope,
+ * and replaces the stored ciphertext in SQLite so the edge can no longer open it.
+ */
+async function moveItemToDevice(
+  host: Host,
+  subject: string,
+  who: Who,
+  item: Item,
+  recipients: RecipientsInfo,
+): Promise<{ moved: boolean; deferred?: string }> {
+  if (!subject.startsWith("users/")) throw refused("Only items in your personal Vault can be stored on your devices alone.");
+  if (item.oauth) throw refused(`${item.name} is a signed-in account and stays in Cloud so apps can refresh tokens while your devices sleep.`);
+  const cloudSecrets = item.fields.filter((f) => f.secret && f.sealed && !isDeviceSealed(f.sealed));
+  if (cloudSecrets.length === 0) {
+    host.transaction((sql) => write(sql, item.id, item.name, null, { set: [["tier", "device"]] }));
+    return { moved: true };
+  }
+  const eligible = recipients.devices.filter((d) => d.online && d.x_wing);
+  const picked = eligible.find((d) => d.id === who.caller?.device) ?? eligible[0];
+  if (!picked || !picked.x_wing) return { moved: false, deferred: "no online device with an X-Wing key" };
+  const proof = signed(who);
+  if (!proof) return { moved: false, deferred: "call is not signed by a device" };
+  const artifact = artifactOf(subject, item.id);
+  const edgePub = (await host.edgePublicKey?.()) ?? null;
+  const resealedFields: Field[] = [];
+  for (const f of cloudSecrets) {
+    const about = `one/vault/2/migrate\n${artifact}\n${f.name}`;
+    const opened = await host.secrets("open", { artifact, field: f.name, sealed: f.sealed, to: { device: picked.id, x_wing: picked.x_wing, about } }, proof);
+    const transferred = await host.platform(
+      "vault.seal_device",
+      {
+        device: picked.id,
+        artifact,
+        field: f.name,
+        hosts: item.hosts,
+        transfer_sealed: opened.sealed,
+        recipients: {
+          devices: recipients.devices.filter((d) => d.x_wing).map((d) => ({ id: d.id, x_wing: d.x_wing })),
+          recovery: recipients.recovery,
+        },
+      },
+      as(who, "vault", subject),
+    );
+    if (transferred?.asleep) return { moved: false, deferred: "device went offline" };
+    if (typeof transferred?.sealed !== "string") throw refused(`Device failed to seal ${f.name} for device tier.`);
+    const env = parseDeviceEnvelope(transferred.sealed, edgePub);
+    resealedFields.push({
+      name: f.name,
+      secret: true,
+      value: null,
+      sealed: storedDeviceEnvelope(env),
+      length: env.length ?? f.length,
+      sha256: env.sha256 ?? f.sha256,
+    });
+  }
+  host.transaction((sql) => {
+    stillSealed(sql, item, null, cloudSecrets);
+    write(sql, item.id, item.name, null, { fields: resealedFields, set: [["tier", "device"]] });
+  });
+  return { moved: true };
+}
+
+/**
+ * Moves a device-tier item to the cloud tier (`tier = "cloud"`): asks an online device holding a slot to decrypt each
+ * secret field and seal it to the edge (`one/vault/2/to-cloud`), then stores the edge-sealed fields in SQLite.
+ */
+async function moveItemToCloud(host: Host, subject: string, who: Who, item: Item): Promise<void> {
+  const deviceSecrets = item.fields.filter((f) => f.secret && f.sealed && isDeviceSealed(f.sealed));
+  if (deviceSecrets.length === 0) {
+    host.transaction((sql) => write(sql, item.id, item.name, null, { set: [["tier", "cloud"]] }));
+    return;
+  }
+  const artifact = artifactOf(subject, item.id);
+  const toSeal: Record<string, { toCloud: string }> = {};
+  for (const f of deviceSecrets) {
+    const env = parseDeviceEnvelope(f.sealed!);
+    const res = await host.platform(
+      "vault.reseal_cloud",
+      { artifact, field: f.name, sealed: f.sealed, slots: Object.keys(env.slots) },
+      as(who, "vault", subject),
+    );
+    if (res?.asleep) throw deviceAsleep(item.name);
+    if (typeof res?.transfer_sealed !== "string") throw refused(`Device failed to transfer ${f.name} to Cloud.`);
+    toSeal[f.name] = { toCloud: res.transfer_sealed };
+  }
+  const kept = (await host.secrets("seal", { artifact, fields: toSeal, hosts: sites(item) }, signed(who))).sealed ?? {};
+  const cloudFields = deviceSecrets.map((f) => (kept[f.name] ? sealedField(f.name, kept[f.name]) : f));
+  host.transaction((sql) => {
+    stillSealed(sql, item, null, deviceSecrets);
+    write(sql, item.id, item.name, null, { fields: cloudFields, set: [["tier", "cloud"]] });
+  });
+}
+
+/**
+ * Classifies existing items that have `tier IS NULL` (`cloud` items immediately; personal `device` items once a signed
+ * call arrives with a capable online device). Never fails `vault_list` if a device is asleep or still on an older build.
+ */
+async function classifyAndMigrate(host: Host, subject: string, who: Who, items: Item[], types: ItemType[], recipients: RecipientsInfo): Promise<boolean> {
+  const unclassified = items.filter((i) => i.tier === null);
+  if (unclassified.length === 0) return false;
+  let changed = false;
+  const cloudIds: string[] = [];
+  const deviceItems: Item[] = [];
+  for (const item of unclassified) {
+    if (defaultTier(subject, item, types) === "cloud") cloudIds.push(item.id);
+    else deviceItems.push(item);
+  }
+  if (cloudIds.length > 0) {
+    host.transaction((sql) => {
+      for (const id of cloudIds) sql.exec("update items set tier = 'cloud' where id = ? and tier is null", id);
+    });
+    changed = true;
+  }
+  for (const item of deviceItems) {
+    try {
+      const result = await moveItemToDevice(host, subject, who, item, recipients);
+      if (result.moved) changed = true;
+      else if (result.deferred) {
+        console.log(JSON.stringify({ telemetry: { name: "one.vault.migrate.deferred", attributes: { "one.item": item.name, "one.reason": result.deferred } } }));
+      }
+    } catch (error) {
+      console.log(
+        JSON.stringify({
+          telemetry: {
+            name: "one.vault.migrate.deferred",
+            attributes: { "one.item": item.name, "one.reason": error instanceof Error ? error.message : String(error) },
+          },
+        }),
+      );
+    }
+  }
+  return changed;
+}
+
 async function list(host: Host, _args: Record<string, any>, who: Who) {
   forPerson(who, "list");
   const subject = whose(who);
-  const context = await host.context(who);
+  const [context, recipients] = await Promise.all([host.context(who), recipientsOf(host, subject, who)]);
   const kinds = context.types;
+  const initial = host.transaction((sql) => everything(sql));
+  const migrated = await classifyAndMigrate(host, subject, who, initial, kinds, recipients);
+  if (migrated) host.changed();
   const [items, requests, handles] = host.transaction((sql) => [everything(sql), sql.exec("select * from requests order by at"), sql.exec("select * from handles order by at desc")] as const);
   const using = new Set([...items.flatMap((i) => i.access.filter((a) => !OWN.includes(a))), ...kinds.map((k) => k.app)]);
   const apps = Object.entries(context.apps)
@@ -331,8 +502,10 @@ async function list(host: Host, _args: Record<string, any>, who: Who) {
     .sort((a, b) => (a.title.toLowerCase() < b.title.toLowerCase() ? -1 : a.title.toLowerCase() > b.title.toLowerCase() ? 1 : 0));
   const titles = (name: string) => (context.apps[name]?.for !== null && context.apps[name]?.title) || name;
   const t = now();
+  const devicesOnline = subject.startsWith("users/") ? recipients.devices.filter((d) => d.online).length : null;
   return {
     items: items.map((i) => listed(subject, i, kinds)),
+    devices_online: devicesOnline,
     requests: requests.map((r) => ({
       id: r.id,
       title: r.title,
@@ -360,6 +533,78 @@ async function list(host: Host, _args: Record<string, any>, who: Who) {
   };
 }
 
+/** Read-only helper returning tier classification and X-Wing recipients so a device can seal device-tier secrets locally. */
+async function recipients(host: Host, args: Record<string, any>, who: Who) {
+  forPerson(who, "recipients");
+  const subject = whose(who);
+  const [context, rec] = await Promise.all([host.context(who), recipientsOf(host, subject, who)]);
+  const itemName = typeof args.item === "string" ? args.item : null;
+  const there = itemName ? host.transaction((sql) => find(sql, itemName)) : null;
+  const givenHosts = sitesOf(strings(args.hosts));
+  const explicitTier = args.tier === "cloud" || args.tier === "device" ? (args.tier as Tier) : null;
+  const hosts = unique([...(there?.hosts ?? []), ...givenHosts]);
+  let tier: Tier;
+  if (explicitTier) {
+    if (explicitTier === "device" && !subject.startsWith("users/")) {
+      throw refused("Only items in your personal Vault can be stored on your devices alone.");
+    }
+    tier = explicitTier;
+  } else if (there) {
+    tier = effectiveTier(subject, there, context.types);
+  } else {
+    tier = defaultTier(subject, { kind: "password", type: null, oauth: null, hosts, access: [] }, context.types);
+  }
+  return {
+    subject,
+    item: there ? { id: there.id, tier: effectiveTier(subject, there, context.types), hosts: there.hosts } : null,
+    tier,
+    hosts,
+    devices: rec.devices.filter((d) => d.x_wing).map((d) => ({ id: d.id, name: d.name, x_wing: d.x_wing! })),
+    recovery: rec.recovery,
+  };
+}
+
+/** Moves an item in a personal Vault between `cloud` (edge-sealed) and `device` (device-only E2EE). */
+async function tierTool(host: Host, args: Record<string, any>, who: Who) {
+  forPerson(who, "tier");
+  const { screen, cli } = calling(who);
+  if (!screen && !cli) throw refused("Moving an item between Cloud and your devices must be done on your own device.");
+  const subject = whose(who);
+  const itemName = text(args.item);
+  const target = args.tier;
+  if (target !== "cloud" && target !== "device") throw refused("Tier must be 'cloud' or 'device'.");
+  const context = await host.context(who);
+  const there = host.transaction((sql) => found(sql, itemName));
+  const current = effectiveTier(subject, there, context.types);
+  if (current === target && there.tier === target) return { item: there.name, tier: target };
+  if (target === "device") {
+    const rec = await recipientsOf(host, subject, who);
+    const result = await moveItemToDevice(host, subject, who, there, rec);
+    if (!result.moved) throw deviceAsleep(there.name);
+  } else {
+    await moveItemToCloud(host, subject, who, there);
+  }
+  host.changed();
+  return { item: there.name, tier: target };
+}
+
+/** Returns the raw device-tier ciphertext envelope for a field so the owner's device can decrypt it locally. Never decrypts on the edge. */
+async function openDevice(host: Host, args: Record<string, any>, who: Who) {
+  forPerson(who, "open");
+  const { screen, cli } = calling(who);
+  if (!screen && !cli) throw refused("Opening a device-only secret must be done on your own device.");
+  const subject = whose(who);
+  const itemName = text(args.item);
+  const fieldName_ = text(args.field);
+  const there = host.transaction((sql) => found(sql, itemName));
+  const kept = field(there, fieldName_);
+  if (!kept) throw refused(`${there.name} has no field named ${fieldName_}.`);
+  if (!kept.secret || !kept.sealed || !isDeviceSealed(kept.sealed)) {
+    throw refused(`${fieldName_} of ${there.name} is not a device-only encrypted secret.`);
+  }
+  return { tier: "device", artifact: artifactOf(subject, there.id), field: fieldName_, sealed: kept.sealed };
+}
+
 async function badge(host: Host, _args: Record<string, any>, who: Who) {
   whose(who);
   const [{ n }] = host.transaction((sql) => sql.exec("select count(*) as n from requests where state = 'waiting'"));
@@ -370,29 +615,75 @@ async function set(host: Host, args: Record<string, any>, who: Who) {
   forPerson(who, "set");
   const subject = whose(who);
   const item = text(args.item);
-  const name = text(args.field);
+  const name = fieldName(text(args.field));
   const secret = args.secret !== false;
   const given = strings(args.hosts);
   const since = typeof args.if_unmodified_since === "number" ? args.if_unmodified_since : null;
+  const requestedTier = args.tier === "cloud" || args.tier === "device" ? (args.tier as Tier) : null;
+  if (requestedTier === "device" && !subject.startsWith("users/")) {
+    throw refused("Only items in your personal Vault can be stored on your devices alone.");
+  }
   const there = host.transaction((sql) => find(sql, item));
   await newHosts(who, there, given);
+  const rawValue = text(args.value);
+  const deviceEnvelope = secret && isDeviceSealed(rawValue) ? parseDeviceEnvelope(rawValue, await host.edgePublicKey?.()) : null;
+  const targetTier: Tier =
+    deviceEnvelope
+      ? "device"
+      : requestedTier ??
+        (there?.tier ??
+          defaultTier(subject, { kind: there?.kind ?? "password", type: there?.type ?? null, oauth: there?.oauth ?? null, hosts: unique([...(there?.hosts ?? []), ...sitesOf(given)]), access: there?.access ?? [] }, []));
+
+  if (deviceEnvelope) {
+    if (!subject.startsWith("users/")) throw refused("Only items in your personal Vault can be stored on your devices alone.");
+    if (there && deviceEnvelope.id && deviceEnvelope.id !== there.id) {
+      throw refused(`${item} was encrypted for another item ID; try again.`);
+    }
+    const id = there?.id ?? deviceEnvelope.id ?? randomId(9);
+    const made = passwordMade(given, "device");
+    const moreHosts = unique([...(there?.hosts ?? []), ...made.hosts]);
+    const kept: Field = {
+      name,
+      secret: true,
+      value: null,
+      sealed: storedDeviceEnvelope(deviceEnvelope),
+      length: deviceEnvelope.length ?? null,
+      sha256: deviceEnvelope.sha256 ?? null,
+    };
+    const replacing = host.transaction((sql) => {
+      const now_ = stillSealed(sql, there, moreHosts, []);
+      if (now_ && holds(now_, kept, given)) return undefined;
+      if (now_ && since !== null && field(now_, name) && now_.changed > since) throw refused(`${item} was changed in the Vault after ${since}, so ${name} isn't replaced.`);
+      const was = now_ && field(now_, name) && !holds(now_, kept, []) ? now_ : null;
+      write(sql, id, item, made, { fields: [kept], hosts: moreHosts, ...(now_ && now_.tier !== "device" ? { set: [["tier", "device"]] } : {}) });
+      return was;
+    });
+    if (replacing === undefined) return { item, field: name, tier: "device" };
+    if (replacing) await notifyReplaced(host, subject, who, replacing, name, "replaced");
+    await madeArtifact(host, subject, id);
+    return { item, field: name, tier: "device" };
+  }
+
+  if (secret && targetTier === "device" && there?.tier === "device") {
+    throw refused(`${item} is stored on your devices alone. Encrypt the secret on your device (update your app or CLI), or move the item to Cloud first.`);
+  }
   const id = there?.id ?? randomId(9);
-  const made = passwordMade(given);
+  const made = passwordMade(given, "cloud");
   const artifact = artifactOf(subject, id);
   const [moreHosts, moreFields] = there ? await resealed(host, who, there, artifact, given) : [made.hosts, []];
-  const [kept] = await sealedFields(host, who, artifact, moreHosts, [[name, { typed: text(args.value) }, secret]]);
+  const [kept] = await sealedFields(host, who, artifact, moreHosts, [[name, { typed: rawValue }, secret]]);
   const replacing = host.transaction((sql) => {
     const now_ = stillSealed(sql, there, moreHosts, moreFields);
     if (now_ && holds(now_, kept, given)) return undefined;
     if (now_ && since !== null && field(now_, name) && now_.changed > since) throw refused(`${item} was changed in the Vault after ${since}, so ${name} isn't replaced.`);
     const was = now_ && field(now_, name) && !holds(now_, kept, []) ? now_ : null;
-    write(sql, id, item, made, { fields: [...moreFields, kept], hosts: moreHosts });
+    write(sql, id, item, made, { fields: [...moreFields, kept], hosts: moreHosts, ...(now_ && now_.tier === null ? { set: [["tier", "cloud"]] } : {}) });
     return was;
   });
-  if (replacing === undefined) return { item, field: name };
+  if (replacing === undefined) return { item, field: name, tier: "cloud" };
   if (replacing) await notifyReplaced(host, subject, who, replacing, name, "replaced");
   await madeArtifact(host, subject, id);
-  return { item, field: name };
+  return { item, field: name, tier: "cloud" };
 }
 
 async function saveFromBrowser(host: Host, args: Record<string, any>, who: Who) {
@@ -489,6 +780,20 @@ async function redeem(host: Host, args: Record<string, any>, who: Who) {
   const kept = name !== null ? field(there, name)?.sealed : null;
   if (!kept) throw refused(`${there.name} has no field named ${name ?? ""}.`);
   const artifact = artifactOf(subject, there.id);
+  if (isDeviceSealed(kept)) {
+    const env = parseDeviceEnvelope(kept);
+    const slotKeys = Object.keys(env.slots);
+    if (!app && (slotKeys.some((k) => k.toLowerCase() === device.toLowerCase()) || slotKeys.includes("recovery"))) {
+      return { tier: "device", artifact, field: name, sealed: kept };
+    }
+    const res = await host.platform(
+      "vault.reseal_handle",
+      { artifact, field: name, sealed: kept, slots: slotKeys, to: { device, x_wing: xWing, about: handleAbout(handle_) } },
+      as(who, "vault", subject),
+    );
+    if (res?.asleep) throw deviceAsleep(there.name);
+    return { sealed: res?.sealed ?? "" };
+  }
   const opened = await away(host, subject, who, there, () => host.secrets("open", { artifact, field: name, sealed: kept, to: { device, x_wing: xWing, about: handleAbout(handle_) } }, signed(who)), (r) => r.unproven);
   return { sealed: opened.sealed ?? "" };
 }
@@ -626,7 +931,25 @@ async function fetch_(host: Host, args: Record<string, any>, who: Who) {
   const request: Record<string, unknown> = { url: args.url, method: typeof args.method === "string" ? args.method : "GET", headers, timeout: typeof args.timeout === "number" ? args.timeout : 15 };
   if (typeof args.body_base64 === "string") request.body_base64 = args.body_base64;
   else if (typeof args.body === "string") request.body = args.body;
-  const got = await away(host, subject, who, named, () => signInUsed(host, subject, who, named, request), (g) => g.unproven);
+  const deviceFields = named.fields.filter((f) => f.secret && f.sealed && isDeviceSealed(f.sealed));
+  let got: any;
+  if (named.tier === "device" || deviceFields.length > 0) {
+    const allSlots = unique(deviceFields.flatMap((f) => Object.keys(parseDeviceEnvelope(f.sealed!).slots)));
+    const fields = Object.fromEntries(
+      named.fields.map((f) => [
+        f.name,
+        f.secret && f.sealed ? { sealed: f.sealed } : { value: f.value ?? "" },
+      ]),
+    );
+    got = await host.platform(
+      "vault.device_fetch",
+      { artifact: artifactOf(subject, named.id), item: named.name, fields, hosts: named.hosts, request, slots: allSlots },
+      as(who, "vault", subject),
+    );
+    if (got?.asleep) throw deviceAsleep(named.name);
+  } else {
+    got = await away(host, subject, who, named, () => signInUsed(host, subject, who, named, request), (g) => g.unproven);
+  }
   const bytes: Uint8Array = typeof got.body_base64 === "string" ? Uint8Array.fromBase64(got.body_base64) : new TextEncoder().encode(got.body ?? "");
   const shown = !app && bytes.length > MOST ? bytes.subarray(0, MOST) : bytes;
   const headers_ = { ...(got.headers ?? {}), ...(account !== null && { "one-vault-account": account }) };
@@ -768,6 +1091,9 @@ async function jwt(host: Host, args: Record<string, any>, who: Who) {
   const subject = whose(who);
   const [there, kept] = keptField(host, who, "jwt", text(args.item), text(args.field));
   if (!kept.sealed) throw refused(`${kept.name} of ${there.name} isn't a secret key.`);
+  if (there.tier === "device" || isDeviceSealed(kept.sealed)) {
+    throw refused(`${there.name} is stored on your devices alone, so cloud apps can't open it. Move it to Cloud in Vault if you want apps to use it.`);
+  }
   const artifact = artifactOf(subject, there.id);
   const made = await away(host, subject, who, there, () => host.secrets("jwt", { artifact, field: kept.name, sealed: kept.sealed, claims: args.claims ?? null }, signed(who)), (m) => m.unproven);
   return { jwt: made.jwt ?? "" };
@@ -777,6 +1103,9 @@ const crypt = (op: "encrypt" | "decrypt"): Tool => async (host, args, who) => {
   const subject = whose(who);
   const [there, kept] = keptField(host, who, op, text(args.item), text(args.field));
   if (!kept.sealed) throw refused(`${kept.name} of ${there.name} isn't a secret key.`);
+  if (there.tier === "device" || isDeviceSealed(kept.sealed)) {
+    throw refused(`${there.name} is stored on your devices alone, so cloud apps can't open it. Move it to Cloud in Vault if you want apps to use it.`);
+  }
   const artifact = artifactOf(subject, there.id);
   const done = await away(host, subject, who, there, () => host.secrets(op, { artifact, field: kept.name, key: { sealed: kept.sealed }, data: text(args.data), aad: text(args.aad) }, signed(who)), (d) => d.unproven);
   return { data: done.data ?? "" };
@@ -923,6 +1252,9 @@ async function moved(host: Host, args: Record<string, any>, who: Who) {
 
 const TOOLS: Record<string, Tool> = {
   list,
+  recipients,
+  tier: tierTool,
+  open: openDevice,
   badge,
   set,
   save_from_browser: saveFromBrowser,

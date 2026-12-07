@@ -94,6 +94,7 @@ export class Vault extends DurableObject<Env> {
         return answer.value;
       },
       reach: async (who, relation, artifact) => (await durable(env.PERMISSIONS, "network", (p) => p.reach(who, relation, artifact))).refused,
+      edgePublicKey: async () => (await env.WHO?.machine?.())?.edge ?? null,
       changed: () => {},
       address: env.ADDRESS ?? null,
     };

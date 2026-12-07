@@ -260,7 +260,7 @@ export async function cachedDeviceBlob(env: Env, key: string): Promise<Record<st
   return value;
 }
 
-const BUILD = ["build", "target", "name", "protocol", "command"];
+const BUILD = ["build", "target", "name", "protocol", "command", "x_wing"];
 const count = (build: unknown) => Number(/^[^+]*\+(\d+)/.exec(typeof build === "string" ? build : "")?.[1] ?? 0);
 
 /** Records a device's build metadata in `<user>/devices/<device>` unless a newer build is already stored. */
@@ -269,8 +269,32 @@ export async function keepDevice(env: Env, user: string, device: string, build: 
   const key = `${user}/devices/${device}`;
   const was = await readBlob(env, key);
   const kept = was && JSON.parse(was.text);
+  // Preserve previously recorded x_wing if the token refresh payload doesn't carry one.
+  if (kept?.x_wing && info.x_wing === undefined) info.x_wing = kept.x_wing;
   if (kept && (BUILD.every((name) => JSON.stringify(kept[name]) === JSON.stringify(info[name])) || count(info.build) < count(kept.build))) return;
   await writeBlob(env, key, JSON.stringify(info), was?.tag ?? null);
+  deviceBlobCache.delete(key);
+}
+
+const recordedXWing = new Map<string, string>();
+
+/** Persists a device's verified X-Wing public key in `<user>/devices/<device>`, at most once per isolate per key. */
+export async function keepDeviceXWing(env: Env, user: string, device: string, xWing: string) {
+  const key = `${user}/devices/${device}`;
+  if (recordedXWing.get(key) === xWing) return;
+  const cached = await cachedDeviceBlob(env, key);
+  if (cached.x_wing === xWing) {
+    recordedXWing.set(key, xWing);
+    return;
+  }
+  const was = await readBlob(env, key);
+  const kept = (was ? JSON.parse(was.text) : {}) as Record<string, unknown>;
+  if (kept.x_wing !== xWing) {
+    kept.x_wing = xWing;
+    await writeBlob(env, key, JSON.stringify(kept), was?.tag ?? null);
+    deviceBlobCache.delete(key);
+  }
+  recordedXWing.set(key, xWing);
 }
 
 export async function networkApp(env: Env, app: string, name: string): Promise<string | null> {

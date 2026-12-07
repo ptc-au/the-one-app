@@ -3,6 +3,7 @@
 import tools from "./tools.json";
 import { invalidateAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
+import { keepDeviceXWing } from "../network.ts";
 import { signedBy, step } from "../ask.ts";
 import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
@@ -187,6 +188,13 @@ export async function front(env: Env, input: Input): Promise<string | null> {
   const who = await principal(input);
   if (!who) return JSON.stringify(mcp.nobody(call.id, NOBODY));
   if ("refused" in who) return JSON.stringify(mcp.error(call.id, -32001, who.refused));
+  if (who.caller?.kind === "person" && who.caller.device && who.caller.xWing && who.actor.startsWith("users/")) {
+    const record = keepDeviceXWing(env, who.actor, who.caller.device, who.caller.xWing).catch((error) =>
+      console.log(JSON.stringify({ telemetry: { error: `Failed to persist device x_wing: ${String(error)}` } })),
+    );
+    if (input.ctx) input.ctx.waitUntil(record);
+    else await record;
+  }
   const why = await acts(env, who);
   if (why) return JSON.stringify(mcp.error(call.id, -32001, why));
   const link = isLink(who.actor);

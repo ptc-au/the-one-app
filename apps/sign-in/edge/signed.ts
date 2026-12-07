@@ -426,6 +426,10 @@ export async function vaultOpened(
 ): Promise<({ value: string; hosts: string[]; unproven?: string } & Omit<Asking, "why">) | { error: string; unproven?: string }> {
   const owner = vaultOwner(artifact);
   if (!owner) return { error: "That isn't a Vault item." };
+  // Device-tier items are end-to-end encrypted to the user's devices; the edge holds no key for them and refuses to open them.
+  if (sealed.trimStart().startsWith("{")) {
+    return { error: "This item is stored on your devices alone and can't be opened by the edge." };
+  }
   const opened_ = await opened(sealed, vaultAbout(artifact, field));
   if (!opened_) return { error: `That isn't ${field} of that item, sealed to this edge.` };
   const { value, hosts, made } = JSON.parse(new TextDecoder().decode(opened_)) as { value: string; hosts: string[]; made?: number };
@@ -434,6 +438,28 @@ export async function vaultOpened(
   if (!why || (await granted(owner, artifact))) return { value, hosts, ...said };
   if (why === NOT_AN_OWNER || (await waiting(artifact))) return { value, hosts, unproven: why, ...said };
   return { error: "Its person hasn't allowed it to be used while they're away.", unproven: why };
+}
+
+/**
+ * Unwraps a secret field transferred from a person's device when moving an item from device tier to cloud tier.
+ * Requires a fresh owner-signed call; only opens ciphertext bound to `one/vault/2/to-cloud\n<artifact>\n<field>`.
+ */
+export async function vaultToCloud(
+  artifact: string,
+  field: string,
+  transferSealed: string,
+  signed: unknown,
+): Promise<{ value: string; hosts: string[] } | { error: string }> {
+  const owner = vaultOwner(artifact);
+  if (!owner) return { error: "That isn't a Vault item." };
+  const { why } = signed === undefined || signed === null ? { why: "nothing a device signed says it was asked" } : await asking(signed, owner);
+  if (why) return { error: `Moving to Cloud requires a signed call from one of your devices (${why}).` };
+  const opened_ = await opened(transferSealed, `one/vault/2/to-cloud\n${artifact}\n${field}`);
+  if (!opened_) return { error: `That wasn't encrypted to this edge for moving ${field} to Cloud.` };
+  const parsed = JSON.parse(new TextDecoder().decode(opened_)) as { value?: unknown; hosts?: unknown };
+  if (typeof parsed.value !== "string") return { error: "Invalid transfer payload." };
+  const hosts = Array.isArray(parsed.hosts) ? parsed.hosts.filter((h): h is string => typeof h === "string") : [];
+  return { value: parsed.value, hosts };
 }
 
 /**

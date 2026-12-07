@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { Code, problem, status } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, peerGrant, sealedTo, secretInfo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, peerGrant, sealedTo, secretInfo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, vaultToCloud, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, backupEdgeSecret, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -224,6 +224,10 @@ export class Who extends WorkerEntrypoint {
 
   vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number) {
     return said(() => vaultSealed(artifact, field, value, hosts, made), "Who/vaultSealed");
+  }
+
+  vaultToCloud(artifact: string, field: string, transferSealed: string, signed: unknown) {
+    return said(() => vaultToCloud(artifact, field, transferSealed, signed), "Who/vaultToCloud");
   }
 
   /** Whether `key`, a bound call's use or a server's request's nonce, is spent for the first time (`spent`), so neither proves anything twice. */

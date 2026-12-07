@@ -26,6 +26,7 @@ import {
   isDeviceOp,
   onDevice,
   pickOnlineDevice,
+  type ListedDevice,
 } from "./actor/devices.ts";
 
 export type { Caller, Whose };
@@ -759,6 +760,7 @@ export async function vaultApps(env: Env, who: Whose): Promise<Json> {
         name: entry.name,
         prefix: entry.prefix,
         section: entry.section,
+        tier: entry.tier === "device" ? "device" : "cloud",
         component: typeof entry.component === "string" ? entry.component : null,
         create: entry.create && typeof entry.create === "object" && !Array.isArray(entry.create) ? entry.create : null,
       });
@@ -906,6 +908,54 @@ async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Pr
     return { key: newKey, size };
   }
   return { gone: true };
+}
+
+/** `vault.recipients`: lists a user's devices (with verified X-Wing keys and online state) plus their optional recovery X-Wing key. */
+async function vaultRecipients(env: Env, whose: Whose): Promise<Json> {
+  const subject = whose.subject;
+  if (!subject || !subject.startsWith("users/")) return { devices: [], recovery: null };
+  const [devices, ownerKey] = await Promise.all([
+    devicesList(env, { ...whose, app: "vault" }, subject).catch(() => [] as ListedDevice[]),
+    callCoreService(env, "encryption", "owner_x_wing", {}, { ...whose, app: "vault" }).catch(() => ({ recovery: null })) as Promise<{
+      recovery?: { x_wing: string; signer: string; check: string } | null;
+    }>,
+  ]);
+  return {
+    devices: devices.map((d) => ({ id: d.id, name: d.name, online: d.online, x_wing: d.x_wing })),
+    recovery: ownerKey?.recovery ?? null,
+  };
+}
+
+/** Picks an online device of `whose.subject` eligible to handle a device-tier Vault operation (`slots` filters to slot holders or trusted recovery-key holders). */
+async function pickVaultDevice(env: Env, whose: Whose, preferred?: string | null, slots?: string[]): Promise<ListedDevice | null> {
+  const subject = whose.subject;
+  if (!subject || !subject.startsWith("users/")) return null;
+  const all = await devicesList(env, { ...whose, app: "vault" }, subject).catch(() => [] as ListedDevice[]);
+  let online = all.filter((d) => d.online);
+  if (slots && slots.length > 0) {
+    const slotSet = new Set(slots.map((s) => s.toLowerCase()));
+    let trusted = new Set<string>();
+    if (slotSet.has("recovery")) {
+      const keyInfo = (await callCoreService(env, "encryption", "key", {}, { ...whose, app: "vault" }).catch(() => null)) as {
+        devices?: { device?: string }[];
+      } | null;
+      trusted = new Set((keyInfo?.devices ?? []).map((d) => d.device?.toLowerCase()).filter((d): d is string => Boolean(d)));
+    }
+    online = online.filter((d) => slotSet.has(d.id.toLowerCase()) || trusted.has(d.id.toLowerCase()));
+  }
+  const want = preferred ?? whose.caller?.device ?? null;
+  return (want ? online.find((d) => d.id === want) : undefined) ?? online[0] ?? null;
+}
+
+/** Dispatches a device-tier Vault op (`vault.device_fetch`, `vault.seal_device`, `vault.reseal_cloud`, `vault.reseal_handle`) to an online device over `DeviceLink`. */
+async function vaultDeviceOp(env: Env, whose: Whose, what: string, a: Record<string, any>): Promise<Json> {
+  const preferred = typeof a.device === "string" ? a.device : null;
+  const slots = Array.isArray(a.slots) ? a.slots.filter((s): s is string => typeof s === "string") : undefined;
+  const picked = await pickVaultDevice(env, whose, preferred, slots);
+  if (!picked) return { asleep: true };
+  const onDev: Whose = { ...whose, app: "vault", device: picked.id };
+  const res = await callDeviceOp(env, what, a, undefined, undefined, onDev);
+  return { ...(typeof res.value === "object" && res.value !== null ? (res.value as Record<string, unknown>) : { value: res.value }), device: picked.id };
 }
 
 /** `env.DEVICES.call(device, tool, args)`: runs pure-device functions on the device, mixed functions in `AppActor` with `device` bound, else built-in device tools. */
@@ -1381,6 +1431,13 @@ async function runPlatformCall(
       return { value: await vaultApps(env, whose) };
     case "vault.contents":
       return { value: await vaultContents(env, whose, a) };
+    case "vault.recipients":
+      return { value: await vaultRecipients(env, whose) };
+    case "vault.device_fetch":
+    case "vault.seal_device":
+    case "vault.reseal_cloud":
+    case "vault.reseal_handle":
+      return { value: await vaultDeviceOp(env, whose, what, a) };
     case "hooks.collect":
     case "hooks.validate":
     case "hooks.mutate": {

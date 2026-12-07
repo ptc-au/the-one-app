@@ -79,8 +79,15 @@ with `request`; only as a plain tool on a device (`one mcp`, `one vault set`) ke
   person's passkey, on the network's sign-in page (the skill `encryption` says how). No tool does it: a Vault no
   server opens keeps no secret, so tell the person to open Sign In & Security, where a server waiting for it says so.
 - What's kept where: each owner's Vault is a Durable Object on the network's edge (Cloudflare), whose items' names,
-  descriptions, sites, fields' names and who may use them are in plain text, which Cloudflare can read. A secret
-  field's value is kept only as the edge sealed it.
+  descriptions, sites, fields' names and who may use them are in plain text, which Cloudflare can read. Secret fields
+  use one of two tiers (`tier`):
+  - `cloud`: sealed to the network's edge wrapping key (`EDGE_SECRET` Worker secret, backed up wrapped by the network's
+    recovery key). Usable by Workers, apps, and schedules even while all of the person's devices are asleep.
+  - `device`: end-to-end encrypted to the person's own devices (X-Wing) plus their optional recovery key. The edge keeps
+    ciphertext only and cannot open it. Requires an online device of that person; unavailable while all devices sleep.
+  Which tier a new item uses comes from its type (`vault.types` may declare `tier: "cloud" | "device"`, defaulting to
+  `cloud` for app types and API keys with websites/app access, and `device` for personal passwords and private secrets).
+  A person can move an item between tiers with `vault_tier` (or in Settings → Vault).
 - What's secret of an item is sealed to the network's edge, with the websites it's for, and no server ever holds it:
   the edge makes the web request (`fetch`), the sign-in's token requests, a JSON Web Token with a key, or seals it to
   the device that runs a command, for a call its person's device signed, or what they granted in Sign In & Security

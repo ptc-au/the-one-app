@@ -3492,6 +3492,14 @@
     "if_unmodified_since": {
      "type": "integer",
      "description": "Seconds since 1970: refuses, as HTTP's If-Unmodified-Since does, where the item changed after it and the field holds another value"
+    },
+    "tier": {
+     "type": "string",
+     "enum": [
+      "cloud",
+      "device"
+     ],
+     "description": "Storage tier: cloud (edge-sealed, usable while devices sleep) or device (end-to-end encrypted to your devices and optional recovery key)"
     }
    },
    "required": [
@@ -3516,12 +3524,112 @@
     },
     "field": {
      "type": "string"
+    },
+    "tier": {
+     "type": "string",
+     "enum": [
+      "cloud",
+      "device"
+     ]
     }
    },
    "required": [
     "item",
     "field"
    ]
+  }
+ },
+ {
+  "name": "vault_recipients",
+  "description": "Returns the storage tier and X-Wing public key recipients (devices and optional recovery key) so a device can seal device-tier secrets locally without sending plaintext to the edge.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "Existing or new item name"
+    },
+    "hosts": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    },
+    "tier": {
+     "type": "string",
+     "enum": [
+      "cloud",
+      "device"
+     ]
+    }
+   }
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": true
+  },
+  "_meta": {
+   "app": "vault"
+  }
+ },
+ {
+  "name": "vault_tier",
+  "description": "Moves a personal Vault item between cloud (edge-sealed, usable by apps and schedules while devices sleep) and device (end-to-end encrypted to your own devices and optional recovery key).",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item name"
+    },
+    "tier": {
+     "type": "string",
+     "enum": [
+      "cloud",
+      "device"
+     ],
+     "description": "Target storage tier"
+    }
+   },
+   "required": [
+    "item",
+    "tier"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": false,
+   "idempotentHint": false
+  },
+  "_meta": {
+   "app": "vault"
+  }
+ },
+ {
+  "name": "vault_open",
+  "description": "Returns the device-tier ciphertext envelope for a secret field so your own device can decrypt it locally. The edge cannot open device-tier secrets.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "item": {
+     "type": "string",
+     "description": "The item name"
+    },
+    "field": {
+     "type": "string",
+     "description": "The field name"
+    }
+   },
+   "required": [
+    "item",
+    "field"
+   ]
+  },
+  "annotations": {
+   "readOnlyHint": true,
+   "idempotentHint": true
+  },
+  "_meta": {
+   "app": "vault"
   }
  },
  {

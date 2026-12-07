@@ -62,7 +62,7 @@ type Item = { name: string; sign_in: string | null; hosts: string[] };
 // A Google account is an item of the person's Vault, listed under Accounts, and added by signing in.
 export const types = onHook({
   hook: "vault.types",
-  handler: () => [{ name: "Google account", section: "Accounts", prefix: PREFIX, create: { tool: "sign_in" } }],
+  handler: () => [{ name: "Google account", section: "Accounts", prefix: PREFIX, tier: "cloud", create: { tool: "sign_in" } }],
 });
 
 // An app that requires this one, opened by someone with no Google account yet, asks them to sign one in, as a phone asks

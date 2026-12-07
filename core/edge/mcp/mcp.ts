@@ -58,6 +58,7 @@ declare global {
       secretOpened?(sealed: string, server: string, published: string, signed: unknown, owner: string): Promise<{ sealed: string; unproven?: string; signer?: import("../vault/fetch.ts").Signer } | { error: string }>;
       vaultOpened?(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<import("../vault/fetch.ts").OpenedResult>;
       vaultSealed?(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
+      vaultToCloud?(artifact: string, field: string, transferSealed: string, signed: unknown): Promise<{ value: string; hosts: string[] } | { error: string }>;
       typedOpened?(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
       sealedTo?(device: string, xWing: string, about: string, data: string): Promise<string>;
       wrapEdgeSecret?(xWing: string, signer: string, check: string): Promise<{ edge: string }>;

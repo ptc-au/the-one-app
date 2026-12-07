@@ -464,7 +464,7 @@ export const every_minute = schedule({
 // A profile is an item of the Vault's, in a section of its own, drawn by `client/routes/[profile]/index.tsx`.
 export const types = onHook({
   hook: "vault.types",
-  handler: () => [{ name: "Chrome profile", section: "Chrome Profiles", prefix: ITEM, component: "profile", create: { tool: "create", name: true } }],
+  handler: () => [{ name: "Chrome profile", section: "Chrome Profiles", prefix: ITEM, tier: "cloud", component: "profile", create: { tool: "create", name: true } }],
 });
 
 // A browser on a profile is starting: it starts from the profile's last save, if it has one, which Chrome fetches from

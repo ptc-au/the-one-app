@@ -60,6 +60,7 @@ export type ListedDevice = {
   lastSeen: number | null;
   command: string | null;
   target: string | null;
+  x_wing: string | null;
 };
 
 const normalizeOs = (os: string) => (["macos", "ios", "android", "linux", "windows"].includes(os) ? os : "web");
@@ -113,6 +114,7 @@ export async function devicesList(env: Env, whose: Whose, user?: string): Promis
         lastSeen: d.lastSeen,
         command: nonEmpty(info.command) ?? nonEmpty(d.command),
         target,
+        x_wing: nonEmpty(info.x_wing),
       };
     }),
   );

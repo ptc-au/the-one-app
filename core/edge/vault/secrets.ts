@@ -8,6 +8,7 @@
 // the network's telemetry.
 import { networkOf } from "../network.ts";
 import { member, said, type OpenedResult } from "./fetch.ts";
+import { isDeviceSealed } from "./items.ts";
 
 interface SecretsEnv {
   BUILDING?: boolean;
@@ -52,6 +53,9 @@ async function opened(
       // A secret kept from before it was sealed here goes only where its item's websites are, as the server says.
       if (given.secret) secret[field] = given.hosts ?? [];
     } else if (typeof given?.sealed === "string") {
+      if (isDeviceSealed(given.sealed)) {
+        throw new Refused("This item is stored on your devices alone and can't be opened by the edge.");
+      }
       // Another item of the same owner's may give one, as a client's secret does a sign-in's token request.
       const from = given.artifact ?? artifact;
       if (owner(from) !== owner(artifact)) throw new Refused(`${field} is another's.`);
@@ -298,7 +302,7 @@ async function open(deps: SecretsEnv, server: string, asked: { artifact: string;
  * person typed it (`typed`, opened only for the call that carried it), or as it was sealed already (`sealed`), for
  * other websites now, or from another item of the same owner's, as a sign-in's tokens are for the item they're kept in.
  */
-async function seal(deps: SecretsEnv, server: string, asked: { artifact: string; fields: Record<string, Given & { typed?: string; secret?: false; random?: number }>; hosts: string[]; signed?: unknown }) {
+async function seal(deps: SecretsEnv, server: string, asked: { artifact: string; fields: Record<string, Given & { typed?: string; toCloud?: string; secret?: false; random?: number }>; hosts: string[]; signed?: unknown }) {
   const artifact = asked.artifact;
   const whose = owner(artifact);
   if (!whose) throw new Refused("That isn't a Vault item.");
@@ -306,7 +310,12 @@ async function seal(deps: SecretsEnv, server: string, asked: { artifact: string;
   for (const [field, given] of Object.entries(asked.fields ?? {})) {
     let value: string;
     if (typeof given?.value === "string") value = given.value;
-    else if (typeof given?.typed === "string") {
+    else if (typeof given?.toCloud === "string") {
+      if (!deps.WHO.vaultToCloud) throw new Refused("Sign-In Worker does not support moving items to Cloud yet.");
+      const moved = await deps.WHO.vaultToCloud(artifact, field, given.toCloud, asked.signed);
+      if ("error" in moved) throw new Refused(moved.error);
+      value = moved.value;
+    } else if (typeof given?.typed === "string") {
       const typed = await deps.WHO.typedOpened!(given.typed, asked.signed, whose);
       if (!typed) throw new Refused(NOT_TYPED);
       if (typed.unproven) {
