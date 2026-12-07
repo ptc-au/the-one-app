@@ -47,14 +47,66 @@ const refused = <T>(run: () => Promise<T>): Promise<T | { refused: string }> =>
     throw error;
   });
 
+/** The default PATH in the sandbox image (`sandbox/Dockerfile`), kept when `env` is given without one. */
+const DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+/** How long a sandbox started by `output` stays warm before sleeping, in ms. */
+const OUTPUT_IDLE = 10 * 60_000;
+
 export class Sandbox extends DurableObject<Env> {
   /** The commands started here and not yet collected, by their id. */
   #runs = new Map<string, { ran: Ran; ended: Promise<void> }>();
+  /** In-flight boot of the container so concurrent `output` calls wait on one start. */
+  #starting?: Promise<void>;
 
   #container() {
     const container = this.ctx.container;
     if (!container) throw new Refused("This network's edge has no containers: it is a local network's");
     return container;
+  }
+
+  /** Ensures the container is running and ready to `exec`, refreshing its inactivity timeout. */
+  async #ensureRunning(size: keyof typeof SIZES, idle: number) {
+    const container = this.#container();
+    if (!container.running) {
+      container.start({ image: container.images.sandbox, instance: { ...SIZES[size], diskMb: 8000 }, enableInternet: true });
+      this.#starting = (async () => {
+        try {
+          await (await container.exec(["true"])).exitCode;
+        } finally {
+          this.#starting = undefined;
+        }
+      })();
+    }
+    if (this.#starting) await this.#starting;
+    await container.setInactivityTimeout(idle);
+    return container;
+  }
+
+  /** Runs `cmd` with exact binary `stdin`, `cwd` and `env`, returning `{ code, stdout, stderr }` as raw bytes. */
+  async output(
+    cmd: string[],
+    options: { cwd?: string; env?: Record<string, string>; stdin?: Uint8Array; size?: keyof typeof SIZES; idle?: number } = {},
+  ): Promise<{ code: number; stdout: Uint8Array; stderr: Uint8Array }> {
+    const container = await this.#ensureRunning(options.size ?? "medium", options.idle ?? OUTPUT_IDLE);
+    const stdin =
+      options.stdin && options.stdin.byteLength > 0
+        ? new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(options.stdin!);
+              controller.close();
+            },
+          })
+        : undefined;
+    const env = options.env && Object.keys(options.env).length > 0 ? { PATH: DEFAULT_PATH, ...options.env } : undefined;
+    const process = await container.exec(cmd, {
+      cwd: options.cwd ?? "/workspace",
+      env,
+      stdin,
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    const out = await process.output();
+    return { code: out.exitCode, stdout: new Uint8Array(out.stdout), stderr: new Uint8Array(out.stderr) };
   }
 
   /** Whether it runs. */
@@ -208,6 +260,15 @@ export class Sandboxes extends WorkerEntrypoint<Env> {
     const all = asks(this.env, this.env.IMAGES ? `${id}-${this.env.IMAGES.Sandbox}` : id, a as Ask);
     if (!Object.hasOwn(all, what)) throw new Error(`A sandbox is asked ${Object.keys(all).join(", ")}, not ${what}`);
     return all[what as keyof typeof all]();
+  }
+
+  /** Runs `cmd` inside the sandbox `id`, starting it if needed, with exact binary `stdin`, `stdout` and `stderr`. */
+  output(
+    id: string,
+    cmd: string[],
+    options?: { cwd?: string; env?: Record<string, string>; stdin?: Uint8Array; size?: keyof typeof SIZES; idle?: number },
+  ) {
+    return this.env.SANDBOX.getByName(id).output(cmd, options);
   }
 }
 

@@ -710,7 +710,7 @@ async function bodyOf(env: Env<"BLOBS">, args: { body?: string; upload?: string 
     await env.BLOBS.delete(args.upload);
     return data;
   }
-  if (args.body) return Uint8Array.from(atob(args.body), (c) => c.charCodeAt(0));
+  if (args.body) return Uint8Array.fromBase64(args.body);
   return null;
 }
 

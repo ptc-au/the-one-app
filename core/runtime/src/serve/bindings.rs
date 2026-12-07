@@ -4,7 +4,7 @@
 //! deploying an app from a repo (`env.APPS.deploy`).
 use super::{Principal, Server};
 use crate::bindings::{
-    PlatformAnswer, PlatformCall, container::Containers, duckdb, edge, program, push, runtime::Observe, telemetry,
+    PlatformAnswer, PlatformCall, container::Containers, duckdb, edge, push, runtime::Observe, telemetry,
 };
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
@@ -15,7 +15,6 @@ use std::sync::Arc;
 pub struct Held {
     pub observe: Arc<Observe>,
     pub containers: Containers,
-    pub programs: program::Programs,
     /// Who reaches what, as kept (`reach`).
     pub reach: super::reach::Kept,
     /// The network's edge key and its signed X-Wing key, cached once read (`/encryption/keys/edge`).
@@ -31,7 +30,6 @@ impl Held {
         Self {
             observe: Arc::default(),
             containers: Containers::new(key, bucket),
-            programs: Default::default(),
             reach: Default::default(),
             edge: Default::default(),
             tasks: Default::default(),
@@ -42,7 +40,7 @@ impl Held {
 
 /// The bindings this module answers.
 pub fn answers(what: &str) -> bool {
-    ["runtime.", "container.", "telemetry.", "push.", "program.", "webhooks."].iter().any(|p| what.starts_with(p))
+    ["runtime.", "container.", "telemetry.", "push.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit", "events.subscribed"].contains(&what)
         || ["network.active", "network.firstOwner", "network.setOwner", "permissions.transferHooked", "core.ownsNamespace", "network.program", "devices.owner", "apps.deploy"].contains(&what)
 }
@@ -174,10 +172,6 @@ impl Server {
                 push::send(&devices, &args["notification"], address, &secret, self.first_owner())
                     .await
                     .map_err(refused)?
-            }
-            what if what.starts_with("program.") => {
-                std::fs::create_dir_all(self.config.work.join("apps").join(&call.app)).map_err(|e| e.to_string())?;
-                return self.held.programs.answer(call).await;
             }
             // What an app tells a person, through Notifications' `send`, as the app that sends it.
             "notify.send" => {

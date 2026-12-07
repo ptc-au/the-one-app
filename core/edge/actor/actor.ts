@@ -73,9 +73,24 @@ export async function asked(env: Env, method: string, params: Record<string, unk
 
 const actorOf = (caller: Caller) => caller?.user ?? caller?.link ?? null;
 
-/** What an app's code asks of the platform, which the network's servers answer, as `one/platform` answers a device's. */
+/** What an app's code asks of the platform, which the network's servers answer, as `one/platform` answers a device's.
+ * `program.output` runs directly in the network's `cloudflare` sandbox container (`env.SANDBOXES`), needing no server. */
 export class Platform extends WorkerEntrypoint<Env, Whose> {
   async call(what: string, args: unknown, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
+    if (what === "program.output") {
+      if (!this.env.SANDBOXES) {
+        throw new Error(JSON.stringify({ name: "RefusedError", message: "This network's edge has no sandbox to run programs in" }));
+      }
+      const { command, args: argv = [], cwd, env } = args as { command: string; args?: string[]; cwd?: string | null; env?: Record<string, string> };
+      const out = await this.env.SANDBOXES.output("programs", [command, ...argv], {
+        cwd: cwd ?? undefined,
+        env,
+        stdin: body,
+        size: "medium",
+        idle: 10 * 60_000,
+      });
+      return { value: { code: out.code, stderr: out.stderr.toBase64() }, body: out.stdout };
+    }
     const result = await asked(this.env, "one/platform", { what, args, body: body?.toBase64() }, this.ctx.props);
     return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
   }

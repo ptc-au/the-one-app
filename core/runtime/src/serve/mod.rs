@@ -251,7 +251,7 @@ impl Server {
             platform: Some(Arc::new(platform::Given { server: me.clone() })),
             address: config.address.clone(),
             key: Some(config.key.clone()),
-            folder: Some(config.work.join("apps").to_string_lossy().into_owned()),
+            folder: None,
             observe: Some(held.observe.clone()),
             ..Default::default()
         };
@@ -341,10 +341,6 @@ impl Server {
         let client = self.page(&built.app, &built.commit, &built.client)?;
         let folder = built.folder;
         let commit = built.commit;
-        // Programs the app kept running end with the version that started them: one that doesn't use PROGRAM can't stop them.
-        if !trusted || !built.bindings.values().flatten().any(|b| b == "PROGRAM") {
-            self.held.programs.stop_all(&built.app);
-        }
         let served = Served {
             name: built.app.clone(),
             owner: owner.to_string(),

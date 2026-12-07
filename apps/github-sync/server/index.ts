@@ -207,7 +207,7 @@ async function synced(
 }
 
 const text = new TextEncoder();
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
+const b64 = (bytes: Uint8Array) => bytes.toBase64();
 
 // What `git-repos`' `git` tool answers, bytes.
 async function gitRepos(env: Env<"APPS">, args: JsonObject): Promise<Uint8Array> {
@@ -308,7 +308,7 @@ export const push = onHook({
       .filter((c) => c.at !== c.new);
     if (changes.length === 0) return { ok: true as const };
     if (changes.some((c) => c.at !== c.old)) return { ok: false as const, reason: "fetch first: it moved on GitHub since you fetched" };
-    const done = await GitHub.receivePack(env, tok, full, changes.map((c) => ({ old: c.at, new: c.new, ref: c.to })), pack ? Uint8Array.from(atob(pack), (c) => c.charCodeAt(0)) : null);
+    const done = await GitHub.receivePack(env, tok, full, changes.map((c) => ({ old: c.at, new: c.new, ref: c.to })), pack ? Uint8Array.fromBase64(pack) : null);
     if (done !== "ok") return { ok: false as const, reason: `GitHub refused it: ${done.no}` };
     // A pull request in Git Repos is one on GitHub from its branch, which says who opened it and where.
     for (const c of changes) {

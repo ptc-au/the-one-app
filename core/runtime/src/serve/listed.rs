@@ -65,10 +65,9 @@ impl Listing {
 }
 
 impl Server {
-    /// Stops serving `app`: calls to it are refused from now, and its programs on this server end, as its process does.
+    /// Stops serving `app`: calls to it are refused from now.
     pub fn unload(&self, app: &str) {
         self.apps.write().unwrap().remove(app);
-        self.held.programs.stop_all(app);
     }
 
     /// Looks at the bucket's listings once, and loads, replaces and unloads apps to match.
