@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { Code, problem, status } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, secretOpened, spent, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -320,6 +320,14 @@ export class Who extends WorkerEntrypoint {
       apps: await appsAddress(auth, shownAs(shown)),
       challenge: `Bearer error="invalid_token", resource_metadata="${metadata}"`,
     };
+  }
+
+  /**
+   * The token of `device`, signed by this edge for an hour (`token`), which the network's edge asks once it knows the device is
+   * someone's (`core/edge/mcp/mcp.ts`).
+   */
+  token(device: string): Promise<string> {
+    return said(() => token(device), "Who/token");
   }
 
   /**

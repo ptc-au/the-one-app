@@ -446,6 +446,20 @@ export async function sealedTo(device: string, published: string, about: string,
   return base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
 }
 
+/** How long a device's token lasts, in ms: it asks for its next one as it ends. */
+const TOKEN = 60 * 60 * 1000;
+
+/**
+ * A token saying `device` is one of the network's own until an hour from now, signed by this edge's key, which the edge
+ * admits it by (`admits` in `core/edge/network.ts`): base64url of `{list, by, until, signature}`.
+ */
+export async function token(device: string) {
+  const { key, public: by } = await edgeKey();
+  const [list, until] = ["network/", Date.now() + TOKEN];
+  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, text(`one/token/1\n${device}\n${list}\n${until}`))));
+  return base64(text(JSON.stringify({ list, by, until, signature }))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
 /** This edge as a machine is encrypted to: its key and the X-Wing key it published (`edgeXWing`). */
 export async function machine() {
   return { edge: (await edgeKey()).public, x_wing: (await edgeXWing()).published };

@@ -615,10 +615,6 @@ impl Server {
                     "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
                 }),
             ),
-            "one/token" => match self.token_for(&who, meta, &params["build"]).await {
-                Ok(token) => mcp::reply(&id, token),
-                Err(why) => mcp::error(&id, -32602, &why),
-            },
             // What a device asks of its server, over iroh or the edge alike: the build it runs a device function from,
             // and what that function asks of the platform.
             "one/built" => match self.built_for_device(&who, params).await {

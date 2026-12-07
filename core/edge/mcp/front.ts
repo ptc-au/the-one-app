@@ -44,7 +44,7 @@ export type Principal = { actor: string; subject: string; caller: Json };
 type Tool = mcp.Tool;
 
 /** Why a request by a device that's nobody's is refused. */
-const NOBODY = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
+export const NOBODY = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
 
 const encoder = new TextEncoder();
 
@@ -209,7 +209,7 @@ const serverInfo = (env: Env) => ({ name: "one-edge", version: env.VERSION });
 
 /**
  * The answer to the request in `input`, or `null` where a server is the one to answer it: a tool only a server has, called with nothing
- * that needs the edge to keep it (an idempotency key or a task), and what's of a server's own (`one/token`, `one/built`, events).
+ * that needs the edge to keep it (an idempotency key or a task), and what's of a server's own (`one/built`, events).
  */
 export async function front(env: Env, input: Input): Promise<string | null> {
   const { call } = input;

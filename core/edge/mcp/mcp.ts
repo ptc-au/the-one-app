@@ -12,10 +12,10 @@ import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import type { Request as Asked } from "../server/decide.ts";
 import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
-import { networkApp } from "../network.ts";
+import { keepDevice, networkApp } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
-import { front } from "./front.ts";
+import { front, NOBODY } from "./front.ts";
 import * as shape from "./shape.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
 import rules from "./rules.md";
@@ -55,6 +55,8 @@ declare global {
       vaultSealed?(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
       typedOpened?(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
       sealedTo?(device: string, xWing: string, about: string, data: string): Promise<string>;
+      /** The token of `device`, signed by the edge's key (`one/token`). */
+      token?(device: string): Promise<string>;
       spent?(key: string): Promise<boolean>;
     };
     /** What each assistant let in over HTTP has seen of each app's data (`mcp/seen.ts`). */
@@ -505,13 +507,13 @@ function oldestBuild(env: Env): Promise<number> {
 }
 
 /**
- * Whether `call` is one an app's update is made of: its token (`one/token`), and `builds`, `download` and `update`,
+ * Whether `call` is one an app's update is made of: `builds`, `download` and `update`,
  * which a client of any build can always make, as Software Update says, so an app older than the network's oldest is
  * never refused the way to a newer one (the app "too old to update itself" of Edwin's Mac, 7 Dec). An app that reads
  * the network's update feed (`apps/software-update`) asks none of them.
  */
 const updating = (call: { method?: unknown; params?: { name?: unknown } }) =>
-  call.method === "one/token" || (call.method === "tools/call" && ["builds", "download", "update"].includes(call.params?.name as string));
+  call.method === "tools/call" && ["builds", "download", "update"].includes(call.params?.name as string);
 
 /**
  * The refusal of a client built before the network's oldest, which it's answered at the edge, as a server answers it
@@ -556,12 +558,12 @@ async function forward(
   } catch {
     return refuse(400, "That isn't a JSON-RPC request", Code.INVALID_ARGUMENT, "NOT_JSON_RPC");
   }
+  // A device's ask for its token is the edge's to answer: it signs them.
+  if (call.method === "one/token" && "device" in from) return issued(env, call, from.device, client);
   const meta = call.params?._meta ?? {};
   const modern = headers && (VERSION in meta || (headers.get("mcp-protocol-version") ?? "") >= "2026-07-28");
   if ("device" in from) {
-    // A call says its build in its `_meta`, and a device's ask for its token (`one/token`) in its `build`, which no `_meta` carries.
-    const built = meta.version ?? (call.params as { build?: { build?: unknown } } | undefined)?.build?.build;
-    const refused = updating(call) ? undefined : await tooOld(env, headers?.get("host"), call.id, built, modern);
+    const refused = updating(call) ? undefined : await tooOld(env, headers?.get("host"), call.id, meta.version, modern);
     if (refused) return refused;
   }
   const mismatch = modern && mismatched(headers, call);
@@ -627,6 +629,21 @@ async function forward(
   const error = modern ? (JSON.parse(reached.answer) as { error?: RpcError }).error : undefined;
   const at = is(error, Code.FAILED_PRECONDITION, "UNSUPPORTED_PROTOCOL_VERSION") ? 400 : error?.code === -32601 ? 404 : 200;
   return new Response(reached.answer, { status: at, headers: { "content-type": "application/json" } });
+}
+
+/**
+ * `one/token`: the token of `device`, one of the network's own, that the relay and the edge take as the edge's word for it for an
+ * hour, and whose it is; or that it's nobody's. The build it says it runs is kept for the devices' lists, once it's answered: a
+ * device waits a few seconds for its token.
+ */
+async function issued(env: Env, call: Call, device: string, client?: { ctx?: ExecutionContext; user?: () => Promise<string | undefined> }) {
+  const user = await client?.user?.();
+  if (!user?.startsWith("users/") || user.includes("/links/") || !/^[0-9a-f]{64}$/.test(device) || !env.WHO?.token) return Response.json(shape.nobody(call.id, NOBODY));
+  const token = await env.WHO.token(device);
+  const kept = keepDevice(env, user, device, (call.params as { build?: Record<string, unknown> } | undefined)?.build).catch((error) => console.log(JSON.stringify({ token: "the device's build wasn't kept", device, error: String(error) })));
+  if (client?.ctx) client.ctx.waitUntil(kept);
+  else await kept;
+  return Response.json(shape.reply(call.id, { token, who: user }));
 }
 
 /**

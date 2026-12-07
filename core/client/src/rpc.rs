@@ -310,12 +310,11 @@ impl Client {
     pub async fn ask_notified(&self, message: &[u8], notified: impl Fn(&[u8])) -> Result<Vec<u8>> {
         // A call in the background that finds the network unreachable (asleep, waking, offline, or a server that went
         // away mid-call) is held until the network answers again, not failed: reachability is a state of the
-        // connection, not an error per poll. The client's own `ping` and `one/token` probes aren't held, as they're
-        // what reconnects and renews.
+        // connection, not an error per poll. The client's own `ping` probe isn't held, as it's what reconnects.
         let held = serde_json::from_slice::<Value>(message).is_ok_and(|request| {
             request.get("id").is_some()
                 && (background(&request) || self.away.load(Ordering::Relaxed))
-                && !matches!(request["method"].as_str(), Some("ping" | "one/token"))
+                && request["method"] != "ping"
         });
         let mut state = self.state();
         let mut stopped = false;

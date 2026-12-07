@@ -315,10 +315,10 @@ type Admitted = { until?: number }
 
 /**
  * Whether `key` is one of the network's own, by the token it shows: `null`, or `{until}` for a token that ends. A
- * server's token says it's one of the network's, which is all it says. A device's is signed by a server on the
- * network's list, for that device's key, until a time (`{list, by, until, signature}`): how a device gets one is the
- * server's to decide. A run of a client on a device has a key of its own, and shows the device's token, the device's
- * key and the device's word for the run's key, joined by dots (`core/client/src/lib.rs`).
+ * server's token says it's one of the network's, which is all it says. A device's is signed by the edge, for that
+ * device's key, until a time (`{list, by, until, signature}`), which signing in gives it (`one/token` in `mcp/mcp.ts`).
+ * A run of a client on a device has a key of its own, and shows the device's token, the device's key and the device's
+ * word for the run's key, joined by dots (`core/client/src/lib.rs`).
  */
 export async function admits(env: Env, key: string, shown: string | null): Promise<Admitted | null> {
   const [token, device = key, attestation] = (shown ?? "").split(".");
@@ -328,7 +328,31 @@ export async function admits(env: Env, key: string, shown: string | null): Promi
   if (!(until !== undefined && until > Date.now())) return null;
   if (device !== key && !(await signedBy(device, attestation, `one/run/1\n${key}`))) return null;
   if (!(await signedBy(by, signature, `one/token/1\n${device}\n${list}\n${until}`))) return null;
-  return (await servers(env, by)).includes(by) ? { until } : null;
+  // A server's, which signed tokens before the edge did, until the last it signed ends: an hour after its `one/token` went.
+  return by === (await edgeKey(env)) || (await servers(env, by)).includes(by) ? { until } : null;
+}
+
+/** The edge's own key, which signs devices' tokens (`token` in `apps/sign-in/edge/signed.ts`): kept once known, as it never changes. */
+let signer: string | undefined;
+const edgeKey = async (env: Env) => (signer ??= (await env.WHO?.machine?.())?.edge);
+
+/** What a device's token keeps of the build it said it runs (`one/token`), which the devices' lists read. */
+const BUILD = ["build", "target", "name", "protocol", "command"];
+
+/** How many builds a version's metadata counts: `0.51.20+7124.abc` is 7124, and none is 0. */
+const count = (build: unknown) => Number(/^[^+]*\+(\d+)/.exec(typeof build === "string" ? build : "")?.[1] ?? 0);
+
+/**
+ * Keeps which build `device`, `user`'s, said it runs as `<user>/devices/<device>` for the devices' lists, unless what's
+ * kept is a later build's: a device's clients each ask, and an older one may still be running.
+ */
+export async function keepDevice(env: Env, user: string, device: string, build: Record<string, unknown> | undefined) {
+  const info = Object.fromEntries(BUILD.filter((key) => build?.[key] !== undefined).map((key) => [key, build![key]]));
+  const key = `${user}/devices/${device}`;
+  const was = await readBlob(env, key);
+  const kept = was && JSON.parse(was.text);
+  if (kept && (BUILD.every((name) => JSON.stringify(kept[name]) === JSON.stringify(info[name])) || count(info.build) < count(kept.build))) return;
+  await writeBlob(env, key, JSON.stringify(info), was?.tag ?? null);
 }
 
 /** The keys of the network's servers: the ones on its list. */

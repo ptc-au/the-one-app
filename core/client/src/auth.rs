@@ -593,7 +593,10 @@ pub(crate) async fn sessions(client: std::sync::Weak<Client>) {
                     },
                 }
                 let Some(open) = client.upgrade() else { return };
-                renews = Some(open.renew(&now).await);
+                // At its address, whose edge signs tokens, in the background (`rpc::background`): while the network sleeps its relay
+                // is down, so a token is no use until something wakes it, and then this asks again within a minute (PTC, 5 Dec:
+                // each device's renewal every half an hour woke it within a minute of each sleep).
+                renews = Some(open.admit(&now, None, true).await);
             }
             State::SignIn { code, .. } => {
                 let approval = open.approval.clone();
@@ -715,35 +718,6 @@ impl Client {
             false => now.with(connection),
         });
         AGAIN
-    }
-
-    /// Asks for this device's next token while it's in, as it was `now`. A server gives one to a device that's
-    /// someone's. One that can't be reached, as where the token this has ended, is asked at the network's address,
-    /// which also says whether the device is nobody's now (`admit`). Gives how long until it asks again.
-    async fn renew(&self, now: &State) -> Duration {
-        let Some(mut config) = self.config() else { return AGAIN };
-        // No server takes a token that has ended, so that's asked at the address straight away.
-        let given = match config.ends() > SystemTime::now() {
-            // In the background (`rpc::background`), so a sleeping Cloudflare server isn't woken for a device's own renewal.
-            true => self.request("one/token", json!({"build": device_info(self.terminal()), "_meta": {"background": true}})).await.ok(),
-            false => None,
-        };
-        // At the address in the background too: while the network sleeps, its relay is down, so a token is no use until
-        // something wakes it, and then this asks again within a minute (PTC, 5 Dec: each device's renewal every half an
-        // hour woke it at the address within a minute of each sleep). One that has ended is asked for the same way.
-        let Some(given) = given else { return self.admit(now, None, true).await };
-        let _one = self.admitting.lock().await;
-        let renewed = async {
-            config.store_token(&given, &self.home)?;
-            self.relink(&config).await
-        };
-        match renewed.await {
-            Ok(()) => {
-                self.rewatch().await;
-                config.left()
-            }
-            Err(_) => AGAIN,
-        }
     }
 
     /// Makes the run's endpoint again to show the token `config` now has, since iroh shows a relay the token an
