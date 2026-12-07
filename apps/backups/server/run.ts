@@ -50,6 +50,9 @@ export const MIGRATIONS = [
 // the round trips that cost. Whatever goes over every blob goes a page at a time too, each in a turn of its own: the
 // runtime stops a step that runs 50 ms without an `await`, which SQLite takes for some 10,000 rows.
 const PAGE = 1000;
+// How many changed blobs are read, hashed, uploaded, and committed to SQLite at once, so work is saved before a
+// Worker invocation's subrequest limit can be reached.
+const READ_BATCH = 200;
 const READS = 8;
 // How many objects are sent to the storage at once, and how big a blob is that's read again to send, rather than held
 // whole, so a Durable Object's memory stays bounded.
@@ -117,10 +120,13 @@ async function pool<T, R>(items: readonly T[], at: number, work: (item: T) => Pr
 
 const random = () => [...crypto.getRandomValues(new Uint8Array(16))].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
+/** Whether an error is Cloudflare Workers' per-invocation subrequest limit, which continues cleanly in the next alarm. */
+const isSubrequestLimit = (error: unknown) => /too many subrequests/i.test((error as Error)?.message ?? String(error));
+
 export class Run {
   readonly reach: Reach;
   /** The backup this holder is making, if any: gone with it, as the row of `run` isn't. */
-  #running: Promise<Made & { gone: number; orphans: number }> | null = null;
+  #running: Promise<(Made & { gone: number; orphans: number }) | "running"> | null = null;
 
   constructor(reach: Reach) {
     this.reach = reach;
@@ -178,6 +184,11 @@ export class Run {
       this.sql.exec("delete from run");
       return { ...made, gone, orphans };
     } catch (error) {
+      if (isSubrequestLimit(error)) {
+        // Carry on in the next Worker invocation (alarm) with a fresh subrequest budget; keep `run` and progress intact.
+        this.sql.exec("update run set at = ?", Date.now());
+        return "running";
+      }
       const text = (error as Error).message;
       this.failed(began, text);
       this.set("cut", began);
@@ -261,7 +272,21 @@ export class Run {
       const changed = mine.filter((one) => known.get(one.key) !== one.etag);
       const run = this.sql.exec<{ listed: number }>("select listed from run").one();
       this.reach.progress(`Backing up: ${run.listed + mine.length} blobs listed`);
-      const [read, sent] = changed.length ? await this.read(opened, changed) : [[], []];
+      let readCount = 0;
+      for (let at = 0; at < changed.length; at += READ_BATCH) {
+        const [read, sent] = await this.read(opened, changed.slice(at, at + READ_BATCH));
+        readCount += read.length;
+        if (sent.length) {
+          this.sql.exec("insert or ignore into objects (object, sha256, stored) select value->>'object', value->>'sha256', value->>'size' from json_each(?)", marks(sent));
+          this.sql.exec("update run set sent = sent + ?, sent_bytes = sent_bytes + ?", sent.length, sent.reduce((all, one) => all + one.size, 0));
+        }
+        if (read.length) {
+          this.sql.exec(
+            "insert or replace into blobs (key, tag, object, size, sha256, pass) select value->>'key', value->>'tag', value->>'object', value->>'size', value->>'sha256', ? from json_each(?)",
+            pass, marks(read),
+          );
+        }
+      }
 
       const last = listed.at(-1);
       const end = page.truncated ? last! : "\u{10FFFF}";
@@ -270,17 +295,9 @@ export class Run {
         "select count(*) as n from blobs where pass = ? and key > ? and key <= ? and key not in (select value from json_each(?))",
         pass, after, end, marks(listed),
       ).one().n;
-      if (read.length || gone || Date.now() - kept >= FLUSH || !page.truncated) {
-        this.sql.exec("insert or ignore into objects (object, sha256, stored) select value->>'object', value->>'sha256', value->>'size' from json_each(?)", marks(sent));
-        this.sql.exec(
-          "insert or replace into blobs (key, tag, object, size, sha256, pass) select value->>'key', value->>'tag', value->>'object', value->>'size', value->>'sha256', ? from json_each(?)",
-          pass, marks(read),
-        );
-        this.sql.exec("delete from blobs where pass = ? and key > ? and key <= ? and key not in (select value from json_each(?))", pass, after, end, marks(listed));
-        this.sql.exec(
-          "update run set listed = listed + ?, sent = sent + ?, sent_bytes = sent_bytes + ?",
-          mine.length, sent.length, sent.reduce((all, one) => all + one.size, 0),
-        );
+      if (readCount || gone || Date.now() - kept >= FLUSH || !page.truncated) {
+        if (gone) this.sql.exec("delete from blobs where pass = ? and key > ? and key <= ? and key not in (select value from json_each(?))", pass, after, end, marks(listed));
+        this.sql.exec("update run set listed = listed + ?", mine.length);
         if (page.truncated) this.set(`walked:${pass}`, last!);
         kept = Date.now();
       } else this.sql.exec("update run set listed = listed + ?", mine.length);

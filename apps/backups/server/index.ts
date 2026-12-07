@@ -47,7 +47,10 @@ export class Backups extends Actor<Bound> {
     this.#added();
     await this.ctx.storage.setAlarm(Date.now() + AGAIN);
     try {
-      return await this.run.now();
+      const done = await this.run.now();
+      // If the invocation hit Workers' subrequest limit and yielded cleanly, continue almost immediately in a fresh alarm.
+      if (done === "running" && !this.run.running()) await this.ctx.storage.setAlarm(Date.now() + 1_000);
+      return done;
     } finally {
       await this.#stand();
     }
@@ -69,7 +72,7 @@ export class Backups extends Actor<Bound> {
     const since = last ?? (added ? Number(added) : null);
     const overdue = every !== null && since !== null && now - since > every + OVERDUE;
     const state =
-      run ? (this.run.running() ? "backing_up" : "interrupted")
+      run ? (this.run.running() || now - run.at < AGAIN ? "backing_up" : "interrupted")
       : problem?.kind === "check" ? "changed"
       : problem ? "failed"
       : last === null ? "never"
