@@ -32,61 +32,15 @@ export const PEER_GRANT = "one/peer-grant/1\n";
 /** Peer grant lifetime in ms (revocations also invalidate earlier grants immediately via the R2 access stamp). */
 const PEER_GRANT_TTL = 5 * 60_000;
 
-/** What this edge signs before a D1 snapshot's JSON payload (`signSnapshot`), so it can't be taken for a call or key. */
-export const SNAPSHOT = "one/sign-in/snapshot/1\n";
-
 /** Domain prefix for signing the recovery-key-wrapped edge secret backup (`edge-secret.json`). */
 export const EDGE_SECRET_PREFIX = "one/sign-in/edge-secret/1\n";
 
-/** A D1 snapshot as `keep` writes it to the bucket: signed by this edge's key (`edgeKey`), which no server holds. */
-export interface Snapshot {
+/** Signed envelope stored in R2 for the recovery-key-wrapped edge secret (`edge-secret.json`). */
+export interface SignedEnvelope {
   version: 1;
   edge: string;
   payload: string;
   signature: string;
-}
-
-/** Signs `payload` (the JSON of the kept D1 tables) with this edge's key (`edgeKey`), which no server holds. */
-export async function signSnapshot(payload: string): Promise<Snapshot> {
-  const { key, public: edge } = await edgeKey();
-  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, text(SNAPSHOT + payload))));
-  return { version: 1, edge, payload, signature };
-}
-
-/**
- * Parses and verifies `raw` (a snapshot from the bucket) against `expectedEdge`, returning its tables if valid or
- * `null` if unsigned, malformed, signed by another key, or tampered with.
- */
-export async function verifySnapshot(raw: string, expectedEdge: string): Promise<Record<string, Record<string, unknown>[]> | null> {
-  let parsed: Partial<Snapshot>;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    return null;
-  }
-  if (
-    typeof parsed !== "object" ||
-    parsed === null ||
-    parsed.version !== 1 ||
-    typeof parsed.edge !== "string" ||
-    parsed.edge.toLowerCase() !== expectedEdge.toLowerCase() ||
-    typeof parsed.payload !== "string" ||
-    typeof parsed.signature !== "string"
-  ) {
-    return null;
-  }
-  if (!(await signedBy(parsed.edge.toLowerCase(), parsed.signature.toLowerCase(), SNAPSHOT + parsed.payload))) return null;
-  let tables: unknown;
-  try {
-    tables = JSON.parse(parsed.payload);
-  } catch {
-    return null;
-  }
-  if (typeof tables !== "object" || tables === null || Array.isArray(tables)) return null;
-  for (const rows of Object.values(tables as Record<string, unknown>)) {
-    if (!Array.isArray(rows) || rows.some((row) => typeof row !== "object" || row === null || Array.isArray(row))) return null;
-  }
-  return tables as Record<string, Record<string, unknown>[]>;
 }
 
 /** A call, as a device signed it: its `payload` is the call's JSON, `{name, arguments, at, nonce}`, as it was signed. */
@@ -578,7 +532,7 @@ async function verifiesOwnerXWing(signer: string, key: Uint8Array, signature: Ui
  * returning an edge-signed envelope suitable for R2 backup (`network/own/sign-in/edge-secret.json`).
  * Never exposes the plaintext secret; includes only the first 16 hex chars of its SHA-256 for verification.
  */
-export async function wrapEdgeSecret(recoveryXWing: string, signer: string, check: string): Promise<Snapshot> {
+export async function wrapEdgeSecret(recoveryXWing: string, signer: string, check: string): Promise<SignedEnvelope> {
   const bytes = unbase64(recoveryXWing);
   if (bytes.length !== X_WING_KEY + 64) throw new Error("Recovery X-Wing key has an invalid length.");
   const pubKey = bytes.slice(0, X_WING_KEY);
@@ -605,12 +559,12 @@ export async function wrapEdgeSecret(recoveryXWing: string, signer: string, chec
   return { version: 1, edge: edge.public, payload, signature };
 }
 
-/** Reports which source (`worker_secret` or `d1`) supplies `secret()`, plus public edge key and secret SHA-256 prefix (never the secret itself). */
-export async function secretInfo(): Promise<{ source: "worker_secret" | "d1"; edge: string; sha256: string }> {
+/** Reports which source (`worker_secret` or `local`) supplies `secret()`, plus public edge key and secret SHA-256 prefix (never the secret itself). */
+export async function secretInfo(): Promise<{ source: "worker_secret" | "local"; edge: string; sha256: string }> {
   const currentSecret = await secret();
   const edge = (await edgeKey()).public;
   const sha256 = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", text(currentSecret)))).slice(0, 16);
-  return { source: env.EDGE_SECRET ? "worker_secret" : "d1", edge, sha256 };
+  return { source: env.EDGE_SECRET ? "worker_secret" : "local", edge, sha256 };
 }
 
 /** Whether `signature` is the machine `device`'s over its X-Wing key `key`, as `client::sealed::x_wing` signs it. */

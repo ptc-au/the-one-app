@@ -32,6 +32,28 @@ function stagedCreate(name, create, names) {
   });
 }
 
+/**
+ * Drops `tables` in foreign-key-safe order (children before parents) so `DROP TABLE` never fails with
+ * "no such table" while SQLite validates child references under `pragma defer_foreign_keys = on`.
+ */
+function dropTables(sql, tables) {
+  const remaining = new Set(tables);
+  while (remaining.size > 0) {
+    const referenced = new Set();
+    for (const table of remaining) {
+      for (const fk of sql.exec("select \"table\" from pragma_foreign_key_list(?)", table).toArray()) {
+        if (fk.table !== table && remaining.has(fk.table)) referenced.add(fk.table);
+      }
+    }
+    const batch = [...remaining].filter((table) => !referenced.has(table));
+    if (batch.length === 0) batch.push([...remaining][0]);
+    for (const table of batch) {
+      sql.exec(`drop table ${quoteName(table)}`);
+      remaining.delete(table);
+    }
+  }
+}
+
 export async function takeMove(storage, message) {
   const { sql } = storage;
   sql.exec(STATE);
@@ -51,9 +73,9 @@ export async function takeMove(storage, message) {
     return storage.transactionSync(() => {
       if (get("from") !== from) {
         // What's staged is an earlier copy: this one replaces it. The database itself isn't touched until `finish`.
-        for (const { name } of sql.exec("select name from sqlite_schema where type = 'table' and substr(name, 1, 10) = ?", `${OWN}_`).toArray()) {
-          sql.exec(`drop table ${quoteName(name)}`);
-        }
+        sql.exec("pragma defer_foreign_keys = on");
+        const stale = sql.exec("select name from sqlite_schema where type = 'table' and substr(name, 1, 10) = ?", `${OWN}_`).toArray().map(({ name }) => name);
+        dropTables(sql, stale);
         sql.exec(`delete from ${OWN}`);
         const names = manifest.tables.map((table) => table.name);
         for (const table of manifest.tables) sql.exec(stagedCreate(table.name, table.create, names));
@@ -98,7 +120,8 @@ export async function takeMove(storage, message) {
       .exec("select type, name from sqlite_schema where type in ('table', 'view') and name not like 'sqlite_%' and name not like '_cf_%'")
       .toArray()
       .filter(({ name }) => !String(name).startsWith(OWN));
-    for (const { type, name } of live) sql.exec(`drop ${type} ${quoteName(name)}`);
+    for (const { name } of live.filter(({ type }) => type === "view")) sql.exec(`drop view ${quoteName(name)}`);
+    dropTables(sql, live.filter(({ type }) => type === "table").map(({ name }) => name));
     for (const table of manifest.tables) sql.exec(`alter table ${staging(table.name)} rename to ${quoteName(table.name)}`);
     for (const statement of manifest.after) sql.exec(statement);
     // A Durable Object's SQL takes no `pragma user_version`: how many migrations ran is in `migrations_ran`

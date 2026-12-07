@@ -163,8 +163,11 @@ for (const worker of workers) {
 
   config.account_id = account;
 
+  if (Array.isArray(config.r2_buckets)) {
+    config.r2_buckets = config.r2_buckets.map((b: Record<string, unknown>) => ({ ...b, bucket_name: bucket }));
+  }
+
   if (worker.kind === "edge") {
-    config.r2_buckets = (config.r2_buckets ?? []).map((b: Record<string, unknown>) => ({ ...b, bucket_name: bucket }));
     config.vars = { ...config.vars, ADDRESS: at.origin, ...(edgeInputs ? { INPUTS: edgeInputs } : {}) };
     config.routes = [{ pattern: at.hostname, custom_domain: true }];
   }

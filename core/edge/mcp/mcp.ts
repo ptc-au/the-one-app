@@ -62,10 +62,12 @@ declare global {
       typedOpened?(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
       sealedTo?(device: string, xWing: string, about: string, data: string): Promise<string>;
       wrapEdgeSecret?(xWing: string, signer: string, check: string): Promise<{ edge: string }>;
-      secretInfo?(): Promise<{ source: "worker_secret" | "d1"; edge: string; sha256: string }>;
+      secretInfo?(): Promise<{ source: "worker_secret" | "local"; edge: string; sha256: string }>;
       /** The token of `device`, signed by the edge's key (`one/token`). */
       token?(device: string): Promise<string>;
       spent?(key: string): Promise<boolean>;
+      /** Snapshots or restores the Sign-In Durable Object via the shared streaming snapshot format. */
+      move?(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>>;
     };
   }
 }

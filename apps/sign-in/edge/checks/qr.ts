@@ -16,17 +16,14 @@ export const env: Record<string, any> = { ANDROID_KEYS: [] };
 Bun.plugin({
   name: "cloudflare:workers",
   setup(build) {
-    build.module("cloudflare:workers", () => ({ loader: "object", exports: { env, waitUntil: (p: Promise<unknown>) => p?.catch?.(() => {}), WorkerEntrypoint: class {} } }));
+    build.module("cloudflare:workers", () => ({ loader: "object", exports: { env, waitUntil: (p: Promise<unknown>) => p?.catch?.(() => {}), WorkerEntrypoint: class {}, DurableObject: class {} } }));
   },
 });
 // What a Worker says to Telemetry (`traced.ts`) goes nowhere here.
 const log = console.log;
 console.log = (...said: unknown[]) => void (typeof said[0] === "string" && said[0].startsWith('{"telemetry"') ? null : log(...said));
 const { options, asked, expire } = await import("../auth.ts");
-const { SIGNED, edgeKey, verifySnapshot } = await import("../signed.ts");
-const { default: worker } = await import("../worker.ts");
-/** The ten minutes' jobs, as the cron trigger runs them. */
-const scheduled = worker.scheduled as () => Promise<void>;
+const { SIGNED } = await import("../signed.ts");
 
 const ORIGIN = "https://net.example";
 const SECRET = "x".repeat(32);
@@ -81,6 +78,7 @@ export function network(contended: string[], seed: (w: World) => Promise<void> =
     // The network's picture is kept, as the edge's first ten minutes made it (`pictures`).
     const blobs = new Map([["pictures/network", { data: "{}" }]]);
     env.DB = db;
+    env.EDGE_SECRET = SECRET;
     env.OWN = own(blobs, contended);
     env.NETWORK = { ...NETWORK };
     const auth = betterAuth({ ...options(ORIGIN, SECRET, db), logger: { disabled: true } });
@@ -453,54 +451,17 @@ export const scenarios: Scenario<World>[] = [
     },
   },
   {
-    // The ten minutes' jobs (`scheduled`) run as Alice removes her laptop. What's kept in the bucket of who's in
-    // (`keep`, `accounts.json`) holds every person and device the database held throughout, and once the jobs run again
-    // it's what the database holds.
-    name: "the ten minutes' jobs as a device is removed",
-    world: network(["user", "device", "session", "deviceCode", "accounts.json"], async (w) => {
-      const { adapter } = await w.auth.$context;
-      await adapter.create({ model: "device", data: { id: "d-laptop", userId: "u-alice", kind: "app", name: "Alice's laptop", createdAt: new Date() }, forceAllowId: true });
-    }),
-    requests: {
-      cron: async (w) => {
-        await scheduled();
-        return verifySnapshot(w.own.get("accounts.json")!.data, (await edgeKey()).public);
-      },
-      remove: (w) => ask(w, { ask: "remove_device", who: "alice", device: "d-laptop" }),
-    },
-    after: async (w, results) => {
-      await scheduled();
-      results.again = await verifySnapshot(w.own.get("accounts.json")!.data, (await edgeKey()).public);
-    },
-    crashes: 1,
-    loses: 1,
-    always: (r) => {
-      const { cron, again } = r.results;
-      if (cron?.threw && !unsure(r, "cron")) return `the ten minutes' jobs failed: ${cron.threw}`;
-      if (!unsure(r, "cron") && !cron) return "the bucket's copy didn't verify against the edge's signing key";
-      if (!again) return "the jobs run again didn't write a verified snapshot";
-      const ids = (rows: { id: string }[]) => rows.map((row) => row.id).sort().join(", ");
-      // Jobs that stopped, or weren't answered by D1, kept what they kept, and the next run keeps the rest.
-      for (const [table, held] of [["user", ["u-alice", "u-mallory"]], ["device", ["d-alice", "d-mallory"].map((name) => (r.world as World).phones![name].key)]] as const)
-        if (!unsure(r, "cron") && held.some((id) => !cron[table].some((row: { id: string }) => row.id === id))) return `the bucket's copy lost one of ${held.join(", ")}: it has ${ids(cron[table])}`;
-      if (ids(again.device) !== ids(query(r, "select id from device"))) return `the jobs run again kept devices ${ids(again.device)}`;
-      if (again.owner.map((row: { userId: string }) => row.userId).join(",") !== "u-alice") return `the bucket's copy lost owner: ${JSON.stringify(again.owner)}`;
-      return null;
-    },
-  },
-  {
-    // A server asks whose Alice's phone is, as each does of a device that calls it, while the ten minutes' jobs delete
-    // what ended.
-    name: "a server asks whose a phone is during the ten minutes' jobs",
+    // A server asks whose Alice's phone is while the expiry cron deletes ended sessions and device codes.
+    name: "a server asks whose a phone is during expiry cleanup",
     world: network(["user", "device", "session", "deviceCode"]),
     requests: {
-      cron: () => scheduled(),
+      cron: () => expire(),
       whose: (w) => ask(w, { ask: "whose", device: "d-alice" }),
     },
     crashes: 1,
     loses: 1,
     always: (r) => {
-      if (r.results.cron?.threw && !unsure(r, "cron")) return `the ten minutes' jobs failed: ${r.results.cron.threw}`;
+      if (r.results.cron?.threw && !unsure(r, "cron")) return `expiry cleanup failed: ${r.results.cron.threw}`;
       return r.results.whose?.who === "users/alice" || unsure(r, "whose") ? null : `Alice's phone was said to be ${JSON.stringify(r.results.whose)}`;
     },
   },

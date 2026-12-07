@@ -6,7 +6,7 @@
 // leaves the last good snapshot the one it points at. It's taken after a change by the object's one alarm, which is
 // whichever is sooner of its own work's and the snapshot's (`Snapshots.arm`). Restoring replays the lines through `takeMove`.
 import { dumpMove, takeMove } from "./actor/move.js";
-import { open, put, putStream, read, remove } from "./bucket.ts";
+import { open, put, putStream, read, remove, type BucketEnv } from "./bucket.ts";
 
 /**
  * How long a changed database waits for its next snapshot, in milliseconds: 15 minutes, so a database loses at most that
@@ -81,7 +81,7 @@ export class Snapshots {
   }
 
   /** Takes the snapshot if it's due: from the object's alarm. Failures back off into the future instead of re-arming a past time in a tight loop. */
-  async run(env: Env, dump: () => Promise<ReadableStream<Uint8Array>>): Promise<void> {
+  async run(env: BucketEnv, dump: () => Promise<ReadableStream<Uint8Array>>): Promise<void> {
     const due = await this.storage.get<number>("snapshot");
     const folder = await this.storage.get<Folder>("folder");
     if (due === undefined || due > Date.now() || folder === undefined) return;
@@ -111,13 +111,13 @@ const VERSIONS = 3;
 type Pointer = { v: 2; at: number; key: string; versions: string[] };
 
 /** The pointer, or null where there's none, or where the object is a snapshot of the first kind (the whole database gzipped in that one object), which every Actor has since replaced. */
-async function pointerOf(env: Env, folder: Folder): Promise<Pointer | null> {
+async function pointerOf(env: BucketEnv, folder: Folder): Promise<Pointer | null> {
   const bytes = await read(env, keyOf(folder));
   return bytes === null || bytes[0] !== 0x7b ? null : (JSON.parse(new TextDecoder().decode(bytes)) as Pointer);
 }
 
 /** Keeps the database `dump` gives in the bucket as the newest version, and the last few before it. */
-export async function keep(env: Env, folder: Folder, dump: () => Promise<ReadableStream<Uint8Array>>): Promise<Record<string, unknown>> {
+export async function keep(env: BucketEnv, folder: Folder, dump: () => Promise<ReadableStream<Uint8Array>>): Promise<Record<string, unknown>> {
   const at = Date.now();
   const key = `${keyOf(folder)}s/${at}`;
   const size = await putStream(env, key, (await dump()).pipeThrough(new CompressionStream("gzip")));
@@ -147,7 +147,7 @@ async function* linesOf(body: ReadableStream<Uint8Array>): AsyncGenerator<string
 }
 
 /** Puts the last snapshot back as the database, by the messages of a move `take` takes in. */
-export async function restore(env: Env, folder: Folder, take: (message: unknown) => Promise<Record<string, unknown>>, older = 0): Promise<Record<string, unknown>> {
+export async function restore(env: BucketEnv, folder: Folder, take: (message: unknown) => Promise<Record<string, unknown>>, older = 0): Promise<Record<string, unknown>> {
   const pointerKey = keyOf(folder);
   const pointer = await pointerOf(env, folder);
   if (pointer === null) throw new Error(`there's no snapshot of ${folder.app}'s ${folder.name} at ${pointerKey}`);
@@ -179,7 +179,7 @@ export async function restore(env: Env, folder: Folder, take: (message: unknown)
  * What a service's or an events Actor's Durable Object does with a message of a move: a snapshot or a restore, or
  * `takeMove`. `folder` is whose database the object keeps, which the message says (`prefix`, `name`) beside its `op`.
  */
-export async function moved(env: Env, storage: DurableObjectStorage, snapshots: Snapshots, app: string, message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
+export async function moved(env: BucketEnv, storage: DurableObjectStorage, snapshots: Snapshots, app: string, message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
   const folder = { prefix: String(message.prefix ?? ""), name: String(message.name ?? "network"), app };
   if (message.op === "snapshot") return keep(env, folder, async () => dumpMove(storage, await snapshots.own()));
   if (message.op === "restore") {

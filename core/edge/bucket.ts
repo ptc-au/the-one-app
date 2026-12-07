@@ -2,11 +2,13 @@
 // conditional writes, and a prefix's blobs moved to another name, as `bindings::moved` does on a server. S3 credentials
 // stay only where a presigned link is made (`network.ts`'s `presigner`).
 
+export type BucketEnv = { R2: R2Bucket };
+
 export type PageOptions = { prefix?: string; startAfter?: string; cursor?: string; limit?: number; delimiter?: string };
 export type ListedPage = { objects: { key: string; etag: string; size: number }[]; truncated: boolean; delimitedPrefixes: string[]; cursor?: string };
 
 /** One page of keys in the bucket, as R2's `list` answers (`artifacts.list`). */
-export async function page(env: Env, options: PageOptions): Promise<ListedPage> {
+export async function page(env: BucketEnv, options: PageOptions): Promise<ListedPage> {
   const listed = await env.R2.list({
     prefix: options.prefix,
     startAfter: options.startAfter,
@@ -23,13 +25,13 @@ export async function page(env: Env, options: PageOptions): Promise<ListedPage> 
 }
 
 /** A blob's metadata (`HEAD`), or `null` where there's none. */
-export async function head(env: Env, key: string): Promise<{ key: string; size: number; etag: string } | null> {
+export async function head(env: BucketEnv, key: string): Promise<{ key: string; size: number; etag: string } | null> {
   const found = await env.R2.head(key);
   return found && { key, size: found.size, etag: found.etag };
 }
 
 /** A blob's metadata and bytes (`GET`), or `null` where there's none. */
-export async function get(env: Env, key: string): Promise<{ key: string; size: number; etag: string; bytes: Uint8Array } | null> {
+export async function get(env: BucketEnv, key: string): Promise<{ key: string; size: number; etag: string; bytes: Uint8Array } | null> {
   const found = await env.R2.get(key);
   if (!found) return null;
   const bytes = new Uint8Array(await found.arrayBuffer());
@@ -37,7 +39,7 @@ export async function get(env: Env, key: string): Promise<{ key: string; size: n
 }
 
 /** A blob as a `Response` (`range` is a `Range` header's value), without buffering its body, or `null` where there's none. */
-export async function response(env: Env, key: string, range?: string): Promise<Response | null> {
+export async function response(env: BucketEnv, key: string, range?: string): Promise<Response | null> {
   const found = await env.R2.get(key, range ? { range: new Headers({ range }) } : {});
   if (!found) return null;
   const headers = new Headers();
@@ -51,7 +53,7 @@ export async function response(env: Env, key: string, range?: string): Promise<R
 }
 
 /** A blob's metadata and raw response (`GET`), without buffering its body, or `null` where there's none. */
-export async function open(env: Env, key: string): Promise<{ key: string; size: number; etag: string; response: Response } | null> {
+export async function open(env: BucketEnv, key: string): Promise<{ key: string; size: number; etag: string; response: Response } | null> {
   const found = await env.R2.get(key);
   if (!found) return null;
   return { key, size: found.size, etag: found.etag, response: new Response(found.body) };
@@ -59,7 +61,7 @@ export async function open(env: Env, key: string): Promise<{ key: string; size: 
 
 /** Writes `key` with optional `onlyIf` condition (`etagDoesNotMatch: "*"` or `etagMatches`). Returns `null` where it isn't met. */
 export async function putIf(
-  env: Env,
+  env: BucketEnv,
   key: string,
   body: Uint8Array | ReadableStream<Uint8Array>,
   options: { onlyIf?: { etagDoesNotMatch?: string; etagMatches?: string }; httpMetadata?: { contentType?: string }; size?: number } = {},
@@ -80,7 +82,7 @@ export async function putIf(
 }
 
 /** The keys that start with `prefix`, every page. */
-export async function list(env: Env, prefix: string): Promise<string[]> {
+export async function list(env: BucketEnv, prefix: string): Promise<string[]> {
   const keys: string[] = [];
   for (let cursor: string | undefined; ; ) {
     const listed = await env.R2.list({ prefix, cursor });
@@ -91,7 +93,7 @@ export async function list(env: Env, prefix: string): Promise<string[]> {
 }
 
 /** The blob `key`, or `null` where there's none. */
-export async function read(env: Env, key: string): Promise<Uint8Array | null> {
+export async function read(env: BucketEnv, key: string): Promise<Uint8Array | null> {
   const found = await env.R2.get(key);
   return found && new Uint8Array(await found.arrayBuffer());
 }
@@ -102,7 +104,7 @@ const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every(
  * Moves every blob under `from` to the same name under `to`, then removes it from `from`: one already at `to` is left
  * if it's the same (a move cut short, finished), and one that isn't stops it, removing nothing.
  */
-export async function moved(env: Env, from: string, to: string): Promise<void> {
+export async function moved(env: BucketEnv, from: string, to: string): Promise<void> {
   const keys = await list(env, from);
   for (const key of keys) {
     const at = `${to}${key.slice(from.length)}`;
@@ -116,17 +118,17 @@ export async function moved(env: Env, from: string, to: string): Promise<void> {
 }
 
 /** Removes the blobs `keys`: R2 deletes at most 1000 at once. */
-export async function removed(env: Env, keys: string[]): Promise<void> {
+export async function removed(env: BucketEnv, keys: string[]): Promise<void> {
   for (let start = 0; start < keys.length; start += 1000) await env.R2.delete(keys.slice(start, start + 1000));
 }
 
 /** Removes the blob `key`. */
-export async function remove(env: Env, key: string): Promise<void> {
+export async function remove(env: BucketEnv, key: string): Promise<void> {
   await env.R2.delete(key);
 }
 
 /** Writes the blob `key`, in place of what's there. */
-export async function put(env: Env, key: string, body: Uint8Array): Promise<void> {
+export async function put(env: BucketEnv, key: string, body: Uint8Array): Promise<void> {
   await env.R2.put(key, body);
 }
 
@@ -138,7 +140,7 @@ const PART = 8 * 1024 * 1024;
  * what fits in a part, else a multipart upload. R2 discards an upload that's never completed, as one that fails here.
  * Answers how many bytes it wrote.
  */
-export async function putStream(env: Env, key: string, body: ReadableStream<Uint8Array>): Promise<number> {
+export async function putStream(env: BucketEnv, key: string, body: ReadableStream<Uint8Array>): Promise<number> {
   let upload: R2MultipartUpload | undefined;
   const parts: R2UploadedPart[] = [];
   const part = async (bytes: Uint8Array) => {

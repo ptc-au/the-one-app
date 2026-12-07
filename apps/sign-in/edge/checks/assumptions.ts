@@ -64,36 +64,13 @@ export const assumptions: Assumption[] = [
     rulesOut: "two requests both changing one row by a condition only one of them should meet",
   },
   {
-    id: "d1-bound-only",
+    id: "do-sqlite-storage",
     says:
-      "A D1 database is reached only through the binding of a Worker it's bound to, or through Cloudflare's API with a token " +
-      "of the account's. So the edge's tables (who owns the network, people's devices, passkeys, grants, and the edge's " +
-      "`secret` that derives `edgeKey`) are read and changed only by what the edge's own code does: no server holds a token " +
-      "that reads or edits D1 or deploys the edge, which only the network's deployer (`core/edge/deployer/`) and a deploy " +
-      "by hand where releases are made do.",
-    doc: "https://developers.cloudflare.com/d1/worker-api/",
+      "The singleton SignIn Durable Object owns the network's sign-in SQLite database; `transactionSync` runs a batch as " +
+      "one atomic transaction, foreign keys are enforced, and `EDGE_SECRET` lives as a Worker secret rather than in SQLite.",
+    doc: "https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/",
     rulesOut:
-      "a server, even one holding the bucket's keys, writing D1's `owner`, `device`, or `passkey` tables directly, or " +
-      "reading D1's `secret` to forge a signed snapshot in `accounts.json`",
-  },
-  {
-    id: "workers-cron-triggers",
-    says:
-      "Cloudflare Workers Cron Triggers invoke the Worker's `scheduled` handler on the configured UTC cron schedule " +
-      "(`*/10 * * * *`), so `keep` snapshots D1's non-secret durable tables into the bucket even when no user request or " +
-      "server is running; invocations are at-least-once, which `keep` tolerates because writing the signed snapshot is " +
-      "idempotent.",
-    doc: "https://developers.cloudflare.com/workers/configuration/cron-triggers/",
-    rulesOut: "D1 changes never being snapshotted to the bucket while no HTTP requests reach sign-in",
-  },
-  {
-    id: "d1-select-snapshot",
-    says:
-      "A D1 `batch` of `SELECT` statements over the kept tables runs in one SQLite transaction (`d1-batch`), returning " +
-      "each row's SQLite TEXT/INTEGER/REAL/NULL values as JSON without needing Cloudflare's external `wrangler d1 export` " +
-      "API token inside the Worker.",
-    doc: "https://developers.cloudflare.com/d1/worker-api/d1-database/#batch",
-    rulesOut: "a snapshot capturing an `owner`, `passkey`, `device`, or `grant` row whose referenced `user` row is absent from the same snapshot",
+      "an external caller writing sign-in's `owner`, `device`, or `passkey` tables directly, or SQLite snapshots leaking `EDGE_SECRET`",
   },
 ];
 

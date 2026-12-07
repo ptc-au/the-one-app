@@ -21,14 +21,16 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { addOwner, edgeKey, holders, opened, owners, proves, sealedWith, signSnapshot, verifySnapshot, wrapEdgeSecret } from "./signed.ts";
+import { addOwner, edgeKey, holders, opened, owners, proves, sealedWith, wrapEdgeSecret } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
   namespace Cloudflare {
     /** Its bindings: its database and page, and what the edge gives every app's part (`core/edge/edge.js`). */
     interface Env {
-      DB: D1Database;
+      DB?: D1Database;
+      SIGN_IN: DurableObjectNamespace<import("./store.ts").SignIn>;
+      R2: R2Bucket;
       ASSETS: Fetcher;
       /** Which deployed version of this Worker this is (`version_metadata` in `wrangler.jsonc`). */
       VERSION: WorkerVersionMetadata;
@@ -68,8 +70,21 @@ declare global {
   }
 }
 
-/** Its database, with each statement a request runs said in its telemetry line (`traced.ts`). */
-export const DB = traced(() => env.DB);
+let activeDb: (() => D1Database) | undefined;
+let localSecretProvider: (() => Promise<string>) | undefined;
+
+/** Sets the database backing `DB` (used by the `SignIn` Durable Object). */
+export function useDatabase(get: () => D1Database) {
+  activeDb = get;
+}
+
+/** Sets the local-dev fallback secret provider (DO KV, never SQLite). */
+export function useLocalSecret(get: () => Promise<string>) {
+  localSecretProvider = get;
+}
+
+/** Database handle with statement tracing (`traced.ts`). */
+export const DB = traced(() => (activeDb ? activeDb() : env.DB!));
 
 /** What of Better Auth's database adapter is used here, whatever options it was made with. */
 type Adapter = Pick<DBAdapter, "findMany" | "findOne" | "create" | "update" | "delete" | "deleteMany" | "incrementOne">;
@@ -200,9 +215,9 @@ function browser(agent?: string | null) {
 }
 
 /** Roughly where a request came from, as Cloudflare places its address: "Brisbane, Queensland", or its country. */
-function whereFrom(request: Request | undefined) {
+export function whereFrom(request: Request | undefined) {
   const cf = (request as { cf?: { city?: string; region?: string; country?: string } } | undefined)?.cf;
-  return [cf?.city, cf?.region].filter(Boolean).join(", ") || cf?.country || null;
+  return [cf?.city, cf?.region].filter(Boolean).join(", ") || cf?.country || request?.headers.get("x-one-where") || null;
 }
 
 /** A user as relation tuples name them. Their name here is the part after `users/`. */
@@ -222,20 +237,20 @@ export const browserDevice = (session: string) => sha256(`browser\n${session}`);
 
 /**
  * Returns the edge root secret (64 hex chars) used to derive `edgeKey()`, `edgeXWing()`, and Better Auth signing keys.
- * Prefers the `EDGE_SECRET` Worker secret so losing D1 cannot lose the Vault wrapping key; falls back to D1's `secret`
- * table only when `EDGE_SECRET` is unset (e.g. local `wrangler dev` or before migration).
+ * Uses the `EDGE_SECRET` Worker secret in production, falling back to DO KV storage in local dev.
  */
 export async function secret() {
   if (env.EDGE_SECRET) return env.EDGE_SECRET;
-  const kept = await DB.prepare("select secret from secret").first<{ secret: string }>();
-  if (!kept) throw new Error("The sign-in Worker has no EDGE_SECRET and its database has no secret (apply migrations or set EDGE_SECRET)");
-  return kept.secret;
+  if (localSecretProvider) return localSecretProvider();
+  const kept = await DB.prepare("select secret from secret").first<{ secret: string }>().catch(() => null);
+  if (kept) return kept.secret;
+  throw new Error("The sign-in Worker has no EDGE_SECRET set");
 }
 
 /**
  * Wraps `secret()` to the network recovery key's verified X-Wing public key and stores the signed ciphertext
  * in R2 (`network/own/sign-in/edge-secret.json`) so backups include it. Also stores the public recovery X-Wing
- * descriptor in `setting` (which `KEPT` snapshots to `accounts.json`) so `keep()` can refresh the backup if needed.
+ * descriptor in `setting` so `ensureEdgeSecretBackup()` can refresh it if needed.
  */
 export async function backupEdgeSecret(xWing: string, signer: string, check: string) {
   const envelope = await wrapEdgeSecret(xWing, signer, check);
@@ -248,101 +263,35 @@ export async function backupEdgeSecret(xWing: string, signer: string, check: str
   return { edge: envelope.edge };
 }
 
-/**
- * The tables and non-secret columns that say who's in the network, who owns it, and what lets them in: its people, its
- * owners, their passkeys (with each one's `encryptedKey`, already HPKE-encrypted to the passkey's PRF key), their
- * devices, their grants, its settings (`domains`, `retired`, branding), and Vault items waiting on approval. They're
- * kept in this app's own artifact as `accounts.json` (`keep`), signed with this edge's Ed25519 key (`edgeKey`) so a
- * compromised server holding the bucket's keys cannot forge an owner, device, or passkey, and so Backups copies them
- * with the rest of the bucket.
- *
- * Secret-bearing and ephemeral tables (`secret`, `session`, `account`, `verification`, `jwks`, `oauth*`, `deviceCode`,
- * `invite`, `rateLimit`, `signedNonce`) are never written: after a restore, people sign in again with their passkeys,
- * Google relinks by verified email, and assistants re-authorize. Order matches foreign keys (`user` first).
- */
-export const KEPT = {
-  user: ["id", "name", "email", "emailVerified", "image", "createdAt", "updatedAt", "called", "was", "keyed", "googleSince"],
-  owner: ["userId", "createdAt"],
-  passkey: ["id", "name", "publicKey", "userId", "credentialID", "counter", "deviceType", "backedUp", "transports", "createdAt", "aaguid", "prfKey", "encryptedKey", "replaces", "device"],
-  device: ["id", "userId", "kind", "name", "createdAt", "command"],
-  grant: ["id", "userId", "device", "tool", "arguments", "name", "createdAt"],
-  setting: ["name", "value"],
-  vaultWaiting: ["artifact", "since"],
-} as const;
-
-type KeptTable = keyof typeof KEPT;
-const KEPT_TABLES = Object.keys(KEPT) as KeptTable[];
-
-/**
- * Keeps the database's non-secret durable tables (`KEPT`) in the bucket as a signed snapshot (`accounts.json`),
- * writing only when they changed. Because Ed25519 signatures are deterministic, an unchanged database produces the
- * exact same bytes and skips the bucket write.
- *
- * If D1 has no users yet and `accounts.json` exists in the bucket, it restores from `accounts.json` ONLY if its
- * signature verifies under THIS edge's key (`edgeKey`). Any unsigned, tampered, or differently-signed snapshot is
- * refused without touching D1 or clobbering `accounts.json` (a lost D1 with a new secret is restored explicitly with
- * `one restore --d1 ... --edge-key / --recovery-key-from`). The edge calls this every ten minutes (`wrangler.jsonc`).
- */
-export async function keep() {
-  // Its statements are said with the cron's, as `update` calls it back from the edge's Worker (`bound`).
+/** Refreshes `network/own/sign-in/edge-secret.json` in R2 if a recovery X-Wing key is configured and the backup is missing or stale. */
+export async function ensureEdgeSecretBackup() {
+  const recoveryRow = await DB.prepare("select value from setting where name = 'recovery_x_wing'").first<{ value: string }>();
+  if (!recoveryRow?.value) return;
+  let parsed: { xWing?: string; signer?: string; check?: string } | null = null;
+  try {
+    parsed = JSON.parse(recoveryRow.value);
+  } catch {
+    console.log(JSON.stringify({ telemetry: { error: "Invalid recovery_x_wing JSON in sign-in setting table" } }));
+    return;
+  }
+  if (!parsed?.xWing || !parsed?.signer || !parsed?.check) return;
+  const { xWing: rx, signer, check } = parsed;
   await env.OWN.update(
-    "accounts.json",
+    "edge-secret.json",
     bound(async (was: string | null) => {
-      const rows = await DB.batch(
-        KEPT_TABLES.map((table) => DB.prepare(`select ${KEPT[table].map((column) => `"${column}"`).join(", ")} from "${table}" order by rowid`)),
-      );
-      if (rows[0].results.length === 0) {
-        if (!was) return null;
-        const kept = await verifySnapshot(was, (await edgeKey()).public);
-        if (!kept || !kept.user?.length) {
-          console.log(JSON.stringify({ telemetry: { error: "Refused sign-in snapshot in accounts.json: signature did not verify for this edge" } }));
-          return was;
+      const currentEdge = (await edgeKey()).public;
+      if (was) {
+        try {
+          const existing = JSON.parse(was) as { edge?: string; payload?: string };
+          const inner = existing.payload ? (JSON.parse(existing.payload) as { check?: string; signer?: string }) : null;
+          if (existing.edge === currentEdge && inner?.check === check && inner?.signer === signer.toLowerCase()) return was;
+        } catch {
+          // Malformed existing backup; re-wrap cleanly below.
         }
-        const statements = KEPT_TABLES.flatMap((table) => {
-          const allowed = KEPT[table] as readonly string[];
-          return (kept[table] ?? []).map((row) => {
-            const columns = allowed.filter((column) => column in row);
-            const sql = `insert into "${table}" (${columns.map((column) => `"${column}"`).join(", ")}) values (${columns.map(() => "?").join(", ")})`;
-            return DB.prepare(sql).bind(...columns.map((column) => row[column]));
-          });
-        });
-        if (statements.length) await DB.batch(statements);
-        console.log(`Gave sign-in's database back its ${kept.user.length} people, as kept in the bucket`);
-        return was;
       }
-      const payload = JSON.stringify(Object.fromEntries(KEPT_TABLES.map((table, at) => [table, rows[at].results])));
-      return JSON.stringify(await signSnapshot(payload));
+      return JSON.stringify(await wrapEdgeSecret(rx, signer, check));
     }),
   );
-  // Keep `edge-secret.json` in R2 wrapped to the network's recovery X-Wing key if configured and missing/stale.
-  const recoveryRow = await DB.prepare("select value from setting where name = 'recovery_x_wing'").first<{ value: string }>();
-  if (recoveryRow?.value) {
-    let parsed: { xWing?: string; signer?: string; check?: string } | null = null;
-    try {
-      parsed = JSON.parse(recoveryRow.value);
-    } catch {
-      console.log(JSON.stringify({ telemetry: { error: "Invalid recovery_x_wing JSON in sign-in setting table" } }));
-    }
-    if (parsed?.xWing && parsed?.signer && parsed?.check) {
-      const { xWing: rx, signer, check } = parsed;
-      await env.OWN.update(
-        "edge-secret.json",
-        bound(async (was: string | null) => {
-          const currentEdge = (await edgeKey()).public;
-          if (was) {
-            try {
-              const existing = JSON.parse(was) as { edge?: string; payload?: string };
-              const inner = existing.payload ? (JSON.parse(existing.payload) as { check?: string; signer?: string }) : null;
-              if (existing.edge === currentEdge && inner?.check === check && inner?.signer === signer.toLowerCase()) return was;
-            } catch {
-              // Malformed existing backup; re-wrap cleanly below.
-            }
-          }
-          return JSON.stringify(await wrapEdgeSecret(rx, signer, check));
-        }),
-      );
-    }
-  }
 }
 
 /**
@@ -1086,6 +1035,11 @@ const androidOrigins = () =>
 const authFor = (origin: string, secret: string, name?: string) => betterAuth(options(origin, secret, DB, name));
 export type Auth = ReturnType<typeof authFor>;
 const auths = new Map<string, Auth>();
+
+/** Clears cached Better Auth instances (e.g. after network rename or snapshot restore). */
+export function clearAuths() {
+  auths.clear();
+}
 
 /**
  * Better Auth for the network at `origin`, made once for as long as this Worker stays loaded. A promise made in one

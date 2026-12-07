@@ -5,10 +5,17 @@
   // Which request each statement is of, said in its telemetry line (`traced.ts`): Node's AsyncLocalStorage.
   "compatibility_flags": ["nodejs_als"],
   "workers_dev": false,
-  // Its accounts: who has signed in, their passkeys, and the devices and assistants they let act as them. Its tables
-  // are made by its migrations, which the edge's deploy applies (`generate.ts` writes Better Auth's).
+  // Sign-In Durable Object: stores accounts, passkeys, devices, grants, and sessions in SQLite,
+  // backed up by the shared streaming R2 snapshots (`core/edge/snapshots.ts`).
+  "durable_objects": {
+    "bindings": [{ "name": "SIGN_IN", "class_name": "SignIn" }],
+    "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["SignIn"] }],
+  "r2_buckets": [{ "binding": "R2", "bucket_name": "network" }],
+  // Legacy D1 binding kept temporarily for Phase 1 one-time auto-migration into the SignIn DO.
   "d1_databases": [{ "binding": "DB", "database_name": "network-sign-in", "migrations_dir": "migrations" }],
-  // Its people, passkeys and devices are kept in the bucket every ten minutes, where they changed (`keep` in `auth.ts`).
+  // Cleans up expired sessions and device codes every ten minutes (`expire` in `store.ts`).
   "triggers": { "crons": ["*/10 * * * *"] },
   // Makes the pictures people set square and small (`pictures.ts`).
   "images": { "binding": "IMAGES" },

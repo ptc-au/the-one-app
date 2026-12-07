@@ -710,9 +710,10 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
   if (denied) throw fail(denied);
 
   const name = String(args.app ?? "");
+  const isSignIn = name === "sign-in";
   const isSvc = isService(name);
   let app: Built | null = null;
-  if (!isSvc) {
+  if (!isSvc && !isSignIn) {
     app = await deployDo(env, (d) => d.app(name));
     if (!app?.described) throw fail(`There's no app ${name} on this network`);
   }
@@ -720,7 +721,9 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
   let actors: string[];
   const purge = typeof args.subject === "string" && args.subject.startsWith("purge:");
   if (purge) args = { ...args, subject: String(args.subject).slice(6) };
-  if (typeof args.subject === "string") {
+  if (isSignIn) {
+    actors = ["network"];
+  } else if (typeof args.subject === "string") {
     actors = [isSvc ? args.subject : ownerOfApp(app!, args.subject)];
   } else {
     const keys = await bucket.list(env, "");
@@ -754,7 +757,10 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
       }
     }
     let answer: Json;
-    if (isSvc) {
+    if (isSignIn) {
+      if (!env.WHO?.move) throw new Error("Sign-In Worker does not support snapshots yet");
+      answer = await env.WHO.move({ op, prefix, name: "network", version: args.version });
+    } else if (isSvc) {
       answer = await service(env, true, { service: name, subject: actor, message: { op, prefix, name: actor, version: args.version } });
     } else {
       answer = await durable(env.ACTORS, `${name}/${actor}`, (a) =>
