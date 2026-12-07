@@ -106,13 +106,18 @@ const same = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every(
  */
 export async function moved(env: BucketEnv, from: string, to: string): Promise<void> {
   const keys = await list(env, from);
-  for (const key of keys) {
-    const at = `${to}${key.slice(from.length)}`;
-    const data = await read(env, key);
-    if (!data) continue;
-    if (await env.R2.put(at, data, { onlyIf: { etagDoesNotMatch: "*" } })) continue;
-    const there = await read(env, at);
-    if (there && !same(there, data)) throw new Error(`${at} is there already, and isn't the same`);
+  // A few at a time: one by one, a prefix of thousands of blobs takes minutes.
+  for (let start = 0; start < keys.length; start += 8) {
+    await Promise.all(
+      keys.slice(start, start + 8).map(async (key) => {
+        const at = `${to}${key.slice(from.length)}`;
+        const data = await read(env, key);
+        if (!data) return;
+        if (await env.R2.put(at, data, { onlyIf: { etagDoesNotMatch: "*" } })) return;
+        const there = await read(env, at);
+        if (there && !same(there, data)) throw new Error(`${at} is there already, and isn't the same`);
+      }),
+    );
   }
   await removed(env, keys);
 }
