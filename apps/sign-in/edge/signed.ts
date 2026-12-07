@@ -29,6 +29,9 @@ export const SIGNED = "one/signed/1\n";
 /** What this edge signs before a D1 snapshot's JSON payload (`signSnapshot`), so it can't be taken for a call or key. */
 export const SNAPSHOT = "one/sign-in/snapshot/1\n";
 
+/** Domain prefix for signing the recovery-key-wrapped edge secret backup (`edge-secret.json`). */
+export const EDGE_SECRET_PREFIX = "one/sign-in/edge-secret/1\n";
+
 /** A D1 snapshot as `keep` writes it to the bucket: signed by this edge's key (`edgeKey`), which no server holds. */
 export interface Snapshot {
   version: 1;
@@ -516,6 +519,57 @@ export async function secretOpened(sealed: string, server: string, published: st
   const { why, signer } = signed === undefined || signed === null ? { why: "nothing a device signed says it was asked" } : await asking(signed, owner);
   const resealed = await sealedTo(server, published, secretAbout(server), secret);
   return why ? { sealed: resealed, unproven: why, signer } : { sealed: resealed, signer };
+}
+
+/** Verifies that `signature` is `signer`'s Ed25519 signature over the owner recovery X-Wing public key. */
+async function verifiesOwnerXWing(signer: string, key: Uint8Array, signature: Uint8Array) {
+  if (!/^[0-9a-f]{64}$/.test(signer) || signature.length !== 64) return false;
+  try {
+    const verifying = await crypto.subtle.importKey("raw", hexToBytes(signer), "Ed25519", false, ["verify"]);
+    return await crypto.subtle.verify("Ed25519", verifying, signature, new Uint8Array([...text("one/encryption/1/owner-x-wing\n"), ...key]));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Wraps the current edge wrapping secret (`secret()`) to the network recovery key's X-Wing public key,
+ * returning an edge-signed envelope suitable for R2 backup (`network/own/sign-in/edge-secret.json`).
+ * Never exposes the plaintext secret; includes only the first 16 hex chars of its SHA-256 for verification.
+ */
+export async function wrapEdgeSecret(recoveryXWing: string, signer: string, check: string): Promise<Snapshot> {
+  const bytes = unbase64(recoveryXWing);
+  if (bytes.length !== X_WING_KEY + 64) throw new Error("Recovery X-Wing key has an invalid length.");
+  const pubKey = bytes.slice(0, X_WING_KEY);
+  const sig = bytes.slice(X_WING_KEY);
+  if (!(await verifiesOwnerXWing(signer.toLowerCase(), pubKey, sig))) {
+    throw new Error("Recovery X-Wing key signature did not verify against signer.");
+  }
+  const currentSecret = await secret();
+  const edge = await edgeKey();
+  const recipientPublicKey = await xWing.kem.deserializePublicKey(pubKey.slice().buffer);
+  const info = text(`${EDGE_SECRET_PREFIX}${edge.public}`);
+  const sealed = await xWing.seal({ recipientPublicKey, info }, text(currentSecret));
+  const sealedB64 = base64(new Uint8Array([...X_WING, ...new Uint8Array(sealed.enc), ...new Uint8Array(sealed.ct)]));
+  const hash = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", text(currentSecret)))).slice(0, 16);
+  const payload = JSON.stringify({
+    version: 1,
+    edge: edge.public,
+    check,
+    signer: signer.toLowerCase(),
+    sha256: hash,
+    sealed: sealedB64,
+  });
+  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", edge.key, text(EDGE_SECRET_PREFIX + payload))));
+  return { version: 1, edge: edge.public, payload, signature };
+}
+
+/** Reports which source (`worker_secret` or `d1`) supplies `secret()`, plus public edge key and secret SHA-256 prefix (never the secret itself). */
+export async function secretInfo(): Promise<{ source: "worker_secret" | "d1"; edge: string; sha256: string }> {
+  const currentSecret = await secret();
+  const edge = (await edgeKey()).public;
+  const sha256 = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", text(currentSecret)))).slice(0, 16);
+  return { source: env.EDGE_SECRET ? "worker_secret" : "d1", edge, sha256 };
 }
 
 /** Whether `signature` is the machine `device`'s over its X-Wing key `key`, as `client::sealed::x_wing` signs it. */

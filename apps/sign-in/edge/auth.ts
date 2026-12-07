@@ -21,7 +21,7 @@ import Bowser from "bowser";
 import * as z from "zod";
 import { keepGoogle, keepNetwork, MOST, removeAll, setOwn } from "./pictures.ts";
 import { bound, traced } from "./traced.ts";
-import { addOwner, edgeKey, holders, opened, owners, proves, sealedWith, signSnapshot, verifySnapshot } from "./signed.ts";
+import { addOwner, edgeKey, holders, opened, owners, proves, sealedWith, signSnapshot, verifySnapshot, wrapEdgeSecret } from "./signed.ts";
 import type { AuthContext, BetterAuthOptions, BetterAuthPlugin, DBAdapter, GenericEndpointContext, User as AuthUser } from "better-auth";
 
 declare global {
@@ -58,6 +58,12 @@ declare global {
        */
       GOOGLE_CLIENT_ID?: string;
       GOOGLE_CLIENT_SECRET?: string;
+      /**
+       * Edge root wrapping secret (64 hex chars): derives `edgeKey()` and `edgeXWing()` and signs Better Auth sessions.
+       * Stored as a Worker secret so losing D1 never bricks Vault items; falls back to D1 `secret` table only when unset
+       * (local dev or before initial secret migration).
+       */
+      EDGE_SECRET?: string;
     }
   }
 }
@@ -215,14 +221,31 @@ export const assistant = (client: string, user: string) => sha256(`${client}\n${
 export const browserDevice = (session: string) => sha256(`browser\n${session}`);
 
 /**
- * What signs this Worker's cookies and tokens, kept beside what it protects. It's made once, as the database's tables
- * are, by its migrations at deploy (`migrations/`): a request only reads it, which D1 retries itself where it fails
- * for a moment.
+ * Returns the edge root secret (64 hex chars) used to derive `edgeKey()`, `edgeXWing()`, and Better Auth signing keys.
+ * Prefers the `EDGE_SECRET` Worker secret so losing D1 cannot lose the Vault wrapping key; falls back to D1's `secret`
+ * table only when `EDGE_SECRET` is unset (e.g. local `wrangler dev` or before migration).
  */
 export async function secret() {
+  if (env.EDGE_SECRET) return env.EDGE_SECRET;
   const kept = await DB.prepare("select secret from secret").first<{ secret: string }>();
-  if (!kept) throw new Error("The sign-in database has no secret: its migrations haven't been applied (`bun edge.js deploy`)");
+  if (!kept) throw new Error("The sign-in Worker has no EDGE_SECRET and its database has no secret (apply migrations or set EDGE_SECRET)");
   return kept.secret;
+}
+
+/**
+ * Wraps `secret()` to the network recovery key's verified X-Wing public key and stores the signed ciphertext
+ * in R2 (`network/own/sign-in/edge-secret.json`) so backups include it. Also stores the public recovery X-Wing
+ * descriptor in `setting` (which `KEPT` snapshots to `accounts.json`) so `keep()` can refresh the backup if needed.
+ */
+export async function backupEdgeSecret(xWing: string, signer: string, check: string) {
+  const envelope = await wrapEdgeSecret(xWing, signer, check);
+  const descriptor = JSON.stringify({ xWing, signer: signer.toLowerCase(), check });
+  await DB.prepare("insert or replace into setting (name, value) values ('recovery_x_wing', ?)").bind(descriptor).run();
+  await env.OWN.update(
+    "edge-secret.json",
+    bound(async () => JSON.stringify(envelope)),
+  );
+  return { edge: envelope.edge };
 }
 
 /**
@@ -291,6 +314,35 @@ export async function keep() {
       return JSON.stringify(await signSnapshot(payload));
     }),
   );
+  // Keep `edge-secret.json` in R2 wrapped to the network's recovery X-Wing key if configured and missing/stale.
+  const recoveryRow = await DB.prepare("select value from setting where name = 'recovery_x_wing'").first<{ value: string }>();
+  if (recoveryRow?.value) {
+    let parsed: { xWing?: string; signer?: string; check?: string } | null = null;
+    try {
+      parsed = JSON.parse(recoveryRow.value);
+    } catch {
+      console.log(JSON.stringify({ telemetry: { error: "Invalid recovery_x_wing JSON in sign-in setting table" } }));
+    }
+    if (parsed?.xWing && parsed?.signer && parsed?.check) {
+      const { xWing: rx, signer, check } = parsed;
+      await env.OWN.update(
+        "edge-secret.json",
+        bound(async (was: string | null) => {
+          const currentEdge = (await edgeKey()).public;
+          if (was) {
+            try {
+              const existing = JSON.parse(was) as { edge?: string; payload?: string };
+              const inner = existing.payload ? (JSON.parse(existing.payload) as { check?: string; signer?: string }) : null;
+              if (existing.edge === currentEdge && inner?.check === check && inner?.signer === signer.toLowerCase()) return was;
+            } catch {
+              // Malformed existing backup; re-wrap cleanly below.
+            }
+          }
+          return JSON.stringify(await wrapEdgeSecret(rx, signer, check));
+        }),
+      );
+    }
+  }
 }
 
 /**

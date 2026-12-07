@@ -9,8 +9,8 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { Code, problem, status } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, sealedTo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
-import { asked, assistant, at, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, sealedTo, secretInfo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { asked, assistant, at, backupEdgeSecret, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
   fetch: (request: Request, _env, ctx) => said(() => handle(request, ctx)),
@@ -265,6 +265,16 @@ export class Who extends WorkerEntrypoint {
 
   secretOpened(sealed: string, server: string, published: string, signed: unknown, owner: string) {
     return said(() => secretOpened(sealed, server, published, signed, owner), "Who/secretOpened");
+  }
+
+  /** Wraps the edge root secret to the network recovery key's X-Wing public key and stores it in R2 (`edge-secret.json`). */
+  wrapEdgeSecret(xWing: string, signer: string, check: string) {
+    return said(() => backupEdgeSecret(xWing, signer, check), "Who/wrapEdgeSecret");
+  }
+
+  /** Reports whether `EDGE_SECRET` Worker secret or D1 is active, plus edge public key and secret SHA-256 prefix (never the secret). */
+  secretInfo() {
+    return said(() => secretInfo(), "Who/secretInfo");
   }
 
   // Not on the prototype that other Workers call.

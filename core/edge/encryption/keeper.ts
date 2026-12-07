@@ -64,6 +64,10 @@ export class Encryption extends DurableObject<Env> {
       owns: async (of) => (await platform("owns", { subject: of })) === true,
       collect: async (hook) => ((await platform("hooks.collect", { hook, about: {} })) ?? {}) as Record<string, unknown>,
       said: (name, attributes) => console.log(JSON.stringify({ telemetry: { name, attributes } })),
+      backupEdgeSecret: async (xWing, signer, check) => {
+        if (!env.WHO?.wrapEdgeSecret) throw new Error("Sign-In Worker does not support wrapEdgeSecret yet.");
+        await env.WHO.wrapEdgeSecret(xWing, signer, check);
+      },
     };
   }
 

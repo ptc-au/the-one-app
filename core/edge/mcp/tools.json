@@ -1954,6 +1954,25 @@
       "slot"
      ]
     },
+    "owner_x_wing": {
+     "type": "object",
+     "properties": {
+      "check": {
+       "type": "string"
+      },
+      "signer": {
+       "type": "string"
+      },
+      "x_wing": {
+       "type": "string"
+      }
+     },
+     "required": [
+      "check",
+      "signer",
+      "x_wing"
+     ]
+    },
     "artifacts": {
      "type": "array",
      "items": {

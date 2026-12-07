@@ -44,6 +44,8 @@ export interface Deps {
   collect(hook: string): Promise<Record<string, unknown>>;
   /** Says in the network's telemetry. */
   said(name: string, attributes: Record<string, unknown>): void;
+  /** Wraps the edge root secret to the network's recovery X-Wing key and stores the backup in R2 (`network` subject only). */
+  backupEdgeSecret?(xWing: string, signer: string, check: string): Promise<void>;
 }
 
 /** A Durable Object's SQL, as the part these tools use of it. */
@@ -56,6 +58,8 @@ export const SCHEMA = [
   "create table asking (device text primary key, name text not null, x_wing text)",
   "create table owners (who text primary key, slot text not null)",
   "create table encrypted (artifact text primary key)",
+  "alter table key add column x_wing text",
+  "alter table key add column signer text",
 ];
 
 /** Whose an artifact is, by its name: `users/<name>`, `groups/<name>`, or `network`. */
@@ -205,20 +209,27 @@ async function key(deps: Deps, call: Call) {
   const subject = mine(call);
   const device = call.args.device ? holder(call, String(call.args.device)) : null;
   const actor = actorOf(call);
-  const known = deps.transaction((sql) => ({
-    keyedOwner: keyedIn(sql, subject),
-    check: text(rows(sql, `select "check" from key`)[0]?.check) ?? null,
-    slot: device ? (text(rows(sql, "select slot from devices where device = ?", device)[0]?.slot) ?? null) : null,
-    wrapped: actor ? (text(rows(sql, "select slot from owners where who = ?", actor)[0]?.slot) ?? null) : null,
-    devices: rows(sql, "select device, name from devices order by device"),
-    asking: rows(sql, "select device, name, x_wing from asking order by device"),
-    listed: rows(sql, "select artifact from encrypted").map((r) => r.artifact as string),
-  }));
+  const known = deps.transaction((sql) => {
+    const keyRow = rows(sql, `select "check", x_wing, signer from key`)[0];
+    return {
+      keyedOwner: keyedIn(sql, subject),
+      check: text(keyRow?.check) ?? null,
+      ownerXWing: text(keyRow?.x_wing) ?? null,
+      ownerSigner: text(keyRow?.signer) ?? null,
+      slot: device ? (text(rows(sql, "select slot from devices where device = ?", device)[0]?.slot) ?? null) : null,
+      wrapped: actor ? (text(rows(sql, "select slot from owners where who = ?", actor)[0]?.slot) ?? null) : null,
+      devices: rows(sql, "select device, name from devices order by device"),
+      asking: rows(sql, "select device, name, x_wing from asking order by device"),
+      listed: rows(sql, "select artifact from encrypted").map((r) => r.artifact as string),
+    };
+  });
   const access = await standings(deps, subject, known.keyedOwner, [...known.listed, ...(await artifactsOf(deps, subject))]);
   return {
     owner: known.keyedOwner,
     device,
     check: known.check,
+    owner_x_wing: known.ownerXWing,
+    owner_signer: known.ownerSigner,
     slot: known.slot,
     devices: known.devices,
     asking: known.asking,
@@ -253,8 +264,9 @@ async function store(deps: Deps, call: Call) {
   const check = text(args.check);
   const given = args.device && typeof args.device === "object" ? args.device : null;
   const wrapped = args.wrapped && typeof args.wrapped === "object" ? args.wrapped : null;
+  const ownerXWing = args.owner_x_wing && typeof args.owner_x_wing === "object" ? args.owner_x_wing : null;
   const actor = actorOf(call);
-  const { device, keyedOwner } = deps.transaction((sql) => {
+  const { device, keyedOwner, backup } = deps.transaction((sql) => {
     if (check !== undefined) checkedIn(sql, check);
     const device = given ? holdIn(sql, text(given.key) ?? "", text(given.name) ?? "", text(given.check) ?? "", text(given.slot) ?? "") : null;
     if (wrapped) {
@@ -264,8 +276,21 @@ async function store(deps: Deps, call: Call) {
       if (held !== (text(wrapped.check) ?? "")) throw refused(`That isn't ${whose(subject)} key.`);
       sql.exec("insert or replace into owners (who, slot) values (?, ?)", actor, wrapped.slot ?? null);
     }
-    return { device, keyedOwner: keyedIn(sql, subject) };
+    let backup: { xWing: string; signer: string; check: string } | null = null;
+    if (ownerXWing) {
+      const rx = text(ownerXWing.x_wing) ?? "";
+      const signer = (text(ownerXWing.signer) ?? "").toLowerCase();
+      const keyCheck = text(ownerXWing.check) ?? "";
+      if (!isBase64(rx) || !isKey(signer)) throw refused("Invalid recovery X-Wing key or signer.");
+      checkedIn(sql, keyCheck);
+      sql.exec("update key set x_wing = ?, signer = ? where id = 1", rx, signer);
+      if (subject === "network") backup = { xWing: rx, signer, check: keyCheck };
+    }
+    return { device, keyedOwner: keyedIn(sql, subject), backup };
   });
+  if (backup && deps.backupEdgeSecret) {
+    await deps.backupEdgeSecret(backup.xWing, backup.signer, backup.check);
+  }
   const artifacts = [];
   for (const each of Array.isArray(args.artifacts) ? args.artifacts : []) {
     const { artifact, was, choice } = parseChoice(each);
@@ -353,6 +378,11 @@ function internal(deps: Deps, call: Call) {
       return { devices: deps.transaction((sql) => rows(sql, "select device from devices order by device").map((r) => r.device as string)) };
     case "listed":
       return { artifacts: deps.transaction((sql) => rows(sql, "select artifact from encrypted order by artifact").map((r) => r.artifact as string)) };
+    case "owner_x_wing": {
+      const row = deps.transaction((sql) => rows(sql, `select "check", x_wing, signer from key`)[0]);
+      if (!row?.x_wing || !row?.signer || !row?.check) return { recovery: null };
+      return { recovery: { x_wing: String(row.x_wing), signer: String(row.signer), check: String(row.check) } };
+    }
     case "renamed": {
       // Updates Encryption's tables when `who` is renamed to `to`, run for `to`, `network` and each group (`scope`).
       const { scope, who, to } = call.args as { scope: string; who: string; to: string };

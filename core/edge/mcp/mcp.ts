@@ -58,6 +58,8 @@ declare global {
       vaultSealed?(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;
       typedOpened?(sealed: string, signed: unknown, owner: string): Promise<{ value: string; unproven?: string } | null>;
       sealedTo?(device: string, xWing: string, about: string, data: string): Promise<string>;
+      wrapEdgeSecret?(xWing: string, signer: string, check: string): Promise<{ edge: string }>;
+      secretInfo?(): Promise<{ source: "worker_secret" | "d1"; edge: string; sha256: string }>;
       /** The token of `device`, signed by the edge's key (`one/token`). */
       token?(device: string): Promise<string>;
       spent?(key: string): Promise<boolean>;

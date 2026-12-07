@@ -54,6 +54,7 @@ interface Live {
   percentage: number;
   tag?: string;
   build?: string;
+  secrets?: string[];
 }
 
 /** What's found before anything's deployed. */
@@ -181,7 +182,10 @@ class Cloudflare {
       if (!active) return null;
       const viewed = await this.ask(`${scripts}/versions/${active.version_id}`);
       const bound = viewed.resources?.bindings?.find((binding: { name: string }) => binding.name === "VERSION");
-      return { version: active.version_id, percentage: active.percentage, tag: viewed.annotations?.["workers/tag"], build: bound?.text };
+      const secrets = (viewed.resources?.bindings ?? [])
+        .filter((binding: { type?: string; name?: string }) => binding.type === "secret_text" && typeof binding.name === "string")
+        .map((binding: { name: string }) => binding.name);
+      return { version: active.version_id, percentage: active.percentage, tag: viewed.annotations?.["workers/tag"], build: bound?.text, secrets };
     } catch (error) {
       if (error instanceof Error && error.message.includes('"code":10007')) return null;
       throw error;
@@ -305,6 +309,22 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   const missing = (script?: string) => script !== undefined && script !== name && !there.includes(script);
   const without = durable.some(({ script_name }) => missing(script_name)) || (config.services ?? []).some(({ service }: { service: string }) => missing(service));
   const d1 = await databases(api, account, config.d1_databases ?? []);
+  // Ensure `network-sign-in` holds `EDGE_SECRET` as a Worker secret so D1 loss never bricks Vault items.
+  // Reuses the existing D1 `secret` row on migration so nothing needs re-sealing; generates a fresh 32-byte hex secret on brand-new networks.
+  if (name === "network-sign-in" && !secrets.EDGE_SECRET && !(live?.secrets ?? []).includes("EDGE_SECRET")) {
+    let existing: string | undefined;
+    if (d1[0]) {
+      const res = await api
+        .ask<{ results?: { secret?: string }[] }[]>(`/accounts/${account}/d1/database/${d1[0].id}/query`, {
+          method: "POST",
+          body: JSON.stringify({ sql: "SELECT secret FROM secret LIMIT 1" }),
+        })
+        .catch(() => null);
+      const found = res?.[0]?.results?.[0]?.secret;
+      if (typeof found === "string" && found.length >= 32) existing = found;
+    }
+    secrets.EDGE_SECRET = existing ?? bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
+  }
   const migrations = await migrationsFor(api, account, name, config.migrations ?? []);
   if (containers) await prepared(api, account, containers);
   const assets = config.assets ? await assetsUploaded(deploy, api, account, name, config, files) : undefined;
