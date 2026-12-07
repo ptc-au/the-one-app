@@ -372,15 +372,16 @@ jobs:
           set -euo pipefail
           curl -fsSL -o "$RUNNER_TEMP/dxc.zip" "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip"
           powershell -NoProfile -Command "Expand-Archive -Force -Path '$(cygpath -w "$RUNNER_TEMP/dxc.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/dxc")'"
-          dxc_dir=$(find "$RUNNER_TEMP/dxc" -name dxc.exe -path '*/x64/*' | head -1 | xargs dirname)
+          dxc_dir="$RUNNER_TEMP/dxc/bin/x64"
+          test -f "$dxc_dir/dxc.exe"
           echo "$(cygpath -w "$dxc_dir")" >> "$GITHUB_PATH"
-          "$dxc_dir/dxc.exe" --version
           if [[ -d "/c/Program Files (x86)/NSIS" ]]; then
             echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
           elif ! command -v makensis >/dev/null; then
             choco install nsis -y --no-progress
             echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
           fi
+          command -v magick >/dev/null || choco install imagemagick -y --no-progress
           curl -fsSL -o "$RUNNER_TEMP/jsign.jar" "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
       - name: Build, sign, and package Windows binaries
         env:
@@ -756,6 +757,7 @@ jobs:
             choco install nsis -y --no-progress
             echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
           fi
+          command -v magick >/dev/null || choco install imagemagick -y --no-progress
           curl -fsSL -o "$RUNNER_TEMP/jsign.jar" "https://github.com/ebourg/jsign/releases/download/${JSIGN_VERSION}/jsign-${JSIGN_VERSION}.jar"
       - name: Package, sign, and publish Windows installer
         env:
