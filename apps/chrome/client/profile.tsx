@@ -9,7 +9,7 @@ const look = styles({
   buttons: { flexDirection: "row", gap: tokens.grid[2] },
 })
 
-/** A profile, as `chrome-profiles_list` answers it. */
+/** A profile, as `chrome_profiles` answers it. */
 interface Profile {
   profile: string
   saved?: number
@@ -27,7 +27,7 @@ interface Props {
   close?: () => void
 }
 
-/** An update's state, as the server keeps it (chrome_profiles.ex's `@steps`). */
+/** An update's state, as the server keeps it (`STEPS` in the server's index.ts). */
 type State = "starting" | "opening" | "ready" | "saving" | "discarding" | "failed"
 // What a profile's row says while it's being updated.
 const SAYS: Record<State, string> = { starting: "Opening…", opening: "Opening…", ready: "Open now, save when you're done", saving: "Saving…", discarding: "Closing…", failed: "Couldn't open" }
@@ -36,9 +36,9 @@ const time = (at: number) => {
   const date = new Date(at)
   return `${date.getHours() % 12 || 12}:${String(date.getMinutes()).padStart(2, "0")} ${date.getHours() < 12 ? "am" : "pm"}`
 }
-/// The profile, as `chrome-profiles_list` answers it now, asked again whenever something changed.
+/// The profile, as `chrome_profiles` answers it now, asked again whenever something changed.
 function useProfile(props: Props) {
-  const profilesAnswer = createProjection(() => call("chrome-profiles_list", {}, { subject: props.subject }).then((text): { profiles: Profile[] } => JSON.parse(text)))
+  const profilesAnswer = createProjection(() => call("chrome_profiles", {}, { subject: props.subject }).then((text): { profiles: Profile[] } => JSON.parse(text)))
   const profiles = () => profilesAnswer.profiles
   changed(() => refresh(profilesAnswer))
   return () => profiles().find((p) => p.profile === props.item)
@@ -64,7 +64,7 @@ function useFinish(profile: () => string, subject?: string): Finish {
   const [busy, setBusy] = createSignal<"save" | "discard">()
   const finish = async (tool: "save" | "discard") => {
     setBusy(tool)
-    await call(`chrome-profiles_${tool}`, { profile: profile() }, { subject })
+    await call(`chrome_${tool}_profile`, { profile: profile() }, { subject })
       .then(() => toast(tool === "save" ? `Saved ${profile()}` : `Closed ${profile()} without saving`))
       // A save that fails says so on the update itself, with Try Again.
       .catch(tool === "save" ? () => {} : toast)
@@ -92,7 +92,7 @@ function Updating(props: { profile: Profile; subject?: string; finish: Finish })
   const u = () => p().updating!
   const subject = { subject: props.subject }
   const { busy, finish } = props.finish
-  const again = () => call("chrome-profiles_update", { profile: p().profile }, subject).catch(toast)
+  const again = () => call("chrome_update_profile", { profile: p().profile }, subject).catch(toast)
   const session = u().session
   // One function for as long as it's ready, so the list asked again doesn't connect to it again.
   const screen = (inputs: { action: string }) => call("chrome_screen", { session, ...inputs }, subject)
@@ -141,7 +141,7 @@ function Update(props: { profile: string; subject?: string }) {
   const [busy, setBusy] = createSignal(false)
   const update = async () => {
     setBusy(true)
-    await call("chrome-profiles_update", { profile: props.profile }, { subject: props.subject }).catch(toast)
+    await call("chrome_update_profile", { profile: props.profile }, { subject: props.subject }).catch(toast)
     setBusy(false)
   }
   return (
@@ -162,7 +162,7 @@ function Rename(props: Props) {
     const name = typed().trim()
     if (!name) return
     setBusy(true)
-    await call("chrome-profiles_rename", { profile: props.item, name }, { subject: props.subject })
+    await call("chrome_rename_profile", { profile: props.item, name }, { subject: props.subject })
       .then(() => (props.sheeted?.(), props.open?.(name)))
       .catch(toast)
     setBusy(false)
@@ -187,7 +187,7 @@ export default function ChromeProfile(props: Props) {
     const yes = await confirm({ heading: `Delete ${props.item}?`, text: "It's in Recently Deleted for 30 days, then gone, with everything signed in on it.", action: "Delete", destructive: true })
     if (!yes) return
     setDeleting(true)
-    await call("chrome-profiles_remove", { profile: props.item }, { subject: props.subject }).then(() => props.close?.()).catch(toast)
+    await call("chrome_remove_profile", { profile: props.item }, { subject: props.subject }).then(() => props.close?.()).catch(toast)
     setDeleting(false)
   }
   return (

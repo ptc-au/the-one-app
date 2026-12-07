@@ -2758,7 +2758,7 @@
     "like": "Accounts",
     "uses": [
       "settings",
-      "chrome-profiles"
+      "chrome"
     ],
     "taps": [
       "Personal"
@@ -2771,9 +2771,9 @@
         "items": [
           {
             "name": "Chrome profile: Personal",
-            "artifact": "chrome-profiles/personal",
+            "artifact": "chrome/personal",
             "kind": "app_item",
-            "type": "chrome-profiles/profile",
+            "type": "chrome/profile",
             "status": null,
             "fields": [],
             "hosts": [],
@@ -2784,8 +2784,8 @@
         "apps": [],
         "types": [
           {
-            "id": "chrome-profiles/profile",
-            "app": "chrome-profiles",
+            "id": "chrome/profile",
+            "app": "chrome",
             "title": "Chrome Profiles",
             "icon": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxMCAxMCI+PGNpcmNsZSBjeD0iNSIgY3k9IjUiIHI9IjUiIGZpbGw9IiNlOTEiLz48L3N2Zz4=",
             "trusted": true,
@@ -2803,7 +2803,7 @@
       "permissions_check": {
         "may": false
       },
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Personal",

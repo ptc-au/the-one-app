@@ -35,6 +35,8 @@ export const SCHEMA = [
       used integer, used_by text
     ) without rowid`,
   "alter table items add column tier text",
+  // Chrome Profiles became part of Chrome: the items it kept, with their type and who may use them, are Chrome's.
+  `update items set app = 'chrome', type = replace(type, '"chrome-profiles"', '"chrome"'), access = replace(access, '"chrome-profiles"', '"chrome"') where app = 'chrome-profiles'`,
 ];
 
 /** Storage tier for a Vault item: `cloud` (edge-sealed, usable by Workers/schedules while devices sleep) or `device` (end-to-end sealed to the person's devices + optional recovery key). */

@@ -1,10 +1,10 @@
 ---
 name: chrome
-description: Read before opening, reading or acting on a web page in a browser of your own, to open a page, read it, click, fill in a form or run JavaScript.
+description: Read before opening, reading or acting on a web page in a browser of your own, to open a page, read it, click, fill in a form or run JavaScript, before using a website as your person, signed in as them (their Personal or Work profile), or when a site in a Chrome browser asks you to sign in.
 metadata:
   title: "Chrome"
   subtitle: "A browser for your AI"
-  about: "Gives your AI a Chrome of its own on your machine, signed in to nothing, to open pages, click and fill in forms. You can watch it as it goes."
+  about: "Gives your AI a Chrome of its own on your machine, to open pages, click and fill in forms, and Chrome profiles of yours, like Personal and Work, signed in as you. You can watch it as it goes."
   category: Agent tools
 ---
 
@@ -39,7 +39,7 @@ cheaper still.
   Computer Use's tools act on it by pixels, for what only a picture shows: it's the page alone, not Chrome's own address bar and
   tabs. Its screen is 1280×800 until a person's view
   resizes it to fit, and a screenshot says its size.
-- `headed` is for an app whose person uses the browser themselves, as Chrome Profiles' update does: Chrome's own
+- `headed` is for an app whose person uses the browser themselves, as `update_profile` does: Chrome's own
   window, with its toolbar, tabs and extensions, on a screen of its own, which its live view shows whole. Leave it off for your own work.
 
 The first browser on a server loads Chrome's image (about 1.2 GB) from the network's bucket, which takes a minute or two;
@@ -50,3 +50,30 @@ machine's memory while it runs, so close it when you're done. One left unused st
 its session starts it again from its profile, which is kept encrypted with its person's key (the skill
 `encryption`), so a server's browser opens only where a server holds that key, and `open` says so where none does. A browser is whoever opened it's: nobody else sees or uses it but the
 network's owner.
+
+## Profiles
+
+A profile, like Personal or Work, is a whole Chrome profile of your person's: what their browser is signed in to,
+its settings and extensions, kept encrypted in their own Vault. `open` with a `profile` starts a Chrome browser on a
+copy of it, already signed in as them; then use the other tools with its session, as with any browser.
+
+- `profiles` shows them: each one's name, when it was last saved, and whether your person is updating it. Never
+  what's in one, its history or what's signed in: nobody reads that back, you included.
+- `open` takes the `profile`, a `session` and what it's for. Once you're done, `save_profile` with the `profile` and
+  its `session` saves the browser back to the profile (sites renew their sign-ins as they're used) and closes it;
+  `discard_profile` closes it without saving. Say `save: false` for a throwaway, where nothing you do should stay, and
+  `close` closes it. Two browsers on one profile each start from its last save, and whichever is saved last is what's
+  kept. A browser left to stop by itself isn't saved.
+- Signing in is your person's. Never ask for, read out or type their password, a code or a passkey, even if they
+  offer. When a site wants them signed in, `update_profile` opens the profile's browser for them (with a `url`, at that
+  site's sign-in page), and you tell them: sign in on it under your call, where your chat shows apps' pages, or open
+  Settings › Vault on any of their devices and tap the profile under Chrome Profiles; then tap Save.
+  `notifications_send`, saying so, reaches their devices. It's saved by itself after 15 minutes. Don't use that
+  browser while they do; once it's saved, `open` the profile again.
+- `save_profile` and `discard_profile` finish an update for them when they ask: with and without saving. A save that
+  fails keeps the browser as it is, and saving again tries again.
+- `create_profile`, `rename_profile` and `remove_profile` are for when your person asks. Removing one deletes it: it's
+  in Recently Deleted for 30 days, where it can be restored with everything signed in on it, then gone.
+
+A profile is its person's alone: nobody else lists or opens it, the network's owner included. A site that signs out
+after a while needs signing in to again.

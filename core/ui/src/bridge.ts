@@ -641,7 +641,7 @@ export const showRecoveryKey: typeof Page.showRecoveryKey = async ({ subject } =
 /// it. → whether the device holds their key now. Whose, as `showRecoveryKey` says.
 export const useRecoveryKey: typeof Page.useRecoveryKey = async ({ subject } = {}) => (await greeted, (await ask<{ done: boolean }>("one/recovery-key", { typed: true, subject })).done)
 
-/// `const { Summary } = await component("chrome-profiles", "profile")`: what another app's client exports
+/// `const { Summary } = await component("chrome", "profile")`: what another app's client exports
 /// (its client/package.json names it), as a module the client serves beside this app's page: its components, drawn
 /// here with what they're given. Where its server can't be reached, it's asked again as `call` asks (`requested`).
 export const component: typeof Page.component = async (app, name) => {

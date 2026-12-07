@@ -28,7 +28,7 @@ go. What matters:
 - What it requires. Its `requires/0` names the other apps whose tools it calls, each with why, and untrusted
   they're all it calls. Ask whether each makes sense for what it does: a notes app that requires `gmail` needs a
   reason you can see in its code. A requirement that reaches the person's devices, secrets or accounts
-  (`remote-shell`, `computer-use`, `vault`, `chrome-profiles`, sending email or messages) is something they're
+  (`remote-shell`, `computer-use`, `vault`, `chrome`, sending email or messages) is something they're
   handing it: name each one to them, and what it lets the app do, before they say yes. Trusted, it reaches the
   network as its server does: read where it sends data.
 - What the code does with it. Read every file of `server/`: each tool, what it does with its inputs, what it keeps

@@ -162,7 +162,7 @@ export const Video: typeof Page.Video = (props) => {
 export const Voice: typeof Page.Voice = (props) =>
   ((globalThis as { mutations?: Mutations }).mutations?.voice ? primitive("voice")(props) : null) as unknown as Element
 
-/// `<Frame src="chrome-profiles/client/profile.html#work" title="Work" style={look.fill} />`: another app's page, in
+/// `<Frame src="chrome/client/profile.html#work" title="Work" style={look.fill} />`: another app's page, in
 /// a sandbox of its own at its own app's address, which the client answers as that app's, as tall as its page says its content
 /// is where its style says no height. Only a trusted app's page shows one.
 export const Frame: typeof Page.Frame = (props) => {

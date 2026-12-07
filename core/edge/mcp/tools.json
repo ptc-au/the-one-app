@@ -3352,7 +3352,7 @@
  },
  {
   "name": "vault_save_from_browser",
-  "description": "Saves a secret from a browser of yours (Chrome's or Chrome Profiles' `session`) into the Vault without you\nseeing it, as a password manager's Save does: what elements on the page hold, or what's in a file the browser\ndownloaded, the whole of it or a value in its JSON. Into a new item, or one a save from a browser made, in the\nVault of whoever the call is for: yours, or a group's or the network's (`ONE_SUBJECT=groups/<name>`). The\nperson is notified, and sees who added it from where, with Undo. Answers each field's length and the first 8\nhex of its SHA-256, never its value. The download is deleted from the browser.\n",
+  "description": "Saves a secret from a browser of yours (a Chrome `session`) into the Vault without you\nseeing it, as a password manager's Save does: what elements on the page hold, or what's in a file the browser\ndownloaded, the whole of it or a value in its JSON. Into a new item, or one a save from a browser made, in the\nVault of whoever the call is for: yours, or a group's or the network's (`ONE_SUBJECT=groups/<name>`). The\nperson is notified, and sees who added it from where, with Undo. Answers each field's length and the first 8\nhex of its SHA-256, never its value. The download is deleted from the browser.\n",
   "inputSchema": {
    "type": "object",
    "properties": {

@@ -2,7 +2,7 @@
   "Profile, new": {
     "page": "client/index.html#/Work",
     "answers": {
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Work"
@@ -18,7 +18,7 @@
   "Profile, saved": {
     "like": "Profile, new",
     "answers": {
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Work",
@@ -36,7 +36,7 @@
   "Profile, opening": {
     "like": "Profile, new",
     "answers": {
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Work",
@@ -59,7 +59,7 @@
   "Profile, open on a computer": {
     "like": "Profile, new",
     "answers": {
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Work",
@@ -83,7 +83,7 @@
   "Profile, couldn't open": {
     "like": "Profile, new",
     "answers": {
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Work",
@@ -106,7 +106,7 @@
   "Profile, couldn't save": {
     "like": "Profile, new",
     "answers": {
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Work",
@@ -130,7 +130,7 @@
   "Profile, saving": {
     "like": "Profile, new",
     "answers": {
-      "chrome-profiles_list": {
+      "chrome_profiles": {
         "profiles": [
           {
             "profile": "Work",

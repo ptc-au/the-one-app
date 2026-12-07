@@ -193,7 +193,7 @@ const Adding = () => {
   )
 }
 
-/// A sheet closed as something in it is under way (a spinner), as Vault's and Chrome Profiles' are as they save, and
+/// A sheet closed as something in it is under way (a spinner), as Vault's and Chrome's profile update are as they save, and
 /// a button on the page under it that counts its presses.
 const Saving = () => {
   const [open, setOpen] = createSignal(false)

@@ -40,7 +40,7 @@ with `request`; only as a plain tool on a device (`one mcp`, `one vault set`) ke
   request's `hosts` too; new values typed for it make a new item, named as the request is or, where that name is taken,
   with a number after it. `list` says which item an allowed request was allowed with (`item`).
 - `save_from_browser` is how a secret you set up on a website gets in, as a password manager's Save does: an
-  OAuth client's secret, an API key, a key file. It takes it from a Chrome or Chrome Profiles `session` of yours,
+  OAuth client's secret, an API key, a key file. It takes it from a Chrome `session` of yours,
   straight from the browser, so it never reaches you: from elements on the page (`fields`, each with its `target`,
   as `snapshot` gives it, or a selector), or from a file the browser downloaded (`download`, by its name, the whole
   file or a `json` value in it, such as `web.client_secret`), which is deleted once it's saved. Save it the moment
@@ -181,7 +181,7 @@ list of types:
 
     export const types = onHook({
       hook: "vault.types",
-      handler: () => [{ name: "Chrome profile", section: "Chrome Profiles", prefix: "Chrome profile: ", component: "profile", create: { tool: "create", name: true } }],
+      handler: () => [{ name: "Chrome profile", section: "Chrome Profiles", prefix: "Chrome profile: ", component: "profile", create: { tool: "create_profile", name: true } }],
     });
 
 - `name` is one item of it, as a person reads it, and `prefix` what its items' names start with. An item the app
@@ -202,7 +202,7 @@ list of types:
 
 An item is in one of three states, which the Vault shows and the app that keeps it says, with `state`:
 only that app, never another with access to it, and never for a password. The app keeps its own detailed states
-(WhatsApp's linking, Chrome Profiles' update) and says only which of these it's in:
+(WhatsApp's linking, Chrome's profile update) and says only which of these it's in:
 
 - `ready`: usable, which shows nothing: fine is silent. Every item starts there, and a password is always there.
 - `busy`, with a `message` ("Saving…"): something's under way, shown as a spinner and it.
