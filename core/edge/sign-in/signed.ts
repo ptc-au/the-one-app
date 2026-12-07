@@ -26,6 +26,9 @@ async function signedBy(key: unknown, signature: unknown, message: string) {
 /** What a device signs, before the call it made, so its signature can't be taken for any other it makes (`one/ask/1`). */
 export const SIGNED = "one/signed/1\n";
 
+/** Domain prefix for edge-signed network member & device-access lists pushed to devices (`one/members/1`). */
+export const MEMBERS = "one/members/1\n";
+
 /** Domain prefix for edge-signed peer grants allowing one device to call another directly over iroh. */
 export const PEER_GRANT = "one/peer-grant/1\n";
 
@@ -135,6 +138,13 @@ export async function attest(who: string, device: string, name: string, args: Re
   const { key, public: by } = await edgeKey();
   const payload = JSON.stringify({ name, arguments: args, at: Date.now(), nonce: bytesToHex(randomBytes(16)), who, device });
   const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(SIGNED + payload))));
+  return { by, payload, signature };
+}
+
+/** Signs a network member & device-access directory payload with the edge signing key. */
+export async function signMembers(payload: string): Promise<Signed> {
+  const { key, public: by } = await edgeKey();
+  const signature = bytesToHex(new Uint8Array(await crypto.subtle.sign("Ed25519", key, new TextEncoder().encode(MEMBERS + payload))));
   return { by, payload, signature };
 }
 

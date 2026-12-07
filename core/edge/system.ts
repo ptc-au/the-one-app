@@ -9,10 +9,10 @@
 // environment secrets) require the app to be on the network-owner-approved `system` list, with only
 // the exact environment keys granted to it. Worker credentials (`BUCKET`, `ACCESS_KEY_ID`,
 // `SECRET_ACCESS_KEY`, etc.) are never exposed to any app.
-import { bumpAccessStamp, currentAccessStamp, onAccessChange, syncAccessStamp } from "./access.ts";
+import { currentAccessStamp, onAccessChange, syncAccessStamp } from "./access.ts";
 import * as bucket from "./bucket.ts";
 import type { Built } from "./deploy/deploy.ts";
-import { readBlob } from "./network.ts";
+import { broadcastAccessChanged, readBlob } from "./network.ts";
 
 /** Edge Worker secrets that no app — not even a system app — may ever read via `env.ENVIRONMENT`. */
 export const FORBIDDEN_ENV_KEYS = new Set([
@@ -217,6 +217,6 @@ export async function setSystemApp(
     if (wrote !== null) break;
   }
   cachedConfig = undefined;
-  await bumpAccessStamp(env);
+  await broadcastAccessChanged(env);
   return { app: appName, system, env: envKeys };
 }

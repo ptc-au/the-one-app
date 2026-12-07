@@ -44,10 +44,17 @@ declare global {
       /** The network's owners (`users/<name>`), and each person's app devices (`core/edge/sign-in/worker.ts`). */
       owners?(): Promise<string[]>;
       devices?(user?: string): Promise<{ id: string; who: string; name: string; command: string | null }[]>;
+      memberData?(): Promise<{
+        devices: { id: string; who: string; name: string; command: string | null }[];
+        owners: string[];
+        grants: { who: string; id: string; device: string; tool: string; arguments: Record<string, unknown> }[];
+      }>;
       /** A tool call the browser or assistant `device`, which is `who`'s, makes, signed for it (`client::signed`). */
       attest?(who: string, device: string, name: string, args: Record<string, unknown>): Promise<unknown>;
       /** A short-lived edge-signed grant allowing `caller` to call `target` directly over iroh. */
       peerGrant?(caller: string, target: string, who: string, stamp: string): Promise<unknown>;
+      /** Signs a network member & device-access directory payload with the edge signing key (`one/members/1`). */
+      signMembers?(payload: string): Promise<{ by: string; payload: string; signature: string }>;
       /** A value of the servers' environment sealed to the edge's key, and opened, for its name (`relay/presence.ts`). */
       environmentSealed?(name: string, value: string): Promise<string>;
       environmentOpened?(name: string, sealed: string): Promise<string | null>;
@@ -576,11 +583,11 @@ async function forward(
 async function issued(env: Env, call: Call, device: string, client?: { ctx?: ExecutionContext; user?: () => Promise<string | undefined> }) {
   const user = await client?.user?.();
   if (!user?.startsWith("users/") || user.includes("/links/") || !/^[0-9a-f]{64}$/.test(device) || !env.WHO?.token) return Response.json(shape.nobody(call.id, NOBODY));
-  const token = await env.WHO.token(device);
+  const [token, machine] = await Promise.all([env.WHO.token(device), env.WHO.machine?.().catch(() => undefined)]);
   const kept = keepDevice(env, user, device, (call.params as { build?: Record<string, unknown> } | undefined)?.build).catch((error) => console.log(JSON.stringify({ token: "the device's build wasn't kept", device, error: String(error) })));
   if (client?.ctx) client.ctx.waitUntil(kept);
   else await kept;
-  return Response.json(shape.reply(call.id, { token, who: user }));
+  return Response.json(shape.reply(call.id, { token, who: user, ...(machine?.edge && { edge: machine.edge }) }));
 }
 
 const CORE_SERVICES = ["permissions", "soft-delete", "encryption", "vault"];

@@ -2,7 +2,7 @@
 // update status (`/relay/update`), and release hook (`/relay/released`).
 import { syncAccessStamp } from "../access.ts";
 import { isKey, unsigned, verifiedKey } from "../ask.ts";
-import { admits, cachedDevice } from "../network.ts";
+import { admits, cachedDevice, signedMembers } from "../network.ts";
 import { followCore } from "../updater/core.ts";
 import { durable } from "../durable.ts";
 import { presence, SPEAKS } from "./common.ts";
@@ -26,6 +26,7 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/presence" || url.pathname === "/relay/seen") return handleSeen(env, request, url);
     if (url.pathname === "/relay/link") return handleLink(env, request);
+    if (url.pathname === "/relay/members") return handleMembers(env, request);
     if (url.pathname === "/relay/stamp") return handleStamp(env, request);
     if (url.pathname.startsWith("/relay/call/")) return handleCall(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
@@ -55,6 +56,15 @@ async function handleLink(env: Env, request: Request) {
   const stamp = await syncAccessStamp(env);
   if (stamp !== null) passed.headers.set("one-stamp", stamp);
   return durable(env.LINK, device, (link) => link.fetch(passed), { repeat: false });
+}
+
+async function handleMembers(env: Env, request: Request) {
+  const admitted = await admit(env, request, "");
+  if (admitted instanceof Response) return admitted;
+  const device = (request.headers.get("one-token") ?? "").split(".")[1] ?? admitted.key;
+  const members = await signedMembers(env, device);
+  if (!members) return refuse(403, "This device isn't authorized on this network");
+  return Response.json({ members }, { headers: { "cache-control": "no-store" } });
 }
 
 async function handleStamp(env: Env, request: Request) {

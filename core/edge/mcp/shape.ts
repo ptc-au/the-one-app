@@ -81,7 +81,7 @@ export function answered(answer: Json): Json {
 export const router = (build: string) => `ui://one/${build}/app.html`;
 
 /** An app's function as its manifest says it (`describe` in `core/runtime/js/runtime.js`). */
-export type Tool = { name?: string; export: string; kind: "query" | "mutation"; description?: string; args?: Json; returns?: Json; idempotent?: boolean; changes?: string[]; internal?: boolean; byLink?: boolean; noStore?: boolean; taskSupport?: string; [key: string]: Json };
+export type Tool = { name?: string; export: string; kind: "query" | "mutation"; description?: string; args?: Json; returns?: Json; idempotent?: boolean; changes?: string[]; internal?: boolean; byLink?: boolean; noStore?: boolean; taskSupport?: string; direct?: Json; [key: string]: Json };
 
 /** A screen, as `build.json` keeps it: its file, from `client/routes/`, and the tool it is the screen of where that isn't its path's (`tool`). */
 export type Route = { file: string; tool?: string | null; description?: string | null; args?: Json; [key: string]: Json };

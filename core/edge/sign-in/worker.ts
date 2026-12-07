@@ -13,6 +13,7 @@ import {
   peerGrant,
   sealedTo,
   secretInfo,
+  signMembers,
   token,
   vaultSealed,
   type Signed as SignedCall,
@@ -172,6 +173,10 @@ export class Who extends WorkerEntrypoint {
     return env.EDGE_SECRET ? peerGrant(caller, target, who, stamp) : signIn((s) => s.peerGrant(caller, target, who, stamp));
   }
 
+  signMembers(payload: string): Promise<SignedCall> {
+    return env.EDGE_SECRET ? signMembers(payload) : signIn((s) => s.signMembers(payload));
+  }
+
   vaultOpened(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean) {
     return signIn((s) => s.vaultOpened(artifact, field, sealed, signed, moving));
   }
@@ -234,6 +239,10 @@ export class Who extends WorkerEntrypoint {
 
   devices(user?: string): Promise<{ id: string; who: string; name: string; command: string | null }[]> {
     return signIn((s) => s.devices(user));
+  }
+
+  memberData() {
+    return signIn((s) => s.memberData());
   }
 
   token(device: string): Promise<string> {

@@ -77,16 +77,28 @@ export const desktopStatus = query({
   handler: async (_args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => ({ ...(await Desktop.status(env)), used: await lastUse(env) }),
 });
 
+function directAction(raw: JsonObject, ctx: CallContext): { action: string; inputs: JsonObject; used?: Use; waitSeconds?: number } {
+  if (raw.inputs !== undefined && typeof raw.inputs === "object" && raw.inputs !== null) {
+    return { action: String(raw.action), inputs: raw.inputs as JsonObject, used: raw.used as Use | undefined };
+  }
+  const { action, screen: _s, doing, seconds, ...rest } = raw as { action: string; screen?: string; doing?: string; seconds?: number } & JsonObject;
+  const realAction = action === "wait" ? "screenshot" : action;
+  const useInfo = !LOOKS.includes(realAction) || doing ? { by: ctx.caller.kind === "person" ? ctx.caller.user : null, doing: doing ?? null } : undefined;
+  return { action: realAction, inputs: rest, used: useInfo, waitSeconds: action === "wait" ? (seconds ?? 1) : undefined };
+}
+
 /** One of Computer Use's actions on this computer's screen, noting its use and formatting its result directly on the device. */
 export const desktopAct = mutation({
   internal: true,
-  args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
-  handler: async (args, env: Env<"DESKTOP" | "DEVICE" | "FILES">) => {
-    await noteUse(env, args.used as Use | undefined);
-    const done = (await Desktop.act(env, args.action, args.inputs as JsonObject)) as JsonObject & { png?: string };
-    if (args.action === "screenshot") return picture(done.png!);
-    if (args.action === "windows" || args.action === "elements") return done;
-    return { ...done, done: did(args.action, args.inputs as Parameters<typeof did>[1]) };
+  args: { type: "object", required: ["action"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
+  handler: async (args, env: Env<"DESKTOP" | "DEVICE" | "FILES">, ctx) => {
+    const { action, inputs, used: useInfo, waitSeconds } = directAction(args as JsonObject, ctx);
+    if (waitSeconds !== undefined) await new Promise((resolve) => setTimeout(resolve, Math.round(waitSeconds * 1000)));
+    await noteUse(env, useInfo);
+    const done = (await Desktop.act(env, action, inputs)) as JsonObject & { png?: string };
+    if (action === "screenshot") return picture(done.png!);
+    if (action === "windows" || action === "elements") return done;
+    return { ...done, done: did(action, inputs as Parameters<typeof did>[1]) };
   },
 });
 
@@ -107,11 +119,16 @@ export const phoneStatus = query({
 /** One of Computer Use's actions on this phone's screen, noting its use and formatting its result directly on the device. */
 export const phoneAct = mutation({
   internal: true,
-  args: { type: "object", required: ["action", "inputs"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
-  handler: async (args, env: Env<"ACCESSIBILITY" | "FILES">) => {
-    await noteUse(env, args.used as Use | undefined);
-    const done = (await env.ACCESSIBILITY.perform(args.action, args.inputs as JsonObject)) as { png?: string; done?: string };
-    return args.action === "screenshot" ? picture(done.png!) : { done: done.done ?? did(args.action, args.inputs as Parameters<typeof did>[1]) };
+  args: { type: "object", required: ["action"], properties: { action: { type: "string" }, inputs: { type: "object" }, used } },
+  handler: async (args, env: Env<"ACCESSIBILITY" | "FILES">, ctx) => {
+    const { action, inputs, used: useInfo, waitSeconds } = directAction(args as JsonObject, ctx);
+    const aimed = ["pid", "window_id", "element_token"].some((name) => inputs[name] !== undefined);
+    if (["windows", "elements", "set_value"].includes(action) || aimed) throw new RefusedError("Only a computer's own screen has windows and elements to aim at.");
+    if (["click", "double_click", "scroll"].includes(action) && (inputs.x === undefined || inputs.y === undefined)) throw new RefusedError("Give x and y: on a phone it's at a point.");
+    if (waitSeconds !== undefined) await new Promise((resolve) => setTimeout(resolve, Math.round(waitSeconds * 1000)));
+    await noteUse(env, useInfo);
+    const done = (await env.ACCESSIBILITY.perform(action, inputs)) as { png?: string; done?: string };
+    return action === "screenshot" ? picture(done.png!) : { done: done.done ?? did(action, inputs as Parameters<typeof did>[1]) };
   },
 });
 
@@ -467,9 +484,26 @@ const drive = (action: string) => (args: { screen: string; doing?: string } & Js
   return use(env, ctx, name, action, inputs, doing);
 };
 
+const directDesktop = (action: string) => ({
+  arg: "screen",
+  prefix: "computer-use/",
+  required: true,
+  export: { macos: "desktopAct", linux: "desktopAct", windows: "desktopAct" },
+  with: { action },
+}) as const;
+
+const directScreen = (action: string) => ({
+  arg: "screen",
+  prefix: "computer-use/",
+  required: true,
+  export: { macos: "desktopAct", linux: "desktopAct", windows: "desktopAct", android: "phoneAct" },
+  with: { action },
+}) as const;
+
 export const screenshot = query({
   description:
     "A picture of the screen as it is now, or with `pid` and `window_id` of one window of a computer's own screen, taken in the background as it is, behind whatever is in front. Its pixels are what the other tools' x and y count.",
+  direct: directScreen("screenshot"),
   args: act(window),
   returns: screenshotOut,
   handler: drive("screenshot"),
@@ -478,6 +512,7 @@ export const screenshot = query({
 export const windows = query({
   description:
     "A computer's own screen's windows, as Cua Driver's `list_windows` gives them: each one's `window_id`, `pid`, `app_name`, `title`, `bounds` and `z_index` (the highest is in front). Give `app` or `pid`: without either it lists every window on the computer.",
+  direct: directDesktop("windows"),
   args: act({
     app: { type: "string", description: "only the windows of apps whose name has this in it" },
     pid: { type: "integer", description: "only this process's windows" },
@@ -490,6 +525,7 @@ export const windows = query({
 export const elements = query({
   description:
     "One window's elements, read through accessibility in the background, as Cua Driver's `get_window_state` gives them: `tree_markdown`, a row `[N]` for each element you can act on, whose `element_token` is `<snapshot_id>:N`. A new read of the window replaces the last, and its tokens. Narrow a large window with `query`.",
+  direct: directDesktop("elements"),
   args: act(
     {
       ...window,
@@ -508,6 +544,7 @@ export const elements = query({
 
 export const click = mutation({
   description: "Click at a point, or on an element of a window (`element_token`) in the background.",
+  direct: directScreen("click"),
   args: act({ ...at, ...window, ...element, button: { type: "string", enum: ["left", "right", "middle"], description: "default left" } }),
   returns: doneOut,
   handler: drive("click"),
@@ -515,6 +552,7 @@ export const click = mutation({
 
 export const double_click = mutation({
   description: "Double-click at a point, or on an element of a window (`element_token`) in the background.",
+  direct: directScreen("double_click"),
   args: act({ ...at, ...window, ...element }),
   returns: doneOut,
   handler: drive("double_click"),
@@ -522,6 +560,7 @@ export const double_click = mutation({
 
 export const move = mutation({
   description: "Move the pointer to a point, as hovering does.",
+  direct: directScreen("move"),
   args: act(at, ["x", "y"]),
   returns: doneOut,
   handler: drive("move"),
@@ -529,6 +568,7 @@ export const move = mutation({
 
 export const drag = mutation({
   description: "Press at the first point, move through the rest and let go at the last.",
+  direct: directScreen("drag"),
   args: act(
     {
       path: { type: "array", minItems: 2, items: { type: "object", required: ["x", "y"], properties: at }, description: "the points, at least two" },
@@ -542,6 +582,7 @@ export const drag = mutation({
 
 export const scroll = mutation({
   description: "Scroll at a point.",
+  direct: directScreen("scroll"),
   args: act(
     {
       ...at,
@@ -558,6 +599,7 @@ export const scroll = mutation({
 
 export const type = mutation({
   description: "Type text where the focus is, or into a window or an element of it (`element_token`) in the background.",
+  direct: directScreen("type"),
   args: act({ text: { type: "string" }, ...window, ...element }, ["text"]),
   returns: doneOut,
   handler: drive("type"),
@@ -566,6 +608,7 @@ export const type = mutation({
 export const key = mutation({
   description:
     "Press keys: ctrl+l, Return, ctrl+shift+t, BackSpace; several, space between, one after another. Where the focus is, or to a window or an element of it (`element_token`) in the background.",
+  direct: directScreen("key"),
   args: act({ keys: { type: "string", description: "the keys, as xdotool names them" }, ...window, ...element }, ["keys"]),
   returns: doneOut,
   handler: drive("key"),
@@ -574,6 +617,7 @@ export const key = mutation({
 export const set_value = mutation({
   description:
     "Set an element's value in the background, as Cua Driver's `set_value` does: a text field's text, a slider's or a date's value, or the option of a pop-up menu whose title is `value`.",
+  direct: directDesktop("set_value"),
   args: act({ ...element, value: { type: "string" } }, ["element_token", "value"]),
   returns: doneOut,
   handler: drive("set_value"),
@@ -608,6 +652,7 @@ export const stream = mutation({
 
 export const wait = query({
   description: "Wait for the screen to settle, then give a screenshot.",
+  direct: directScreen("wait"),
   args: act({ seconds: { type: "number", minimum: 0.1, maximum: 10, description: "default 1" } }),
   returns: screenshotOut,
   handler: async (args, env: Dependencies, ctx) => {

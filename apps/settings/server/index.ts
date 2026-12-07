@@ -263,6 +263,7 @@ export const appInfo = query({
 export const wake_ups = query({
   description:
     "The events a device of yours wakes an agent on it about (`one events subscribe --device` there), each with what's woken but not its address, and whether they're switched off. Only the device's person adds or changes one, on the device itself.",
+  direct: { arg: "device", required: true, tool: "events_subscriptions" },
   args: { type: "object", required: ["device"], properties: { device: { type: "string", description: "The device's key" } } },
   returns: wakeUpsSchema,
   handler(args, env: Env<"DEVICES">) {
@@ -272,6 +273,7 @@ export const wake_ups = query({
 
 export const switch_wake_ups = mutation({
   description: "Switches all of a device's wake-ups off, or on again.",
+  direct: { arg: "device", required: true, tool: "events_switch" },
   args: {
     type: "object",
     required: ["device", "off"],

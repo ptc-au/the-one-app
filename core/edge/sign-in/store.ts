@@ -36,6 +36,7 @@ import {
   sealedTo,
   secretInfo,
   secretOpened,
+  signMembers,
   spent,
   token,
   typedOpened,
@@ -344,6 +345,43 @@ export class SignIn extends DurableObject<Cloudflare.Env> {
     }, "Who/devices");
   }
 
+  /** Returns all active app devices, network owners, and standing device grants in one SQLite round trip. */
+  memberData(): Promise<{
+    devices: { id: string; who: string; name: string; command: string | null }[];
+    owners: string[];
+    grants: { who: string; id: string; device: string; tool: string; arguments: Record<string, unknown> }[];
+  }> {
+    return this.#in(async () => {
+      const [devices, ownerRows, grantRows] = await Promise.all([
+        DB.prepare(`select device.id, user.name as who, device.name, device.command from device join user on user.id = device."userId" where device.kind = 'app'`).all<{
+          id: string;
+          who: string;
+          name: string;
+          command: string | null;
+        }>(),
+        DB.prepare(`select "user".name from owner join "user" on "user".id = owner."userId"`).all<{ name: string }>(),
+        DB.prepare(`select "user".name as who, "grant".id, "grant".device, "grant".tool, "grant".arguments from "grant" join "user" on "user".id = "grant"."userId"`).all<{
+          who: string;
+          id: string;
+          device: string;
+          tool: string;
+          arguments: string;
+        }>(),
+      ]);
+      return {
+        devices: devices.results.map((r) => ({ id: r.id, who: `users/${r.who}`, name: r.name, command: r.command ?? null })),
+        owners: ownerRows.results.map((r) => `users/${r.name}`),
+        grants: grantRows.results.map((r) => ({
+          who: `users/${r.who}`,
+          id: r.id,
+          device: r.device,
+          tool: r.tool,
+          arguments: JSON.parse(r.arguments || "{}"),
+        })),
+      };
+    }, "Who/memberData");
+  }
+
   device(origin: string, device: string): Promise<Signed | null> {
     return this.#in(async () => {
       const owner = await DB.prepare('select user.name from device join user on user.id = device."userId" where device.id = ?').bind(device).first<{ name: string }>();
@@ -388,6 +426,10 @@ export class SignIn extends DurableObject<Cloudflare.Env> {
 
   peerGrant(caller: string, target: string, userWho: string, stamp: string): Promise<SignedCall> {
     return this.#in(() => peerGrant(caller, target, userWho, stamp), "Who/peerGrant");
+  }
+
+  signMembers(payload: string): Promise<SignedCall> {
+    return this.#in(() => signMembers(payload), "Who/signMembers");
   }
 
   vaultSealed(artifact: string, field: string, value: string, hosts: string[], made?: number) {

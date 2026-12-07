@@ -7,8 +7,9 @@ import { bumpAccessStamp, currentAccessStamp, onAccessChange, syncAccessStamp, w
 import { durable } from "./durable.ts";
 import { LruCache } from "./lru.ts";
 import { front } from "./mcp/front.ts";
-import { originOf } from "./platform.ts";
+import { cachedDeployedApps, originOf } from "./platform.ts";
 import { presence } from "./relay/common.ts";
+import { systemGrantFor } from "./system.ts";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
 
 const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
@@ -85,19 +86,28 @@ export class Network extends WorkerEntrypoint<Env> {
     return unsigned(new Request(url, { headers }));
   }
 
-  /** Advances the global access stamp after a Sign-In change, drops removed device sockets, and notifies active peers. */
+  /** Advances the global access stamp after a Sign-In change, drops removed device sockets, and pushes fresh signed member lists. */
   async accessChanged(revoked?: { devices?: string[] }): Promise<void> {
-    const nextStamp = await bumpAccessStamp(this.env);
     const devices = revoked?.devices?.filter((d): d is string => typeof d === "string" && d.length > 0) ?? [];
-    const removed = new Set(devices);
-    const linked = await durable(this.env.PRESENCE, "network", (presence) => presence.linkedIds()).catch(() => [] as string[]);
-    const remaining = linked.filter((device) => !removed.has(device));
-    await Promise.allSettled([
-      ...devices.map((device) => durable(this.env.LINK, device, (link) => link.disconnect(device))),
-      ...(devices.length ? [durable(this.env.RELAY, "network", (relay) => relay.disconnect(devices))] : []),
-      ...remaining.map((device) => durable(this.env.LINK, device, (link) => link.accessChanged(nextStamp, devices))),
-    ]);
+    await broadcastAccessChanged(this.env, devices);
   }
+}
+
+/** Bumps the global access stamp, disconnects removed devices from Link & Relay, and pushes fresh signed member lists to remaining devices. */
+export async function broadcastAccessChanged(env: Env, devices: string[] = []): Promise<string> {
+  const nextStamp = await bumpAccessStamp(env);
+  const removed = new Set(devices);
+  const linked = await durable(env.PRESENCE, "network", (presence) => presence.linkedIds()).catch(() => [] as string[]);
+  const remaining = linked.filter((device) => !removed.has(device));
+  await Promise.allSettled([
+    ...devices.map((device) => durable(env.LINK, device, (link) => link.disconnect(device))),
+    ...(devices.length ? [durable(env.RELAY, "network", (relay) => relay.disconnect(devices))] : []),
+    ...remaining.map(async (device) => {
+      const members = await signedMembers(env, device, nextStamp).catch(() => null);
+      await durable(env.LINK, device, (link) => link.accessChanged(nextStamp, devices, members));
+    }),
+  ]);
+  return nextStamp;
 }
 
 /** Scoped R2 access for an app's edge Worker under `network/own/<app>/`. */
@@ -175,12 +185,88 @@ const deviceCache = new LruCache<string, CachedWho>(CACHE_CAP);
 let ownersCache: { value: string[]; until: number } | undefined;
 const devicesCache = new LruCache<string, ListedWhoDevice[]>(CACHE_CAP);
 const deviceBlobCache = new LruCache<string, Record<string, unknown>>(CACHE_CAP);
+type MemberData = {
+  devices: ListedWhoDevice[];
+  owners: string[];
+  grants: { who: string; id: string; device: string; tool: string; arguments: Record<string, unknown> }[];
+};
+let memberDataCache: { value: MemberData; until: number } | undefined;
 
 onAccessChange(() => {
   deviceCache.clear();
   ownersCache = undefined;
   devicesCache.clear();
+  memberDataCache = undefined;
 });
+
+/** Loads all active app devices, owners, and standing grants in one `WHO.memberData()` call, cached while the access stamp matches. */
+async function cachedMemberData(env: Env): Promise<MemberData | null> {
+  if (!env.WHO?.memberData) return null;
+  const stamp = await syncAccessStamp(env);
+  const now = Date.now();
+  if (stamp !== null && memberDataCache && memberDataCache.until > now) return memberDataCache.value;
+  const found = await env.WHO.memberData();
+  if (stamp !== null && currentAccessStamp() === stamp) {
+    memberDataCache = { value: found, until: now + LIST_TTL };
+  }
+  return found;
+}
+
+export type SignedMembers = { by: string; payload: string; signature: string };
+
+const OS_NAMES = new Set(["macos", "ios", "android", "linux", "windows"]);
+
+/**
+ * Builds and signs the per-device network member & access directory (`one/members/1`):
+ * - Owners receive all active app devices on the network; non-owners receive their own devices plus network owners' devices.
+ * - Includes current `owners`, approved `system_apps`, standing `grants` for this device's user, and the current R2 `stamp`.
+ * Returns `null` if `device` is revoked or sign-in signing is unavailable.
+ */
+export async function signedMembers(env: Env, device: string, knownStamp?: string): Promise<SignedMembers | null> {
+  if (!env.WHO?.signMembers) return null;
+  const stamp = knownStamp ?? (await syncAccessStamp(env));
+  if (stamp === null) return null;
+  const data = await cachedMemberData(env);
+  if (!data) return null;
+  const self = data.devices.find((d) => d.id === device);
+  if (!self) return null;
+  const owners = data.owners;
+  const ownerSet = new Set(owners);
+  const isOwner = ownerSet.has(self.who);
+  const visible = isOwner ? data.devices : data.devices.filter((d) => d.who === self.who || ownerSet.has(d.who));
+  const [devices, deployed] = await Promise.all([
+    Promise.all(
+      visible.map(async (d) => {
+        const info = await cachedDeviceBlob(env, `${d.who}/devices/${d.id}`);
+        const target = typeof info.target === "string" && info.target.length > 0 ? info.target : null;
+        const runs = target ? target.split("-")[0] : "";
+        const os = OS_NAMES.has(runs) ? runs : "web";
+        const name = (typeof info.name === "string" && info.name.length > 0 ? info.name : d.name) || d.id;
+        return { id: d.id, who: d.who, name, os };
+      }),
+    ),
+    cachedDeployedApps(env).catch(() => ({ apps: [], workers: [] })),
+  ]);
+  const systemApps: string[] = [];
+  for (const app of deployed.apps) {
+    if ((await systemGrantFor(env, app)).system) systemApps.push(app.id);
+  }
+  systemApps.sort();
+  const grants = data.grants
+    .filter((g) => g.who === self.who)
+    .map(({ id, device: dev, tool, arguments: args }) => ({ id, device: dev, tool, arguments: args }));
+  const payload = JSON.stringify({
+    version: 1,
+    who: self.who,
+    stamp,
+    at: Date.now(),
+    owners,
+    system_apps: systemApps,
+    devices,
+    grants,
+  });
+  return env.WHO.signMembers(payload);
+}
 
 /** Looks up which user owns `device` via `WHO.device`, cached per isolate while the global access stamp matches. */
 export async function cachedDevice(env: Env, origin: string, device: string): Promise<CachedWho | null> {

@@ -41,7 +41,7 @@ export const runCommand = mutation({
   internal: true,
   args: {
     type: "object",
-    required: ["command", "timeout"],
+    required: ["command"],
     properties: {
       command: { type: "string" },
       dir: { type: "string" },
@@ -57,9 +57,10 @@ export const runCommand = mutation({
     },
   },
   handler: async (args, env: Env<"SHELL" | "FILES" | "DEVICE">, ctx) => {
+    if (args.command.trim() === "") throw new RefusedError("Give a command");
     const secrets: Record<string, string> = {};
     for (const [name, { sealed, handle }] of Object.entries((args.secrets ?? {}) as Record<string, { sealed: string; handle: string }>)) secrets[name] = await env.DEVICE.open(sealed, handle);
-    const ran = await env.SHELL.run(args.command, { dir: args.dir, timeout: args.timeout, env: secrets });
+    const ran = await env.SHELL.run(args.command, { dir: args.dir, timeout: args.timeout ?? 60, env: secrets });
     const conceal = (said: string) =>
       Object.values(secrets).reduce((text, value) => (value === "" ? text : text.replaceAll(value, "<concealed>")), said);
     await log(env, ctx, { command: args.command, dir: args.dir ?? null, exit: ran.exit });
@@ -211,6 +212,7 @@ async function sealed(env: Env<"APPS">, secrets: Readonly<Record<string, string>
 export const run = mutation({
   description:
     'Run a shell command on one of your devices, as its owner, and wait for it to finish. Gives { exit, stdout, stderr }: exit 0 when it worked, and what it printed, the last 64 KB of each when longer. To leave a process running in the background after the call ends, start it detached with its output redirected (like "nohup python3 -m http.server 8123 >/tmp/http.log 2>&1 & echo $!"); stop it later with "kill <pid>". Only the call\'s own foreground process group (on Windows its process tree) is stopped if it times out. Every command is logged on the device it ran on. On Windows it runs in the session of the user the server runs as, so what it opens is on their screen.',
+  direct: { arg: "device", os: ["macos", "linux", "windows"], except: ["secrets"], export: "runCommand" },
   args: {
     type: "object",
     required: ["command"],

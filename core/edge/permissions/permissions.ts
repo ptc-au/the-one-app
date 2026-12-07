@@ -5,7 +5,7 @@
 // on Workers does (`actor/actor.ts`). Its data is the network's `permissions` database from the bucket
 // (`network/own/permissions/`), which `apps_move_data permissions` copies in byte for byte (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { bumpAccessStamp } from "../access.ts";
+import { broadcastAccessChanged } from "../network.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
 import { appsCall, firstOwner, hooksRun, permissionsTransferHooked, setNetworkOwner } from "../platform.ts";
@@ -119,7 +119,7 @@ export class Permissions extends DurableObject<Env> {
           value = await tool(host, name, args, who);
           break;
       }
-      if (!READ_ONLY.has(name)) await bumpAccessStamp(this.env);
+      if (!READ_ONLY.has(name)) await broadcastAccessChanged(this.env);
       return { value };
     } catch (error) {
       return { error: failure(error) };
@@ -129,7 +129,7 @@ export class Permissions extends DurableObject<Env> {
   /** Handles snapshot/restore messages, bumping the access stamp if permissions data was restored. */
   async move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
     const result = await moved(this.env, this.ctx.storage, this.#snapshots, "permissions", message);
-    if (message.op !== "snapshot" && typeof result.failed !== "string") await bumpAccessStamp(this.env);
+    if (message.op !== "snapshot" && typeof result.failed !== "string") await broadcastAccessChanged(this.env);
     return result;
   }
 

@@ -111,8 +111,23 @@ const cdpOf = (env: Env<"CHROME">, session: string): Cdp => (method, params) => 
 /** One tool, `tool`, done to the page, as `page.ts` says. */
 export const drive = mutation({
   internal: true,
-  args: { type: "object", required: ["session", "tool", "args"], properties: { session: sessionArg, tool: { type: "string" }, args: { type: "object" } } },
-  handler: (args, env: Env<"CHROME">) => act(cdpOf(env, args.session), args.tool, { ...(args.args as JsonObject), session: args.session }),
+  args: { type: "object", required: ["session", "tool"], properties: { session: sessionArg, tool: { type: "string" }, args: { type: "object" }, format: { type: "string" } } },
+  handler: async (args, env: Env<"CHROME">) => {
+    const raw = args as JsonObject;
+    let toolArgs: JsonObject;
+    if (raw.args !== undefined && typeof raw.args === "object" && raw.args !== null) {
+      toolArgs = raw.args as JsonObject;
+    } else {
+      const { session: _s, tool: _t, format: _f, ...rest } = raw;
+      toolArgs = rest;
+    }
+    const result = await act(cdpOf(env, args.session), args.tool, { ...toolArgs, session: args.session });
+    if (args.format === "screenshot") {
+      const shot = result as { png: string; mimeType: string };
+      return new ToolResult({ mimeType: shot.mimeType, size: Math.floor((shot.png.length * 3) / 4) }, [{ data: shot.png, mimeType: shot.mimeType }]);
+    }
+    return result;
+  },
 });
 
 /** One of a browser's screen's actions, by pixels. */
@@ -467,7 +482,7 @@ async function openBrowser(
       await ask(env, there, "launch", { session: args.session, headed, ...(userData ? { userData } : {}) });
     }
     const opened = args.url === undefined ? {} : await drives<{ text: string }>(env, args.session, "navigate", { url: args.url });
-    return { session: args.session, ...opened, ...(headed ? { window: there.machine } : {}) };
+    return { session: args.session, device: there.device, ...opened, ...(headed ? { window: there.machine } : {}) };
   } catch (why) {
     // A browser that couldn't start has nothing in it to carry on, so none is left, and `open` with the same session starts again.
     if (fresh) {
@@ -507,6 +522,7 @@ export const open = mutation({
     type: "object",
     properties: {
       session,
+      device: { type: "string", description: "The device key running this browser" },
       profile: profileArg,
       text: { type: "string", description: "What navigating to url said, if it was given" },
       window: { type: "string", description: "A headed browser on its person's own computer: the computer, by its name, where Chrome's window is" },
@@ -656,8 +672,19 @@ export const close = mutation({
   },
 });
 
+const directDrive = (tool: string, extra: Record<string, string> = {}) => ({
+  arg: "session",
+  from: "chrome_open",
+  key: "session",
+  deviceField: "device",
+  required: true,
+  export: "drive",
+  with: { tool, ...extra },
+}) as const;
+
 export const navigate = mutation({
   description: "Navigate to a URL.",
+  direct: directDrive("navigate"),
   args: { type: "object", required: ["session", "url"], properties: { session, url: { type: "string" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "navigate", args),
@@ -665,6 +692,7 @@ export const navigate = mutation({
 
 export const navigate_back = mutation({
   description: "Go back to the previous page in the history.",
+  direct: directDrive("navigate_back"),
   args: { type: "object", required: ["session"], properties: { session } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "navigate_back", args),
@@ -673,6 +701,7 @@ export const navigate_back = mutation({
 export const snapshot = query({
   description:
     "The page as its accessibility tree, in YAML, each element with a ref (like e12) that the other tools take as its `target`. Far cheaper than a screenshot, and what to act from.",
+  direct: directDrive("snapshot"),
   args: {
     type: "object",
     required: ["session"],
@@ -689,6 +718,7 @@ export const snapshot = query({
 
 export const click = mutation({
   description: "Click an element.",
+  direct: directDrive("click"),
   args: {
     type: "object",
     required: ["session", "target"],
@@ -707,6 +737,7 @@ export const click = mutation({
 
 export const hover = mutation({
   description: "Hover over an element.",
+  direct: directDrive("hover"),
   args: { type: "object", required: ["session", "target"], properties: { session, target, element } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "hover", args),
@@ -714,6 +745,7 @@ export const hover = mutation({
 
 export const type = mutation({
   description: "Type text into an editable element, replacing what's there.",
+  direct: directDrive("type"),
   args: {
     type: "object",
     required: ["session", "target", "text"],
@@ -732,6 +764,7 @@ export const type = mutation({
 
 export const fill_form = mutation({
   description: "Fill several fields of a form at once.",
+  direct: directDrive("fill_form"),
   args: {
     type: "object",
     required: ["session", "fields"],
@@ -758,6 +791,7 @@ export const fill_form = mutation({
 
 export const select_option = mutation({
   description: "Select options in a dropdown.",
+  direct: directDrive("select_option"),
   args: {
     type: "object",
     required: ["session", "target", "values"],
@@ -769,6 +803,7 @@ export const select_option = mutation({
 
 export const press_key = mutation({
   description: "Press a key, like ArrowLeft, Enter or a.",
+  direct: directDrive("press_key"),
   args: { type: "object", required: ["session", "key"], properties: { session, key: { type: "string" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "press_key", args),
@@ -776,6 +811,7 @@ export const press_key = mutation({
 
 export const wait_for = mutation({
   description: "Wait for text to appear or to go, or for some seconds to pass (at most 30), whichever is given.",
+  direct: directDrive("wait_for"),
   args: { type: "object", required: ["session"], properties: { session, text: { type: "string" }, textGone: { type: "string" }, time: { type: "number" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "wait_for", args),
@@ -783,6 +819,7 @@ export const wait_for = mutation({
 
 export const evaluate = mutation({
   description: "Run JavaScript in the page, and give what it returns.",
+  direct: directDrive("evaluate"),
   args: {
     type: "object",
     required: ["session", "function"],
@@ -799,6 +836,7 @@ export const evaluate = mutation({
 
 export const take_screenshot = query({
   description: "A picture of the page, or of one element. Use snapshot to act from; this is for what only a picture shows.",
+  direct: directDrive("take_screenshot", { format: "screenshot" }),
   args: {
     type: "object",
     required: ["session"],
@@ -824,6 +862,7 @@ export const take_screenshot = query({
 
 export const tabs = mutation({
   description: "List, open (new), close or select a tab. close and select take its index; new takes a url.",
+  direct: directDrive("tabs"),
   args: {
     type: "object",
     required: ["session", "action"],
@@ -835,6 +874,7 @@ export const tabs = mutation({
 
 export const handle_dialog = mutation({
   description: "Accept or dismiss the alert, confirm or prompt the page opened.",
+  direct: directDrive("handle_dialog"),
   args: { type: "object", required: ["session", "accept"], properties: { session, accept: { type: "boolean" }, promptText: { type: "string" } } },
   returns: said,
   handler: (args, env: Env<"DB" | "DEVICES">) => drives(env, args.session, "handle_dialog", args),

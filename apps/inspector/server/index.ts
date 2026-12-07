@@ -47,7 +47,15 @@ export const inspect = mutation({
   internal: true,
   args: { type: "object", properties: { op: { type: "string" }, args: anything, format: { type: "string" } }, required: ["op"] },
   handler: async (args, env: Env<"INSPECTOR">) => {
-    const answer = await env.INSPECTOR.call(args.op, (args.args ?? {}) as JsonObject);
+    const raw = args as JsonObject;
+    let opArgs: JsonObject;
+    if (raw.args !== undefined && typeof raw.args === "object" && raw.args !== null) {
+      opArgs = raw.args as JsonObject;
+    } else {
+      const { op: _op, format: _f, device: _d, ...rest } = raw;
+      opArgs = rest;
+    }
+    const answer = await env.INSPECTOR.call(args.op, opArgs);
     if (args.format === "drive") {
       return answer.pictures.length > 0
         ? new ToolResult(answer.result, answer.pictures.map((data) => ({ data, mimeType: "image/png" })))
@@ -147,9 +155,17 @@ async function drive(env: Env<"DEVICES">, args: { readonly device?: string } & J
 
 type Properties = { readonly [key: string]: JsonSchema };
 
+const directInspect = (op: string, format: "drive" | "snap" = "drive") => ({
+  arg: "device",
+  required: true,
+  export: "inspect",
+  with: { op, format },
+}) as const;
+
 function tool(op: string, readOnly: boolean, description: string, properties: Properties = {}, required?: readonly string[]) {
   const definition = {
     description,
+    direct: directInspect(op),
     args: { type: "object", properties: { ...properties, device, window }, ...(required ? { required } : {}) },
     returns: anything,
     handler: (args: { readonly device?: string } & JsonObject, env: Env<"DEVICES">) => drive(env, args, op),
@@ -163,6 +179,7 @@ export const queryNodes = query({
   name: "query",
   description:
     "The nodes that match a selector, each with its rect, the style and class it was given, its colours and lengths as the design tokens resolve them, and the source file:line of the JSX that made it where its build says.",
+  direct: directInspect("query"),
   args: { type: "object", properties: { ...selector, device, window } },
   returns: anything,
   handler: (args, env: Env<"DEVICES">) => drive(env, args, "query"),
@@ -170,6 +187,7 @@ export const queryNodes = query({
 
 export const snap = query({
   description: "A PNG of the window as drawn.",
+  direct: directInspect("snap", "snap"),
   args: { type: "object", properties: { device, window } },
   returns: { type: "object", properties: { mimeType: { type: "string" }, size: { type: "integer" } }, required: ["mimeType"] },
   handler: async (args, env: Env<"DEVICES">) =>
@@ -179,6 +197,7 @@ export const snap = query({
 export const profile = mutation({
   description:
     "Steps what moves on the paused clock and draws the frame at each time in `at` (ms from now: 0, 80, 200, 400 unless given), with a picture of each and what it cost: the JS mutations applied since the frame before, layout and paint time, draw calls and the glyph atlas's use. For checking an animation or a slow screen; the clock stays paused.",
+  direct: directInspect("profile"),
   args: {
     type: "object",
     properties: {

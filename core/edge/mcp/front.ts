@@ -228,9 +228,20 @@ async function seeing(env: Env, who: Principal, includeStore = false): Promise<B
 /** `tools/list`: One Core's tools plus every visible app's tools and screen routes. */
 async function toolList(env: Env, _input: Input, who: Principal, link: boolean, mode: string | undefined): Promise<Json[]> {
   const out: Json[] = [];
-  for (const app of (await seeing(env, who)).filter((app) => app.described)) {
+  const visible = (await seeing(env, who)).filter((app) => app.described);
+  const systemGrants = link ? [] : await Promise.all(visible.map((app) => systemGrantFor(env, app)));
+  for (let i = 0; i < visible.length; i++) {
+    const app = visible[i]!;
+    const isSystem = !link && systemGrants[i]?.system === true;
     for (const tool of app.described!.tools.filter((t) => t.internal !== true && (!link || t.byLink === true))) {
       const listed = mcp.listedTool(app.id, tool);
+      if (isSystem) {
+        if (tool.direct && typeof tool.direct === "object") {
+          listed._meta["one/device"] = { app: app.id, code: app.ui, ...tool.direct };
+        } else if (onDevice(app, tool)) {
+          listed._meta["one/device"] = { app: app.id, code: app.ui, export: tool.export, arg: "device" };
+        }
+      }
       const route = routeOf(app, tool.name ?? tool.export);
       if (route) {
         const screen = mcp.listedRoute(app.id, route, buildVersion(env));

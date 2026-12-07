@@ -12,7 +12,7 @@
 // it so. `{id, cancel: true}` from here has the device drop a call. Each call's frames are `calls.ts`'s.
 import { DurableObject } from "cloudflare:workers";
 import { durable } from "../durable.ts";
-import { cachedDevice, cachedOwners } from "../network.ts";
+import { cachedDevice, cachedOwners, signedMembers } from "../network.ts";
 import { step, type Calls, type Do, type Event } from "./calls.ts";
 
 /** How many bytes of a call's body one frame holds at most: a WebSocket message the edge takes is at most 32 MiB, as Workers says, and a smaller one lets calls share the socket. */
@@ -79,8 +79,16 @@ export class DeviceLink extends DurableObject<Env> {
     this.ctx.acceptWebSocket(server, [attached.run]);
     server.serializeAttachment(attached);
     const stamp = request.headers.get("one-stamp");
-    if (attached.peer && stamp !== null) {
-      server.send(JSON.stringify({ access: { stamp, revoked: [] } }));
+    if (attached.peer) {
+      const members = await signedMembers(this.env, attached.device, stamp ?? undefined).catch(() => null);
+      if (stamp !== null || members !== null) {
+        server.send(
+          JSON.stringify({
+            ...(stamp !== null && { access: { stamp, revoked: [] } }),
+            ...(members !== null && { members }),
+          }),
+        );
+      }
     }
     say("edge link opened", { "one.device": attached.device, "one.run": attached.run, "link.until": attached.until, "link.sockets": this.ctx.getWebSockets().length });
     this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, true)).catch(() => {}));
@@ -154,9 +162,9 @@ export class DeviceLink extends DurableObject<Env> {
     });
   }
 
-  /** Pushes a new global R2 access stamp and revoked device list to connected peer-capable sockets. */
-  accessChanged(stamp: string, revoked: string[]) {
-    const payload = JSON.stringify({ access: { stamp, revoked } });
+  /** Pushes a new global R2 access stamp, revoked device list, and signed member list to connected peer-capable sockets. */
+  accessChanged(stamp: string, revoked: string[], members?: unknown) {
+    const payload = JSON.stringify({ access: { stamp, revoked }, ...(members ? { members } : {}) });
     for (const socket of this.ctx.getWebSockets()) {
       const attached = socket.deserializeAttachment() as Attached | null;
       if (socket.readyState === WebSocket.OPEN && attached?.peer) {

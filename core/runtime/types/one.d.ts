@@ -1082,6 +1082,30 @@ type Exposure =
   | { readonly internal?: false; readonly description: string }
   | { readonly internal: true; readonly description?: string };
 
+/** Declares how a native client invokes a tool directly on a peer device over iroh without going through the edge. */
+export interface DeviceRoute {
+  /** Argument name identifying the target device (name, device ID, or dynamic route key). */
+  readonly arg?: string;
+  /** Optional prefix stripped when matching device names (e.g. `"computer-use/"`). */
+  readonly prefix?: string;
+  /** Restrict matching devices to these operating systems. */
+  readonly os?: readonly string[];
+  /** Skip direct routing and fall back to the edge when any of these arguments are present and non-empty. */
+  readonly except?: readonly string[];
+  /** Require `arg` to be present (do not default to caller/first device when omitted). */
+  readonly required?: boolean;
+  /** Device-side QuickJS export name, or a map from device OS to export name. */
+  readonly export?: string | Readonly<Record<string, string>>;
+  /** Built-in `DeviceTools` tool name to invoke directly instead of QuickJS. */
+  readonly tool?: string;
+  /** Extra static fields merged into the device call arguments. */
+  readonly with?: Readonly<Record<string, JsonValue>>;
+  /** Dynamic route source: learn `arg -> device` from another tool's response (e.g. `chrome_open`). */
+  readonly from?: string;
+  readonly key?: string;
+  readonly deviceField?: string;
+}
+
 /**
  * What a query or mutation's handler is given and answers. A handler that answers bytes (a file, a picture) returns a
  * `Response`, whose body streams from the host when it came from `env.BLOBS`, `env.FETCH` or `env.ASSETS`.
@@ -1097,6 +1121,8 @@ type Definition<Args extends ObjectSchema, Result, B extends BindingName, D exte
     /** Whether a sharing link's holder may call it. */
     readonly byLink?: boolean;
     readonly taskSupport?: "optional" | "required";
+    /** Direct device-to-device routing metadata emitted into `tools/list` for native clients. */
+    readonly direct?: DeviceRoute;
     readonly handler: (args: InferSchema<Args>, env: Env<B, D>, ctx: CallContext) => Result | Promise<Result>;
   };
 
