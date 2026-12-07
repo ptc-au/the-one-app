@@ -89,6 +89,19 @@ export default {
       const answer = pathname === "/network/skills" ? await skillsOf(env, call) : pathname === "/network/search" ? { value: await searchOf(env, call) } : { value: await agentSkillsOf(env, call) };
       return Response.json(answer);
     }
+    // A deploy a server decided (`deploy/ship.ts`): the app is built in the sandbox and listed, which takes minutes, so what's
+    // answered starts with a newline every so often, as a request that's waited on is kept open by Cloudflare's proxy, which
+    // gives up on one that's silent for 100 s. JSON begins after whitespace.
+    if (pathname === "/network/deploy" && request.method === "POST") {
+      if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers deploy its apps");
+      const answer = durable(env.DEPLOY, "network", (deploy) => deploy.ship(JSON.parse(body)), { repeat: false }).catch((error: Error) => ({ refused: `the network's edge couldn't deploy it: ${error.message}` }));
+      const { readable, writable } = new TransformStream<Uint8Array>();
+      const out = writable.getWriter();
+      const encoder = new TextEncoder();
+      const waiting = setInterval(() => void out.write(encoder.encode("\n")).catch(() => {}), 20_000);
+      void answer.then((said) => out.write(encoder.encode(JSON.stringify(said)))).finally(() => (clearInterval(waiting), out.close().catch(() => {})));
+      return new Response(readable, { headers: { "content-type": "application/json" } });
+    }
     // A message of a move of an Actor's database to Workers (`apps_move_data`).
     if (pathname === "/network/move" && request.method === "POST") {
       if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers move its apps' Actors");

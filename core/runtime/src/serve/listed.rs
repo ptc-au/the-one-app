@@ -42,6 +42,8 @@ pub struct Listing {
     owner: String,
     pub name: String,
     code: String,
+    /// The code it was at before, where the listing says one (`core/edge/deploy/deploy.ts`).
+    before: Option<String>,
     from: Value,
     trusted: bool,
 }
@@ -120,14 +122,28 @@ impl Server {
             .collect()
             .await;
         for (listing, built) in results {
+            let mut kept = false;
             let why = match built {
-                Ok(built) => self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await.err(),
+                // The image an app publishes is kept for the Cloudflare server before the app runs.
+                Ok(built) => match self.keep_images(&built.folder).await {
+                    Ok(now) => {
+                        kept = now;
+                        self.load(built, listing.from.clone(), listing.trusted, &listing.owner).await.err()
+                    }
+                    Err(e) => Some(anyhow::anyhow!(e)),
+                },
                 Err(e) => Some(e),
             }
             .map(|e| {
                 eprintln!("{} deployed as {} wasn't loaded: {e:#}", listing.name, listing.code);
                 format!("{e:#}")
             });
+            // Its earlier code's images are no one's now, once it has a new one kept. A sweep that fails leaves them in the bucket.
+            if let (true, None, Some(earlier)) = (kept, &why, listing.before.as_deref().filter(|b| *b != listing.code)) {
+                if let Err(e) = self.sweep_images(&listing.owner, &listing.name, earlier).await {
+                    eprintln!("{}'s earlier container images weren't removed from the bucket: {e}", listing.name);
+                }
+            }
             seen.insert(listing.name.clone(), listing.seen(why));
         }
         self.told_apps();
@@ -139,21 +155,6 @@ impl Server {
         let (bucket, work) = (self.config.bucket.clone(), self.config.work.clone());
         let listing = listing.clone();
         tokio::task::spawn_blocking(move || listing.unpack(&*bucket, &work)).await?
-    }
-
-    /// Unpacks every other app the bucket lists, as `listings` does before it builds any: a deployed app imports others'
-    /// code from beside its own, which a server that hasn't looked at the listings since they changed hasn't there.
-    pub(super) async fn unpack_listed_apps(&self, except: &str) {
-        let (bucket, mut known) = (self.config.bucket.clone(), self.etags.lock().unwrap().clone());
-        let read = tokio::task::spawn_blocking(move || read(&*bucket, &mut known)).await;
-        let Ok(Ok(read)) = read else { return };
-        for (name, listing) in wanted(read) {
-            if name != except {
-                if let Err(e) = self.unpack_listed(&listing).await {
-                    eprintln!("{name} deployed as {} wasn't unpacked: {e:#}", listing.code);
-                }
-            }
-        }
     }
 
     /// The app `listing` names, from its kept build. Fails where it has no code (`code`).
@@ -280,6 +281,7 @@ impl Listing {
             owner: owner.to_string(),
             name: name.to_string(),
             code: listing["code"].as_str()?.to_string(),
+            before: listing["before"].as_str().map(String::from),
             from: listing["from"].clone(),
             trusted: listing["trusted"] != false,
         })

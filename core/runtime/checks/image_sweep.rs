@@ -1,8 +1,8 @@
 //! The container images the network's bucket keeps, swept as apps are deployed, checked in every interleaving:
 //! `cargo test -p runtime --test image_sweep`.
 //!
-//! Servers deploy apps as `Server::go_live` does: keep the app's image (the archive, then the `built` record that names
-//! it, both skipped where the record is there and its archive too), list the app over what it was listed as, and then sweep
+//! Servers load an app, once the edge has listed it, as `Server::listings` does: keep the app's image (the archive, then the `built` record that names
+//! it, both skipped where the record is there and its archive too), and then sweep
 //! (`sweep::unused`): read the bucket and the listings, and later remove the images the app's earlier code was
 //! published as that no listing uses. The outside world is the opponent: servers deploy and sweep at the same time, one
 //! may stop at any step, and an app may be deployed again with an image kept earlier (a rollback). The one race the

@@ -4,7 +4,6 @@
 //! Every call carries its caller and subject, which a request says in `_meta`.
 pub mod bindings;
 pub mod code;
-pub mod core_apps;
 pub mod builds;
 pub mod daemon;
 pub mod deploy;
@@ -68,9 +67,6 @@ pub struct Config {
     pub owners: Vec<String>,
     /// The person a new network is set up for as its first server starts, `users/<name>` (`set_up`).
     pub first_owner: Option<String>,
-    /// The apps a network being built is set up with: a checkout's `apps/`, each folder of which is deployed for the
-    /// network as it is. Otherwise they're the core's repo's at this server's build (`update_core_apps`).
-    pub apps: Option<PathBuf>,
     /// The network's public address, as `env.NETWORK.address`.
     pub address: Option<String>,
     /// This server's key (the public half of its work folder's `key`), as the network's list of servers names it.
@@ -249,8 +245,6 @@ pub struct Server {
     pub active: std::sync::Mutex<Option<(Option<String>, i64)>>,
     /// What it tells the clients watching, which the browsers listening through the edge hear (`listen`).
     pub told: tokio::sync::broadcast::Sender<String>,
-    /// Held while the core's apps are taken to this build, so a second run decides on what the first listed.
-    pub updating: tokio::sync::Mutex<()>,
     /// Each owner's App Library as last read (`library`), by owner.
     pub libraries: std::sync::Mutex<BTreeMap<String, library::Added>>,
     /// Weak self-reference so `&self` methods (notifications, core hooks) can spawn tasks holding `Arc<Server>`.
@@ -299,7 +293,6 @@ impl Server {
             last_call: std::sync::atomic::AtomicI64::new(0),
             active: Default::default(),
             told: tokio::sync::broadcast::channel(listen::TOLD).0,
-            updating: Default::default(),
             libraries: Default::default(),
             me: me.clone(),
         });
@@ -684,6 +677,11 @@ impl Server {
                     Err(why) => mcp::error(&id, -32000, &why),
                 }
             }
+            // What the edge asks as it lists an app it deployed (`core/edge/deploy/deploy.ts`): to load what's listed now.
+            "one/listings" if trusted => match self.listings().await {
+                Ok(()) => mcp::reply(&id, json!({})),
+                Err(why) => mcp::error(&id, -32000, &format!("{why:#}")),
+            },
             "one/event" => match self.device_event(params, &who).await {
                 Ok(answer) => mcp::reply(&id, answer),
                 Err((events::NOT_FOUND, why)) => mcp::missing(&id, &why),

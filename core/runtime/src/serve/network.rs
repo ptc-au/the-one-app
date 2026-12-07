@@ -33,8 +33,8 @@ impl Server {
     }
 
     /// Sets the network up as its first server starts, as One Core's `Lifecycle.found/1` did: given its first owner
-    /// where it has none yet, its apps are deployed for the network (a network being built's from its checkout, any
-    /// other's the core's at this build) and the owner is written (`network/owner`, once). Then, as at each start, the
+    /// where it has none yet, the owner is written (`network/owner`, once); the network's edge deploys its apps for
+    /// it, the core's at its build (`core/edge/deploy/core.ts`). Then, as at each start, the
     /// apps that hook `owner` are told who it is, so Permissions' tuple that makes them its owner is there. A collect
     /// leaves out an app that couldn't answer, as One Core's does: one whose database another
     /// server holds, as the network's Cloudflare server does while it's active, is told at the next start. Gives its first owner.
@@ -42,10 +42,6 @@ impl Server {
         if let Some(owner) = &self.config.first_owner
             && self.network_owner().await.map_err(anyhow::Error::msg)?.is_null()
         {
-            match &self.config.apps {
-                Some(apps) => self.deploy_folders(apps).await?,
-                None => self.update_core_apps().await.map_err(anyhow::Error::msg)?,
-            }
             let (bucket, owner) = (self.config.bucket.clone(), owner.clone());
             tokio::task::spawn_blocking(move || bucket.write_if_absent("network/owner", owner.as_bytes())).await??;
         }

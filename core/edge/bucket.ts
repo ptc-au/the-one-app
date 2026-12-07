@@ -56,3 +56,9 @@ export async function remove(env: Env, key: string): Promise<void> {
   const removed = await bucket(env).fetch(blob(env, key), { method: "DELETE" });
   if (!removed.ok && removed.status !== 404) throw new Error(`The bucket answered ${removed.status} for ${key}`);
 }
+
+/** Writes the blob `key`, in place of what's there. */
+export async function put(env: Env, key: string, body: Uint8Array): Promise<void> {
+  const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body });
+  if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
+}

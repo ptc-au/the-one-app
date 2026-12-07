@@ -384,17 +384,6 @@ impl Lifecycle {
                 if key == Some(me.as_str()) && was_me {
                     self.server.actors.mark_activation();
                 }
-                // The network's active server takes its core apps to the build it runs, as it starts on one or is
-                // made active: once per network, and a server that runs its build takes them again only where
-                // they're still behind it (`Server::update_core_apps`).
-                if key == Some(me.as_str()) && self.installed {
-                    let server = self.server.clone();
-                    tokio::spawn(async move {
-                        if let Err(why) = server.update_core_apps().await {
-                            eprintln!("{why}");
-                        }
-                    });
-                }
             }
         }
         if let Some(devices) = heard["devices"].as_object() {
@@ -470,13 +459,6 @@ impl Lifecycle {
                 self.server.run_code(code);
                 eprintln!("Took the code in place in {} ms", began.elapsed().as_millis());
                 self.daemon.changed.notify_one();
-                // The network's active server takes its core apps to the build it runs, as it does as it starts on one.
-                let active = self.server.active.lock().unwrap().as_ref().and_then(|(key, _)| key.clone());
-                if self.installed && active.as_deref() == Some(self.server.config.key.as_str()) {
-                    if let Err(why) = self.server.update_core_apps().await {
-                        eprintln!("{why}");
-                    }
-                }
             }
             Err(why) => {
                 eprintln!("Couldn't take the code of {} in place, so its program prepares it: {why:#}", code["build"]);

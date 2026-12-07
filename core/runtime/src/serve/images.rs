@@ -1,4 +1,4 @@
-//! Keeping an app's container image in the network's bucket as the app is deployed (`go_live`), where the Cloudflare
+//! Keeping an app's container image in the network's bucket as the app is loaded (`listings`), where the Cloudflare
 //! server takes it from (`bindings/container.rs`: `containers/built/<hash>`, and the edge's deploy copies
 //! `containers/<id>.tar` into the account's registry, which is the only registry a Cloudflare Container runs an image
 //! from, each by its digest: https://developers.cloudflare.com/containers/guides/image-management/). The image is the
@@ -88,9 +88,10 @@ fn described(archive: &[u8]) -> Result<(String, Value), String> {
 impl Server {
     /// Keeps the image of each folder of the app's `code` that has one published and isn't kept yet, then says so
     /// to the network's updater (`images`), which has the edge deploy again for the Cloudflare server to take it.
+    /// Whether it kept one.
     /// What names an image as built (`containers/built/<hash>`) is written last, so a deploy that fails to say so
     /// keeps the image again.
-    pub(super) async fn keep_images(&self, code: &Path) -> Result<(), String> {
+    pub(super) async fn keep_images(&self, code: &Path) -> Result<bool, String> {
         let (bucket, code) = (self.config.bucket.clone(), code.to_path_buf());
         let kept = tokio::task::spawn_blocking(move || -> Result<Vec<Kept>, String> {
             let mut kept = vec![];
@@ -123,7 +124,7 @@ impl Server {
         .await
         .map_err(|e| e.to_string())??;
         if kept.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         // A network with no edge has no Cloudflare server to take it.
         if self.config.address.is_some() {
@@ -142,7 +143,8 @@ impl Server {
             Ok(())
         })
         .await
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())??;
+        Ok(true)
     }
 }
 

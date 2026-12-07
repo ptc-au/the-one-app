@@ -2,7 +2,7 @@
 // JSON body) to run a Linux sandbox for someone: each is a Durable Object and the Container it starts, from the image
 // the deploy put in the account's registry (`sandbox/`). A command is started and then waited for, each ask for at most
 // `WAIT`, as a server gives the edge only 15 seconds to answer (`core/runtime/src/bindings/edge.rs`).
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { Files } from "@cloudflare/sandbox";
 import { problem } from "../../../core/edge/status.ts";
 
@@ -178,6 +178,35 @@ function base64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
+/** What a sandbox is asked, by its id: each is what the Durable Object of that name does. */
+type Ask = { command: string; dir?: string; run: string; path: string; limit: number; data: string; size: keyof typeof SIZES; idle: number };
+
+function asks(env: Env, id: string, a: Ask) {
+  const sandbox = env.SANDBOX.getByName(id);
+  return {
+    state: () => sandbox.state(),
+    start: () => sandbox.start(a.size, a.idle),
+    ready: () => sandbox.ready(a.idle),
+    exec: () => sandbox.exec(a.command, a.dir, a.idle),
+    wait: () => sandbox.wait(a.run, a.idle),
+    read: () => sandbox.read(a.path, a.limit, a.idle),
+    write: () => sandbox.write(a.path, a.data, a.idle),
+    stop: () => sandbox.stop(),
+    remove: () => sandbox.remove(),
+  };
+}
+
+/** The sandboxes as another Worker of the network's edge asks them, bound to it by `edge.js` (`package.json`'s `bindings`): the edge
+ * itself holds no signing key a server's ask is made with, and a binding is the only way to this entrypoint. */
+export class Sandboxes extends WorkerEntrypoint<Env> {
+  /** What the sandbox `id` does for `what` (`state`, `start`, `ready`, `exec`, `wait`, `read`, `write`, `stop`, `remove`). */
+  ask(id: string, what: string, a: Partial<Ask>) {
+    const all = asks(this.env, id, a as Ask);
+    if (!Object.hasOwn(all, what)) throw new Error(`A sandbox is asked ${Object.keys(all).join(", ")}, not ${what}`);
+    return all[what as keyof typeof all]();
+  }
+}
+
 export default {
   async fetch(request, env) {
     const { pathname } = new URL(request.url);
@@ -186,21 +215,10 @@ export default {
     const body = await request.text();
     const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
     if (!server || !(await env.NETWORK.servers()).includes(server)) return problem(403, "Only a server acting for the network runs sandboxes");
-    const { id, ...a } = JSON.parse(body) as { id: string; command: string; dir?: string; run: string; path: string; limit: number; data: string; size: keyof typeof SIZES; idle: number };
+    const { id, ...a } = JSON.parse(body) as { id: string } & Ask;
     if (typeof id !== "string" || id === "") return problem(400, "Say which sandbox, by `id`");
-    const sandbox = env.SANDBOX.getByName(id);
-    const asks = {
-      state: () => sandbox.state(),
-      start: () => sandbox.start(a.size, a.idle),
-      ready: () => sandbox.ready(a.idle),
-      exec: () => sandbox.exec(a.command, a.dir, a.idle),
-      wait: () => sandbox.wait(a.run, a.idle),
-      read: () => sandbox.read(a.path, a.limit, a.idle),
-      write: () => sandbox.write(a.path, a.data, a.idle),
-      stop: () => sandbox.stop(),
-      remove: () => sandbox.remove(),
-    };
-    if (!Object.hasOwn(asks, what)) return problem(404, `A sandbox is asked ${Object.keys(asks).join(", ")}, not ${what}`);
-    return Response.json(await asks[what as keyof typeof asks]());
+    const all = asks(env, id, a);
+    if (!Object.hasOwn(all, what)) return problem(404, `A sandbox is asked ${Object.keys(all).join(", ")}, not ${what}`);
+    return Response.json(await all[what as keyof typeof all]());
   },
 } satisfies ExportedHandler<Env>;

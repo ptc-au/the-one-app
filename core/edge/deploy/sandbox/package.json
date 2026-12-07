@@ -1,0 +1,9 @@
+{
+  "name": "deploy-job",
+  "private": true,
+  "type": "module",
+  "description": "What a deploy runs in a sandbox (job.ts), beside the tools an app is built with.",
+  "dependencies": {
+    "fflate": "0.8.3"
+  }
+}

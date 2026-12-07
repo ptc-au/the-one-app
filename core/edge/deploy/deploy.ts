@@ -1,7 +1,7 @@
 // The apps the network has deployed, as the edge knows them (all-Workers step 5): a Durable Object named `network`, whose SQLite
 // holds what an app's deploy leaves for reading without its code: its skills (`SKILL.md` and `skills/`, from the source its deploy
 // kept, `deploy/code.ts`). It follows the network's listings (`network/deployed/<owner>/<name>`), which the Rust deploy writes
-// and this will, reading an app's source again only where its listing names another build than the one it holds. Where more
+// and this writes too (`ship.ts`), reading an app's source again only where its listing names another build than the one it holds. Where more
 // than one owner lists a name, the broadest is the one: the network's, a group's, then a user's (`listed.rs`).
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
@@ -9,10 +9,15 @@ import { list, read } from "../bucket.ts";
 import { kept, listing, type Listing } from "./code.ts";
 import { CORE } from "../skills/core.ts";
 import * as skills from "../skills/skills.ts";
+import { Refused } from "./build.ts";
+import { core, deploy, repoOf, type CoreListed, type Deploy as Ask } from "./ship.ts";
 
 const PREFIX = "network/deployed/";
 const RANK: Record<string, number> = { network: 0, groups: 1, users: 2 };
 const encoder = new TextEncoder();
+
+/** The repo the core's apps are deployed from. */
+const CORE_REPO = "https://github.com/ptc-au/the-one-app";
 
 /** What the index holds of an app. */
 export type Indexed = { name: string; owner: string; code: string };
@@ -76,6 +81,65 @@ export class Deploy extends DurableObject<Env> {
       await this.#index(name, owner, read.code);
     }
     return sql.exec("select name, owner, code from app order by name").toArray() as unknown as Indexed[];
+  }
+
+  /** The tools an app is built with, as `edge.js` packed them. */
+  async #tools(): Promise<Uint8Array> {
+    const got = await this.env.ASSETS.fetch("https://assets.invalid/deploy-tools.tgz");
+    if (!got.ok) throw new Error("This edge has no tools to build an app with");
+    return new Uint8Array(await got.arrayBuffer());
+  }
+
+  /** `deploy` and `apps_update`, as a server decided them: builds the app in the sandbox and lists it, or says `refused` why not. */
+  async ship(call: Ask): Promise<{ value: unknown } | { refused: string }> {
+    try {
+      const value = await deploy(this.env, await this.refresh(), await this.#tools(), call);
+      await this.refresh();
+      return { value };
+    } catch (error) {
+      if (error instanceof Refused) return { refused: error.message };
+      throw error;
+    }
+  }
+
+  /** The edge is on a build whose core apps haven't been taken to it: they will be, once this isn't asked again (`alarm`). */
+  async catchUp(): Promise<void> {
+    if ((await this.ctx.storage.get("core")) === this.env.VERSION) return;
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  /**
+   * Takes the network's core apps to the commit this edge was built from, as a release of the core is a release of its apps
+   * to every network: each app of the core's repo at it that's behind it is deployed for the network. The edge is deployed
+   * after the servers are on that build, so the apps are never ahead of what runs them. Retried by Cloudflare where the repo
+   * couldn't be read.
+   */
+  async alarm(): Promise<void> {
+    const version = this.env.VERSION;
+    if ((await this.ctx.storage.get("core")) === version) return;
+    // A build with no commit of the core's (a local network's) has none to take them to.
+    const short = version.split("+")[1]?.split(".")[1];
+    if (short) {
+      const listed = await this.refresh();
+      const known: Record<string, CoreListed> = {};
+      for (const { name, owner } of listed) {
+        if (owner !== "network") continue;
+        const from = (await listing(this.env, owner, name))?.from;
+        const repo = repoOf(from);
+        known[name] = !repo || !from?.commit ? { kind: "nocommit" } : repo === repoOf({ source: CORE_REPO }) ? { kind: "core", commit: from.commit } : { kind: "other" };
+      }
+      try {
+        const { deployed, failed } = await core(this.env, listed, await this.#tools(), short, known);
+        for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
+        for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
+        await this.refresh();
+      } catch (error) {
+        // What's wrong with the repo, as a commit it hasn't, is tried again when the edge is on another build.
+        if (!(error instanceof Refused)) throw error;
+        console.log(error.message);
+      }
+    }
+    await this.ctx.storage.put("core", version);
   }
 
   #forget(name: string) {

@@ -29,6 +29,9 @@
 // - `NETWORK` says who the network's servers are, and whether a key is one of the network's own, passes a call to one
 //   of them and gives its answer, tells them something, and says who's here.
 //
+// A part whose `package.json` names `"bindings": { "SANDBOXES": "Sandboxes" }` has the edge bound to the entrypoint
+// each names, as `SANDBOXES`, for what only the edge's own Workers ask of it.
+//
 // A part whose `package.json` says `"who": true` is the one that signs people in: its Worker exports an entrypoint
 // `Who`, which the network's MCP endpoint asks who a request is from (`mcp/mcp.ts`), as every other part may, bound
 // as `WHO`, to answer only whoever's signed in to the network. One part at most says so.
@@ -165,6 +168,16 @@ if (what !== "pages") {
   await Bun.write(`${web}/ui/skills.json`, JSON.stringify(skills));
   // The renderer's frame, with the renderer built for it as WebAssembly.
   await $`bun build.js ${web}/renderer ${web}/ui/client`.cwd(`${root}/clients/web/renderer`).quiet();
+  // What an app is built with in the sandbox (`deploy/build.ts`), as a server build ships it (`tooling/release`): the bundler, the
+  // route lister and the UI library's builder, with the step that runs them (`deploy/sandbox/job.ts`). The sandbox installs their packages.
+  const tools = `${built}/tools`;
+  rmSync(tools, { recursive: true, force: true });
+  const beside = (/** @type {string} */ from, /** @type {string} */ to) => cpSync(`${root}/${from}`, `${tools}/${to}`, { recursive: true, filter: (file) => basename(file) !== "node_modules" });
+  beside("core/runtime/bundle", "v8/bundle");
+  beside("core/runtime/check", "v8/check");
+  beside("core/ui/dist/build", "ui/build");
+  beside("core/edge/deploy/sandbox", "job");
+  await $`tar -czf ${web}/deploy-tools.tgz -C ${tools} .`;
 }
 // The app's own page, as its window has it, at `/page/`, which the app keeps and loads from its next start if it's
 // newer than its own and it runs on it (`clients/app/src/page.rs`), with what's said of it in `update.json`: its
@@ -209,6 +222,8 @@ const paths = { ...PIECES };
 const parts = {};
 const workers = [];
 let who = null;
+/** What the edge is bound to beside each part: an entrypoint of a part, by the binding's name. */
+const entrypoints = [];
 for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`)) {
   const app = dirname(dirname(config));
   const part = `${built}/${app}`;
@@ -226,6 +241,7 @@ for (const config of new Glob("*/edge/wrangler.jsonc").scanSync(`${root}/apps`))
     if (paths[path]) throw new Error(`${app} answers /${path}, which ${paths[path]} answers already`);
     paths[path] = parts[path] = binding;
   }
+  for (const [name, entrypoint] of Object.entries(about.bindings ?? {})) entrypoints.push({ binding: name, service: worker.name, entrypoint });
   if (about.who) {
     if (who) throw new Error(`${app} says who a request is from, which ${who.app} says already`);
     who = { app, binding: "WHO", service: worker.name, entrypoint: "Who" };
@@ -262,7 +278,11 @@ const own = {
 };
 const full = logged({
   ...own,
-  services: [...workers.map(({ binding, worker }) => ({ binding, service: worker.name })), ...(who ? [who] : []).map(({ binding, service, entrypoint }) => ({ binding, service, entrypoint }))],
+  services: [
+    ...workers.map(({ binding, worker }) => ({ binding, service: worker.name })),
+    ...(who ? [who] : []).map(({ binding, service, entrypoint }) => ({ binding, service, entrypoint })),
+    ...entrypoints,
+  ],
 });
 await Bun.write(`${built}/edge.jsonc`, JSON.stringify(full, null, 2));
 const edgeConfig = relative(here, `${built}/edge.jsonc`);

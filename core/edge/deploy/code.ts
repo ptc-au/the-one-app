@@ -6,7 +6,7 @@
 import { unzipSync } from "fflate";
 import { list, read } from "../bucket.ts";
 
-/** What a listing says, as `go_live` writes it. */
+/** What a listing says, as `ship.ts` writes it. */
 export type Listing = { generation: number; code: string; trusted: boolean; from: { source?: string; commit?: string } | null };
 
 /** Where everything of `owner`'s app `name` at `code` (`<commit>.<generation>`) is kept, ending in `/` (`listed::kept`). */

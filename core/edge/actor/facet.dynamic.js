@@ -6,7 +6,7 @@
 // brings `alarm`, the Actor's own Durable Object's, which the app's code sets as it asks, and which calls `runAlarm` here.
 // Plain ESM shipped as text: it's loaded only as a Dynamic Worker's module, beside the app's bundle.
 import { AsyncLocalStorage } from "node:async_hooks";
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import * as ns from "./index.js";
 import * as one from "one";
 import { takeMove, dumpMove } from "move";
@@ -198,5 +198,27 @@ export class App extends DurableObject {
   /** The Actor's alarm, as housekeeping: its database Actor's `alarm`. (`alarm` itself isn't called over RPC.) */
   runAlarm({ subject }, platform, alarm) {
     return this.#answer({ subject }, platform, alarm, () => call().instance().alarm());
+  }
+}
+
+/** What a deploy asks of the app's code before it lists it: its manifest, tools and triggers, as JSON, as `describe` in
+ * `core/runtime/js/runtime.js` says them, which is what a server lists of an app's version. A code that doesn't load fails here. */
+export class Describer extends WorkerEntrypoint {
+  describe() {
+    const exportOf = (v) => Object.entries(ns).find(([, x]) => x === v)?.[0];
+    const tools = [];
+    const triggers = [];
+    for (const [name, v] of Object.entries(ns)) {
+      if (v === null || typeof v !== "object" || typeof v.handler !== "function") continue;
+      const { handler: _h, ...rest } = v;
+      if (v.kind === "query" || v.kind === "mutation") tools.push({ ...rest, export: name });
+      else triggers.push({ ...rest, export: name });
+    }
+    const { database: _d, widgets, badge, ...app } = ns.app ?? {};
+    return {
+      app: { ...app, database: one.databaseClass(ns), widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })), badge: badge === undefined ? undefined : exportOf(badge) },
+      tools,
+      triggers,
+    };
   }
 }

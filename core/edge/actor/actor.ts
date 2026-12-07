@@ -49,6 +49,23 @@ const COMPATIBILITY = "2026-11-01";
 /** The facet each Actor's code runs in, whose SQLite is its data: one name, so a new build keeps it. */
 const FACET_NAME = "app";
 
+/** The Dynamic Worker an app's code, its `modules` (`deploy/code.ts`), runs as: `facet.dynamic.js` beside it. */
+const dynamic = (modules: Record<string, string | { wasm: ArrayBuffer }>): WorkerLoaderWorkerCode => ({
+  compatibilityDate: COMPATIBILITY,
+  // `AsyncLocalStorage`, by which `one.js` finds the call whose code runs (`facet.dynamic.js`).
+  compatibilityFlags: ["nodejs_als"],
+  mainModule: "facet.js",
+  modules: { "facet.js": FACET, one: { js: ONE }, move: { js: MOVE }, ...modules },
+  // It reaches the internet only through `env.FETCH`, the server's, which adds a Vault item's secret.
+  globalOutbound: null,
+});
+
+/** What the app `app`'s build `code` lists of itself, its manifest, tools and triggers, or why its code doesn't load. */
+export async function describe(env: Env, app: string, code: string, files: Record<string, Uint8Array>): Promise<{ app: Record<string, any>; tools: unknown[]; triggers: unknown[] }> {
+  const worker = env.LOADER.get(`${app}@${code}@${env.VERSION}`, async () => dynamic(moduled(files)));
+  return (worker.getEntrypoint("Describer") as unknown as { describe(): Promise<any> }).describe();
+}
+
 /** The answer to a JSON-RPC request passed to one of the network's servers, or its error as an `Error`. */
 export async function asked(env: Env, method: string, params: Record<string, unknown>, whose: Whose) {
   const meta = { actor: whose.actor, subject: whose.subject };
@@ -307,15 +324,7 @@ export class AppActor extends DurableObject<Env> {
   #facet(app: string, code: string, whose: Whose): Facet {
     // The edge's own modules are in its id, so a new edge loads them anew.
     const id = `${app}@${code}@${this.env.VERSION}`;
-    const worker = this.env.LOADER.get(id, async () => ({
-      compatibilityDate: COMPATIBILITY,
-      // `AsyncLocalStorage`, by which `one.js` finds the call whose code runs (`facet.dynamic.js`).
-      compatibilityFlags: ["nodejs_als"],
-      mainModule: "facet.js",
-      modules: { "facet.js": FACET, one: { js: ONE }, move: { js: MOVE }, ...(await this.#built(app, whose)) },
-      // It reaches the internet only through `env.FETCH`, the server's, which adds a Vault item's secret.
-      globalOutbound: null,
-    }));
+    const worker = this.env.LOADER.get(id, async () => dynamic(await this.#built(app, whose)));
     // A facet runs the class it was first given until it's aborted: a new build starts it again, on the same SQLite.
     if (this.#running !== id) {
       this.ctx.facets.abort(FACET_NAME, new Error(`${app} is now ${code}`));

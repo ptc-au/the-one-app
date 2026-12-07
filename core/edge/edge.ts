@@ -52,6 +52,8 @@ declare global {
     ENCRYPTION: DurableObjectNamespace<import("./encryption/keeper.ts").Encryption>;
     /** The apps the network has deployed, as the edge knows them (`deploy/deploy.ts`). */
     DEPLOY: DurableObjectNamespace<import("./deploy/deploy.ts").Deploy>;
+    /** The sandboxes, which an app is built in (`deploy/build.ts`); only a network with Cloudflare Containers has them. */
+    SANDBOXES: import("./deploy/build.ts").Sandboxes;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
     /** The network's relay tunnel's token, which the server running the relay runs its connector with
@@ -103,6 +105,8 @@ export default {
   // Every few minutes, what the core has released, which the network's servers take (`updater/core.ts`).
   scheduled(_controller, env, ctx) {
     ctx.waitUntil(followCore(env));
+    // And the network's core apps, taken to the commit this edge was built from, once (`deploy/deploy.ts`).
+    ctx.waitUntil(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
   },
 } satisfies ExportedHandler<Env>;
 

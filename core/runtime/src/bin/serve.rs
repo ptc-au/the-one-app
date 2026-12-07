@@ -1,8 +1,8 @@
 //! Serves the apps a network has deployed on the runtime, beside its other servers: `serve --work <folder>
-//! --listen 127.0.0.1:<port> [--owners users/a,...] [--owner <name> [--apps <checkout>/apps]] [--address https://...]
+//! --listen 127.0.0.1:<port> [--owners users/a,...] [--owner <name>] [--address https://...]
 //! [--development] [--threads n] [--name <machine>] [--iroh <port>] [--servers <file>] [--runtime <folder> --ui <folder>]`.
 //! Given its first owner (`--owner`, or `ONE_FIRST_OWNER` as `one serve on --owner` gives it), a server sets a new
-//! network up (`Server::set_up`), with the apps of the checkout `--apps` names in a network being built. Each app is
+//! network up (`Server::set_up`). Each app is
 //! built from the source the bucket keeps of it, with the bundler, the route lister and the UI library of a server
 //! build, which are found beside the binary (`runtime/` is its folder and `ui/` is beside that) unless `--runtime` and
 //! `--ui` say where they are. The network's bucket and
@@ -95,7 +95,6 @@ fn main() -> Result<()> {
         development: flags.contains_key("development") || (daemon.is_some() && std::env::var("ONE_AS").is_ok()),
         owners: list("owners"),
         first_owner: given("owner", "ONE_FIRST_OWNER").map(|name| format!("users/{name}")),
-        apps: flag("apps").map(Into::into),
         address: given("address", "ONE_ADDRESS"),
         key: client::key(&work.join("key"))?.public().to_string(),
         bucket: bucket.clone(),

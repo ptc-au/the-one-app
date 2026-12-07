@@ -5,6 +5,7 @@
   "type": "module",
   "paths": ["containers"],
   "containers": { "Sandbox": "sandbox" },
+  "bindings": { "SANDBOXES": "Sandboxes" },
   "dependencies": {
     "@cloudflare/sandbox": "1.0.3"
   },

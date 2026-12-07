@@ -119,12 +119,6 @@ path = "checks/fetch_routing.rs"
 name = "encryption_open"
 path = "checks/encryption_open.rs"
 
-# The network's core apps taken to its active server's build (`checks/core_apps.rs`):
-# `cargo test -p runtime --test core_apps`.
-[[test]]
-name = "core_apps"
-path = "checks/core_apps.rs"
-
 # The bucket's container images swept as apps are deployed (`checks/image_sweep.rs`):
 # `cargo test -p runtime --test image_sweep`.
 [[test]]
