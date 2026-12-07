@@ -11,7 +11,8 @@ let current = () => null;
 
 /**
  * Hands this package the host's primitives, and how to find the running call's recording:
- * - `sql(query, params, reading)`, giving `{ rows, written }`, and `alarm(op, at)`, at once, in the call's database;
+ * - `sql(query, params, reading)`, giving `{ rows, written }` at once, and `alarm(op, at)`, a promise, in the call's
+ *   database;
  * - `fetch(request)`, giving `{ status, headers, blob }`, `call(what, args)` (a service: another app, the network's platform,
  *   a device), `actor(to, method, args)` and `sleep(ms)`, each a promise;
  * - `time()` (ms since the Unix epoch), `random()`, `randomBytes(n)` (an array of numbers), `environment(name)`;
@@ -225,7 +226,7 @@ export function storage(reading = false) {
     const { rows, written } = ask("sql", { sql: query, params: bindings }, () => host.sql(query, bindings, reading));
     return cursor(rows, written);
   };
-  const alarm = (op, at) => ask("alarm", { op, at }, () => host.alarm(op, at));
+  const alarm = (op, at) => wait("alarm", { op, at }, () => host.alarm(op, at));
   const writes = () => {
     if (reading) throw new Error("A query only reads, so its answers can be kept and asked again: set an alarm in a mutation.");
   };
@@ -248,9 +249,9 @@ export function storage(reading = false) {
         throw e;
       }
     },
-    getAlarm: async () => alarm(0, 0),
-    setAlarm: async (at) => void (writes(), alarm(1, Number(at instanceof Date ? at.getTime() : at))),
-    deleteAlarm: async () => void (writes(), alarm(2, 0)),
+    getAlarm: () => alarm(0, 0),
+    setAlarm: async (at) => void (writes(), await alarm(1, Number(at instanceof Date ? at.getTime() : at))),
+    deleteAlarm: async () => void (writes(), await alarm(2, 0)),
   });
 }
 
@@ -491,7 +492,7 @@ function imageResult(r) {
     height: r.height,
     contentType: () => r.contentType,
     image: () => kept.stream(),
-    response: () => new Response(kept, { headers: { "content-type": r.contentType } }),
+    response: () => new Response(kept.stream(), { headers: { "content-type": r.contentType } }),
   });
 }
 
@@ -589,7 +590,7 @@ export async function fetch(input, init = {}) {
   if (typeof init.body === "string") args.body = init.body;
   else if (init.body != null) args.blob = (await blob(init.body)).id;
   const r = await wait("fetch", args, () => host.fetch(args));
-  return new Response(new HostBlob(r.blob), { status: r.status, headers: r.headers });
+  return new Response(new HostBlob(r.blob).stream(), { status: r.status, headers: r.headers });
 }
 
 /** The bindings in `env` for a version of an app, a call's subject, and whether its function is a query, which only
@@ -605,7 +606,7 @@ export function env(ns, app, subject, reading = false) {
       async fetch(input) {
         const url = new URL(input instanceof Request ? input.url : String(input), "https://assets.invalid/");
         const r = await call("assets.fetch", { path: decodeURIComponent(url.pathname) });
-        return new Response(r.blob === undefined ? null : new HostBlob(r.blob), { status: r.status, headers: r.headers });
+        return new Response(r.blob === undefined ? null : new HostBlob(r.blob).stream(), { status: r.status, headers: r.headers });
       },
     }),
     // An app whose data is the network's (`own: "network"`) has one database, its methods' too.

@@ -11,8 +11,9 @@
   // released anyway, which the network's servers take (`updater/core.ts`): a network the release doesn't know of hears so.
   "triggers": { "crons": ["*/5 * * * *"] },
   // The rules every agent is told first (`mcp/rules.md`), Vault's sign-in callback page (`vault/page/index.html`) and the
-  // modules an app's Dynamic Worker is given beside its own code (`actor/*.dynamic.js`), as text.
-  "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html", "**/*.dynamic.js"] }],
+  // modules an app's Dynamic Worker is given beside its own code (`actor/*.dynamic.js`, and the `one` package,
+  // `core/runtime/js/one.js`), as text.
+  "rules": [{ "type": "Text", "globs": ["**/*.md", "**/*.html", "**/*.dynamic.js", "**/runtime/js/one.js"] }],
   // The network's updater (`updater/updater.ts`), which takes a deploy's code once it's idle, or after 5 seconds where it's busy; and
   // what each assistant let in over HTTP has seen (`Seen` in `mcp/seen.ts`); who's here (`relay/presence.ts`), and each device's link, down which a Worker calls a binding only the device has (`relay/link.ts`).
   "durable_objects": {

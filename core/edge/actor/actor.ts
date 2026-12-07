@@ -13,7 +13,8 @@ import { forward } from "../origin.ts";
 import { getKept, putKept } from "../network.ts";
 import FACET from "./facet.dynamic.js";
 import MOVE from "./move.dynamic.js";
-import ONE from "./one.dynamic.js";
+// The `one` package, the same as the server's runtime gives an app (`one.js`).
+import ONE from "../../runtime/js/one.js";
 
 /** Who a call is by, as the server says it (`one.d.ts`'s `Caller`): a person's, a sharing link's, or housekeeping. */
 type Caller = { kind: string; user?: string; link?: string } | null;
@@ -237,6 +238,8 @@ export class AppActor extends DurableObject<Env> {
     const id = `${app}@${code}@${this.env.VERSION}`;
     const worker = this.env.LOADER.get(id, async () => ({
       compatibilityDate: COMPATIBILITY,
+      // `AsyncLocalStorage`, by which `one.js` finds the call whose code runs (`facet.dynamic.js`).
+      compatibilityFlags: ["nodejs_als"],
       mainModule: "facet.js",
       modules: { "facet.js": FACET, one: { js: ONE }, move: { js: MOVE }, ...(await this.#built(whose)) },
       // It reaches the internet only through `env.FETCH`, the server's, which adds a Vault item's secret.

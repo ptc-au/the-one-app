@@ -163,7 +163,7 @@ const records = new SafeMap();
 install(
   {
     sql: (query, params, reading) => synced(() => op_sql(task(), query, params, reading)),
-    alarm: (op, at) => synced(() => op_alarm(task(), op, at)),
+    alarm: async (op, at) => synced(() => op_alarm(task(), op, at)),
     fetch: (args) => binding("fetch", args),
     // Pictures are made by this runtime itself, not the server it runs on.
     call: (what, args) => (what === "images" ? binding("images", args) : binding("platform", { what, ...args })),
@@ -285,7 +285,10 @@ class Response {
     this.ok = this.status >= 200 && this.status < 300;
     this.headers = new Headers(init.headers ?? {});
   }
-  get body() { return this.#body instanceof HostBlob ? this.#body.stream() : null; }
+  get body() {
+    if (typeof this.#body?.getReader === "function") return this.#body;
+    return this.#body instanceof HostBlob ? this.#body.stream() : null;
+  }
   async blob() { return blob(this.#body ?? ""); }
   async bytes() {
     const b = this.#body;
