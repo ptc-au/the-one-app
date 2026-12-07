@@ -867,15 +867,18 @@ async function contentsRead(host: Host, args: Record<string, any>, who: Who) {
 
 /**
  * Contents kept before Vault was folded into One Core (7 Dec), whose key is an AES key rather than a blob's: a server
- * opens each with it and a device seals it again with the Vault's key (`vault.contents`), so no key to them stays here, where
- * Cloudflare reads what's kept. Contents whose blob is gone go too.
+ * opens each with it and a device seals it again with the Vault's key under a new name (`vault.contents`), so the old key
+ * opens nothing kept now and none stays here, where Cloudflare reads what's kept. Contents whose blob is gone go too.
+ * A device does it only for a call its person signed, so it's done on the next call they make from one of theirs.
  */
-export async function resealContents(host: Host, subject: string) {
+export async function resealContents(host: Host, subject: string, who: Who) {
+  const proof = signed(who);
+  if (!proof) return;
   const old = host.transaction((sql) => sql.exec("select item, name, key from contents where key not like 'contents/%'"));
   for (const row of old) {
-    // A device of their owner's seals it only when it's online and agrees to (what they asked for or granted), which is
-    // its own choice: where it doesn't, the row is left for a later call, and the call that's running isn't failed by it.
-    const sealed = await host.platform("vault.contents", { item: row.item, name: row.name, key: row.key }, { app: "vault", subject, actor: null }).catch((error: Error) => {
+    // A device of their owner's seals it only when it's online and agrees to (the call their person signed), which is its own
+    // choice: where it doesn't, the row is left for a later call, and the call that's running isn't failed by it.
+    const sealed = await host.platform("vault.contents", { item: row.item, name: row.name, key: row.key, signed: proof }, { app: "vault", subject, actor: who.actor }).catch((error: Error) => {
       console.warn(`vault: ${subject}'s contents ${row.item}/${row.name} weren't sealed again: ${error.message}`);
       return { pending: true };
     });

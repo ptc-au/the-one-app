@@ -177,6 +177,10 @@ impl Server {
     /// `pending` where none of their devices is online to seal it.
     pub(super) async fn vault_contents(&self, args: &Value, who: &Principal) -> Result<Value, String> {
         let subject = who.subject.clone().ok_or_else(|| refused("Whose Vault is it?"))?;
+        // The call their person signed that this is done for: a device acts only for one.
+        let mut who = who.clone();
+        who.caller["client"]["signed"] = args["signed"].clone();
+        let who = &who;
         let (id, name, key) = (args["item"].as_str().unwrap_or_default(), args["name"].as_str().unwrap_or_default(), args["key"].as_str().unwrap_or_default());
         let artifact = format!("{subject}/made/vault/{id}");
         let bucket = self.config.bucket.clone();

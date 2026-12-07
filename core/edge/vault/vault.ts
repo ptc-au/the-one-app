@@ -13,7 +13,7 @@ import { forward } from "../origin.ts";
 import * as bucket from "../bucket.ts";
 import { ask, Refused } from "./secrets.ts";
 import { Failure, SCHEMA, refused, statusError, type Sql } from "./items.ts";
-import { expire, nextAlarm, resealContents, tool, type Call, type Context, type Host, type Who } from "./tools.ts";
+import { expire, nextAlarm, resealContents, tool, whoOf, type Call, type Context, type Host, type Who } from "./tools.ts";
 
 /** The answer to a call: its value, or why it failed, as the server's Rust says a refusal. */
 export type Answer = { value: unknown } | { error: string };
@@ -96,7 +96,7 @@ export class Vault extends DurableObject<Env> {
     await this.#snapshots.remember({ prefix: call.prefix ?? "", name: subject, app: "vault" });
     try {
       const host = this.#host(subject, call);
-      await resealContents(host, subject);
+      await resealContents(host, subject, whoOf(call));
       return { value: (await tool(host, call)) ?? null };
     } catch (error) {
       if (error instanceof Failure) return { error: error.message };
