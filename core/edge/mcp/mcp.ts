@@ -344,7 +344,7 @@ async function pages(request: Request, env: Env, ctx: ExecutionContext) {
  * apps listed for them, which a link opens among. A device's `one mcp` asks for it here too (`mcp`).
  */
 async function router(env: Env, call: Call, origin: string, who: Who) {
-  const listing = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list", params: {} }), { device: who.device });
+  const listing = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/list", params: {} }), { device: who.device }, undefined, undefined, { user: async () => who.who });
   const listed = listing.status === 200 ? await listing.json<{ result?: { resources: { uri: string; mimeType?: string; _meta?: { category?: string } }[] } }>() : {};
   // Only what a link opens among: the apps' pages.
   const resources = (listed.result?.resources ?? []).filter(({ mimeType }) => mimeType === "text/html;profile=mcp-app").map(({ uri, mimeType, _meta }) => ({ uri, mimeType, _meta: { category: _meta?.category } }));
@@ -547,7 +547,7 @@ async function forward(
   from: { device: string } | { link: string } | { webhook: string },
   headers?: Headers,
   mode?: string,
-  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked; by?: Record<string, string>; user?: () => Promise<string | undefined> },
+  client?: { signal?: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked; by?: Record<string, string>; user?: () => Promise<string | undefined> },
 ) {
   let call: Call;
   try {
@@ -606,7 +606,7 @@ async function forward(
         ? relayed(env, message, 0, client?.signal, "background", client?.by)
         : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by, () => (held.waiting = true));
   // What the edge answers itself (`front.ts`) is answered here, for a person it knows; anything else is a server's.
-  const forwarded: Promise<Forwarded> = notification || background || "webhook" in from ? server() : fronted(env, call, from, { ...meta, ...(mode && { mode }) }, traceparent, client).then((answer) => (answer === null ? server() : { answer }));
+  const forwarded: Promise<Forwarded> = notification || background || "webhook" in from ? server() : fronted(env, call, from, { ...meta, ...(mode && { mode }) }, traceparent, client, message).then((answer) => (answer === null ? server() : { answer }));
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
@@ -633,19 +633,19 @@ async function forward(
  * The answer the edge gives to `call` itself, where `front.ts` has one, or `null` where a server is to answer: who it's from is a device its person is
  * known by here (`client.user`), or a sharing link's holder. What fails is the call's failure, as a server's would be.
  */
-async function fronted(env: Env, call: Call, from: { device: string } | { link: string }, meta: Record<string, unknown>, traceparent: string | undefined, client?: { signal: AbortSignal; ctx?: ExecutionContext; user?: () => Promise<string | undefined> }): Promise<string | null> {
+async function fronted(env: Env, call: Call, from: { device: string } | { link: string }, meta: Record<string, unknown>, traceparent: string | undefined, client?: { signal?: AbortSignal; ctx?: ExecutionContext; user?: () => Promise<string | undefined> }, message?: string): Promise<string | null> {
   if (typeof call.method !== "string" || !FRONTED.includes(call.method)) return null;
+  // A device that's nobody's is told so, as it asks to be let in (`nobodys`).
   const user = "device" in from ? ((await client?.user?.()) ?? null) : null;
-  if ("device" in from && user === null) return null;
   const source = "device" in from ? { device: from.device, user } : { link: from.link };
-  return front(env, { call: { id: call.id, method: call.method, params: call.params }, from: source, meta, traceparent, signal: client?.signal, ctx: client?.ctx }).catch((error: Error) => {
+  return front(env, { call: { id: call.id, method: call.method, params: call.params }, from: source, meta, traceparent, signal: client?.signal, ctx: client?.ctx, message }).catch((error: Error) => {
     console.log(JSON.stringify({ front: "the edge couldn't answer", method: call.method, error: String(error?.stack ?? error) }));
     return JSON.stringify(shape.error(call.id, -32603, `The network's edge couldn't answer: ${error?.message ?? error}`));
   });
 }
 
 /** What the edge may answer itself (`front.ts`). */
-const FRONTED = ["tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel"];
+const FRONTED = ["initialize", "server/discover", "tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel", "resources/list", "resources/read"];
 
 /** Why none of the network's servers answered, as a client is told (`NETWORK_ASLEEP`, `NETWORK_WAKING`, `NO_SERVER_ANSWERED`). */
 async function unanswered(env: Env, background: boolean) {
@@ -870,7 +870,7 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
   // Its servers' answer, or what they said instead, as the page is answered: none answering is a 503 that says so,
   // not a page that isn't there.
   const ask = async <Result,>(method: string, params: object): Promise<Result | Response> => {
-    const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device }, undefined, undefined, { signal: request.signal });
+    const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, ...meta } }), { device: who.device }, undefined, undefined, { signal: request.signal, user: async () => who.who });
     const { result, error } = await answer.json<{ result?: Result; error?: { message?: string } }>().catch(() => ({}) as { result?: Result; error?: { message?: string } });
     if (answer.ok && result) return result;
     return failed(answer.ok ? 404 : answer.status, error?.message ?? `There's nothing at ${where}`);

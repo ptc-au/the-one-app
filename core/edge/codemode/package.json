@@ -1,0 +1,12 @@
+{
+  "description": "Code mode: the interpreter a script runs in (worker.js), for MCP's execute and `one run`, which reaches the world only through the person's tools. Bundled into one module, dist/interpreter.dynamic.js, which the edge loads as a Dynamic Worker (`mcp/codemode.ts`).",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build worker.js --target=browser --format=esm --minify --external cloudflare:workers --outfile dist/interpreter.dynamic.js"
+  },
+  "dependencies": {
+    "@opencode/codemode": "2.3.0",
+    "effect": "4.1.0"
+  }
+}

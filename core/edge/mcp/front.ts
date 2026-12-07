@@ -11,7 +11,9 @@ import { readBlob } from "../network.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
-import { capable, named, required, type Handled } from "./tasks.ts";
+import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
+import { core, ported } from "./core.ts";
+import * as resources from "./resources.ts";
 import * as mcp from "./shape.ts";
 
 type Json = any;
@@ -32,6 +34,8 @@ export type Input = {
   signal?: AbortSignal;
   /** What a call that goes on after it's answered (the notification that something changed) is kept alive by. */
   ctx?: ExecutionContext;
+  /** The request as a server is passed it (`mcp.ts`'s `forward`), for a tool only a server has. */
+  message?: string;
 };
 
 /** Who a call is by and for, and who made it, as `ctx.caller` says it (`Principal` in `core/runtime/src/serve/mod.rs`). */
@@ -188,31 +192,64 @@ const actorOf = (app: Built, subject: string | null) => (app.described?.app.own 
 /** The build a screen's page is named under: this edge's. */
 const build = (env: Env) => env.VERSION;
 
+/** The tools of One Core's own that run as a task. */
+export const OWN = ["execute", "deploy", "apps_update", "update"];
+
+/** The MCP version the edge speaks: what `initialize` answers a client that names none. */
+const PROTOCOL_VERSION = "2025-06-18";
+
+/** What the edge answers itself, which a server answered before: a request from a person it knows, or a sharing link's holder. */
+const METHODS = ["initialize", "server/discover", "tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel", "resources/list", "resources/read"];
+
+/** What a sharing link's holder may ask for: they run for whoever the link leads to, and ask for nothing of theirs but the tools that say they may. */
+const BY_LINK = ["initialize", "server/discover", "tools/list", "tools/call", "resources/list", "resources/read"];
+
+const capabilities = () => ({ tools: {}, resources: {}, extensions: { [EXTENSION]: {}, "io.modelcontextprotocol/events": {} } });
+const serverInfo = (env: Env) => ({ name: "one-edge", version: env.VERSION });
+
 /**
- * The answer to the request in `input`, or `null` where a server is the one to answer it. `tools/list`, and a `tools/call` of an app
- * that runs on Workers, are answered here.
+ * The answer to the request in `input`, or `null` where a server is the one to answer it: a tool only a server has, called with nothing
+ * that needs the edge to keep it (an idempotency key or a task), and what's of a server's own (`one/token`, `one/built`, events).
  */
 export async function front(env: Env, input: Input): Promise<string | null> {
   const { call } = input;
-  if (!["tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel"].includes(call.method)) return null;
+  if (!METHODS.includes(call.method)) return null;
   if (!("id" in call)) return null;
   const who = await principal(input);
-  if (!who) return null;
+  if (!who) return JSON.stringify(mcp.nobody(call.id, NOBODY));
   if ("refused" in who) return JSON.stringify(mcp.error(call.id, -32001, who.refused));
   const why = await acts(env, who);
   if (why) return JSON.stringify(mcp.error(call.id, -32001, why));
   const link = isLink(who.actor);
-  // A list the edge can't make is the server's to make.
-  if (call.method === "tools/list") return listed(env, input, who, link).catch((error) => (console.log(JSON.stringify({ front: "tools/list is a server's: the edge couldn't make it", error: String(error) })), null));
-  if (call.method === "tools/call") return called(env, input, who, link);
-  return tasks(env, input, who, link);
+  if (link && !BY_LINK.includes(call.method)) return JSON.stringify(mcp.error(call.id, -32001, `A sharing link's holder doesn't ask for ${call.method}`));
+  switch (call.method) {
+    case "initialize":
+      return JSON.stringify(mcp.reply(call.id, { protocolVersion: call.params?.protocolVersion ?? PROTOCOL_VERSION, capabilities: capabilities(), serverInfo: serverInfo(env) }));
+    case "server/discover":
+      return JSON.stringify(mcp.reply(call.id, { resultType: "complete", supportedVersions: [PROTOCOL_VERSION], capabilities: capabilities(), _meta: { "io.modelcontextprotocol/serverInfo": serverInfo(env) } }));
+    case "tools/list": {
+      const tools = await toolList(env, input, who, link, input.meta?.mode);
+      return JSON.stringify(mcp.reply(call.id, { tools }));
+    }
+    case "resources/list":
+      return JSON.stringify(mcp.reply(call.id, { resources: await resources.list(env, await seeing(env, who)) }));
+    case "resources/read": {
+      const contents = await resources.read(env, String(call.params?.uri ?? ""), await seeing(env, who));
+      return JSON.stringify(contents ? mcp.reply(call.id, { contents: [contents] }) : mcp.error(call.id, -32002, "There's no such resource."));
+    }
+    case "tools/call":
+      return called(env, input, who, link);
+    default:
+      return tasks(env, input, who, link);
+  }
 }
 
-/** `tasks/get`, `tasks/update` and `tasks/cancel`, of a task that runs here; a task a server runs is for it to answer. */
+/** `tasks/get`, `tasks/update` and `tasks/cancel` of a task that runs here; a task a server runs is for it to answer. */
 async function tasks(env: Env, input: Input, who: Principal, link: boolean): Promise<string | null> {
   const { call } = input;
   const params = call.params ?? {};
-  if (!capable(params) || link || typeof params.taskId !== "string") return null;
+  if (!capable(params)) return null;
+  if (link || typeof params.taskId !== "string") return null;
   const task = named(params.taskId);
   if (!task || task.subject !== who.subject) return null;
   const handled: Handled = await durable(env.TASKS, task.subject, (tasks) => tasks.handle(call.method.slice("tasks/".length), params.taskId, who.actor) as unknown as Promise<Handled>);
@@ -222,17 +259,17 @@ async function tasks(env: Env, input: Input, who: Principal, link: boolean): Pro
   return JSON.stringify(mcp.error(call.id, -32602, "Failed to retrieve task: Task not found"));
 }
 
-/** `tools/list`: One Core's own tools, and every tool of the apps that run for whoever asks, as they may call them: a sharing link's holder, only those that say `byLink`. */
-async function listed(env: Env, input: Input, who: Principal, link: boolean): Promise<string | null> {
-  const { call } = input;
-  const mode: string | undefined = input.meta?.mode;
+/** The apps that run for whoever asks, with what each says of itself, those that couldn't say left out. */
+async function seeing(env: Env, who: Principal): Promise<Built[]> {
   const { apps } = await deployed(env, (deploy) => deploy.apps());
   const viewer = new Viewer(env, who.subject);
+  return (await Promise.all(apps.map(async (app) => ((await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
+}
+
+/** `tools/list`: One Core's own tools, and every tool of the apps that run for whoever asks, as they may call them: a sharing link's holder, only those that say `byLink`. */
+async function toolList(env: Env, _input: Input, who: Principal, link: boolean, mode: string | undefined): Promise<Json[]> {
   const out: Json[] = [];
-  const seen = (await Promise.all(apps.map(async (app) => ((await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
-  // An app whose code wouldn't say what it has, or that isn't trusted, is one a server lists: the whole list is its.
-  if (seen.some((app) => !app.described || !app.trusted || app.error)) return null;
-  for (const app of seen) {
+  for (const app of (await seeing(env, who)).filter((app) => app.described)) {
     for (const tool of app.described!.tools.filter((t) => t.internal !== true && (!link || t.byLink === true))) {
       const listed = mcp.listedTool(app.name, tool);
       const route = routeOf(app, tool.name ?? tool.export);
@@ -245,39 +282,71 @@ async function listed(env: Env, input: Input, who: Principal, link: boolean): Pr
     }
     if (!link) for (const route of app.routes.filter((r) => !toolOf(app, mcp.routeTool(r)))) out.push(mcp.listedRoute(app.name, route, build(env)));
   }
-  if (link) return JSON.stringify(mcp.reply(call.id, { tools: [...CORE.filter((t) => t._meta?.byLink === true), ...out] }));
+  if (link) return [...CORE.filter((t) => t._meta?.byLink === true), ...out];
   // One Core's own come first, and are all there is in code mode, where a script finds the rest by searching.
   const code = mode === "code";
   const own = CORE.filter((t) => (code ? ["search", "execute", "call", "skills"].includes(t.name) : !["search", "execute", "call"].includes(t.name) || t.name === "skills"));
-  return JSON.stringify(mcp.reply(call.id, { tools: code ? own : [...own, ...out] }));
+  return code ? own : [...own, ...out];
 }
 
-/** The tool an app on Workers has by `name`, as a `tools/call` names it, or `null` where a server is the one to call it, or a failure to answer where it isn't there for whoever asks. */
-async function found(env: Env, who: Principal, name: string) {
-  if (coreTool(name)) return null;
+/** Where a tool is answered: by the edge, in One Core's own code or an app's Actor on Workers, or by a server. */
+type Found =
+  | { missing: true }
+  | { core: string; def: Tool }
+  | { server: true; def?: Tool }
+  | { app: Built; tool: string; def: Tool | undefined; route: mcp.Route | undefined };
+
+/** One Core's own tool `name`, as an app's function says itself. */
+function coreDef(name: string): Tool | undefined {
+  const tool = coreTool(name);
+  if (!tool) return undefined;
+  return {
+    export: name,
+    kind: tool.annotations?.readOnlyHint === true ? "query" : "mutation",
+    args: tool.inputSchema,
+    returns: tool.outputSchema,
+    idempotent: tool.annotations?.idempotentHint === true,
+    noStore: tool._meta?.noStore === true,
+    byLink: tool._meta?.byLink === true,
+    taskSupport: OWN.includes(name) ? "optional" : undefined,
+    changes: undefined,
+  } as Tool;
+}
+
+/** The tool `name`, as a `tools/call` names it, or a failure to answer where it isn't there for whoever asks. */
+async function found(env: Env, who: Principal, name: string): Promise<Found> {
+  const def = coreDef(name);
+  if (def) return { core: name, def };
   const of = await deployed(env, (deploy) => deploy.of(name));
-  if (!of || !of.workers || !of.app.described || !of.app.trusted || of.app.error) return null;
+  if (!of || !of.app.described || !of.app.trusted || of.app.error) return { server: true };
   const { app, tool } = of;
-  const def = toolOf(app, tool);
-  if (def && onDevice(app, def)) return null;
+  const tooled = toolOf(app, tool);
   const route = routeOf(app, tool);
-  if (!def && !route) return null;
+  if (!tooled && !route) return { server: true };
   // An app runs only for whoever it's deployed for: for anyone else it isn't there.
-  if (!(await new Viewer(env, who.subject).sees(app))) return { missing: true as const };
-  return { app, tool, def, route };
+  if (!(await new Viewer(env, who.subject).sees(app))) return { missing: true };
+  if (!of.workers || (tooled && onDevice(app, tooled))) return { server: true, def: tooled };
+  return { app, tool, def: tooled, route };
 }
 
-/** `tools/call`: a tool of an app that runs on Workers, for whoever asks. */
+const definition = (tool: Found): Tool | undefined => ("missing" in tool ? undefined : tool.def);
+
+/** `tools/call`: a tool of One Core's own, or an app's, for whoever asks. */
 async function called(env: Env, input: Input, who: Principal, link: boolean): Promise<string | null> {
   const { call } = input;
   const params = call.params ?? {};
   const name = typeof params.name === "string" ? params.name : "";
+  if (link && !(coreTool(name) ? coreTool(name)?._meta?.byLink === true : true)) {
+    return JSON.stringify(mcp.reply(call.id, mcp.failure(JSON.stringify({ name: "RefusedError", message: `${name} isn't a tool that a sharing link's holder calls` }))));
+  }
   const tool = await found(env, who, name);
-  if (!tool) return null;
   if ("missing" in tool) return JSON.stringify(mcp.reply(call.id, mcp.failed(`There's no tool ${name}.`, 2)));
-  const answer = async () => JSON.stringify(mcp.reply(call.id, await answering(env, input, who, link, tool.app, tool.tool, tool.def, tool.route, params)));
+  // What only a server has is passed on whole (`mcp.ts`): its idempotency key, its task and what it streams as it runs are its own.
+  if (!here(tool)) return null;
+  const answer = async () => JSON.stringify({ jsonrpc: "2.0", id: call.id, ...(await outcome(env, input, who, link, tool, params)) });
+  const def = definition(tool);
   // A person's client that takes tasks is answered one for a tool its app made a task; one that doesn't is answered as always, unless the tool needs one.
-  const support = tool.def?.taskSupport;
+  const support = def?.taskSupport;
   if (support && !link && who.caller.kind === "person" && !input.meta?.app) {
     if (capable(params)) {
       const { signal: _s, ctx: _c, ...held } = input;
@@ -285,17 +354,53 @@ async function called(env: Env, input: Input, who: Principal, link: boolean): Pr
     }
     if (support === "required") return JSON.stringify(required(call.id));
   }
-  const write = writes(params, name, tool.def, who, input);
+  const write = writes(params, name, def, who, input);
   return write ? keyed(env, call.id, write, answer) : answer();
 }
 
+/** Whether the edge answers a call of `tool` itself. */
+const here = (tool: Found) => "app" in tool || ("core" in tool && ported(tool.core));
+
 /** What a tool call answers, as a task runs it: the JSON-RPC response's `result` or `error`. */
-export async function invoked(env: Env, input: Input, who: Principal): Promise<{ result?: Json; error?: { code: number; message: string; data?: unknown } }> {
+export async function invoked(env: Env, input: Input, who: Principal): Promise<Outcome> {
   const params = input.call.params ?? {};
   const tool = await found(env, who, String(params.name));
-  if (!tool) return { error: { code: -32603, message: `${params.name} isn't a tool that runs on Workers` } };
   if ("missing" in tool) return { result: mcp.failed(`There's no tool ${params.name}.`, 2) };
-  return { result: await answering(env, input, who, isLink(who.actor), tool.app, tool.tool, tool.def, tool.route, params) };
+  return outcome(env, input, who, isLink(who.actor), tool, params);
+}
+
+type Outcome = { result?: Json; error?: { code: number; message: string; data?: unknown } };
+
+/** The outcome of calling `tool`, where the edge answers it or a server does. */
+async function outcome(env: Env, input: Input, who: Principal, link: boolean, tool: Found, params: Json): Promise<Outcome> {
+  if ("missing" in tool) return { result: mcp.failed(`There's no tool ${params.name}.`, 2) };
+  if ("core" in tool && ported(tool.core)) {
+    const result = await core(env, tool.core, params.arguments ?? {}, { input, who, link, tools: (mode) => toolList(env, input, who, link, mode), call: (name, args) => scripted(env, input, who, link, name, args), seen: () => seeing(env, who) });
+    if (result) return { result };
+  }
+  if ("app" in tool) return { result: await answering(env, input, who, link, tool.app, tool.tool, tool.def, tool.route, params) };
+  return viaServer(env, input, params);
+}
+
+/** What a call of a tool a server has answers: the call as the server was to be passed it, without what the edge keeps (a task, an idempotency key). */
+async function viaServer(env: Env, input: Input, params: Json): Promise<Outcome> {
+  if (!input.message) return { error: { code: -32603, message: `${params.name} is a tool only a server has, and none was asked` } };
+  const call = JSON.parse(input.message);
+  const { idempotencyKey: _key, "io.modelcontextprotocol/clientCapabilities": _caps, ...meta } = call.params?._meta ?? {};
+  const message = JSON.stringify({ ...call, params: { ...call.params, name: params.name, arguments: params.arguments, _meta: meta } });
+  const forwarded = await forward(env, message, undefined, input.signal);
+  if ("why" in forwarded) return { error: { code: -32000, message: forwarded.why, data: mcp.status(14, forwarded.why, "NO_SERVER_ANSWERED") } };
+  const answered = JSON.parse(forwarded.answer) as Outcome;
+  return answered.error ? { error: answered.error } : { result: answered.result };
+}
+
+/** One call of a script, or of `call`, for whoever asked: as the tools/call it is, in the same request's name. */
+async function scripted(env: Env, input: Input, who: Principal, link: boolean, name: string, args: Json): Promise<Json> {
+  const params = { name, arguments: args };
+  const inner: Input = { ...input, call: { id: input.call.id, method: "tools/call", params }, message: input.message && JSON.stringify({ ...JSON.parse(input.message), params: { ...JSON.parse(input.message).params, name, arguments: args } }) };
+  const tool = await found(env, who, name);
+  const done = await outcome(env, inner, who, link, tool, params);
+  return done.error ? mcp.failed(done.error.message, 2) : done.result;
 }
 
 /** The result of the call of `app`'s `tool`, as MCP's `tools/call` has it. */

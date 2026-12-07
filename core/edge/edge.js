@@ -157,6 +157,8 @@ await $`bun install --frozen-lockfile && bun build sw.js --format iife --minify 
   });
   if (!built.success) throw new AggregateError(built.logs, "The web client's page didn't build");
 }
+// Code mode's interpreter, bundled as the module `mcp/codemode.ts` loads as a Dynamic Worker, built here so a deploy never ships whatever was left on disk.
+if (what !== "pages") await $`bun install --frozen-lockfile && bun run build`.cwd(`${here}/codemode`).quiet();
 // Built here, so a deploy never ships whatever build of the UI library was left on disk.
 if (what !== "pages") {
   await $`bun install --frozen-lockfile && bun build.js`.cwd(`${root}/core/ui`).quiet();
