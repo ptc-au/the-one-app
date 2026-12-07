@@ -26,7 +26,7 @@ So:
 - That place is worth stealing, so a break-in should get as little as possible. My things open only on devices looking after me (my own, my group's or everyone's), while one of my AIs is asking, or for software doing its own work. What I've encrypted opens only on devices I chose. We trust whoever stores them, as people ordinarily trust a cloud provider. What I want kept safe from everyone, like passwords, is encrypted, and nothing that stores or carries it can read it. Whatever helps sees only what it's asked to do.
 - Data loss is prevented by storage in the cloud, not necessarily compute in the cloud.
 - It runs on Mac, Linux, Windows, iPhone, Android and the web.
-- It's built for networks of up to about 20,000 users, all in one network. Nobody installs a server: each device has the one app.
+- At first it's built for networks of up to about 1,000 users, all in one network, with room to grow to about 20,000. Nobody installs a server: each device has the one app.
 
 Everything above this line is the thing. None of it is left out.
 
