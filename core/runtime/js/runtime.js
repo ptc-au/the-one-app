@@ -564,7 +564,7 @@ globalThis[Symbol.for("one.runtime")] = {
   },
   code: (id, ns, app) => codes.set(id, { ns, app }),
   /** An app version's manifest, tools and triggers, as JSON. */
-  describe: (id) => JSON.stringify(one.describe(codes.get(id).ns)),
+  describe: (id) => describe(codes.get(id).ns),
   /** What the runtime says of where it runs: the network's address, this server's key, and the device it's on (JSON). */
   network: (said) => one.network(JSON.parse(said)),
   drop: (id) => {

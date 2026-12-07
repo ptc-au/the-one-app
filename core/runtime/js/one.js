@@ -402,30 +402,6 @@ export function databaseClass(ns) {
   return actors.length === 1 ? actors[0][0] : undefined;
 }
 
-/** What the server lists of an app's version: its manifest, tools and triggers, as plain data. */
-export function describe(ns) {
-  const exportOf = (v) => Object.entries(ns).find(([, x]) => x === v)?.[0];
-  const tools = [];
-  const triggers = [];
-  for (const [name, v] of Object.entries(ns)) {
-    if (v === null || typeof v !== "object" || typeof v.handler !== "function") continue;
-    const { handler: _h, ...rest } = v;
-    if (v.kind === "query" || v.kind === "mutation") tools.push({ ...rest, export: name });
-    else triggers.push({ ...rest, export: name });
-  }
-  const { database: _d, widgets, badge, ...app } = ns.app ?? {};
-  return {
-    app: {
-      ...app,
-      database: databaseClass(ns),
-      widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })),
-      badge: badge === undefined ? undefined : exportOf(badge),
-    },
-    tools: tools.sort((a, b) => a.written - b.written),
-    triggers,
-  };
-}
-
 /** The app's actor class named `name`: one it exports, or the database it declares (`defineApp({ database })`). */
 export const actorClass = (ns, name) => ns[name] ?? (ns.app?.database?.name === name ? ns.app.database : undefined);
 

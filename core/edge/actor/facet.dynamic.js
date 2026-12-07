@@ -206,6 +206,6 @@ export class App extends DurableObject {
  * server lists of an app's version. A code that doesn't load fails here. */
 export class Describer extends WorkerEntrypoint {
   describe() {
-    return one.describe(ns);
+    return JSON.parse(one.describe(ns));
   }
 }
