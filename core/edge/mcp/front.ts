@@ -1,59 +1,52 @@
-// The network's front door for an app's tools (all-Workers step 5): what a client asks of the network over MCP, answered here
-// where it can be, with no server in the path. Who asked is the edge's to say (`mcp.ts`), permissions are the `Permissions` object's, the apps
-// and what they list are the `Deploy` object's (`deploy/deploy.ts`), and an app's code runs in its Actor (`actor/actor.ts`). A request
-// that needs a server is `null`, and `mcp.ts` passes it on: One Core's own tools, an app that doesn't run on Workers yet (`apps_move_data`),
-// one whose tools the edge couldn't list, and one that runs on a device (`placement`).
+// The network's MCP front door on the edge: answers initialize, server/discover, ping, tools/list, tools/call,
+// tasks/*, resources/list|read, events/list|poll|subscribe|unsubscribe, one/event, and one/built directly on Workers.
 import tools from "../../runtime/src/serve/tools.json";
 import { durable } from "../durable.ts";
 import { signedBy } from "../ask.ts";
 import { forward, step } from "../origin.ts";
-import { readBlob } from "../network.ts";
+import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, onDevice, pickOnlineDevice } from "../actor/devices.ts";
+import { DEVICE_EVENTS, eventsEmit, originOf, ownerOfApp, reaches, Viewer } from "../platform.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
-import { core, ported } from "./core.ts";
+import { core } from "./core.ts";
 import * as resources from "./resources.ts";
 import * as mcp from "./shape.ts";
 
 type Json = any;
 
-/** The JSON-RPC request, as `mcp.ts` has parsed it. */
+/** Parsed JSON-RPC request passed from `mcp.ts`. */
 export type Call = { id?: unknown; method: string; params?: Json };
 
-/** What the front door is given of a request: who the edge says it's from, and what it said of itself. */
+/** Authenticated caller and metadata passed into `front`. */
 export type Input = {
   call: Call;
-  /** The device it's from, with whose it is (`users/<name>`) as the app that signs people in says; or a sharing link's holder. */
   from: { device: string; user: string | null } | { link: string };
-  /** The `_meta` the client sent. */
   meta: Json;
-  /** The `traceparent` of the request's span. */
   traceparent?: string;
-  /** The client going away, which stops a call that waits on it. */
   signal?: AbortSignal;
-  /** What a call that goes on after it's answered (the notification that something changed) is kept alive by. */
   ctx?: ExecutionContext;
-  /** The request as a server is passed it (`mcp.ts`'s `forward`), for a tool only a server has. */
   message?: string;
 };
 
-/** Who a call is by and for, and who made it, as `ctx.caller` says it (`Principal` in `core/runtime/src/serve/mod.rs`). */
+/** Resolved actor, subject, and `ctx.caller` object for a request. */
 export type Principal = { actor: string; subject: string; caller: Json };
 
 type Tool = mcp.Tool;
 
-/** Why a request by a device that's nobody's is refused. */
+/** Error message when an unapproved device sends a request. */
 export const NOBODY = "This device isn't signed in here. Sign in on it, or approve it from a device of yours.";
 
 const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
-/** The tools of One Core's own, as `tools/list` gives them (`tools.json`). */
+/** Core tool definitions from `tools.json`. */
 const CORE = tools as Json[];
 const coreTool = (name: string) => CORE.find((tool) => tool.name === name);
 
-/** A sharing link's holder, as tuples name them: named after whose the link leads to and by the link's hash. */
+/** Converts a sharing link into its tuple holder identifier (`<owner>/links/<sha256>`). */
 export async function linkHolder(link: string): Promise<string> {
   const parts = link.split("/");
   const owner = parts[0] === "network" ? "network" : (parts[0] === "users" || parts[0] === "groups") && parts[1] ? `${parts[0]}/${parts[1]}` : null;
@@ -64,18 +57,7 @@ export async function linkHolder(link: string): Promise<string> {
 /** Whether `who` is a sharing link's holder. */
 export const isLink = (who: string) => who.startsWith("links/") || who.includes("/links/");
 
-/** The owner a subject's things are: `users/<name>`, `groups/<name>` or `network`, or none. */
-function owner(who: string): string | null {
-  const [kind, name] = who.split("/");
-  if ((kind === "users" || kind === "groups") && name) return `${kind}/${name}`;
-  return kind === "network" ? "network" : null;
-}
-
-/**
- * Who a request is by and for, from what it says of itself, as `Server::principal` has it: a sharing link's holder, or the person
- * whose device it's by, for themselves or, as a member, for a group or the network. `null` where it's nobody's, or where the request
- * is one a server decides (`mcp.ts` passes it on).
- */
+/** Resolves the caller's principal and verifies their published X-Wing key if present. */
 async function principal(input: Input): Promise<Principal | { refused: string } | null> {
   const { meta } = input;
   const actor = "link" in input.from ? await linkHolder(input.from.link) : input.from.user;
@@ -90,7 +72,6 @@ async function principal(input: Input): Promise<Principal | { refused: string } 
   const said = meta?.["io.modelcontextprotocol/clientInfo"]?.name;
   const caller: Json = { kind: "person", user: actor };
   if (device) caller.device = device;
-  // Where the program they called from names itself and isn't the One App, its web app or `one` in a terminal, it's their agent.
   caller.agent = typeof said === "string" && !["one-app", "one-web", "one-cli"].includes(said);
   caller.client = { name: said ?? null, web: true, signed: typeof meta?.["one/signed"] === "object" && meta["one/signed"] !== null ? meta["one/signed"] : null };
   const xWing = device ? await published(device, meta?.x_wing) : null;
@@ -98,7 +79,7 @@ async function principal(input: Input): Promise<Principal | { refused: string } 
   return { actor, subject, caller };
 }
 
-/** The X-Wing key a device published, where its signature is the device's (`security::client`). */
+/** Verifies the Ed25519 signature over a device's published X-Wing public key. */
 async function published(device: string, said: unknown): Promise<string | null> {
   if (typeof said !== "string") return null;
   try {
@@ -113,100 +94,62 @@ async function published(device: string, said: unknown): Promise<string | null> 
   }
 }
 
-const permissions = <R>(env: Env, call: (permissions: DurableObjectStub<import("../permissions/permissions.ts").Permissions>) => Promise<R>) => durable(env.PERMISSIONS, "network", call);
-
-/** What an object answers, said in plain types: the objects' own are too deep for the compiler to follow through a stub. */
-type OfDeploy = { apps(): Promise<{ apps: Built[]; workers: string[] }>; of(name: string): Promise<{ app: Built; tool: string; workers: boolean } | null> };
+type OfDeploy = {
+  apps(): Promise<{ apps: Built[]; workers: string[] }>;
+  app(name: string): Promise<Built | null>;
+  of(name: string): Promise<{ app: Built; tool: string; workers: boolean } | null>;
+};
 const deployed = <R>(env: Env, call: (deploy: OfDeploy) => Promise<R>) => durable(env.DEPLOY, "network", (deploy) => call(deploy as unknown as OfDeploy));
 
-/** Why `who` isn't `relation` of `artifact`, or `null` where they are, as One Core's permissions say. */
-export async function reaches(env: Env, who: string, relation: string, artifact: string): Promise<string | null> {
-  return (await permissions(env, (p) => p.reach(who, relation, artifact))).refused;
-}
-
-/** Whether whoever asked may ask for whoever else the request is for: a member of the group or the network. */
+/** Checks whether `who.actor` may act for `who.subject` (member of the group or network). */
 const acts = (env: Env, who: Principal) => (who.actor === who.subject ? Promise.resolve(null) : reaches(env, who.actor, "member", who.subject));
-
-/** What an app is in the network's Git Repos, where its source is a repo of this network's. */
-const NETWORK_REPO = /^[a-z][a-z0-9+.-]*::((?:users\/[^/]+|groups\/[^/]+|network)\/made\/git-repos\/[^/]+)$/;
-
-/** Whether each repo an app was deployed from is there, by app and build: a build never changes, and a repo that isn't there yet is asked again. */
-const thereRepos = new Map<string, boolean>();
-
-/** What runs for whom: an app is its owner's, as its listing says, and runs for everyone where it's the network's, for its owner, for a group's members,
- * and for whoever else may see its repo, where it's from one of this network's (`visible.rs`). */
-class Viewer {
-  #groups?: Promise<string[]>;
-  readonly #own: string | null;
-  readonly #link: boolean;
-  constructor(
-    readonly env: Env,
-    subject: string | null,
-  ) {
-    this.#own = subject ? owner(subject) : null;
-    this.#link = subject ? isLink(subject) : false;
-  }
-
-  /** Who `app` runs for here, or `null` where it doesn't run for them. */
-  async sees(app: Built): Promise<string | null> {
-    if (app.owner === "network") return "network";
-    const own = this.#own;
-    if (!own) return null;
-    if (app.owner === own) return own;
-    if (own.startsWith("users/") && !this.#link && app.owner.startsWith("groups/")) {
-      const groups = await (this.#groups ??= permissions(this.env, (p) => p.groupsOf(own)));
-      return groups.includes(app.owner) ? app.owner : null;
-    }
-    if (app.owner.startsWith("users/") && own !== "network" && (await this.#repo(own, app))) return own;
-    return null;
-  }
-
-  async #repo(who: string, app: Built): Promise<boolean> {
-    const source = (app.from as { source?: string } | null)?.source;
-    const repo = source ? NETWORK_REPO.exec(source)?.[1] : undefined;
-    if (!repo) return false;
-    const id = `${app.name}@${app.code}`;
-    let there = thereRepos.get(id);
-    if (there !== true) {
-      there = (await readBlob(this.env, `${repo}/repo.json`)) !== null;
-      if (there) thereRepos.set(id, true);
-    }
-    return there && (await reaches(this.env, who, "viewer", repo)) === null;
-  }
-}
 
 const toolOf = (app: Built, name: string): Tool | undefined => app.described?.tools.find((t) => (t.name ?? t.export) === name);
 const routeOf = (app: Built, name: string) => app.routes.find((route) => mcp.routeTool(route) === name);
+const buildVersion = (env: Env) => env.VERSION;
 
-/** The Actor a call of `app` for `subject` reaches: its subject's database, or the network's for an app whose data is (`own: "network"`). */
-const actorOf = (app: Built, subject: string | null) => (app.described?.app.own === "network" ? "network" : (subject ?? "network"));
-
-/** The build a screen's page is named under: this edge's. */
-const build = (env: Env) => env.VERSION;
-
-/** The tools of One Core's own that run as a task. */
+/** Core tools that run as MCP tasks when the client supports tasks. */
 export const OWN = ["execute", "deploy", "apps_update", "update"];
 
-/** The MCP version the edge speaks: what `initialize` answers a client that names none. */
 const PROTOCOL_VERSION = "2025-06-18";
+const EVENTS_PAGE = 100;
 
-/** What the edge answers itself, which a server answered before: a request from a person it knows, or a sharing link's holder. */
-const METHODS = ["initialize", "server/discover", "tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel", "resources/list", "resources/read"];
+/** MCP methods answered directly by `front`. */
+export const METHODS = [
+  "ping",
+  "initialize",
+  "server/discover",
+  "tools/list",
+  "tools/call",
+  "tasks/get",
+  "tasks/update",
+  "tasks/cancel",
+  "resources/list",
+  "resources/read",
+  "events/list",
+  "events/poll",
+  "events/subscribe",
+  "events/unsubscribe",
+  "one/event",
+  "one/built",
+];
 
-/** What a sharing link's holder may ask for: they run for whoever the link leads to, and ask for nothing of theirs but the tools that say they may. */
-const BY_LINK = ["initialize", "server/discover", "tools/list", "tools/call", "resources/list", "resources/read"];
+/** Methods a sharing link's holder may call. */
+const BY_LINK = ["ping", "initialize", "server/discover", "tools/list", "tools/call", "resources/list", "resources/read"];
 
 const capabilities = () => ({ tools: {}, resources: {}, extensions: { [EXTENSION]: {}, "io.modelcontextprotocol/events": {} } });
 const serverInfo = (env: Env) => ({ name: "one-edge", version: env.VERSION });
 
-/**
- * The answer to the request in `input`, or `null` where a server is the one to answer it: a tool only a server has, called with nothing
- * that needs the edge to keep it (an idempotency key or a task), and what's of a server's own (`one/built`, events).
- */
+function missingError(id: unknown, why: string) {
+  return { jsonrpc: "2.0", id, error: { code: -32000, message: why, data: mcp.status(5, why, "NOT_FOUND") } };
+}
+
+/** Handles an MCP JSON-RPC request on the edge, or returns `null` if the method is not handled here. */
 export async function front(env: Env, input: Input): Promise<string | null> {
   const { call } = input;
   if (!METHODS.includes(call.method)) return null;
   if (!("id" in call)) return null;
+  if (call.method === "ping") return JSON.stringify(mcp.reply(call.id, {}));
   const who = await principal(input);
   if (!who) return JSON.stringify(mcp.nobody(call.id, NOBODY));
   if ("refused" in who) return JSON.stringify(mcp.error(call.id, -32001, who.refused));
@@ -220,8 +163,8 @@ export async function front(env: Env, input: Input): Promise<string | null> {
     case "server/discover":
       return JSON.stringify(mcp.reply(call.id, { resultType: "complete", supportedVersions: [PROTOCOL_VERSION], capabilities: capabilities(), _meta: { "io.modelcontextprotocol/serverInfo": serverInfo(env) } }));
     case "tools/list": {
-      const tools = await toolList(env, input, who, link, input.meta?.mode);
-      return JSON.stringify(mcp.reply(call.id, { tools }));
+      const listed = await toolList(env, input, who, link, input.meta?.mode);
+      return JSON.stringify(mcp.reply(call.id, { tools: listed }));
     }
     case "resources/list":
       return JSON.stringify(mcp.reply(call.id, { resources: await resources.list(env, await seeing(env, who)) }));
@@ -231,34 +174,43 @@ export async function front(env: Env, input: Input): Promise<string | null> {
     }
     case "tools/call":
       return called(env, input, who, link);
+    case "events/list":
+      return eventsList(env, call.id, call.params ?? {}, who);
+    case "events/poll":
+    case "events/subscribe":
+    case "events/unsubscribe":
+      return eventsCall(env, call.id, call.method.slice("events/".length) as "poll" | "subscribe" | "unsubscribe", call.params ?? {}, who);
+    case "one/event":
+      return deviceEvent(env, call.id, call.params ?? {}, who);
+    case "one/built":
+      return builtForDevice(env, call.id, call.params ?? {}, who);
     default:
       return tasks(env, input, who, link);
   }
 }
 
-/** `tasks/get`, `tasks/update` and `tasks/cancel` of a task that runs here; a task a server runs is for it to answer. */
-async function tasks(env: Env, input: Input, who: Principal, link: boolean): Promise<string | null> {
+/** Handles `tasks/get`, `tasks/update`, and `tasks/cancel` against the subject's `Tasks` DO. */
+async function tasks(env: Env, input: Input, who: Principal, link: boolean): Promise<string> {
   const { call } = input;
   const params = call.params ?? {};
-  if (!capable(params)) return null;
-  if (link || typeof params.taskId !== "string") return null;
+  if (!capable(params)) return JSON.stringify(required(call.id));
+  if (link || typeof params.taskId !== "string") return JSON.stringify(mcp.error(call.id, -32602, "Failed to retrieve task: Task not found"));
   const task = named(params.taskId);
-  if (!task || task.subject !== who.subject) return null;
-  const handled: Handled = await durable(env.TASKS, task.subject, (tasks) => tasks.handle(call.method.slice("tasks/".length), params.taskId, who.actor) as unknown as Promise<Handled>);
-  if ("unknown" in handled) return null;
+  if (!task || task.subject !== who.subject) return JSON.stringify(mcp.error(call.id, -32602, "Failed to retrieve task: Task not found"));
+  const handled: Handled = await durable(env.TASKS, task.subject, (t) => t.handle(call.method.slice("tasks/".length), params.taskId, who.actor) as unknown as Promise<Handled>);
   if ("result" in handled) return JSON.stringify(mcp.reply(call.id, handled.result));
   if ("gone" in handled) return JSON.stringify(mcp.error(call.id, -32602, handled.gone));
   return JSON.stringify(mcp.error(call.id, -32602, "Failed to retrieve task: Task not found"));
 }
 
-/** The apps that run for whoever asks, with what each says of itself, those that couldn't say left out. */
+/** Deployed apps visible to `who`. */
 async function seeing(env: Env, who: Principal): Promise<Built[]> {
   const { apps } = await deployed(env, (deploy) => deploy.apps());
   const viewer = new Viewer(env, who.subject);
   return (await Promise.all(apps.map(async (app) => ((await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
 }
 
-/** `tools/list`: One Core's own tools, and every tool of the apps that run for whoever asks, as they may call them: a sharing link's holder, only those that say `byLink`. */
+/** `tools/list`: One Core's tools plus every visible app's tools and screen routes. */
 async function toolList(env: Env, _input: Input, who: Principal, link: boolean, mode: string | undefined): Promise<Json[]> {
   const out: Json[] = [];
   for (const app of (await seeing(env, who)).filter((app) => app.described)) {
@@ -266,83 +218,83 @@ async function toolList(env: Env, _input: Input, who: Principal, link: boolean, 
       const listed = mcp.listedTool(app.name, tool);
       const route = routeOf(app, tool.name ?? tool.export);
       if (route) {
-        const screen = mcp.listedRoute(app.name, route, build(env));
+        const screen = mcp.listedRoute(app.name, route, buildVersion(env));
         listed.inputSchema.properties.show = screen.inputSchema.properties.show;
         for (const key of ["ui", "openai/outputTemplate", "path"]) listed._meta[key] = screen._meta[key];
       }
       out.push(listed);
     }
-    if (!link) for (const route of app.routes.filter((r) => !toolOf(app, mcp.routeTool(r)))) out.push(mcp.listedRoute(app.name, route, build(env)));
+    if (!link) for (const route of app.routes.filter((r) => !toolOf(app, mcp.routeTool(r)))) out.push(mcp.listedRoute(app.name, route, buildVersion(env)));
   }
   if (link) return [...CORE.filter((t) => t._meta?.byLink === true), ...out];
-  // One Core's own come first, and are all there is in code mode, where a script finds the rest by searching.
   const code = mode === "code";
   const own = CORE.filter((t) => (code ? ["search", "execute", "call", "skills"].includes(t.name) : !["search", "execute", "call"].includes(t.name) || t.name === "skills"));
   return code ? own : [...own, ...out];
 }
 
-/** Where a tool is answered: by the edge, in One Core's own code or an app's Actor on Workers, or by a server. */
 type Found =
   | { missing: true }
-  | { core: string; def: Tool }
-  | { server: true; def?: Tool }
+  | { core: string; def: Tool; app?: string }
   | { app: Built; tool: string; def: Tool | undefined; route: mcp.Route | undefined };
 
-/** One Core's own tool `name`, as an app's function says itself. */
-function coreDef(name: string): Tool | undefined {
+function coreDef(name: string): { def: Tool; app?: string } | undefined {
   const tool = coreTool(name);
   if (!tool) return undefined;
   return {
-    export: name,
-    kind: tool.annotations?.readOnlyHint === true ? "query" : "mutation",
-    args: tool.inputSchema,
-    returns: tool.outputSchema,
-    idempotent: tool.annotations?.idempotentHint === true,
-    noStore: tool._meta?.noStore === true,
-    byLink: tool._meta?.byLink === true,
-    taskSupport: OWN.includes(name) ? "optional" : undefined,
-    changes: undefined,
-  } as Tool;
+    app: typeof tool._meta?.app === "string" ? tool._meta.app : undefined,
+    def: {
+      export: name,
+      kind: tool.annotations?.readOnlyHint === true ? "query" : "mutation",
+      args: tool.inputSchema,
+      returns: tool.outputSchema,
+      idempotent: tool.annotations?.idempotentHint === true,
+      noStore: tool._meta?.noStore === true,
+      byLink: tool._meta?.byLink === true,
+      taskSupport: OWN.includes(name) ? "optional" : undefined,
+      changes: undefined,
+    } as Tool,
+  };
 }
 
-/** The tool `name`, as a `tools/call` names it, or a failure to answer where it isn't there for whoever asks. */
+/** Resolves a tool name to a core tool, a visible app tool/route, or missing. */
 async function found(env: Env, who: Principal, name: string): Promise<Found> {
-  const def = coreDef(name);
-  if (def) return { core: name, def };
+  const own = coreDef(name);
+  if (own) return { core: name, def: own.def, app: own.app };
   const of = await deployed(env, (deploy) => deploy.of(name));
-  if (!of || !of.app.described || !of.app.trusted || of.app.error) return { server: true };
+  if (!of || !of.app.described || of.app.error) return { missing: true };
   const { app, tool } = of;
   const tooled = toolOf(app, tool);
   const route = routeOf(app, tool);
-  if (!tooled && !route) return { server: true };
-  // An app runs only for whoever it's deployed for: for anyone else it isn't there.
+  if (!tooled && !route) return { missing: true };
   if (!(await new Viewer(env, who.subject).sees(app))) return { missing: true };
-  if (!of.workers) return { server: true, def: tooled };
   return { app, tool, def: tooled, route };
 }
 
 const definition = (tool: Found): Tool | undefined => ("missing" in tool ? undefined : tool.def);
 
-/** `tools/call`: a tool of One Core's own, or an app's, for whoever asks. */
-async function called(env: Env, input: Input, who: Principal, link: boolean): Promise<string | null> {
+/** `tools/call`: dispatches a core tool or app tool, applying tasks and write idempotency. */
+async function called(env: Env, input: Input, who: Principal, link: boolean): Promise<string> {
   const { call } = input;
   const params = call.params ?? {};
   const name = typeof params.name === "string" ? params.name : "";
-  if (link && !(coreTool(name) ? coreTool(name)?._meta?.byLink === true : true)) {
-    return JSON.stringify(mcp.reply(call.id, mcp.failure(JSON.stringify({ name: "RefusedError", message: `${name} isn't a tool that a sharing link's holder calls` }))));
+  if (link) {
+    const own = coreTool(name);
+    if (own && own._meta?.byLink !== true) {
+      return JSON.stringify(mcp.reply(call.id, mcp.failure(JSON.stringify({ name: "RefusedError", message: `${name} isn't a tool that a sharing link's holder calls` }))));
+    }
   }
   const tool = await found(env, who, name);
   if ("missing" in tool) return JSON.stringify(mcp.reply(call.id, mcp.failed(`There's no tool ${name}.`, 2)));
-  // What only a server has is passed on whole (`mcp.ts`): its idempotency key, its task and what it streams as it runs are its own.
-  if (!here(tool)) return null;
+  if (link && "app" in tool && !tool.def) {
+    return JSON.stringify(mcp.reply(call.id, mcp.failure(JSON.stringify({ name: "RefusedError", message: `${name} isn't a tool that a sharing link's holder calls` }))));
+  }
   const answer = async () => JSON.stringify({ jsonrpc: "2.0", id: call.id, ...(await outcome(env, input, who, link, tool, params)) });
   const def = definition(tool);
-  // A person's client that takes tasks is answered one for a tool its app made a task; one that doesn't is answered as always, unless the tool needs one.
   const support = def?.taskSupport;
   if (support && !link && who.caller.kind === "person" && !input.meta?.app) {
     if (capable(params)) {
       const { signal: _s, ctx: _c, ...held } = input;
-      return JSON.stringify(mcp.reply(call.id, await durable(env.TASKS, who.subject, (tasks) => (tasks as unknown as { start(held: unknown, who: unknown): Promise<Json> }).start(held, who), { repeat: false })));
+      return JSON.stringify(mcp.reply(call.id, await durable(env.TASKS, who.subject, (t) => (t as unknown as { start(held: unknown, who: unknown): Promise<Json> }).start(held, who), { repeat: false })));
     }
     if (support === "required") return JSON.stringify(required(call.id));
   }
@@ -350,10 +302,7 @@ async function called(env: Env, input: Input, who: Principal, link: boolean): Pr
   return write ? keyed(env, call.id, write, answer) : answer();
 }
 
-/** Whether the edge answers a call of `tool` itself. */
-const here = (tool: Found) => "app" in tool || ("core" in tool && ported(tool.core));
-
-/** What a tool call answers, as a task runs it: the JSON-RPC response's `result` or `error`. */
+/** Invokes a tool call inside a `Tasks` DO. */
 export async function invoked(env: Env, input: Input, who: Principal): Promise<Outcome> {
   const params = input.call.params ?? {};
   const tool = await found(env, who, String(params.name));
@@ -363,39 +312,38 @@ export async function invoked(env: Env, input: Input, who: Principal): Promise<O
 
 type Outcome = { result?: Json; error?: { code: number; message: string; data?: unknown } };
 
-/** The outcome of calling `tool`, where the edge answers it or a server does. */
 async function outcome(env: Env, input: Input, who: Principal, link: boolean, tool: Found, params: Json): Promise<Outcome> {
   if ("missing" in tool) return { result: mcp.failed(`There's no tool ${params.name}.`, 2) };
-  if ("core" in tool && ported(tool.core)) {
-    const result = await core(env, tool.core, params.arguments ?? {}, { input, who, link, tools: (mode) => toolList(env, input, who, link, mode), call: (name, args) => scripted(env, input, who, link, name, args), seen: () => seeing(env, who) });
-    if (result) return { result };
+  if ("core" in tool) {
+    const result = await core(env, tool.core, params.arguments ?? {}, {
+      input,
+      who,
+      link,
+      tools: (mode) => toolList(env, input, who, link, mode),
+      call: (name, args) => scripted(env, input, who, link, name, args),
+      seen: () => seeing(env, who),
+    });
+    if (!result) return { result: mcp.failed(`There's no tool ${tool.core}.`, 2) };
+    if (tool.def.noStore === true) mcp.meta(result).noStore = true;
+    if (result.isError !== true && tool.def.kind === "mutation") {
+      if (tool.app) notifyChanged(env, input, tool.app, undefined, who, false, false);
+      else if (tool.core === "library_add" || tool.core === "library_remove") notifyChanged(env, input, "app-store", undefined, who, false, false);
+    }
+    return { result };
   }
-  if ("app" in tool) return { result: await answering(env, input, who, link, tool.app, tool.tool, tool.def, tool.route, params) };
-  return viaServer(env, input, params);
+  return { result: await answering(env, input, who, link, tool.app, tool.tool, tool.def, tool.route, params) };
 }
 
-/** What a call of a tool a server has answers: the call as the server was to be passed it, without what the edge keeps (a task, an idempotency key). */
-async function viaServer(env: Env, input: Input, params: Json): Promise<Outcome> {
-  if (!input.message) return { error: { code: -32603, message: `${params.name} is a tool only a server has, and none was asked` } };
-  const call = JSON.parse(input.message);
-  const { idempotencyKey: _key, "io.modelcontextprotocol/clientCapabilities": _caps, ...meta } = call.params?._meta ?? {};
-  const message = JSON.stringify({ ...call, params: { ...call.params, name: params.name, arguments: params.arguments, _meta: meta } });
-  const forwarded = await forward(env, message, undefined, input.signal);
-  if ("why" in forwarded) return { error: { code: -32000, message: forwarded.why, data: mcp.status(14, forwarded.why, "NO_SERVER_ANSWERED") } };
-  const answered = JSON.parse(forwarded.answer) as Outcome;
-  return answered.error ? { error: answered.error } : { result: answered.result };
-}
-
-/** One call of a script, or of `call`, for whoever asked: as the tools/call it is, in the same request's name. */
+/** Nested tool call from `execute` or `call`, running as the same principal. */
 async function scripted(env: Env, input: Input, who: Principal, link: boolean, name: string, args: Json): Promise<Json> {
   const params = { name, arguments: args };
-  const inner: Input = { ...input, call: { id: input.call.id, method: "tools/call", params }, message: input.message && JSON.stringify({ ...JSON.parse(input.message), params: { ...JSON.parse(input.message).params, name, arguments: args } }) };
+  const inner: Input = { ...input, call: { id: input.call.id, method: "tools/call", params } };
   const tool = await found(env, who, name);
   const done = await outcome(env, inner, who, link, tool, params);
   return done.error ? mcp.failed(done.error.message, 2) : done.result;
 }
 
-/** The result of the call of `app`'s `tool`, as MCP's `tools/call` has it. */
+/** Formats an app tool's answer (or route open) as an MCP `tools/call` result. */
 async function answering(env: Env, input: Input, who: Principal, link: boolean, app: Built, tool: string, def: Tool | undefined, route: mcp.Route | undefined, params: Json): Promise<Json> {
   const name = params.name as string;
   let args: Json = params.arguments ?? {};
@@ -407,7 +355,6 @@ async function answering(env: Env, input: Input, who: Principal, link: boolean, 
   const began = Date.now();
   const called = await run(env, input, who, link, app, tool, def!, args);
   span(env, input, app.name, tool, who, called, began);
-  // What a tool that says `noStore` answers, refusals too, says no device may keep it, as HTTP's `Cache-Control: no-store` does.
   const unkept = (result: Json) => {
     if (def!.noStore === true) mcp.meta(result).noStore = true;
     return result;
@@ -428,7 +375,6 @@ async function answering(env: Env, input: Input, who: Principal, link: boolean, 
   const result = unkept(mcp.answered(answer));
   const widget = widgetOf(app, def!);
   if (!route && !widget) return result;
-  // Which page shows it: a widget's layout on the Home Screen's widget page, with its name and sizes; a screen's on its app's page, at its path.
   const meta = mcp.meta(result);
   meta.tool = name;
   meta.show = show ?? false;
@@ -444,13 +390,11 @@ async function answering(env: Env, input: Input, who: Principal, link: boolean, 
   return result;
 }
 
-/** The widget a query draws: its name and sizes, as a Home Screen card has them. */
 function widgetOf(app: Built, def: Tool) {
   const widget = (app.described?.app.widgets as Json[] | undefined)?.find((w) => w.query === def.export);
   return widget ? { name: widget.name ?? app.described!.app.title, sizes: widget.sizes } : null;
 }
 
-/** A screen opened by its tool: where it is, its inputs as its path and query, for the router page to draw it. */
 function opened(app: Built, route: mcp.Route, name: string, args: Json, show: Json): Json {
   const given = args && typeof args === "object" ? args : {};
   if (route.args) {
@@ -469,19 +413,20 @@ function opened(app: Built, route: mcp.Route, name: string, args: Json, show: Js
 
 const refused = (why: string) => JSON.stringify({ name: "RefusedError", message: why });
 
-/** Calls an app's query or mutation, its inputs checked first, its answer checked against its `returns`: the answer, or why it failed. */
+/** Validates inputs, enforces permissions, runs the app function on a device or `AppActor`, and validates outputs. */
 async function run(env: Env, input: Input, who: Principal, link: boolean, app: Built, tool: string, def: Tool, args: Json): Promise<{ value: any } | { error: string }> {
   const name = `${app.name}_${tool}`;
   if (def.internal === true) return { error: refused(`There's no tool ${name}.`) };
-  // A sharing link's holder calls only a tool that says they may.
   if (link && def.byLink !== true) return { error: refused(`${name} isn't a tool that a sharing link's holder calls`) };
   if (args === null || args === undefined) args = {};
   const wrong = mcp.check(def.args, args);
   if (wrong) return { error: JSON.stringify({ name: "InvalidInput", message: wrong }) };
-  // A member asking for a group or the network runs an app's tool only as far as they may themselves: a query as a viewer of what the app made for them, a mutation as an editor.
   if (who.actor !== who.subject) {
     const why = await reaches(env, who.actor, def.kind === "query" ? "viewer" : "editor", `${who.subject}/made/${app.name}`);
     if (why) return { error: refused(why) };
+  }
+  if (!app.trusted) {
+    return { error: refused(`${name} is untrusted, and untrusted apps run in Dynamic Worker isolates on Workers`) };
   }
   let answer: Answer;
   if (onDevice(app, def)) {
@@ -494,9 +439,8 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
       answer = { error: message.startsWith("{") ? message : JSON.stringify({ name: "Error", message }) };
     }
   } else {
-    const actor = actorOf(app, who.subject);
+    const actor = ownerOfApp(app, who.subject);
     const call = { app: app.name, code: app.code, name: actor, prefix: "", export: def.export, args, subject: who.subject, caller: who.caller };
-    // Not tried again: a mutation that ran once isn't run twice. What failed here is the call's failure, said as the app's code's would be.
     answer = await durable(env.ACTORS, `${app.name}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.name}'s Actor on Workers failed: ${error.message}` }),
     }));
@@ -515,7 +459,6 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
   return { value };
 }
 
-/** Records a call as a span: the app, the tool, whose call it was and how it ended, never what it was given or answered. A call refused for who asked or what it was given is the caller's mistake, not the tool's. */
 function span(_env: Env, input: Input, app: string, tool: string, who: Principal, ended: { value: unknown } | { error: string }, began: number) {
   let outcome = "ok";
   let error: string | undefined;
@@ -530,32 +473,210 @@ function span(_env: Env, input: Input, app: string, tool: string, who: Principal
   step(input.traceparent, `${app} ${tool}`, began, { "one.app": app, "one.tool": tool, "one.for": isLink(who.actor) ? "link" : who.subject, "one.outcome": outcome }, error);
 }
 
-/** After a call that isn't `internal`, the clients it concerns are told something changed, as a server does after a tool that doesn't only read: the server that holds their connections says it. */
-function changed(env: Env, input: Input, app: Built, def: Tool, who: Principal) {
-  if (def.kind !== "mutation") return;
-  if (Array.isArray(def.changes) && def.changes.length === 0) return;
-  const message = JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/changed", params: { app: app.name, ...(Array.isArray(def.changes) && { changes: def.changes }), subject: who.subject, actor: who.actor, agent_files: !!app.described?.triggers.some((t) => t.kind === "hook" && t.hook === "agent_files"), own_network: app.described?.app.own === "network" } });
+function notifyChanged(env: Env, input: Input, app: string, changes: unknown, who: Principal, agentFiles: boolean, ownNetwork: boolean) {
+  if (Array.isArray(changes) && changes.length === 0) return;
+  const message = JSON.stringify({
+    jsonrpc: "2.0",
+    method: "notifications/one/changed",
+    params: {
+      app,
+      ...(Array.isArray(changes) && { changes }),
+      subject: who.subject,
+      actor: who.actor,
+      agent_files: agentFiles,
+      own_network: ownNetwork,
+    },
+  });
   const told = forward(env, message, 0, undefined, "notification").catch(() => {});
   input.ctx?.waitUntil(told);
 }
 
-/** A write a `tools/call` is, where its request says a key and its tool neither only reads nor says it's idempotent. */
+function changed(env: Env, input: Input, app: Built, def: Tool, who: Principal) {
+  if (def.kind !== "mutation") return;
+  notifyChanged(
+    env,
+    input,
+    app.name,
+    def.changes,
+    who,
+    !!app.described?.triggers.some((t) => t.kind === "hook" && t.hook === "agent_files"),
+    app.described?.app.own === "network",
+  );
+}
+
+// --- MCP events/*, one/event, and one/built ---
+
+function givenShort(value: unknown): string {
+  const text = JSON.stringify(value ?? null);
+  return text.length > 40 ? `${text.slice(0, 40)}…` : text;
+}
+
+const deliveryOf = (event: Json): string[] =>
+  Array.isArray(event?.delivery) ? event.delivery.filter((m: unknown): m is string => typeof m === "string") : ["poll", "webhook"];
+
+async function eventsList(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {
+  const apps = await seeing(env, who);
+  const events: Json[] = [];
+  for (const app of apps) {
+    for (const event of (app.described?.app.events as Json[] | undefined) ?? []) {
+      events.push({
+        name: `${app.name}.${event.name ?? ""}`,
+        description: event.description,
+        delivery: deliveryOf(event),
+        inputSchema: event.filter,
+        payloadSchema: event.payload,
+      });
+    }
+  }
+  for (const event of DEVICE_EVENTS) {
+    events.push({
+      name: `device.${event.name}`,
+      description: event.description,
+      delivery: deliveryOf(event),
+      inputSchema: event.filter,
+      payloadSchema: event.payload,
+    });
+  }
+  events.sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  let filtered = events;
+  if (params.cursor !== undefined && params.cursor !== null) {
+    if (typeof params.cursor !== "string") {
+      return JSON.stringify(mcp.error(id, -32602, `A cursor is one events/list gave, and ${givenShort(params.cursor)} isn't.`));
+    }
+    filtered = events.filter((e) => String(e.name) > params.cursor);
+  }
+  const page = filtered.slice(0, EVENTS_PAGE);
+  const result: Json = { resultType: "complete", events: page };
+  if (filtered.length > EVENTS_PAGE) result.nextCursor = page[EVENTS_PAGE - 1]!.name;
+  return JSON.stringify(mcp.reply(id, result));
+}
+
+async function declaredEvent(env: Env, name: string, subject: string): Promise<{ app: string; event: string; schema: Json } | { missing: string }> {
+  const missing = () => ({ missing: `There's no event ${name} for ${subject}. events/list says the events there are.` });
+  const dot = name.indexOf(".");
+  if (dot <= 0) return missing();
+  const [app, event] = [name.slice(0, dot), name.slice(dot + 1)];
+  if (app === "device") {
+    const found = DEVICE_EVENTS.find((e) => e.name === event);
+    return found ? { app: "device", event, schema: found } : missing();
+  }
+  const built = await deployed(env, (d) => d.app(app));
+  const found = (built?.described?.app.events as Json[] | undefined)?.find((e) => e.name === event);
+  return found ? { app: built!.name, event, schema: found } : missing();
+}
+
+async function eventsCall(env: Env, id: unknown, op: "poll" | "subscribe" | "unsubscribe", params: Json, who: Principal): Promise<string> {
+  if (typeof params.name !== "string" || params.name.length === 0) {
+    return JSON.stringify(mcp.error(id, -32602, `An event is named <app>.<event>, as events/list gives it, and this is ${givenShort(params.name)}.`));
+  }
+  const name = params.name;
+  const subject = who.subject || "network";
+  const found = await declaredEvent(env, name, subject);
+  if ("missing" in found) return JSON.stringify(missingError(id, found.missing));
+
+  const args = op === "subscribe" ? { params, declared: found.schema } : { params };
+  const answer = (await durable(env.ACTORS, `${found.app}/events/${subject}`, (actor) =>
+    actor.run({ app: found.app, code: "", name: `events/${subject}`, prefix: "", export: op, args, subject, caller: who.caller }),
+  )) as { value?: Json; error?: string };
+
+  if ("error" in answer && typeof answer.error === "string") {
+    try {
+      const parsed = JSON.parse(answer.error) as { name?: string; code?: number; message?: string };
+      if (parsed?.name === "Failed") {
+        const code = typeof parsed.code === "number" ? parsed.code : -32603;
+        const msg = parsed.message ?? answer.error;
+        return JSON.stringify(code === -32000 ? missingError(id, msg) : mcp.error(id, code, msg));
+      }
+      return JSON.stringify(mcp.error(id, -32603, parsed?.message ?? answer.error));
+    } catch {
+      return JSON.stringify(mcp.error(id, -32603, answer.error));
+    }
+  }
+
+  // Keep edge outage alert recipients in sync when subscriptions to alert_firing / alert_resolved change.
+  if ((op === "subscribe" || op === "unsubscribe") && subject === "network" && (found.event === "alert_firing" || found.event === "alert_resolved")) {
+    await syncAlertSubscriptions(env, found.app).catch((error) => console.log(`edge: alert subscriptions sync failed: ${error}`));
+  }
+
+  return JSON.stringify(mcp.reply(id, answer.value));
+}
+
+async function syncAlertSubscriptions(env: Env, app: string) {
+  const names = [`${app}.alert_firing`, `${app}.alert_resolved`];
+  const found = (await durable(env.ACTORS, `${app}/events/network`, (actor) =>
+    actor.run({ app, code: "", name: "events/network", prefix: "", export: "subscribers", args: { names }, subject: "network", caller: null }),
+  )) as { value?: unknown; error?: string };
+  if ("error" in found && typeof found.error === "string") return;
+  const address = await originOf(env);
+  await durable(env.PRESENCE, "network", (p) => p.subscribed((found.value as any) ?? [], address));
+}
+
+async function deviceEvent(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {
+  const device = who.caller.kind === "person" && typeof who.caller.device === "string" ? who.caller.device : null;
+  if (!device) return JSON.stringify(mcp.error(id, -32000, "Only a device reports its own events."));
+  if (typeof params.name !== "string" || params.name.length === 0) {
+    return JSON.stringify(mcp.error(id, -32602, `An event is named <app>.<event>, as events/list gives it, and this is ${givenShort(params.name)}.`));
+  }
+  const name = params.name;
+  if (!name.startsWith("device.")) {
+    return JSON.stringify(mcp.error(id, -32602, `A device event is named device.<event>, and ${givenShort(params.name)} isn't one.`));
+  }
+  const subject = who.subject || "network";
+  const found = await declaredEvent(env, name, subject);
+  if ("missing" in found) return JSON.stringify(missingError(id, found.missing));
+  if (params.data !== undefined && params.data !== null && (typeof params.data !== "object" || Array.isArray(params.data))) {
+    return JSON.stringify(mcp.error(id, -32602, `A device event's data is an object, and this is ${givenShort(params.data)}.`));
+  }
+  const data = { ...(params.data ?? {}), device };
+  const wrong = mcp.check(found.schema.payload, data);
+  if (wrong) return JSON.stringify(mcp.error(id, -32602, wrong));
+  try {
+    await eventsEmit(
+      env,
+      { app: "device", subject: who.subject, actor: who.actor, caller: who.caller },
+      { event: found.event, payload: data, idempotencyKey: typeof params.idempotencyKey === "string" ? params.idempotencyKey : undefined },
+    );
+    return JSON.stringify(mcp.reply(id, { ok: true }));
+  } catch (error) {
+    return JSON.stringify(mcp.error(id, -32603, error instanceof Error ? error.message : String(error)));
+  }
+}
+
+async function builtForDevice(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {
+  const appName = typeof params.app === "string" ? params.app : "";
+  const built = await deployed(env, (d) => d.app(appName));
+  if (!built || (await new Viewer(env, who.subject).sees(built)) === null) {
+    return JSON.stringify(mcp.error(id, -32000, `There's no app ${appName} on this network`));
+  }
+  const archive = await readBuild(env, built.owner, built.name, built.code);
+  if (!archive || !archive["build.json"]) {
+    return JSON.stringify(mcp.error(id, -32000, `${appName}'s build isn't kept`));
+  }
+  const manifest = JSON.parse(decoder.decode(archive["build.json"])) as { entry: string; bindings: Record<string, string[]> };
+  const files: Record<string, string> = {};
+  for (const [path, bytes] of Object.entries(archive)) {
+    if (path === "build.json" || path.startsWith("client/")) continue;
+    files[path] = bytes.toBase64();
+  }
+  return JSON.stringify(mcp.reply(id, { code: built.ui, entry: manifest.entry, bindings: manifest.bindings, files }));
+}
+
+// --- Write idempotency ---
+
 function writes(params: Json, name: string, def: Tool | undefined, who: Principal, input: Input): Write | null {
   const key = params._meta?.idempotencyKey;
   if (typeof key !== "string") return null;
-  // A screen only shows.
   if (!def || def.kind === "query" || def.idempotent === true) return null;
   const device = "device" in input.from ? input.from.device : null;
   const web = who.caller.client?.web === true;
   return { key, actor: who.actor, name, args: params.arguments, secret: def.noStore === true, to: device && !web ? { device, xWing: who.caller.xWing ?? null } : null };
 }
 
-/** Answers `write`'s request `id` once per key: running `answer`, the JSON-RPC response, where it's the first, and otherwise what it answered then. */
 async function keyed(env: Env, id: unknown, write: Write, answer: () => Promise<string>): Promise<string> {
   const notRun = (code: number, reason: string, why: string) => JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: why, data: mcp.status(code, why, reason) } });
   if (!made(write.key)) return notRun(3, "INVALID_PARAMS", "An idempotency key is when it was made, in milliseconds since 1970 (13 digits), a -, and 16 to 64 random letters, digits, - or _.");
   const asked = await hashed(write.name, write.args);
-  const claim: Claim | { kind: "failed"; why: string } = await durable(env.WRITES, write.actor || "network", (writes) => writes.claim(write.key, write.actor, asked) as unknown as Promise<Claim>, { repeat: false }).catch((error: Error) => ({ kind: "failed" as const, why: String(error.message ?? error) }));
+  const claim: Claim | { kind: "failed"; why: string } = await durable(env.WRITES, write.actor || "network", (w) => w.claim(write.key, write.actor, asked) as unknown as Promise<Claim>, { repeat: false }).catch((error: Error) => ({ kind: "failed" as const, why: String(error.message ?? error) }));
   switch (claim.kind) {
     case "answer":
       return JSON.stringify({ jsonrpc: "2.0", id, ...claim.answered });
@@ -569,9 +690,7 @@ async function keyed(env: Env, id: unknown, write: Write, answer: () => Promise<
   const response = await answer();
   const parsed = JSON.parse(response) as { result?: unknown; error?: unknown };
   const answered = { ...(parsed.result !== undefined && { result: parsed.result }), ...(parsed.error !== undefined && { error: parsed.error }) };
-  // Kept before it's answered, so asked again it's answered this. A secret is kept only as done: it's answered as an error, and the page reads again what it did.
-  // What a secret answers is kept only as sealed to the device that asked, which opens it, where there is one: from a browser it's kept only as done.
   const sealed = write.secret && write.to && env.WHO?.sealedTo ? await env.WHO.sealedTo(write.to.device, write.to.xWing ?? "", `one/writes/1/answer\n${write.key}`, JSON.stringify(answered)).catch(() => null) : null;
-  await durable(env.WRITES, write.actor || "network", (writes) => writes.keep(write.key, write.actor, asked, write.secret ? null : answered, sealed)).catch((error) => console.log(`edge: what a write answered wasn't kept, so asked again it says it's still running: ${error}`));
+  await durable(env.WRITES, write.actor || "network", (w) => w.keep(write.key, write.actor, asked, write.secret ? null : answered, sealed)).catch((error) => console.log(`edge: what a write answered wasn't kept, so asked again it says it's still running: ${error}`));
   return response;
 }

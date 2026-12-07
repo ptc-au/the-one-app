@@ -30,14 +30,14 @@ pub async fn on(client: &Client) -> Result<String> {
             return Ok(format!("This device is a server already, and {registered}. Its key: {key}"));
         }
         ServerMembership::Leaving => {
-            undo_leaving(client, &here, &key, true).await?;
+            undo_leaving(&here, &key, true).await?;
             return Ok(format!("This device is a server again. Its key: {key}"));
         }
         ServerMembership::Inactive | ServerMembership::Joining => {}
     }
     if let Err(error) = join(&here, &key).await {
         drop(lock);
-        let left = undo_joining(client, &here, &key).await;
+        let left = undo_joining(&here, &key);
         return Err(error.context(format!("This device isn't a server{left}")));
     }
     Ok(format!("This device is a server now, and starts whenever it does. Its key: {key}\n{address}"))
@@ -109,14 +109,9 @@ pub(super) async fn released() -> Result<Map<String, Value>> {
     Ok(client::web()?.get(&url).timeout(RELEASED_WITHIN).send().await?.error_for_status()?.json().await?)
 }
 
-/// Takes back what joining did, from wherever it got to: the system no longer runs it, it's off its owner's list,
-/// and its folder goes. Gives all of that couldn't be done, to say with why joining failed.
-pub(super) async fn undo_joining(client: &Client, here: &Here, key: &str) -> String {
-    let mut left = Vec::new();
-    if let Err(why) = listed(client, "remove_server", key).await {
-        left.push(format!("it's still on the list of servers: {why:#}"));
-    }
-    said_left(left.into_iter().chain(removed(here, key)).collect())
+/// Takes back what joining put on this device: the system no longer runs it and its folder goes.
+pub(super) fn undo_joining(here: &Here, key: &str) -> String {
+    said_left(removed(here, key))
 }
 
 /// Takes what joining put on this device away: the system no longer runs it, and its folder goes. Gives what of
@@ -202,20 +197,14 @@ pub async fn first(address: &str, owner: &str) -> Result<String> {
 /// program's starts on this device comes first, `one serve run` as the system starts it, `one serve on`, `one serve
 /// off` and `one update`, and the app as it opens. Joining that got to starting, where the system has it, is that start
 /// of `one serve run`'s to decide.
-pub async fn settle(client: &Client) -> Result<()> {
-    settled(client, &Here::of(&client::home()?), true).await.map(|_| ())
+pub async fn settle(_client: &Client) -> Result<()> {
+    settled(&Here::of(&client::home()?), true).await.map(|_| ())
 }
 
 /// Settles the move on this device that nothing is doing, if there's one, `start`ing the server where a leave goes
 /// back, unless this is the server's own start.
-pub(super) async fn settled(client: &Client, here: &Here, start: bool) -> Result<Record> {
-    // A network's servers run on Linux (`system`). A Mac or a PC that was one, before 0.42, is taken off its owner's
-    // list, and what it kept goes, so nothing here takes it for a server: James-X16's app waited on its server to
-    // take each build of its `one`, which it never did, as its server failed to start every minute (4 Dec).
+pub(super) async fn settled(here: &Here, start: bool) -> Result<Record> {
     if !cfg!(target_os = "linux") && here.folder.exists() {
-        if here.read()?.server_membership != ServerMembership::Inactive {
-            listed(client, "remove_server", &here.key()?).await?;
-        }
         fs::remove_dir_all(&here.folder)?;
         return Ok(Record::default());
     }
@@ -229,16 +218,11 @@ pub(super) async fn settled(client: &Client, here: &Here, start: bool) -> Result
     match (record.server_membership, record.server_membership_stage) {
         (ServerMembership::Joining, Some(ServerMembershipStage::Starting)) if client::system::installed(SERVER, &key)? => {}
         (ServerMembership::Joining, _) => {
-            println!("Joining didn't finish, so this device isn't a server{}.", undo_joining(client, here, &key).await)
+            println!("Joining didn't finish, so this device isn't a server{}.", undo_joining(here, &key))
         }
-        _ => undo_leaving(client, here, &key, start).await?,
+        _ => undo_leaving(here, &key, start).await?,
     }
     here.read()
-}
-/// Puts this device's server on the network's list (`add_server`), or takes it off (`remove_server`).
-pub(super) async fn listed(client: &Client, name: &str, key: &str) -> Result<String> {
-    let request = json!({"name": name, "arguments": {"key": key}, "_meta": {"subject": "network"}});
-    crate::said(client.request("tools/call", request).await?)
 }
 
 /// The environment the system runs the server with: the client it updates by, and where programs
@@ -316,7 +300,7 @@ pub(super) async fn login_path() -> Result<String> {
 /// Stops this device being a server: it drains, so the network sends it nothing new and what it took finishes, it's
 /// taken off its owner's list, which another of their servers does, and the system no longer runs it, with nothing of
 /// it left. One that fails is put back as it was, running again.
-pub async fn off(client: &Client) -> Result<String> {
+pub async fn off(_client: &Client) -> Result<String> {
     let here = Here::of(&client::home()?);
     let key = here.key()?;
     // A device that isn't a server only answers its tools: its unit goes, and its folder stays, as it holds what the
@@ -330,43 +314,36 @@ pub async fn off(client: &Client) -> Result<String> {
     match here.read()?.server_membership {
         ServerMembership::Joining => {
             drop(lock);
-            let left = undo_joining(client, &here, &key).await;
+            let left = undo_joining(&here, &key);
             return Ok(format!("This device stopped becoming a server{left}"));
         }
-        // A leave that was cut short goes back first, so every leave begins where it can be undone from: active, on
-        // the list and run by the system.
-        ServerMembership::Leaving => undo_leaving(client, &here, &key, true).await?,
+        ServerMembership::Leaving => undo_leaving(&here, &key, true).await?,
         ServerMembership::Active | ServerMembership::Inactive => {}
     }
-    if let Err(error) = leave(client, &here, &key, lock).await {
-        undo_leaving(client, &here, &key, true).await?;
+    if let Err(error) = leave(&here, &key, lock) {
+        undo_leaving(&here, &key, true).await?;
         return Err(error.context("It's still a server"));
     }
     Ok(format!("This device is no longer a server, and nothing of it is left here: {key}"))
 }
 
-pub(super) async fn leave(client: &Client, here: &Here, key: &str, lock: fs::File) -> Result<()> {
+pub(super) fn leave(here: &Here, key: &str, lock: fs::File) -> Result<()> {
     let leaving = |stage| {
         move |record: &mut Record| {
             record.server_membership = ServerMembership::Leaving;
             record.server_membership_stage = Some(stage);
         }
     };
-    // The system stops `one serve run`, which reads that it's leaving and has the server drain as it stops.
     here.change(leaving(ServerMembershipStage::Draining))?;
     client::system::stop(SERVER, key)?;
-    here.change(leaving(ServerMembershipStage::Deregistering))?;
-    listed(client, "remove_server", key).await?;
     here.change(leaving(ServerMembershipStage::Uninstalling))?;
     client::system::remove(SERVER, key)?;
     drop(lock);
     Ok(fs::remove_dir_all(&here.folder)?)
 }
 
-/// Takes back what leaving did, from wherever it got to: it's back on its owner's list, as taking it off may have
-/// happened whatever the record says, and active, and the system runs it again unless it's what's running this.
-pub(super) async fn undo_leaving(client: &Client, here: &Here, key: &str, start: bool) -> Result<()> {
-    listed(client, "add_server", key).await.context("It couldn't be put back on the list of servers")?;
+/// Takes back what leaving did: marks active again and restarts the system service if requested.
+pub(super) async fn undo_leaving(here: &Here, key: &str, start: bool) -> Result<()> {
     here.change(|record| {
         record.server_membership = ServerMembership::Active;
         record.server_membership_stage = None;

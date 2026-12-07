@@ -7,7 +7,7 @@ use super::*;
 pub async fn update(client: &Client) -> Result<String> {
     let here = Here::of(&client::home()?);
     // A server is taken to the latest build, as every other, by its network's update: this is its Update Now.
-    settled(client, &here, true).await?;
+    settled(&here, true).await?;
     if server().is_some() {
         let said = crate::said(crate::tasks::result(client, "update", json!({})).await?)?;
         return Ok(match take_program(client).await? {

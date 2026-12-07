@@ -11,7 +11,7 @@ pub async fn run(client: Arc<Client>) -> Result<()> {
     // launch agent, starts it again each time it fails. So it ends with nothing to run, having taken away what that
     // build left (`settled`), and isn't started again until its person next logs in.
     if !cfg!(target_os = "linux") {
-        settled(&client, &Here::of(&client::home()?), false).await?;
+        settled(&Here::of(&client::home()?), false).await?;
         println!("A network's servers run on Linux: this device runs the One App, which its servers reach.");
         return Ok(());
     }
@@ -51,7 +51,7 @@ pub(super) async fn serve(client: &Arc<Client>, here: &Here, reports: &Reports) 
         }
     }
     let address = client.address().context("A server is for a network with an address, and this one has none.")?;
-    if settled(client, here, false).await?.server_membership == ServerMembership::Inactive {
+    if settled(here, false).await?.server_membership == ServerMembership::Inactive {
         println!("This device isn't a server: `{} serve on` makes it one.", client::command());
         return Ok(());
     }

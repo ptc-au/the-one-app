@@ -7,7 +7,7 @@
 // (`core/runtime/src/serve/presence.rs`). A
 // machine becoming a server, or stopping being one, says each stage.
 import { createMemo, createSignal, For, refresh, Show } from "solid-js"
-import { Badge, Button, call, changed, client, CodeTabs, confirm, date, Empty, Errored, Icon, List, Loading, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Switch, Text, toast, tokens, type CodeProblem, type Element, View } from "ui"
+import { Badge, Button, call, changed, client, CodeTabs, confirm, date, Empty, Errored, Icon, List, Loading, open as visit, Problem, Row, Screen, Section, seen, Sheet, since, Spinner, Split, Steps, styles, Text, toast, tokens, type CodeProblem, type Element, View } from "ui"
 import { LetIn, Unlock } from "./let-in.tsx"
 import ShowCode from "./show-code.tsx"
 import { devices as fetchDevices, remove_device } from "../server/index.ts"
@@ -48,21 +48,6 @@ interface Builds {
   servers: (Built & ServerStatus & { server: string; name?: string; installed?: boolean; last_seen?: number })[]
 }
 
-/** An app's service a server may run, as `services` answers it. */
-interface Service {
-  app: string
-  service: string
-  called: string
-  needs?: string
-  /** The systems it runs on, as npm's `os` names them; nothing for any. */
-  os?: string[] | null
-  servers: string[]
-  /** Whether it runs by itself on each server that can, with none switching it on. */
-  auto: boolean
-  /** What each server whose machine can't run it lacks, by the server's key. */
-  lacks: Record<string, string>
-}
-
 /** What's open, as the section's screen says it (`settings_section`'s own arguments): a device or a server beside the
  * list, `device`, a step Back goes back from; or a new device's code this device scanned, `let_in`, as its link opens
  * it here (`/settings/sign-in/devices?let_in=WDJBMJHT&key=<its key>`); or a device of theirs asking for their key
@@ -87,23 +72,20 @@ interface Thing extends ServerStatus {
   behind?: boolean
   subject?: string
   target?: string
-  services?: (Service & { on: boolean })[]
 }
 
 /** What Settings draws of what other apps add to a place a section offers: a device's page (`settings/0`). */
-type Groups = (props: { in: "device"; device: string; kind: string; server?: string; services?: string[] }) => Element
+type Groups = (props: { in: "device"; device: string; kind: string; server?: string }) => Element
 
 const json = <T,>(tool: string, inputs?: object, who?: string): Promise<T> => call(tool, inputs, { subject: who }).then(JSON.parse)
 
 /// What's known of the devices and servers, each as a row says it. Whoever owns the network sees its servers too.
 const mine = createMemo(async () => {
-  const [{ devices }, here, builds, network, services, networkServices] = await Promise.all([
+  const [{ devices }, here, builds, network] = await Promise.all([
     fetchDevices({}),
     client(),
     json<Builds>("builds"),
     json<Builds>("builds", {}, "network"),
-    json<{ services: Service[] }>("services"),
-    json<{ services: Service[] }>("services", {}, "network"),
   ])
   const latest = { ...network?.latest, ...builds.latest }
   /// Whether something is behind the latest build for its kind of machine, or `undefined` where there's none.
@@ -119,11 +101,10 @@ const mine = createMemo(async () => {
     })
     .toSorted((a, b) => Number(b.here) - Number(a.here))
   const servers = new Map<string, Thing>()
-  for (const [list, theirs, who] of [[builds, services, undefined], [network, networkServices, "network"]] as const) {
+  for (const [list, who] of [[builds, undefined], [network, "network"]] as const) {
     for (const server of list?.servers ?? []) {
       if (servers.has(server.server)) continue
-      const runs = (theirs?.services ?? []).map((service) => ({ ...service, on: service.servers.includes(server.server) }))
-      servers.set(server.server, { ...server, id: server.server, subject: who, here: server.server === here.server?.key, services: runs })
+      servers.set(server.server, { ...server, id: server.server, subject: who, here: server.server === here.server?.key })
     }
   }
   const update = network?.network ?? builds.network ?? undefined
@@ -218,12 +199,6 @@ async function remove(device: Thing) {
   if (await doing(() => remove_device({ device: device.id })) && device.here) client({ leave: true })
 }
 
-/// Takes a server off the network's list. It no longer runs its apps.
-async function removeServer(server: Thing) {
-  if (!(await confirm({ heading: `Remove ${server.name ?? "this server"}?`, text: "It stops running your apps. Another server takes its work.", action: "Remove", destructive: true }))) return
-  doing(() => call("remove_server", { key: server.id }, { subject: "network" }))
-}
-
 const [working, setWorking] = createSignal<string>()
 
 /// What `does` does to `thing`, shown on its button while it's under way.
@@ -257,14 +232,6 @@ type All = Awaited<ReturnType<typeof mine>>
 function Detail(props: { thing: Thing; all: All; groups?: Groups }) {
   const thing = () => props.thing
   const server = () => (thing().kind ? props.all.servers.find((server) => server.here && thing().here) : thing())
-  // A service that runs on some systems only shows on servers of those, and where it's on, so it can be switched off.
-  // One that runs by itself shows where it does, and where its machine can't, with what it lacks.
-  const runnable = () =>
-    (server()?.services ?? []).filter((service) =>
-      service.auto
-        ? service.on || !!service.lacks[server()!.id]
-        : service.on || !service.os?.length || !system(server()!.target) || service.os.includes(system(server()!.target)!),
-    )
   const stage = () => (updating(thing()) ? (thing().server_update_status as keyof typeof updates) : undefined)
   // This device becoming a server, or stopping being one, at the stage the app says.
   const membership = () => (thing().here && thing().kind === "app" ? props.all.here.server : undefined)
@@ -299,33 +266,6 @@ function Detail(props: { thing: Thing; all: All; groups?: Groups }) {
           </List>
         </Section>
       </Show>
-      <Show when={runnable().length}>
-        <Section heading="Services">
-          <List each={runnable()} keyed={(service) => `${service.app}/${service.service}`}>
-            {(service) => (
-              <Row
-                heading={service().called}
-                text={service().auto ? service().lacks[server()!.id] : undefined}
-                end={
-                  service().auto ? (
-                    <Text style={look.muted}>{service().on ? "Running" : "Not running"}</Text>
-                  ) : (
-                    <Switch
-                      aria-label={service().called}
-                      value={service().on}
-                      onValueChange={async (on) => {
-                        // What it needs of the machine is read as it's switched on, where its owner decides.
-                        if (on && !(await confirm({ heading: `Switch on ${service().called}?`, text: service().needs, action: "Switch On" }))) return void refresh(mine)
-                        void doing(() => call(on ? "install_service" : "uninstall_service", { app: service().app, service: service().service, server: server()!.id }, { subject: server()!.subject }))
-                      }}
-                    />
-                  )
-                }
-              />
-            )}
-          </List>
-        </Section>
-      </Show>
       <Show when={props.groups} keyed>
         {(Groups) => (
           <Groups
@@ -333,7 +273,6 @@ function Detail(props: { thing: Thing; all: All; groups?: Groups }) {
             device={thing().id}
             kind={thing().kind ?? "server"}
             server={server()?.id}
-            services={server()?.services?.filter((service) => service.on).map((service) => service.app)}
           />
         )}
       </Show>
@@ -344,16 +283,16 @@ function Detail(props: { thing: Thing; all: All; groups?: Groups }) {
           <Show when={thing().build}>{(build) => <Row heading="Build" end={<Text style={look.muted}>{build().split("+")[0]}</Text>} />}</Show>
         </List>
       </Section>
-      <List>
-        <Show when={thing().kind} fallback={<Row heading="Remove Server…" text="It stops running your apps." destructive onPress={() => removeServer(thing())} />}>
+      <Show when={thing().kind}>
+        <List>
           <Row
             heading={thing().here ? "Sign Out…" : "Remove Device…"}
             text={thing().here ? "It stops acting as you." : "Signs it out of your network."}
             destructive
             onPress={() => remove(thing())}
           />
-        </Show>
-      </List>
+        </List>
+      </Show>
     </Screen>
   )
 }
@@ -363,9 +302,6 @@ const called = (thing: Thing) => (thing.command ? `${thing.command} CLI on ${thi
 
 /// What kind of thing a device is, as About says it.
 const kinds = { app: "App", assistant: "Assistant", browser: "Browser", server: "Server" }
-
-/// A build's target, `macos-aarch64`, as npm names its system: `darwin`.
-const system = (target?: string) => ({ linux: "linux", macos: "darwin", windows: "win32" })[target?.split("-")[0] as "linux"]
 
 /// What kind of thing a device is, by its glyph in a well, as Raycast's Settings draws one: an app on a device, a
 /// browser, an assistant, a server or a CLI.

@@ -1,17 +1,12 @@
-//! The runtime as one of the network's servers: it joins the network as a server given the network's keys does as it
-//! first starts, so its key is on the network's list, and the edge takes what it signs as a server's (`/vault/fetch`,
-//! `/sign-in/ask`).
-use super::{Principal, Server};
-use iroh::EndpointAddr;
+//! Registers this server in the network's bucket (`servers/<key>/address`, `servers/<key>/name`, `network/servers`).
+use super::Server;
 use crate::database::bucket::BucketStore;
-use serde_json::{Value, json};
-use std::sync::Arc;
+use iroh::EndpointAddr;
+use serde_json::json;
 
 const NETWORK: &str = "network";
 
 impl Server {
-    /// Puts this server, whose key is `key`, on the network's list, and says how to reach it
-    /// and what it's called. One that joined before is on it already, and writes only where it's reached now.
     pub(super) async fn join(&self, key: &str, address: &EndpointAddr) -> anyhow::Result<()> {
         let bucket = self.config.bucket.clone();
         let (key, address) = (key.to_string(), serde_json::to_vec(address)?);
@@ -30,36 +25,5 @@ impl Server {
         })
         .await??;
         Ok(())
-    }
-
-    /// Sets the network up as its first server starts, as One Core's `Lifecycle.found/1` did: given its first owner
-    /// where it has none yet, the owner is written (`network/owner`, once); the network's edge deploys its apps for
-    /// it, the core's at its build (`core/edge/deploy/core.ts`). Then, as at each start, the
-    /// apps that hook `owner` are told who it is, so Permissions' tuple that makes them its owner is there. A collect
-    /// leaves out an app that couldn't answer, as One Core's does: one whose database another
-    /// server holds, as the network's Cloudflare server does while it's active, is told at the next start. Gives its first owner.
-    pub(super) async fn set_up(self: &Arc<Self>) -> anyhow::Result<Value> {
-        if let Some(owner) = &self.config.first_owner
-            && self.network_owner().await.map_err(anyhow::Error::msg)?.is_null()
-        {
-            let (bucket, owner) = (self.config.bucket.clone(), owner.clone());
-            tokio::task::spawn_blocking(move || bucket.write_if_absent("network/owner", owner.as_bytes())).await??;
-        }
-        let who = self.network_owner().await.map_err(anyhow::Error::msg)?;
-        let Some(who_str) = who.as_str() else {
-            return Ok(who);
-        };
-        if let Err(why) = self.permissions_ensure_owner(who_str).await {
-            eprintln!("Couldn't record the network's first owner in permissions, so it's tried at the next start: {why}");
-        }
-        let network = Principal {
-            actor: None,
-            subject: Some(NETWORK.into()),
-            caller: json!({ "kind": "housekeeping", "permissions": [] }),
-        };
-        if let Err(why) = self.hook("collect", "owner", json!({ "who": who }), &network).await {
-            eprintln!("Couldn't tell every app who the network's first owner is, so it's told at the next start: {why}");
-        }
-        Ok(who)
     }
 }

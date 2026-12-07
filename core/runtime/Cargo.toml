@@ -115,11 +115,6 @@ stateright = "0.31"
 name = "scheduler"
 path = "checks/scheduler.rs"
 
-# Writes kept by their idempotency keys (`checks/writes.rs`): `cargo test -p runtime --test writes`.
-[[test]]
-name = "writes"
-path = "checks/writes.rs"
-
 [[test]]
 name = "database_lease"
 path = "checks/database_lease.rs"
@@ -129,18 +124,8 @@ name = "database_timers"
 path = "checks/database_timers.rs"
 
 [[test]]
-name = "tasks_events"
-path = "checks/tasks_events.rs"
-
-[[test]]
 name = "fetch_routing"
 path = "checks/fetch_routing.rs"
-
-# The bucket's container images swept as apps are deployed (`checks/image_sweep.rs`):
-# `cargo test -p runtime --test image_sweep`.
-[[test]]
-name = "image_sweep"
-path = "checks/image_sweep.rs"
 
 [[test]]
 name = "code_swap"

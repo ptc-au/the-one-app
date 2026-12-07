@@ -11,20 +11,18 @@
 //! new `one` that runs servers, restarts a server, by the program keeping it running (`clients/cli/src/serving`).
 //! Checked by `checks/code_swap.rs`: no call is lost or answered twice, and none reads two builds' code.
 use super::Server;
-use super::resources::Library;
 use crate::apps::Tools;
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 /// One build's code, which a call holds from when it begins until it ends.
 pub struct Code {
     /// The server build it's of, which the server says it is.
     pub build: String,
     pub tools: Tools,
-    library: OnceLock<Library>,
     /// Its folder in `<work>/code`, where it was taken in place: none for the build the server was started on.
     _held: Option<Held>,
 }
@@ -32,12 +30,7 @@ pub struct Code {
 impl Code {
     /// The code of the build the server was started as.
     pub fn booted(build: String, tools: Tools) -> Code {
-        Code { build, tools, library: OnceLock::new(), _held: None }
-    }
-
-    /// The UI library's build, read once for this code.
-    pub fn library(&self) -> &Library {
-        self.library.get_or_init(|| Library::read(&self.tools.ui))
+        Code { build, tools, _held: None }
     }
 }
 
@@ -144,7 +137,7 @@ fn in_place(folder: &Path, build: String, booted: &Tools) -> Result<Code> {
     for needed in [tools.runtime.join("bundle"), tools.runtime.join("check"), tools.ui.join("client")] {
         ensure!(needed.exists(), "it has no {}", needed.display());
     }
-    Ok(Code { build, tools, library: OnceLock::new(), _held: Some(Held::new(folder.to_path_buf())?) })
+    Ok(Code { build, tools, _held: Some(Held::new(folder.to_path_buf())?) })
 }
 
 /// Downloads `build`, a `server-code` the core's release lists (its link, SHA-256 and signature), checked it's the

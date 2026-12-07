@@ -44,7 +44,7 @@ const VAULT_CALLING = ["set", "save_from_browser", "answer", "access", "remove_f
 const NETWORK_REPO = /^[a-z][a-z0-9+.-]*::((?:users\/[^/]+|groups\/[^/]+|network)\/made\/git-repos\/[^/]+)$/;
 
 /** Platform device events (`core/runtime/src/serve/events.rs`). */
-const DEVICE_EVENTS = [
+export const DEVICE_EVENTS = [
   {
     name: "power",
     description: "A device was plugged into or unplugged from its charger.",
@@ -87,8 +87,8 @@ function ownerOfSubject(who: string): string | null {
   return kind === "network" ? "network" : null;
 }
 
-const stored = (app: Built) => app.owner === "network" && !app.trusted;
-const ownerOfApp = (app: Built | undefined, subject: string | null) =>
+export const stored = (app: Built) => app.owner === "network" && !app.trusted;
+export const ownerOfApp = (app: Built | undefined, subject: string | null) =>
   app && app.described?.app.own === "network" && !stored(app) ? "network" : (subject ?? "network");
 
 const toolOf = (app: Built, name: string): mcp.Tool | undefined => app.described?.tools.find((t) => (t.name ?? t.export) === name);
@@ -125,11 +125,11 @@ export async function firstOwner(env: Env): Promise<string | null> {
   return text.startsWith("users/") ? text : null;
 }
 
-async function originOf(env: Env): Promise<string> {
+export async function originOf(env: Env): Promise<string> {
   return env.ADDRESS ?? (await durable(env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null)) ?? "https://edge.invalid";
 }
 
-function normalizedCaller(whose: Whose): NonNullable<Caller> {
+export function normalizedCaller(whose: Whose): NonNullable<Caller> {
   if (whose.caller && typeof whose.caller === "object") return { ...whose.caller };
   if (whose.actor) {
     return isLink(whose.actor) ? { kind: "link", link: whose.actor } : { kind: "person", user: whose.actor };
@@ -273,8 +273,58 @@ function stateOwner(state: string): string | null {
 const vaultAppOf = (caller: NonNullable<Caller>) =>
   caller.kind === "link" ? null : caller.app && caller.app !== "vault" ? caller.app : null;
 
+/** Reads values captured from a person's browser by Chrome's `upload` and opens them on that device via `keys.open`. */
+async function vaultFromBrowser(
+  env: Env,
+  subject: string,
+  who: Whose,
+  caller: NonNullable<Caller>,
+  session: string,
+  fields: unknown,
+  download?: string,
+): Promise<{ site: string; values: Record<string, string> }> {
+  if (caller.kind !== "person" || !caller.user) throw refused("A browser is a person's: nobody is asking.");
+  const user = caller.user;
+  const artifact = `${subject}/own/vault`;
+  const id = crypto.getRandomValues(new Uint8Array(12)).toBase64({ alphabet: "base64url", omitPadding: true });
+  const key = `saving/${id}`;
+  const full = `${artifact}/${key}`;
+  const chromeApp = await deployDo(env, (d) => d.app("chrome"));
+  const chrome = chromeApp ? `${chromeApp.owner}/apps/chrome` : "network/apps/chrome";
+  const vaultCaller: NonNullable<Caller> = { ...caller, app: "vault" };
+  await appsCall(env, "permissions", "share", { artifact, relation: "editor", who: chrome }, { ...who, subject, caller: vaultCaller }, "vault");
+  const upload: Record<string, unknown> = { session, artifact, key, fields };
+  if (download !== undefined) upload.download = download;
+  const browsing: Whose = { ...who, subject: user, caller: vaultCaller };
+  try {
+    const uploaded = (await appsCall(env, "chrome", "upload", upload, browsing, "vault")) as { device?: unknown };
+    const bytes = await bucket.read(env, full);
+    if (!bytes) throw new Error("The browser sent nothing.");
+    const device = typeof uploaded?.device === "string" ? uploaded.device : null;
+    if (!device) throw refused("Chrome didn't say which device its browser is on.");
+    const opened = await callDeviceOp(env, "keys.open", { artifact, name: full }, bytes, undefined, { ...browsing, app: "chrome", device });
+    const plain = opened.stream ? new Uint8Array(await new Response(opened.stream).arrayBuffer()) : new Uint8Array();
+    const sent = JSON.parse(decoder.decode(plain)) as { site?: unknown; values?: Record<string, unknown> };
+    const values = Object.fromEntries(
+      Object.entries(sent?.values && typeof sent.values === "object" ? sent.values : {}).map(([k, v]) => [k, typeof v === "string" ? v : ""]),
+    );
+    return { site: typeof sent?.site === "string" ? sent.site : "", values };
+  } finally {
+    await bucket.remove(env, full).catch(() => {});
+  }
+}
+
+function stripNulls(v: unknown): unknown {
+  if (!v || typeof v !== "object" || Array.isArray(v)) return v;
+  return Object.fromEntries(
+    Object.entries(v as Record<string, unknown>)
+      .filter(([, val]) => val !== null && val !== undefined)
+      .map(([k, val]) => [k, stripNulls(val)]),
+  );
+}
+
 /** Calls one of One Core's own services (`permissions`, `soft-delete`, `encryption`, `vault`) directly on Workers. */
-async function callCoreService(env: Env, app: "permissions" | "soft-delete" | "encryption" | "vault", tool: string, args: Json, who: Whose): Promise<unknown> {
+export async function callCoreService(env: Env, app: "permissions" | "soft-delete" | "encryption" | "vault", tool: string, args: Json, who: Whose): Promise<unknown> {
   const cleanArgs: Json = args && typeof args === "object" && !Array.isArray(args) ? { ...args } : {};
   if (app === "permissions" || app === "soft-delete") {
     const def = CORE_LIST.find((t) => t.name === `${app}_${tool}`);
@@ -297,6 +347,24 @@ async function callCoreService(env: Env, app: "permissions" | "soft-delete" | "e
     if (VAULT_CALLING.includes(tool) && !vaultAppOf(caller) && caller.kind === "person" && caller.agent !== true) {
       const calling = (await appsCall(env, "sign-in", "calling_device", {}, { ...who, caller: { ...caller, app: "vault" } }, "vault")) as Record<string, unknown>;
       caller = { ...caller, calling: { screen: calling?.screen === true, cli: calling?.cli === true } };
+    }
+    let browsed: Record<string, unknown> | null = null;
+    if (tool === "save_from_browser") {
+      const fields = cleanArgs.fields && typeof cleanArgs.fields === "object" && !Array.isArray(cleanArgs.fields) ? cleanArgs.fields : {};
+      browsed = Object.fromEntries(
+        Object.entries(fields).map(([name, about]: [string, any]) => [name, { target: about?.target, json: about?.json }]),
+      );
+    } else if (tool === "handle" && typeof cleanArgs.session === "string" && !(typeof cleanArgs.item === "string" && typeof cleanArgs.field === "string")) {
+      browsed = { value: { target: cleanArgs.target, json: cleanArgs.json } };
+    }
+    if (browsed !== null) {
+      if (vaultAppOf(caller)) throw refused(`vault_${tool} is its person's, not an app's.`);
+      if (subject.startsWith("users/") && caller.kind === "person" && caller.user !== subject) {
+        throw refused(`${subject}'s Vault is theirs alone.`);
+      }
+      const session = String(cleanArgs.session ?? "");
+      const download = typeof cleanArgs.download === "string" ? cleanArgs.download : undefined;
+      cleanArgs.browser = await vaultFromBrowser(env, subject, who, caller, session, stripNulls(browsed), download);
     }
   }
   const answer = (await service(env, false, {
@@ -956,7 +1024,7 @@ async function assetFetch(env: Env, appName: string, rawPath: string): Promise<P
 }
 
 /** `env.EVENTS.emit` for any app on Workers (`core/runtime/src/serve/events.rs`). */
-async function eventsEmit(env: Env, whose: Whose, a: Record<string, any>): Promise<null> {
+export async function eventsEmit(env: Env, whose: Whose, a: Record<string, any>): Promise<null> {
   const target = await forSubject(env, whose, typeof a.subject === "string" ? a.subject : undefined);
   const appName = whose.app;
   const event = String(a.event ?? "");

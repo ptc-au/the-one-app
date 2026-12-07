@@ -12,11 +12,13 @@ import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
 import type { Request as Asked } from "../server/decide.ts";
 import { forward as relayed, listen as listened, type Forwarded } from "../origin.ts";
-import { keepDevice, networkApp } from "../network.ts";
+import { keepDevice, networkApp, readBlob } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
-import { front, NOBODY } from "./front.ts";
-import { platformCall } from "../platform.ts";
+import { front, METHODS as FRONTED, NOBODY } from "./front.ts";
+import { ownerOfApp, platformCall } from "../platform.ts";
+import type { Built } from "../deploy/deploy.ts";
+import type { Answer } from "../actor/actor.ts";
 import * as shape from "./shape.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
 import rules from "./rules.md";
@@ -417,79 +419,57 @@ const APP = /^[a-z0-9][a-z0-9-]*$/;
 const TOKEN = /^[A-Za-z0-9_-]{32,128}$/;
 /** How big a webhook's body may be, in bytes: a service may send more than an app can take, and is told so. */
 const LIMIT = 1_048_576;
-/**
- * What an address that says `?background` is for: a service whose delivery may wait for the next time the network's
- * server is on, as GitHub's push for a mirror that syncs hourly anyway. It is passed to a server that's on, and wakes
- * none that sleeps (`server/decide.ts`). The app doesn't see it in its request's query.
- */
-const BACKGROUND = "background";
 /** What's said of a webhook's address that isn't one. */
 const WEBHOOKS_ARE = "A webhook's address is /webhooks/<owner>/<app>/<token>, where owner is users/<name>, groups/<name> or network";
 
-/** A body's bytes as base64, which is how a JSON-RPC message holds bytes. */
-function base64(bytes: Uint8Array) {
-  let binary = "";
-  for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000));
-  return btoa(binary);
-}
-
 
 /**
- * A webhook: an address anyone a service is given it may ask, `/webhooks/<owner>/<app>/<token>[/<path>]`, with whatever
- * method, as Slack and GitHub send one, and with nobody signed in. The token is the secret in it, and what the app
- * answers is the HTTP answer: a server passes on to the app what came in, and tells which
- * webhook it is in `_meta`, which only the edge does.
+ * Handles an incoming app webhook at `/webhooks/<owner>/<app>/<token>[/<path>]` directly on Workers.
  */
-async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
+async function webhook(request: Request, env: Env, url: URL, _ctx: ExecutionContext) {
   const path = url.pathname.slice("/webhooks/".length);
   const of = LEADS_TO.exec(path)?.[0];
-  const [app = "", token = "", ...rest] = of ? path.slice(of.length).split("/") : [];
+  const [app = "", token = ""] = of ? path.slice(of.length).split("/") : [];
   if (!of || !APP.test(app) || !TOKEN.test(token)) return problem(400, WEBHOOKS_ARE);
-  // A body over the limit is refused before it's read whole where the caller says how big it is, and the rest of it
-  // doesn't stay here, as nothing of a webhook does.
   if (Number(request.headers.get("content-length") ?? 0) > LIMIT) return problem(413, "A webhook's body is 1 MB or less");
   const body = new Uint8Array(await request.arrayBuffer());
   if (body.byteLength > LIMIT) return problem(413, "A webhook's body is 1 MB or less");
-  const at = `${of}${app}/${token}`;
-  const background = url.searchParams.has(BACKGROUND);
-  const query = new URLSearchParams(url.searchParams);
-  query.delete(BACKGROUND);
-  const message = JSON.stringify({
-    jsonrpc: "2.0",
-    id: 1,
-    method: "webhooks/http",
-    params: {
-      app,
-      webhook: at,
-      request: {
-        method: request.method,
-        path: rest.length ? `/${rest.join("/")}` : "",
-        query: background ? query.toString() : url.search.slice(1),
-        // Fetch says a header's name in lowercase, as an app gets it, and each of the same name is kept.
-        headers: [...request.headers],
-        body: base64(body),
-      },
-    },
-  });
-  // A webhook is waited for as long as its service waits, as each has its own limit (GitHub's 10 s, Slack's 3 s): one it
-  // gave up on is given up on here too, and the server running it is told, and stops. One that found no server is
-  // answered 503, which a service sends again later, as Google's Pub/Sub does for 7 days.
-  const { signal } = request;
-  const gaveUp = new Promise<null>((done) => signal.addEventListener("abort", () => done(null), { once: true }));
-  const answering = forward(env, message, { webhook: at }, undefined, undefined, background ? { signal, hold: 0, request: "background" } : { signal }).catch((error) => {
-    // Never log the token: it's the secret in the webhook's address.
-    console.log(JSON.stringify({ telemetry: { attributes: { "one.webhook": `${of}${app}` }, error: String(error) } }));
-    return null;
-  });
-  const answer = await Promise.race([answering, gaveUp]);
-  if (!answer || answer.status === 503) return problem(503, "None of this network's servers answered. Try again in a moment.", {}, { "retry-after": "5" });
-  if (answer.status === 202) return new Response(null, { status: 202 });
-  const { result, error } = await answer.json<{ result?: { status?: number; headers?: [string, string][]; body?: string }; error?: RpcError }>();
-  if (error) return problem(error.data?.code ? http(error.data.code) : 502, error.message ?? "The server couldn't say what happened");
-  const status = result?.status ?? 200;
-  const sent = Uint8Array.from(atob(result?.body ?? ""), (char) => char.charCodeAt(0));
-  // HTTP has statuses a Response takes no body with, as a webhook answers a service's first GET with 204.
-  return new Response([204, 304].includes(status) ? null : sent, { status, headers: result?.headers ?? [] });
+
+  const owner = of.slice(0, -1);
+  const record = (await readBlob(env, `webhooks/tokens/${token}`).catch(() => null)) ?? (await readBlob(env, `runtime/webhooks/tokens/${token}`).catch(() => null));
+  let hooked: { owner?: string; app?: string; name?: string } | null = null;
+  if (record) {
+    try {
+      hooked = JSON.parse(record.text);
+    } catch {}
+  }
+  if (!hooked || hooked.owner !== owner || hooked.app !== app || typeof hooked.name !== "string") {
+    return new Response("There's no webhook at this address", { status: 404 });
+  }
+
+  const built = await durable(env.DEPLOY, "network", (d) => (d as unknown as { app(name: string): Promise<Built | null> }).app(app));
+  const trigger = built?.described?.triggers.find((t) => t.kind === "webhook" && t.name === hooked!.name);
+  const exportName = typeof trigger?.export === "string" ? trigger.export : null;
+  if (!built || !exportName) return new Response(`${app} has no webhook ${hooked.name}`, { status: 404 });
+
+  const caller = owner.startsWith("users/") ? { kind: "person" as const, user: owner } : { kind: "housekeeping" as const, permissions: [] };
+  const actorName = ownerOfApp(built, owner);
+  const headers: Record<string, string> = {};
+  for (const [k, v] of request.headers) headers[k] = v;
+  const payload = { url: url.href, method: request.method, headers, body: new TextDecoder().decode(body) };
+
+  const answer = (await durable(
+    env.ACTORS,
+    `${app}/${actorName}`,
+    (a) => a.run({ app, code: built.code, name: actorName, prefix: "", export: exportName, args: payload, subject: owner, caller }) as unknown as Promise<Answer>,
+    { repeat: false },
+  ).catch((error: Error): Answer => ({ error: error.message }))) as Answer;
+
+  if ("error" in answer) return new Response(answer.error, { status: 500 });
+  const resp = (answer.value as { $response?: { status?: number; headers?: Record<string, string>; base64?: string } } | null)?.$response;
+  const status = typeof resp?.status === "number" ? resp.status : 200;
+  const sent = typeof resp?.base64 === "string" ? Uint8Array.fromBase64(resp.base64) : new Uint8Array();
+  return new Response([204, 304].includes(status) ? null : sent, { status, headers: resp?.headers ?? {} });
 }
 
 /** The count of commits in a build's metadata, which only grows on main: `0.32.198+4449.03d2afd33ea1` is 4449. */
@@ -591,14 +571,11 @@ async function forward(
   // (`core/client/src/telemetry.rs`).
   const notification = !("id" in call);
   // Client telemetry batches (`notifications/one/measured`) are stamped with the verified user and device and forwarded
-  // straight to the telemetry pipeline at the edge, so they land even while the server sleeps.
-  let pipelined = false;
+  // straight to the telemetry pipeline at the edge, so they land without touching any server.
   if (call.method === "notifications/one/measured") {
-    pipelined = await pipelineMeasured(env, call.params as Record<string, unknown> | undefined, from).catch(() => false);
+    const pipelined = await pipelineMeasured(env, call.params as Record<string, unknown> | undefined, from).catch(() => false);
+    if (pipelined) return new Response(null, { status: 202 });
   }
-  // A device's request in the background (`rpc::background` in `core/client`), as its token's renewal, is tried once
-  // and not held either: it wakes no sleeping server, and is asked again later (PTC, 5 Dec: each device's renewal
-  // every half an hour woke it within a minute of each sleep).
   const background = "device" in from && meta.background === true;
   // Whether the call is held for a server, which its progress says (`streamed`).
   const held = { waiting: false };
@@ -608,8 +585,8 @@ async function forward(
       : background
         ? relayed(env, message, 0, client?.signal, "background", client?.by)
         : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by, () => (held.waiting = true));
-  // What the edge answers itself (`front.ts`) is answered here, for a person it knows; anything else is a server's.
-  const forwarded: Promise<Forwarded> = notification || background || "webhook" in from ? server() : fronted(env, call, from, { ...meta, ...(mode && { mode }) }, traceparent, client, message).then((answer) => (answer === null ? server() : { answer }));
+  // Answer on the edge front door first (including background polls and cache refreshes); only fall back to a server if unhandled.
+  const forwarded: Promise<Forwarded> = notification || "webhook" in from ? server() : fronted(env, call, from, { ...meta, ...(mode && { mode }) }, traceparent, client, message).then((answer) => (answer === null ? server() : { answer }));
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
@@ -617,11 +594,7 @@ async function forward(
   const streams = "id" in call && (typeof token === "string" || typeof token === "number") && headers?.get("accept")?.includes("text/event-stream");
   if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(env, forwarded, held, call.id, token);
   const reached = await forwarded;
-  // None answering is the network asleep, for a request nobody waits on, which the next thing a person does wakes: not an
-  // outage, as a device the edge answered isn't offline (`Client::request` in core/client). Or a server on its way, for any
-  // request, while one restarts or the Cloudflare server starts, which the device says is waking up and asks again.
   if (!("answer" in reached)) {
-    if (pipelined) return new Response(null, { status: 202 });
     return refuse(503, reached.why, Code.UNAVAILABLE, await unanswered(env, background));
   }
   // A notification has no answer.
@@ -686,9 +659,6 @@ async function fronted(env: Env, call: Call, from: { device: string } | { link: 
     return JSON.stringify(shape.error(call.id, -32603, `The network's edge couldn't answer: ${error?.message ?? error}`));
   });
 }
-
-/** What the edge may answer itself (`front.ts`). */
-const FRONTED = ["initialize", "server/discover", "tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel", "resources/list", "resources/read"];
 
 /** Why none of the network's servers answered, as a client is told (`NETWORK_ASLEEP`, `NETWORK_WAKING`, `NO_SERVER_ANSWERED`). */
 async function unanswered(env: Env, background: boolean) {

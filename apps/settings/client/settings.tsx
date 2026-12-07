@@ -32,11 +32,6 @@ interface AppRow {
   readonly from?: { readonly source: string } | null;
 }
 
-interface Serving {
-  readonly names: Record<string, string | null>;
-  readonly services: readonly { readonly app: string; readonly service: string; readonly called: string; readonly servers: readonly string[]; readonly lacks: Record<string, string> }[];
-}
-
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse);
 const GROUPS = ["you", "network", "general", "system"] as const;
 const src = (icon: string) => icon.replace(/^ui:\/\/([^/]+)\/([^/]+)\//, "../../$1@$2/");
@@ -70,19 +65,12 @@ const installed = createProjection(async () => {
 
 const me = createProjection(() => json<{ people: { who: string; called: string | null }[] }>("sign-in_people"));
 
-const serving = createProjection(() =>
-  Promise.all([json<Serving>("services"), json<Serving>("services", {}, "network")]).then(
-    ([mine, network]) => ({ mine, network }),
-    (): { mine: Serving; network: Serving } => ({ mine: { names: {}, services: [] }, network: { names: {}, services: [] } }),
-  ),
-);
-
 const [notifying, setNotifying] = createOptimisticStore(
   () => json<{ apps: { app: string; allowed: boolean }[] }>("notifications_apps"),
   { apps: [] },
 );
 
-changed(() => [added, installed, me, serving, notifying].forEach(refresh));
+changed(() => [added, installed, me, notifying].forEach(refresh));
 
 const allow = action(async function* (app: string, on: boolean) {
   setNotifying((all) => {
@@ -172,19 +160,6 @@ function AppPage(props: { identity: string; inputs: object }) {
   const [updating, setUpdating] = createSignal(false);
   const allowed = () => notifying.apps.find((one) => one.app === app().app);
   const whose = (owner: string) => (owner === "network" ? "Everyone" : owner === me.people[0]?.who ? "You" : owner.split("/").pop()!);
-  const services = () => {
-    const of = app().for === "network" ? serving.network : serving.mine;
-    return (of?.services ?? [])
-      .filter((one) => one.app === app().name && (one.servers.length || Object.keys(one.lacks).length))
-      .map((one) => ({
-        called: one.called,
-        key: one.service,
-        machines: [
-          ...one.servers.map((key) => ({ key, machine: of?.names[key] ?? key, why: undefined as string | undefined })),
-          ...Object.entries(one.lacks).map(([key, why]) => ({ key, machine: of?.names[key] ?? key, why })),
-        ],
-      }));
-  };
   const update = action(async function* () {
     setUpdating(true);
     try {
@@ -217,15 +192,6 @@ function AppPage(props: { identity: string; inputs: object }) {
           )}
         </Show>
       </List>
-      <For each={services()} keyed={(one) => one.key}>
-        {(svc) => (
-          <Section heading={svc().called}>
-            <List each={svc().machines} keyed={(m) => m.key}>
-              {(m) => <Row heading={m().machine} text={m().why} end={<Text style={look.muted}>{m().why ? "Can't run it" : "Running"}</Text>} />}
-            </List>
-          </Section>
-        )}
-      </For>
       <Groups in="app" app={app().name} inputs={props.inputs} show={(inputs?: object) => navigate(`/apps/${encodeURIComponent(app().name)}`, { for: app().for, ...inputs })} />
     </Screen>
   );

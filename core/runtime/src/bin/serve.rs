@@ -118,7 +118,7 @@ fn main() -> Result<()> {
     let early = if daemon.as_ref().is_some_and(|daemon| !daemon.standby()) && runtime::serve::presence::on_cloudflare() { Some(bind()?) } else { None };
     let started = std::time::Instant::now();
     let server = rt.block_on(Server::start(config, code, rt.handle().clone()))?;
-    eprintln!("loaded {} apps in {:?}", server.apps.read().unwrap().len(), started.elapsed());
+    eprintln!("server ready in {:?}", started.elapsed());
     if let Some(daemon) = &daemon {
         rt.block_on(daemon.take_over());
     }
