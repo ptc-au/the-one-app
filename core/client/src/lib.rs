@@ -64,7 +64,7 @@ pub use state::{State, Connection};
 pub use auth::{Network, DeviceAuthorization, NotApproved};
 pub use poll::{Heard, heard};
 pub use wakes::{Arrived, Limits, Wake, Wakes};
-pub use transport::{ALPN, LIMIT, CONNECT, THERE, REFUSED, STOPPED, endpoint, address, relay, RequestError, Reached, Unreached, notify};
+pub use transport::{ALPN, LIMIT, CONNECT, THERE, REFUSED, STOPPED, endpoint, address, relay, relays, RequestError, Reached, Unreached, notify};
 pub use rpc::{RpcError, progress_token, request_id, progress, progress_message};
 use auth::{NetworkConfig, sessions};
 use transport::{Reach, Link, accept};

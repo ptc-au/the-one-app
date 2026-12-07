@@ -265,8 +265,8 @@ impl Server {
 
     /// Where the run whose key is `run` is reached: through the relay at the network's address.
     fn relayed(&self, run: &str) -> Option<EndpointAddr> {
-        let relay: iroh::RelayUrl = self.config.address.as_deref()?.parse().ok()?;
-        Some(EndpointAddr::new(run.parse().ok()?).with_relay_url(relay))
+        let relays = client::relays(self.config.address.as_deref()?).ok()?;
+        Some(relays.into_iter().fold(EndpointAddr::new(run.parse().ok()?), EndpointAddr::with_relay_url))
     }
 
     /// `env.DEVICES.list()`: the devices `who` may reach, or with `user`, that person's, which only they and the

@@ -12,7 +12,7 @@ use futures_util::{FutureExt, StreamExt};
 use futures_util::future::join_all;
 use futures_util::stream::FuturesUnordered;
 use iroh::endpoint::{QuicTransportConfig, ReadError, RecvStream, RelayMode, VarInt, presets};
-use iroh::{Endpoint, EndpointAddr, EndpointId, NetReportConfig, RelayConfig, SecretKey, TransportAddr};
+use iroh::{Endpoint, EndpointAddr, EndpointId, NetReportConfig, RelayConfig, RelayMap, RelayUrl, SecretKey, TransportAddr};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 use tokio::time::{sleep, timeout};
@@ -46,6 +46,15 @@ pub const STOPPED: VarInt = VarInt::from_u32(2);
 /// once a minute is always asked over one that knows.
 const IDLE: Duration = Duration::from_secs(60);
 
+/// The relays at a network's address: the network's own (`relay.rs`), and the edge's, a Durable Object
+/// (`core/edge/relay/forward.ts`) that the edge's Worker takes `/relay?relay=edge` for, as iroh dials `/relay` of the URL
+/// it's given with its query kept. An endpoint is reached through whichever of them its peer connects to.
+pub fn relays(address: &str) -> Result<[RelayUrl; 2]> {
+    let own: RelayUrl = address.parse().with_context(|| format!("{address} isn't a network's address"))?;
+    let edge: RelayUrl = format!("{}/?relay=edge", address.trim_end_matches('/')).parse().with_context(|| format!("{address} isn't a network's address"))?;
+    Ok([own, edge])
+}
+
 /// An endpoint holding `key`. It reaches others, and is reached, by key: straight to the addresses it's told and the
 /// ones it finds, and otherwise through the relay at its network's address, which is also the only thing it times.
 /// With no other relay and no address lookup, nothing about a network goes to anyone outside it. A network on one
@@ -55,10 +64,9 @@ pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16) -> R
     let mut probes = NetReportConfig::minimal();
     let relay = match network {
         Some(Network { address, token }) => {
-            let address = address.parse().with_context(|| format!("{address} isn't a network's address"))?;
             // iroh takes the relay it timed as its own, so with none timed it would have none.
             probes.https_probes = true;
-            RelayMode::Custom(RelayConfig::new(address, None).with_auth_token(token).into())
+            RelayMode::Custom(RelayMap::from_iter(relays(address)?.map(|url| Arc::new(RelayConfig::new(url, None).with_auth_token(token.clone())))))
         }
         None => RelayMode::Disabled,
     };
@@ -95,9 +103,7 @@ pub async fn endpoint(key: SecretKey, network: Option<&Network>, port: u16) -> R
 /// that's another machine's.
 pub fn address(endpoint: &Endpoint, network: Option<&Network>) -> Result<EndpointAddr> {
     match network {
-        Some(Network { address: at, .. }) => {
-            Ok(endpoint.addr().with_relay_url(at.parse().with_context(|| format!("{at} isn't an address"))?))
-        }
+        Some(Network { address: at, .. }) => Ok(relays(at)?.into_iter().fold(endpoint.addr(), EndpointAddr::with_relay_url)),
         None => {
             let here = endpoint.bound_sockets().into_iter().filter(SocketAddr::is_ipv4);
             Ok(here.fold(endpoint.addr(), |address, socket| {
@@ -341,7 +347,7 @@ pub(crate) struct Link {
     pub(crate) attestation: String,
     /// The relay at the network's address as this run connects to it, which `stop_relay` and `start_relay` take from the
     /// endpoint and give it back.
-    relay: Option<(iroh::RelayUrl, Arc<RelayConfig>)>,
+    relay: Vec<(iroh::RelayUrl, Arc<RelayConfig>)>,
 }
 
 impl Link {
@@ -352,26 +358,24 @@ impl Link {
         let attestation = hex(&device.sign(format!("one/run/1\n{}", key.public()).as_bytes()).to_bytes());
         let shown = network.as_ref().map(|network| network.shown(device, &attestation, tools));
         let endpoint = endpoint(key, shown.as_ref(), 0).await?;
-        let relay = shown
-            .map(|Network { address, token }| {
-                let url: iroh::RelayUrl = address.parse().with_context(|| format!("{address} isn't a network's address"))?;
-                anyhow::Ok((url.clone(), Arc::new(RelayConfig::new(url, None).with_auth_token(token))))
-            })
-            .transpose()?;
+        let relay = match shown {
+            Some(Network { address, token }) => relays(&address)?.map(|url| (url.clone(), Arc::new(RelayConfig::new(url, None).with_auth_token(token.clone())))).into(),
+            None => vec![],
+        };
         Ok(Self { endpoint, network, who, attestation, relay })
     }
 
     /// Stops this run's connection to the relay, and the probes of how far away it is, which iroh makes again and again
     /// while it can't connect: a sleeping network's relay isn't there (`Client::sleeping`).
     pub(crate) async fn stop_relay(&self) {
-        if let Some((url, _)) = &self.relay {
+        for (url, _) in &self.relay {
             self.endpoint.remove_relay(url).await;
         }
     }
 
     /// Connects to the relay again (`stop_relay`).
     pub(crate) async fn start_relay(&self) {
-        if let Some((url, config)) = &self.relay {
+        for (url, config) in &self.relay {
             self.endpoint.insert_relay(url.clone(), config.clone()).await;
         }
     }

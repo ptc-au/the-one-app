@@ -10,7 +10,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use data_encoding::BASE64URL_NOPAD;
-use iroh::{EndpointAddr, EndpointId, RelayUrl, SecretKey};
+use iroh::{EndpointAddr, EndpointId, SecretKey};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::sleep;
@@ -58,12 +58,12 @@ impl Network {
         if !status.is_success() {
             bail!("{}", response["detail"].as_str().unwrap_or("the presigner refused"))
         }
-        let relay: RelayUrl = self.address.parse().with_context(|| format!("{} isn't an address", self.address))?;
+        let relays = crate::transport::relays(&self.address)?;
         let keys = response["servers"].as_array().context("the presigner listed no servers")?;
         keys.iter()
             .map(|key| {
                 let key: EndpointId = key.as_str().unwrap_or_default().parse().context("that isn't a server's key")?;
-                Ok(EndpointAddr::new(key).with_relay_url(relay.clone()))
+                Ok(relays.iter().cloned().fold(EndpointAddr::new(key), EndpointAddr::with_relay_url))
             })
             .collect()
     }
