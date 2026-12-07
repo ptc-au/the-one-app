@@ -754,10 +754,6 @@ impl Server {
             // A screen whose name is a query's is that query's: its answer is what the screen shows.
             for tool in app.exposed().filter(|t| !link || mcp::by_link(t)) {
                 let mut listed = mcp::listed_tool(&app.name, tool);
-                // A tool a device runs as well as a server, which a client with a runtime runs itself (`client::Local`).
-                if app.untrusted.is_none() && app.portable(tool) && tool["taskSupport"].is_null() && tool["kind"] != "webhook" {
-                    listed["_meta"]["one/local"] = json!({ "code": app.code, "export": tool["export"] });
-                }
                 let name = tool["name"].as_str().or(tool["export"].as_str()).unwrap_or_default();
                 if let Some(route) = app.route(name) {
                     let screen = mcp::listed_route(&app.name, route, &build);
