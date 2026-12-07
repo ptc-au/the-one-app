@@ -86,6 +86,7 @@ export default {
     if (url.pathname === "/apps") return apps(request, env);
     if (PAGES_MCP.test(url.pathname)) return pages(request, env, ctx);
     if (url.pathname.startsWith("/apps/")) return file(request, env, url, ctx);
+    if (url.pathname.startsWith("/resources/")) return resource(request, env, url, ctx);
     // A webhook is asked by whatever a service sends, with whatever method: Slack and GitHub both POST, and a service
     // that checks one first may GET or HEAD it.
     if (url.pathname.startsWith("/webhooks/")) return webhook(request, env, url, ctx);
@@ -788,6 +789,47 @@ function withCookies(answer: Response, cookies: string[] = []) {
   return answer;
 }
 
+/** A file as `resources/read` gives it, as a response that never changes: its bytes, type and SHA-256 (`ETag`). */
+async function bytesOf(content: { blob?: string; text?: string; mimeType: string } | undefined) {
+  if (!content) return null;
+  const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : new TextEncoder().encode(content.text ?? "");
+  const etag = `"${hex.encode(new Uint8Array(await crypto.subtle.digest("SHA-256", body)))}"`;
+  return new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), etag, "cache-control": "private, max-age=31536000, immutable" } });
+}
+
+/** What `read` gives at `key`, which never changes, kept in `caches.default` per person (an answer may differ by who asks). */
+async function immutable(ctx: ExecutionContext, key: Request, read: () => Promise<Response>) {
+  const found = await caches.default.match(key);
+  if (found) return found;
+  const fresh = await read();
+  if (fresh.ok) ctx.waitUntil(caches.default.put(key, fresh.clone()));
+  return fresh;
+}
+
+/**
+ * Serves an app's file to a device that signs what it asks with its key (`core/client/src/auth.rs`):
+ * `/resources/<app>/<version>/<path>?subject=<subject>`, as `ui://<app>/<version>/<path>` is read over MCP. Its address
+ * names what's in it (a version's code, or an icon's SHA-256), so it's cached for good, and a `304` answers its `ETag`.
+ */
+async function resource(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
+  if (!request.headers.has("one-key")) return problem(401, "Sign what you ask with your key");
+  const device = await verifiedKey(request, "");
+  if (!device) return unsigned(request);
+  const who = await cachedDevice(env, url.origin, device);
+  if (!who) return problem(401, NOBODY);
+  const subject = url.searchParams.get("subject");
+  const meta = subject ? { _meta: { subject } } : {};
+  const uri = `ui://${url.pathname.slice("/resources/".length)}`;
+  const found = await immutable(ctx, new Request(`${url.origin}/resources/${who.who}${url.pathname.slice("/resources".length)}`), async () => {
+    const answer = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method: "resources/read", params: { uri, ...meta } }), { device }, undefined, undefined, { signal: request.signal, user: async () => who.who });
+    const { result, error } = await answer.json<{ result?: { contents: { blob?: string; text?: string; mimeType: string }[] }; error?: RpcError }>().catch(() => ({}) as { result?: undefined; error?: RpcError });
+    const file = result ? await bytesOf(result.contents?.[0]) : null;
+    return file ?? problem(nobody(error) ? 401 : 404, error?.message ?? `There's nothing at ${uri}`);
+  });
+  if (found.headers.get("etag") && found.headers.get("etag") === request.headers.get("if-none-match")) return new Response(null, { status: 304, headers: found.headers });
+  return found;
+}
+
 /**
  * Serves an app's client files for the web client: `/apps/<session>/<host>/<app>[@<version>]/<path>`.
  * Versioned (`<app>@<version>`) files are immutable and cached in `caches.default` per user and in the browser.
@@ -820,18 +862,10 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
   if (listed instanceof Response) return listed;
   const version = pinned ?? listed?.resources.map(({ uri }) => uri.split("/")).find(([scheme, , of]) => scheme === "ui:" && of === app)?.[3];
   if (!version) return failed(404, `There's nothing at ${where}`);
-  // Cache per user since responses may vary by user.
-  const kept = new Request(`${url.origin}/apps/${who.who}/${host}/${app}@${version}/${path.join("/")}`);
-  let found = await caches.default.match(kept);
-  if (!found) {
+  const found = await immutable(ctx, new Request(`${url.origin}/apps/${who.who}/${host}/${app}@${version}/${path.join("/")}`), async () => {
     const read = await ask<{ contents: { blob?: string; text?: string; mimeType: string }[] }>("resources/read", { uri: `ui://${app}/${version}/${path.join("/")}` });
-    if (read instanceof Response) return read;
-    const content = read.contents?.[0];
-    if (!content) return failed(404, `There's nothing at ${where}`);
-    const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : content.text;
-    found = new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), "cache-control": "public, max-age=31536000, immutable" } });
-    ctx.waitUntil(caches.default.put(kept, found.clone()));
-  }
+    return read instanceof Response ? read : ((await bytesOf(read.contents?.[0])) ?? failed(404, `There's nothing at ${where}`));
+  });
   if (!found.ok) return found;
   const headers = {
     "content-type": found.headers.get("content-type") ?? "",

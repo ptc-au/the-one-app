@@ -6,6 +6,7 @@
   "llms.txt": "mcp",
   "skills": "mcp",
   "apps": "mcp",
+  "resources": "mcp",
   "link": "mcp",
   "webhooks": "mcp",
   "vault": "vault",

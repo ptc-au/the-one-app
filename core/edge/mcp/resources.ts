@@ -57,7 +57,7 @@ async function listed(env: Env, app: Built, runtime: number | null): Promise<Jso
       const src = app.icon ?? null;
       out.push({ uri, name: app.described?.app.title, mimeType: kind(path), icons: src ? [{ src }] : [], _meta: meta });
     } else {
-      out.push({ uri, name: path, mimeType: kind(path).replace(";profile=mcp-app", ""), _meta: { sha256: await sha256(files[path]!) } });
+      out.push({ uri, name: path, mimeType: kind(path).replace(";profile=mcp-app", "") });
     }
   }
   return out;
