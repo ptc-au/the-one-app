@@ -44,7 +44,6 @@ export const DEFAULT_SYSTEM_APPS: Record<string, readonly string[]> = {
   "inspector": [],
   "iphone-simulator": [],
   "notifications": [],
-  "privacy": [],
   "remote-shell": [],
   "settings": [],
   "sign-in": [],

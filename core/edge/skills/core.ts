@@ -4,6 +4,7 @@
 import BUILDING_APPS from "../../runtime/SKILL.md";
 import ADDING_APPS from "../../runtime/skills/adding-apps/SKILL.md";
 import ENCRYPTION from "../../runtime/skills/encryption/SKILL.md";
+import PRIVACY from "../../runtime/skills/privacy/SKILL.md";
 import VAULT from "../../runtime/skills/vault/SKILL.md";
 import PERMISSIONS from "../../runtime/skills/permissions/SKILL.md";
 import SOFT_DELETE from "../../runtime/skills/soft-delete/SKILL.md";
@@ -14,6 +15,7 @@ export const CORE: Record<string, string> = {
   "adding-apps": ADDING_APPS,
   encryption: ENCRYPTION,
   vault: VAULT,
+  privacy: PRIVACY,
   permissions: PERMISSIONS,
   "soft-delete": SOFT_DELETE,
 };

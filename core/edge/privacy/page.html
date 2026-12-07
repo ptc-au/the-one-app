@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Privacy</title>
+<!-- Plain HTML, like the Vault's page: an outside service's consent screen links here, so it needs no WebGPU. Its colours
+     are tokens.css's. The edge puts what the network's apps say where the comment below is (`privacy.ts`). -->
+<style>
+  :root {
+    color-scheme: light dark;
+    --label: light-dark(oklch(0.224 0.008 285.76), oklch(1 0 0));
+    --secondary-label: light-dark(oklch(0.224 0.008 285.76 / 70%), oklch(1 0 0 / 60%));
+    --background: light-dark(oklch(0.977 0.003 286.35), oklch(0 0 0));
+  }
+  body { margin: 0; background: var(--background); color: var(--label); font: 15px/1.5 system-ui, sans-serif; }
+  main { box-sizing: border-box; max-width: 38rem; margin: 0 auto; padding: 2.5rem 16px 3rem; }
+  img { display: block; width: 3.5rem; height: 3.5rem; object-fit: contain; }
+  .dark { display: none; }
+  @media (prefers-color-scheme: dark) { .light { display: none; } .dark { display: block; } }
+  h1 { margin: 1.25rem 0 0.75rem; font-size: 1.25rem; line-height: 1.15; }
+  h2 { margin: 2rem 0 0.5rem; font-size: 15px; }
+  p { margin: 0 0 0.75rem; }
+  .lead { color: var(--secondary-label); }
+  ul { display: grid; gap: 0.5rem; margin: 0 0 0.75rem; padding-inline-start: 1.25rem; }
+  li > p { margin: 0; }
+  a { color: inherit; text-underline-offset: 0.15em; }
+</style>
+<main>
+  <img class="light" src="/Logo.png" alt="">
+  <img class="dark" src="/Logo-dark.png" alt="">
+  <h1>Privacy</h1>
+  <!-- sections -->
+</main>

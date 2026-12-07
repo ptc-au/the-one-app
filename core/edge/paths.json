@@ -8,5 +8,6 @@
   "apps": "mcp",
   "link": "mcp",
   "webhooks": "mcp",
-  "vault": "vault"
+  "vault": "vault",
+  "privacy": "privacy"
 }

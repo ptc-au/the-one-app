@@ -4,6 +4,7 @@ import PATHS from "./paths.json";
 import mcp from "./mcp/mcp.ts";
 import relay from "./relay/relay.ts";
 import vault from "./vault/worker.ts";
+import privacy from "./privacy/privacy.ts";
 import web, { browsing, page as clientPage } from "./web/web.ts";
 import { followCore } from "./updater/core.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
@@ -60,7 +61,7 @@ declare global {
   }
 }
 
-const PIECES = { mcp, relay, vault };
+const PIECES = { mcp, relay, vault, privacy };
 
 async function page(request: Request, env: Env, answer: Response | Promise<Response>): Promise<Response> {
   const answered = await answer;
