@@ -107,7 +107,8 @@ async fn in_place() -> Option<String> {
 async fn take_own(client: &Client) -> Result<Option<String>> {
     let program = program()?;
     let one = if fed(client) {
-        feed(client, &program).await?
+        let Some(one) = feed(client, &program).await? else { return Ok(None) };
+        one
     } else {
         let mut builds = download(client, &program).await?;
         builds.remove(PROGRAM).with_context(|| format!("The network has no build of {PROGRAM} for {} yet.", target()))?
@@ -203,7 +204,7 @@ fn fed(client: &Client) -> bool {
 /// The network's latest build of this program, if it has one, as its edge says, or a server where there's no edge.
 pub async fn latest_program(client: &Client) -> Result<Option<String>> {
     if fed(client) {
-        return Ok(feed(client, &program()?).await?["build"].as_str().map(str::to_owned));
+        return Ok(feed(client, &program()?).await?.and_then(|one| one["build"].as_str().map(str::to_owned)));
     }
     if let Some(latest) = client.latest().await? {
         return Ok(latest.get(&name()).and_then(Value::as_str).map(str::to_owned));

@@ -193,17 +193,14 @@ const PLATFORM: &str = "windows-program";
 /// The network's update feed, `<address>/download/latest.json` (`feed` in `apps/software-update/server/index.ts`, which
 /// says its shape and that it never changes): a plain GET, with no sign-in and no server, as Sparkle's appcast and Tauri's
 /// `latest.json` are read. Its entry for `target`, as `fetch` and `download_to` take a build, checked it's signed by the
-/// platform (`signed`), or `None` where the network's feed has none.
+/// platform (`signed`), or `None` where the network has published none: no feed yet, or none for this kind of computer.
 async fn entry(client: &Client, key: &str) -> Result<Option<Value>> {
     let address = client.address().context("A network with no address has no update feed.")?;
-    let feed: Value = client::web()?
-        .get(format!("{}/download/latest.json", address.trim_end_matches('/')))
-        .send()
-        .await?
-        .error_for_status()
-        .context("The network's update feed")?
-        .json()
-        .await?;
+    let got = client::web()?.get(format!("{}/download/latest.json", address.trim_end_matches('/'))).send().await?;
+    if got.status().as_u16() == 404 {
+        return Ok(None);
+    }
+    let feed: Value = got.error_for_status().context("The network's update feed")?.json().await?;
     let Some(found) = feed["platforms"].get(key) else { return Ok(None) };
     let url = found["url"].as_str().context("a feed's entry has a link")?;
     let build = json!({
@@ -226,11 +223,11 @@ fn feed_target() -> String {
 
 /// The latest build of this program as the network's feed says it, which an app on a computer that isn't a server
 /// takes (`fetched_program`): a network's own app's (`networks_own`), or the platform's program, a Mac's under
-/// `-program`. Only the feed has it: the app's builds are the feed's.
-pub(super) async fn feed(client: &Client, program: &Path) -> Result<Value> {
+/// `-program`. Only the feed has it: the app's builds are the feed's. `None` where the network has published none.
+pub(super) async fn feed(client: &Client, program: &Path) -> Result<Option<Value>> {
     let target = feed_target();
     let key = if cfg!(target_os = "macos") && !networks_own(program) { format!("{target}-program") } else { target };
-    entry(client, &key).await?.with_context(|| format!("The network's update feed has no {key} yet."))
+    entry(client, &key).await
 }
 
 /// The network's own build of its app for this kind of computer, as its update feed has it: its build, name, size and
