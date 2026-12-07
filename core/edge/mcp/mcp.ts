@@ -865,7 +865,10 @@ async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext)
 async function served(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
   const [session, host, named, ...path] = url.pathname.slice("/apps/".length).split("/");
   // An address with no app in it (`/apps/<session>/<host>`) is nothing to read.
-  if (!named) return problem(404, `There's nothing at ${url.pathname.split("/").slice(3).join("/")}`, {}, { "access-control-allow-origin": "*" });
+  if (!named) {
+    console.log(JSON.stringify({ apps: "a page asked for a file with no app in its address", path: url.pathname.split("/").slice(3).join("/"), referer: request.headers.get("referer")?.replace(/\/apps\/[^/]+/, "/apps/<session>") ?? null }));
+    return problem(404, `There's nothing at ${url.pathname.split("/").slice(3).join("/")}`, {}, { "access-control-allow-origin": "*" });
+  }
   const [app, pinned] = named.split("@");
   // Why it isn't answered, which the page, whose origin is its own (below), is let read: a browser hides an answer
   // from elsewhere that doesn't say so as "Failed to fetch", whatever its status.
