@@ -325,13 +325,17 @@ impl Client {
                 _ => (message.into(), false, false, None, None, None),
             };
         let began = std::time::Instant::now();
-        let request = async { self.held(&message, notified).await };
+        let request = async { self.send_with_peer_fallback(&message, said.as_ref(), notified).await };
         let waited = said.as_ref().and_then(|said| said["params"]["_meta"]["timeout"].as_u64()).map(Duration::from_millis);
         let asked = match waited {
             Some(waited) => tokio::time::timeout(waited, request).await.unwrap_or_else(|_| {
                 Err(Status::new(code::DEADLINE_EXCEEDED, "CLIENT_TIMEOUT", "The network didn't answer in time. Try again in a moment.").into())
             }),
             None => request.await,
+        };
+        let (asked, call_path) = match asked {
+            Ok((bytes, path)) => (Ok(bytes), path),
+            Err(err) => (Err(err), "none"),
         };
         let response = match (asked, &write) {
             (Ok(response), Some(key)) => {
@@ -355,13 +359,17 @@ impl Client {
         });
         if let Some(mut span) = span {
             use opentelemetry::trace::{Span, Status};
-            let path = if response.is_ok() { "edge" } else { "none" };
+            let path = if response.is_ok() { call_path } else { "none" };
             let refused = match &response {
                 Err(why) => Some(why.to_string()),
                 Ok(response) => refused(response),
             };
+            span.set_attribute(opentelemetry::KeyValue::new("one.path", path));
             span.set_attribute(opentelemetry::KeyValue::new("one.reached", path));
-            let mut measured = vec![opentelemetry::KeyValue::new("one.reached", path)];
+            let mut measured = vec![
+                opentelemetry::KeyValue::new("one.path", path),
+                opentelemetry::KeyValue::new("one.reached", path),
+            ];
             if let Some(request) = &said {
                 measured.push(opentelemetry::KeyValue::new("mcp.method.name", request["method"].as_str().unwrap_or_default().to_owned()));
                 if let Some(tool) = request["params"]["name"].as_str().filter(|_| request["method"] == "tools/call") {
@@ -404,6 +412,60 @@ impl Client {
                 Ok(self.taken_out(response).await)
             }
             refused => refused,
+        }
+    }
+
+    /// Sends a request to the edge and, if the edge returns a `_meta["one/direct"]` peer handoff, executes it directly
+    /// over iroh QUIC (falling back to `/relay/link` via edge retry if iroh fails).
+    async fn send_with_peer_fallback(
+        &self,
+        message: &[u8],
+        said: Option<&Value>,
+        notified: &(dyn Fn(&[u8]) + Sync),
+    ) -> Result<(Vec<u8>, &'static str)> {
+        let response = self.held(message, notified).await?;
+        let Some(parsed) = serde_json::from_slice::<Value>(&response).ok() else {
+            return Ok((response, "edge"));
+        };
+        let Some(handoff) = parsed["result"]["_meta"].get("one/direct").filter(|v| v.is_object()) else {
+            return Ok((response, "edge"));
+        };
+        let req_id = parsed["id"].clone();
+        let is_runtime_op = handoff["isRuntimeOp"].as_bool().unwrap_or(true);
+        // Short-circuit calls targeting this same device when this process hosts DeviceTools.
+        if handoff["device"].as_str() == Some(self.key().as_str()) && !self.tools.is_empty() {
+            let answer = self.answer_request(handoff["request"].clone()).await;
+            let wrapped = crate::peer::unwrap_peer_answer(req_id, answer, is_runtime_op);
+            return Ok((serde_json::to_vec(&wrapped)?, "local"));
+        }
+        let peer_result = match self.me.upgrade() {
+            Some(me) => self.peer.call(&me, handoff).await,
+            None => Err(anyhow::anyhow!("client dropped before peer call")),
+        };
+        match peer_result {
+            Ok((peer_response, path)) => {
+                let wrapped = crate::peer::unwrap_peer_answer(req_id, peer_response, is_runtime_op);
+                Ok((serde_json::to_vec(&wrapped)?, path))
+            }
+            Err(why) => {
+                self.report(json!({
+                    "name": "one.client.peer.fallback",
+                    "attributes": {
+                        "one.why": format!("{why:#}"),
+                        "one.tool": said.and_then(|s| s["params"]["name"].as_str()).unwrap_or_default(),
+                    },
+                }));
+                let fallback_bytes = match said {
+                    Some(req) => {
+                        let mut retry = req.clone();
+                        retry["params"]["_meta"]["direct"] = json!(false);
+                        retry.to_string().into_bytes()
+                    }
+                    None => message.to_vec(),
+                };
+                let retried = self.held(&fallback_bytes, notified).await?;
+                Ok((retried, "link"))
+            }
         }
     }
 
@@ -492,6 +554,9 @@ impl Client {
                 request["params"]["_meta"]["one/signed"] =
                     json!({"by": self.key.public().to_string(), "payload": payload, "signature": crate::hex(&signature.to_bytes())});
             }
+        }
+        if request["method"] == "tools/call" && request["params"]["_meta"]["direct"].is_null() {
+            request["params"]["_meta"]["direct"] = json!(true);
         }
         let session = self.session.lock().expect("no ask panics");
         if !session.is_empty() && request["params"]["_meta"]["session"].is_null() {

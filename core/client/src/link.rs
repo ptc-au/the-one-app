@@ -109,6 +109,7 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
     for (name, value) in network.signed(&link.key, path, "")? {
         request.headers_mut().insert(name, value.parse()?);
     }
+    request.headers_mut().insert("one-peer", "1".parse()?);
     let tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
     let connector = tokio_tungstenite::Connector::Rustls(Arc::new(tls));
     let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, true, Some(connector))
@@ -155,6 +156,33 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
             heard = frames.next() => match heard.inspect(|frame| if frame.is_ok() { heard_at = tokio::time::Instant::now() }) {
                 Some(Ok(Message::Text(text))) => {
                     let Ok(said) = serde_json::from_str::<Value>(&text) else { continue };
+                    // On-demand iroh peer wake: ensure our iroh endpoint is open and reply with its live address.
+                    if let Some(peer_id) = said["peer"].as_u64() {
+                        let client = client.clone();
+                        let out = out.clone();
+                        tokio::spawn(async move {
+                            let addr = client.peer.peer_addr(&client).await.ok();
+                            let _ = out.send(Message::text(json!({"peer": peer_id, "addr": addr}).to_string()));
+                        });
+                        continue;
+                    }
+                    // Global R2 access stamp / revocation push from the edge.
+                    if let Some(access) = said.get("access").and_then(Value::as_object) {
+                        if let Some(stamp) = access.get("stamp").and_then(Value::as_str).map(str::to_owned) {
+                            let revoked: Vec<String> = access
+                                .get("revoked")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|v| v.as_str().map(str::to_owned))
+                                .collect();
+                            let client = client.clone();
+                            tokio::spawn(async move {
+                                client.invalidate_access(stamp, revoked).await;
+                            });
+                        }
+                        continue;
+                    }
                     let Some(id) = said["id"].as_u64() else { continue };
                     if said["cancel"] == true {
                         incoming.lock().expect("no call panics").remove(&id);

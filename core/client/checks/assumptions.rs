@@ -67,6 +67,18 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         doc: "https://www.rfc-editor.org/rfc/rfc9180.html#section-9.1",
         rules_out: "a hacked server reading the session a phone's passkey makes, changing the key its PRF output derives, or answering it with servers of its own",
     },
+    Assumption {
+        id: "iroh-quic-peer-auth",
+        says: "iroh establishes QUIC connections with mutual TLS 1.3 authentication over Ed25519 keys, so `Connection::remote_id()` identifies the peer that proved possession of that private key and encrypts all streams end-to-end (even when datagrams traverse our Relay DO).",
+        doc: "https://docs.rs/iroh/1.4.1/iroh/endpoint/struct.Connection.html#method.remote_id",
+        rules_out: "an attacker or relay spoofing another device's `EndpointId` on an incoming `one/peer/1` connection or reading/modifying its frames",
+    },
+    Assumption {
+        id: "r2-access-stamp-strong-consistency",
+        says: "Cloudflare R2 provides strong read-after-write consistency for object PUT and HEAD operations, so reading `network/access-stamp` after `Network.accessChanged` writes it observes the new ETag immediately across all isolates and `/relay/stamp`.",
+        doc: "https://developers.cloudflare.com/r2/reference/consistency/",
+        rules_out: "a revoked device reusing a previously minted peer grant after the edge bumped the access stamp",
+    },
 ];
 
 // Not assumed, so the code is right without it:

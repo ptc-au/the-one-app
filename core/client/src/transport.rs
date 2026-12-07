@@ -50,7 +50,7 @@ const THEIRS_AGAIN: Duration = Duration::from_secs(10);
 const DONE: Duration = Duration::from_secs(120);
 
 /// Checks that `signature` (hex) is `by`'s (hex) Ed25519 signature over `message`.
-fn verified(by: &str, message: &str, signature: &str) -> bool {
+pub(crate) fn verified(by: &str, message: &str, signature: &str) -> bool {
     let (Ok(by), Some(signature)) = (
         by.parse::<iroh::PublicKey>(),
         data_encoding::HEXLOWER.decode(signature.as_bytes()).ok().and_then(|bytes| <[u8; 64]>::try_from(bytes).ok()),
@@ -174,7 +174,7 @@ impl Client {
         Err(refused)
     }
 
-    async fn theirs(&self, by: Option<&str>) -> Option<signed::Theirs> {
+    pub(crate) async fn theirs(&self, by: Option<&str>) -> Option<signed::Theirs> {
         let network = self.link().network?;
         let mut kept = self.theirs.lock().await;
         let again = kept.as_ref().is_none_or(|(theirs, listed, asked)| {
@@ -193,6 +193,18 @@ impl Client {
             }
         }
         kept.as_ref().and_then(|(theirs, _, _)| theirs.clone())
+    }
+
+    /// Drops the cached `/sign-in/mine` device and grant list so the next check fetches fresh data.
+    pub(crate) async fn clear_theirs(&self) {
+        *self.theirs.lock().await = None;
+    }
+
+    /// Applies an access-change push from the edge: updates the R2 access stamp, clears cached devices/grants,
+    /// and closes any open iroh connections to revoked devices.
+    pub(crate) async fn invalidate_access(&self, stamp: String, revoked: Vec<String>) {
+        self.clear_theirs().await;
+        self.peer.invalidate_access(stamp, &revoked).await;
     }
 
     fn claim(&self, claim: &str) -> bool {

@@ -183,7 +183,11 @@ impl<P: SpanProcessor> SpanProcessor for Noteworthy<P> {
 
     fn on_end(&self, span: SpanData) {
         let slow = span.end_time.duration_since(span.start_time).is_ok_and(|took| took > SLOW);
-        if span.span_kind != SpanKind::Client || slow || matches!(span.status, Status::Error { .. }) {
+        let peer_path = span.attributes.iter().any(|kv| {
+            kv.key.as_str() == "one.path"
+                && matches!(kv.value.as_str().as_ref(), "direct" | "relay" | "link" | "local")
+        });
+        if span.span_kind != SpanKind::Client || slow || peer_path || matches!(span.status, Status::Error { .. }) {
             self.0.on_end(span)
         }
     }

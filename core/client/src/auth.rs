@@ -294,6 +294,16 @@ impl Network {
         }
         Ok(Some(serde_json::from_value(response).context("the edge's list of this device's person's devices")?))
     }
+
+    /// Reads the network's current R2 access stamp from `/relay/stamp` to verify direct peer grants.
+    pub(crate) async fn stamp(&self, key: &SecretKey) -> Result<Option<String>> {
+        let url = format!("{}/relay/stamp", self.address.trim_end_matches('/'));
+        let (status, response) = ask(self, key, "/relay/stamp", "", || Ok(web()?.get(&url).timeout(CONNECT)), &|_| {}).await?;
+        if !status.is_success() {
+            bail!("{}", response["detail"].as_str().unwrap_or("the edge refused /relay/stamp"));
+        }
+        Ok(response["stamp"].as_str().map(str::to_owned))
+    }
 }
 
 /// Now, in ms since 1970, by the edge's clock as far as this device last heard it (`SKEW`): when a call is signed, and
@@ -654,13 +664,15 @@ impl Client {
         AGAIN
     }
 
-    /// Rotates the run's ephemeral key and token after renewal, notifying the `/relay/link` task to reconnect.
+    /// Rotates the run's ephemeral key and token after renewal, notifying `/relay/link` and closing any open peer endpoint.
     fn relink(&self, config: &NetworkConfig) -> Result<()> {
         let token = config.token.clone().context("this device was given no token")?;
         let network = Network { address: config.address.clone(), token };
         let new = Link::run(&self.key, Some(network), config.who.clone(), !self.tools.is_empty());
         *self.link.write().expect("no renewal panics") = new;
         self.relinked.notify_one();
+        let peer = self.peer.clone();
+        self.runtime.spawn(async move { peer.close().await });
         Ok(())
     }
 

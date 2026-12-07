@@ -25,6 +25,7 @@ pub mod events;
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod load;
 mod link;
+mod peer;
 mod poll;
 mod resolve;
 mod rpc;
@@ -482,6 +483,8 @@ pub struct Client {
     approval: Arc<tokio::sync::Notify>,
     /// Per-run link state, updated on token renewal (`relink`).
     link: std::sync::RwLock<Link>,
+    /// On-demand direct peer transport over iroh QUIC (`peer`).
+    pub(crate) peer: Arc<peer::PeerTransport>,
     notifications: broadcast::Sender<(String, Value)>,
     /// What every request says of who it's from and for, where the environment says: `ONE_LINK` is a sharing link,
     /// whose holder asks, `ONE_AS` names a user to act as, which only a server of a network being built allows,
@@ -593,6 +596,7 @@ impl Client {
         let says = says.into_iter().filter_map(|(says, variable)| Some((says, env::var(variable).ok()?))).collect();
         let notifications = broadcast::channel(16).0;
         let link = std::sync::RwLock::new(link);
+        let peer = Arc::new(peer::PeerTransport::new());
         let watching = AtomicBool::new(false);
         let listed = std::sync::Mutex::default();
         let listing = Mutex::default();
@@ -602,7 +606,7 @@ impl Client {
         let session = std::sync::Mutex::new(session);
         let client = Arc::new_cyclic(|me| Self {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
-            again: Arc::default(), approval: Arc::default(), link, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
+            again: Arc::default(), approval: Arc::default(), link, peer, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
             listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
             waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), relinked: Arc::default(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
@@ -641,8 +645,9 @@ impl Client {
         self.notifications.subscribe()
     }
 
-    /// Flushes any pending telemetry to the edge before shutting down.
+    /// Flushes any pending telemetry and closes the on-demand iroh endpoint before shutting down.
     pub async fn close(&self) {
+        self.peer.close().await;
         if let Some(telemetry) = self.telemetry.get() {
             telemetry.flush();
         }
