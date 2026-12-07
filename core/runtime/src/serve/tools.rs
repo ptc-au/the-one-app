@@ -412,11 +412,12 @@ fn opened() -> String {
 }
 
 impl Server {
-    /// Whether whoever asked may act for the network as an owner of it: one the server is configured with is, without
-    /// asking Permissions, whose own data is what `apps_move_data` brings to Workers, and any other as its tuples say.
+    /// Whether whoever asked may act for the network as an owner of it: its first owner (`network/owner`, which Permissions
+    /// records as an owner when it's set) is without asking Permissions, whose own data is what `apps_move_data` brings to
+    /// Workers, and any other as the tuples say.
     pub(super) async fn owns_network(&self, who: &Principal) -> Result<(), String> {
         let actor = who.actor.as_deref().unwrap_or("network");
-        if self.config.owners.iter().any(|o| o == actor) {
+        if self.network_owner().await?.as_str() == Some(actor) {
             return Ok(());
         }
         self.reaches(actor, "owner", "network").await
