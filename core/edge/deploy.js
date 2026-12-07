@@ -58,7 +58,7 @@ if (bucket) {
   if (!cors.ok) throw new Error(`The bucket ${name} didn't take its CORS rules (${cors.status}), so nothing was deployed`);
 }
 
-const { why } = await deploy({ address: at.origin, token, until, allowDowngrade, bucket: process.env.BUCKET, files, secrets }, async (name, run) => {
+const { why } = await deploy({ address: at.origin, token, until, allowDowngrade, bucket, files, secrets }, async (name, run) => {
   console.log(name);
   return run();
 });
