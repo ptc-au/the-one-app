@@ -333,6 +333,9 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
   // publishes: named as published, for the deploy to copy to the account's registry. A local network has none.
   const images = existsSync(`${from}/package.json`) ? (await Bun.file(`${from}/package.json`).json()).containers : undefined;
   if (images && what !== "dev") shipped.containers = await Promise.all(Object.entries(images).map(async ([class_name, folder]) => ({ name: folder, class_name, image: await Bun.file(`${from}/${folder}/published.json`).json() })));
+  // What each image is, by its hash, as a variable: a sandbox a part names by its image starts anew when the image is another,
+  // as Cloudflare replaces no running container's (`apps/containers/edge/worker.ts`).
+  if (shipped.containers) shipped.vars = { ...shipped.vars, IMAGES: Object.fromEntries(shipped.containers.map(({ class_name, image }) => [class_name, image.hash.slice(0, 16)])) };
   await Bun.write(`${at}/wrangler.jsonc`, JSON.stringify(shipped, null, 2));
   return { at, shipped, d1 };
 };

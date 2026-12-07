@@ -15,6 +15,8 @@ const WAIT = 10_000;
 
 interface Env {
   SANDBOX: DurableObjectNamespace<Sandbox>;
+  /** The hash of the image each class of this part runs, where it's deployed (`edge.js`). */
+  IMAGES?: { Sandbox: string };
   NETWORK: { verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>; servers(): Promise<string[]> };
 }
 
@@ -199,9 +201,11 @@ function asks(env: Env, id: string, a: Ask) {
 /** The sandboxes as another Worker of the network's edge asks them, bound to it by `edge.js` (`package.json`'s `bindings`): the edge
  * itself holds no signing key a server's ask is made with, and a binding is the only way to this entrypoint. */
 export class Sandboxes extends WorkerEntrypoint<Env> {
-  /** What the sandbox `id` does for `what` (`state`, `start`, `ready`, `exec`, `wait`, `read`, `write`, `stop`, `remove`). */
+  /** What the sandbox `id` does for `what` (`state`, `start`, `ready`, `exec`, `wait`, `read`, `write`, `stop`, `remove`). A sandbox is named
+   * by its image too, as a container Cloudflare is running keeps the image it started with when another is deployed: one with a new image
+   * is a new sandbox, and the old one stops by itself, idle. */
   ask(id: string, what: string, a: Partial<Ask>) {
-    const all = asks(this.env, id, a as Ask);
+    const all = asks(this.env, this.env.IMAGES ? `${id}-${this.env.IMAGES.Sandbox}` : id, a as Ask);
     if (!Object.hasOwn(all, what)) throw new Error(`A sandbox is asked ${Object.keys(all).join(", ")}, not ${what}`);
     return all[what as keyof typeof all]();
   }
