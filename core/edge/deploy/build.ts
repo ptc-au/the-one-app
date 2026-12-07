@@ -6,7 +6,7 @@
 // so it can't see what another build left, or leave anything for the next.
 
 const SANDBOX = "deploy";
-/** How long the build sandbox stays up with no work (Cloudflare's `sleepAfter`). Short, because it bills by the minute while up and deploys come in bursts. */
+/** How long the build sandbox stays up with no work (the sandbox's own alarm stops it, `alarm` in `apps/containers/edge/worker.ts`). Short, because it bills by the minute while up and deploys come in bursts. */
 const IDLE = 10 * 60 * 1000;
 /** A build is given what Bun needs to bundle and Vite to build a page. */
 const SIZE = "medium";

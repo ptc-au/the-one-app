@@ -50,6 +50,26 @@ const refused = <T>(run: () => Promise<T>): Promise<T | { refused: string }> =>
 export class Sandbox extends DurableObject<Env> {
   /** The commands started here and not yet collected, by their id. */
   #runs = new Map<string, { ran: Ran; ended: Promise<void> }>();
+  /** When it was last asked to do something. A new instance of this object (it's reset where its code is updated) counts as a use. */
+  #used = Date.now();
+
+  /**
+   * Counts an ask as use, and has `alarm` look at it again `idle` ms on. Containers' `setInactivityTimeout` left build
+   * sandboxes running for hours after their last ask (7 Dec), so the stop is ours: an alarm lives in storage, through a reset.
+   */
+  async #use(idle: number) {
+    this.#used = Date.now();
+    if ((await this.ctx.storage.get("idle")) !== idle) await this.ctx.storage.put("idle", idle);
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(this.#used + idle);
+  }
+
+  /** Stops it where nothing has asked it anything for `idle`, and looks again when that will be. */
+  async alarm() {
+    if (!this.ctx.container?.running) return;
+    const due = this.#used + ((await this.ctx.storage.get<number>("idle")) ?? 0);
+    if (due > Date.now()) await this.ctx.storage.setAlarm(due);
+    else await this.stop();
+  }
 
   #container() {
     const container = this.ctx.container;
@@ -64,27 +84,23 @@ export class Sandbox extends DurableObject<Env> {
 
   /**
    * Asks for it to start if it isn't running, and answers at once, before it's up (`ready` says when): a first start
-   * pulls the image, longer than a server waits. Cloudflare is asked to stop it once nobody has asked anything of it for
-   * `idle` ms, as it does for a Durable Object that's inactive (`setInactivityTimeout`), which is set again at each ask.
+   * pulls the image, longer than a server waits. It's stopped once nothing has asked it to do anything for `idle` ms
+   * (`state` and `ready` only look, and don't count).
    */
   start(size: keyof typeof SIZES, idle: number) {
     return refused(async () => {
       const container = this.#container();
       if (!container.running) container.start({ image: container.images.sandbox, instance: { ...SIZES[size], diskMb: 8000 }, enableInternet: true });
-      // It's set once the container is up, which `start` doesn't wait for.
-      this.ctx.waitUntil(container.setInactivityTimeout(idle));
+      await this.#use(idle);
       return { running: true };
     });
   }
 
   /** Whether a program runs in it yet, waiting for that for `WAIT` at most. */
-  ready(idle: number) {
+  ready() {
     return refused(async () => {
-      const container = this.#up();
-      const up = container.exec(["true"]).then(() => true);
-      const ready = await Promise.race([up, scheduler.wait(WAIT).then(() => false)]);
-      if (ready) await container.setInactivityTimeout(idle);
-      return { ready };
+      const up = this.#up().exec(["true"]).then(() => true);
+      return { ready: await Promise.race([up, scheduler.wait(WAIT).then(() => false)]) };
     });
   }
 
@@ -98,7 +114,7 @@ export class Sandbox extends DurableObject<Env> {
   exec(command: string, dir: string | undefined, idle: number) {
     return refused(async () => {
       const container = this.#up();
-      await container.setInactivityTimeout(idle);
+      await this.#use(idle);
       const process = await container.exec(["sh", "-c", command], { cwd: dir ?? "/workspace" });
       const ran: Ran = { exit: null, stdout: "", stderr: "" };
       const ended = Promise.all([tail(process.stdout, (text) => (ran.stdout = text)), tail(process.stderr, (text) => (ran.stderr = text)), process.exitCode.then((exit) => (ran.exit = exit))]).then(() => {});
@@ -117,7 +133,7 @@ export class Sandbox extends DurableObject<Env> {
   async #waited(run: string, idle: number): Promise<Ran & { run?: string }> {
     const found = this.#runs.get(run);
     if (!found) throw new Refused("That command is gone: the sandbox was restarted, or it was collected");
-    await this.#container().setInactivityTimeout(idle);
+    await this.#use(idle);
     await Promise.race([found.ended, scheduler.wait(WAIT)]);
     if (found.ran.exit !== null) this.#runs.delete(run);
     return { ...found.ran, ...(found.ran.exit === null ? { run } : {}) };
@@ -127,7 +143,7 @@ export class Sandbox extends DurableObject<Env> {
   read(path: string, limit: number, idle: number) {
     return refused(async () => {
       const container = this.#up();
-      await container.setInactivityTimeout(idle);
+      await this.#use(idle);
       const file = await refusing(() => new Files(container).readFile(path));
       const bytes = new Uint8Array(await file.arrayBuffer());
       if (bytes.length > limit) throw new Refused(`${path} is ${bytes.length} bytes, over the ${limit} that's given back`);
@@ -139,7 +155,7 @@ export class Sandbox extends DurableObject<Env> {
   write(path: string, data: string, idle: number) {
     return refused(async () => {
       const container = this.#up();
-      await container.setInactivityTimeout(idle);
+      await this.#use(idle);
       const bytes = Uint8Array.from(atob(data), (char) => char.charCodeAt(0));
       await refusing(() => new Files(container).writeFile(path, bytes));
       return { size: bytes.length };
@@ -189,7 +205,7 @@ function asks(env: Env, id: string, a: Ask) {
   return {
     state: () => sandbox.state(),
     start: () => sandbox.start(a.size, a.idle),
-    ready: () => sandbox.ready(a.idle),
+    ready: () => sandbox.ready(),
     exec: () => sandbox.exec(a.command, a.dir, a.idle),
     wait: () => sandbox.wait(a.run, a.idle),
     read: () => sandbox.read(a.path, a.limit, a.idle),
