@@ -6,7 +6,6 @@ pub mod bindings;
 pub mod code;
 pub mod builds;
 pub mod daemon;
-pub mod deploy;
 pub mod device;
 pub mod events;
 pub mod images;
@@ -502,21 +501,6 @@ impl Server {
         Ok(answer)
     }
 
-    /// The device a function that uses a device's bindings runs on for `who`, among theirs that are online: the device that asked,
-    /// else the one its `device` input names, else the one they used last. Which one they're at is theirs to know,
-    /// so the last used is a guess (`checks/assumptions`), and each is theirs to run it on.
-    pub(super) async fn device_for(&self, who: &Principal, name: &str, args: &Value) -> Result<String, String> {
-        let online = self.reachable(who).await;
-        let named = |d: Option<&str>| d.filter(|d| online.iter().any(|(o, _)| o == d)).map(String::from);
-        named(who.caller["device"].as_str())
-            .or_else(|| named(args["device"].as_str()))
-            .or_else(|| online.iter().max_by_key(|(_, w)| w.seen).map(|(id, _)| id.clone()))
-            .ok_or_else(|| {
-                let why = format!("{name} runs on a device, and none of yours with the One App open is online.");
-                json!({ "name": "RefusedError", "message": why }).to_string()
-            })
-    }
-
     /// Whether this server refuses request `message`, as one that isn't the network's active one: that one holds the
     /// network's databases, so this one takes no request but a `ping` and what names it (`_meta.server`), and the edge,
     /// or the device, asks again elsewhere. One that took it found the database's lease held by the other, and answered
@@ -597,29 +581,10 @@ impl Server {
                     "_meta": { "io.modelcontextprotocol/serverInfo": server_info() },
                 }),
             ),
-            // What a device asks of its server, over iroh or the edge alike: the build it runs a device function from,
-            // and what that function asks of the platform.
+            // What a device asks of its server, over iroh or the edge alike: the build it runs a device function from.
             "one/built" => match self.built_for_device(&who, params).await {
                 Ok(built) => mcp::reply(&id, built),
                 Err(why) => mcp::error(&id, -32000, &why),
-            },
-            "one/platform" => match self.platform_for_device(&who, params).await {
-                Ok(answer) => mcp::reply(&id, answer),
-                Err(why) => mcp::error(&id, -32000, &why),
-            },
-            // What the edge's Actor that keeps an app's events asks as it tells an app that hooks into one
-            // (`core/edge/events/events.ts`): the answer is whether the app was told, or no longer hooks into it.
-            "one/invoke" if trusted => {
-                let text = |key: &str| params[key].as_str().unwrap_or_default();
-                match self.invoke_hook(text("app"), text("export"), text("event"), &params["args"], params["subject"].as_str(), &params["caller"]).await {
-                    Ok(hooked) => mcp::reply(&id, json!({ "hooked": hooked })),
-                    Err(why) => mcp::error(&id, -32000, &why),
-                }
-            }
-            // What the edge asks as it lists an app it deployed (`core/edge/deploy/deploy.ts`): to load what's listed now.
-            "one/listings" if trusted => match self.listings().await {
-                Ok(()) => mcp::reply(&id, json!({})),
-                Err(why) => mcp::error(&id, -32000, &format!("{why:#}")),
             },
             "one/event" => match self.device_event(params, &who).await {
                 Ok(answer) => mcp::reply(&id, answer),

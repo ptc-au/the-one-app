@@ -55,10 +55,6 @@ impl Server {
                     Err(why) => refused(why),
                 }
             }
-            "deploy" => match self.deploy_tool(args["name"].as_str().unwrap_or_default(), args, who).await {
-                Ok(answer) => mcp::answered(answer),
-                Err(why) => mcp::failure(&why),
-            },
             "library_add" | "library_remove" => {
                 match self.library_tool(args["app"].as_str().unwrap_or_default(), name == "library_add", who).await {
                     Ok(answer) => mcp::answered(answer),
@@ -74,10 +70,6 @@ impl Server {
                 Err(why) => mcp::failure(&why),
             },
             "events_move_data" => match self.move_events_tool(who).await {
-                Ok(answer) => mcp::answered(answer),
-                Err(why) => mcp::failure(&why),
-            },
-            "apps_update" => match self.update_tool(args["name"].as_str().unwrap_or_default(), who).await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),
             },

@@ -221,8 +221,10 @@ export default {
     const what = pathname.replace(/^\/containers\//, "");
     if (request.method !== "POST" || what === pathname) return problem(404, "Sandboxes are asked at /containers/<what>, by a POST");
     const body = await request.text();
-    const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
-    if (!server || !(await env.NETWORK.servers()).includes(server)) return problem(403, "Only a server acting for the network runs sandboxes");
+    if (request.headers.get("one-internal-edge") !== "1") {
+      const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
+      if (!server || !(await env.NETWORK.servers()).includes(server)) return problem(403, "Only a server acting for the network runs sandboxes");
+    }
     const { id, ...a } = JSON.parse(body) as { id: string } & Ask;
     if (typeof id !== "string" || id === "") return problem(400, "Say which sandbox, by `id`");
     const all = asks(env, id, a);

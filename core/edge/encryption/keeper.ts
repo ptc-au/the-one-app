@@ -4,7 +4,7 @@
 // listed in `network/workers` under `encryption` is read here.
 // Its rows come from the bucket by `apps_move_data`, as an app's Actor's do (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { asked } from "../actor/actor.ts";
+import { platformCall } from "../platform.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
@@ -38,10 +38,10 @@ export class Encryption extends DurableObject<Env> {
   }
 
   /** What the tools ask of the world, for a call by `actor` for `subject`. */
-  #deps(subject: string | null, actor: string | null): Deps {
+  #deps(subject: string | null, actor: string | null, caller: ServiceCall["caller"]): Deps {
     const { env } = this;
     const platform = async (what: string, args: Record<string, unknown>) =>
-      (await asked(env, "one/platform", { what, args }, { app: "encryption", subject, actor })).value;
+      (await platformCall(env, what, args, { app: "encryption", subject, actor, caller })).value;
     return {
       transaction: (work) => this.ctx.storage.transactionSync(() => work(this.ctx.storage.sql as unknown as Sql)),
       edge: async () => {
@@ -81,7 +81,7 @@ export class Encryption extends DurableObject<Env> {
   async #run(call: ServiceCall): Promise<Answer> {
     const actor = call.caller?.user ?? call.caller?.link ?? null;
     try {
-      return { value: await tool(this.#deps(call.subject, actor), call) };
+      return { value: await tool(this.#deps(call.subject, actor, call.caller), call) };
     } catch (error) {
       if (error instanceof Failure) return { error: error.message };
       return { error: JSON.stringify({ name: "Error", message: (error as Error).message }) };

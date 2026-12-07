@@ -9,16 +9,12 @@
 // database as the messages of a move (`move.js`), compressed, kept in the network's bucket in the Actor's own
 // folder (`<subject>/own/<app>/workers/snapshot`), where Backups finds it with everything else; `restore` puts it back.
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
-import { unzipSync } from "fflate";
-import mime from "mime";
 import { durable } from "../durable.ts";
 import { forward } from "../origin.ts";
-import * as bucket from "../bucket.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
-import { build, kept, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
-import type { Built } from "../deploy/deploy.ts";
-import { callDeviceFunction, callDeviceOp, callDeviceTool, deviceOwner, devicesList, isDeviceOp, onDevice } from "./devices.ts";
+import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
+import { invokeEventHook, platformCall } from "../platform.ts";
 import FACET from "./facet.dynamic.js";
 
 import MOVE from "./move.js" with { type: "text" };
@@ -26,14 +22,18 @@ import { Events, Failed, type Who } from "../events/events.ts";
 // The `one` package, the same as the server's runtime gives an app (`one.js`).
 import ONE from "../../runtime/js/one.js" with { type: "text" };
 
-/** Who a call is by, as the server says it (`one.d.ts`'s `Caller`): a person's, a sharing link's, or housekeeping. */
+/** Who a call is by, as `one.d.ts`'s `Caller` says it: a person's, a sharing link's, or housekeeping. */
 export type Caller = {
-  kind: string;
+  kind?: string;
   user?: string;
   link?: string;
   device?: string;
   agent?: boolean;
+  app?: string;
+  xWing?: string;
   client?: { name?: string | null; web?: boolean; signed?: unknown };
+  calling?: { screen?: boolean; cli?: boolean };
+  permissions?: string[];
 } | null;
 
 /** A call of an app's function a server passes on: of `app` at its build `code`, for `subject`, its Actor's `name`. */
@@ -58,9 +58,8 @@ export type Move = Kept & { message: { op: string } & Record<string, unknown> };
 /** Whose Actor it is and the build that last ran it, kept for its alarm and snapshots. */
 type Kept = { app: string; code: string; name: string; prefix: string; subject: string | null };
 
-/** Whose call a platform call is: the person or link the server knows as the call's actor, or none for housekeeping. */
+/** Whose call a platform call is: the app or service making it, its subject, its actor, and its full `Caller`. */
 export type Whose = { app: string; subject: string | null; actor: string | null; prefix?: string; caller?: Caller; device?: string };
-
 /** Where a Dynamic Worker's compatibility is: the edge's own date (`wrangler.jsonc`). */
 const COMPATIBILITY = "2026-11-01";
 
@@ -198,7 +197,7 @@ async function recordTelemetry(env: Env, records: Record<string, unknown>[], ove
 /** Blobs bigger than this stream over RPC rather than buffering in Worker memory. */
 const STREAM_ABOVE = 2_000_000;
 
-/** What an app's code asks of the platform: Cloudflare Artifacts (`git.*`), plain fetches, `artifacts.*`, telemetry, and alert events run directly on the edge, and the rest go to a server (`one/platform`) until ported. */
+/** What an app's code asks of the platform: answered directly on the edge (`git.*`, plain fetches, telemetry, and `platformCall` in `platform.ts`). */
 export class Platform extends WorkerEntrypoint<Env, Whose> {
   async call(
     what: string,
@@ -209,12 +208,6 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     const a = (args ?? {}) as Record<string, any>;
     if (what.startsWith("git.")) return this.#git(what.slice("git.".length), a);
     if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body, stream);
-    if (what === "devices.list") return { value: await devicesList(this.env, this.ctx.props, typeof a.user === "string" ? a.user : undefined) };
-    if (what === "devices.owner") return { value: await deviceOwner(this.env, String(a.device ?? "")) };
-    if (what === "devices.call") return { value: await this.#deviceCall(String(a.device ?? ""), String(a.tool ?? ""), a.args) };
-    if (isDeviceOp(what)) return callDeviceOp(this.env, what, args, body, stream, this.ctx.props);
-    if (what === "assets.fetch") return this.#assets(String(a.path ?? ""));
-    if (what.startsWith("artifacts.")) return this.#artifacts(what.slice("artifacts.".length), a, body, stream);
     if (what === "telemetry.query") {
       const service = telemetryService(this.env);
       if (!service) throw new Error(JSON.stringify({ name: "RefusedError", message: "Telemetry SQL isn't bound on this network's edge" }));
@@ -244,102 +237,7 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       await recordTelemetry(this.env, records, over, owner);
       return { value: null };
     }
-    if (what === "events.subscribed" && a.event === "alert_firing") {
-      const app = this.ctx.props.app;
-      const names = [`${app}.alert_firing`, `${app}.alert_resolved`];
-      const found = (await durable(this.env.ACTORS, `${app}/events/network`, (actor) =>
-        actor.run({ app, code: "", name: "events/network", prefix: "", export: "subscribers", args: { names }, subject: "network", caller: null }),
-      )) as Answer;
-      if ("error" in found) throw new Error(found.error);
-      const address = this.env.ADDRESS ?? (await durable(this.env.PRESENCE, "network", (p) => p.networkAddress())) ?? "";
-      await durable(this.env.PRESENCE, "network", (p) => p.subscribed((found.value as any) ?? [], address));
-      return { value: null };
-    }
-    if (what === "events.emit" && this.ctx.props.app === "greptimedb") {
-      const event = String(a.event ?? "");
-      const payload = (a.payload ?? {}) as Record<string, unknown>;
-      const subject = "network";
-      const emitted = (await durable(this.env.ACTORS, `greptimedb/events/${subject}`, (actor) =>
-        actor.run({
-          app: "greptimedb",
-          code: "",
-          name: `events/${subject}`,
-          prefix: "",
-          export: "emit",
-          args: {
-            app: "greptimedb",
-            event,
-            data: payload,
-            key: typeof a.idempotencyKey === "string" ? a.idempotencyKey : null,
-            declared: { place: "rule" },
-            hooks: [],
-          },
-          subject,
-          caller: null,
-        }),
-      )) as Answer;
-      if ("error" in emitted) throw new Error(emitted.error);
-      return { value: null };
-    }
-    let raw = body;
-    if (!raw && stream) raw = new Uint8Array(await new Response(stream).arrayBuffer());
-    const result = await asked(this.env, "one/platform", { what, args, body: raw?.toBase64() }, this.ctx.props);
-    return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
-  }
-
-  async #deviceCall(device: string, named: string, args: unknown): Promise<unknown> {
-    const built = await durable(this.env.DEPLOY, "network", (d) =>
-      (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
-    );
-    const def = built?.described?.tools.find((t) => t.export === named);
-    if (built && def) {
-      if (onDevice(built, def)) {
-        return callDeviceFunction(this.env, built, def.export, args ?? {}, device, this.ctx.props);
-      }
-      // Mixed function (uses both device bindings and BLOBS/ASSETS): run in AppActor on Workers with `device` bound.
-      const actor = built.described?.app.own === "network" ? "network" : (this.ctx.props.subject ?? "network");
-      const call: ActorCall = {
-        app: built.name,
-        code: built.code,
-        name: actor,
-        prefix: this.ctx.props.prefix ?? "",
-        export: def.export,
-        args: args ?? {},
-        subject: this.ctx.props.subject,
-        caller: this.ctx.props.caller ?? null,
-        device,
-      };
-      const answer = (await durable(
-        this.env.ACTORS,
-        `${built.name}/${actor}`,
-        (a) => a.run(call) as unknown as Promise<Answer>,
-        { repeat: false },
-      )) as Answer;
-      if ("error" in answer) throw new Error(answer.error);
-      return answer.value;
-    }
-    return callDeviceTool(this.env, named, args ?? {}, device, this.ctx.props);
-  }
-
-  async #assets(rawPath: string): Promise<{ value: unknown; body?: Uint8Array }> {
-    const path = rawPath.replace(/^\/+/, "");
-    if (!path || path.split("/").some((p) => p === ".." || p === "")) {
-      return { value: { status: 404, headers: {} } };
-    }
-    const built = await durable(this.env.DEPLOY, "network", (d) =>
-      (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
-    );
-    if (built) {
-      const zip = await bucket.read(this.env, `${kept(built.owner, built.name, built.code)}source.zip`);
-      if (zip) {
-        const files = unzipSync(zip, { filter: (f) => f.name === path });
-        const bytes = files[path];
-        if (!bytes) return { value: { status: 404, headers: {} } };
-        return { value: { status: 200, headers: { "content-type": mime.getType(path) ?? "application/octet-stream" } }, body: bytes };
-      }
-    }
-    const result = await asked(this.env, "one/platform", { what: "assets.fetch", args: { path: rawPath } }, this.ctx.props);
-    return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
+    return platformCall(this.env, what, a, this.ctx.props, body, stream);
   }
 
   async #fetch(
@@ -371,69 +269,6 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     }
     const bytes = new Uint8Array(await answer.arrayBuffer());
     return { value: { status: answer.status, headers }, body: bytes };
-  }
-
-  async #artifacts(
-    op: string,
-    a: Record<string, any>,
-    body?: Uint8Array,
-    stream?: ReadableStream<Uint8Array>,
-  ): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
-    const keyOf = (key: string) => {
-      if (key.includes("..") || key.startsWith("/")) throw new Error(JSON.stringify({ name: "RefusedError", message: `${key} isn't a blob's name` }));
-      return key;
-    };
-    switch (op) {
-      case "list": {
-        const listed = await bucket.page(this.env, {
-          prefix: keyOf(String(a.prefix ?? "")),
-          startAfter: a.startAfter ? keyOf(String(a.startAfter)) : undefined,
-          cursor: a.cursor ? String(a.cursor) : undefined,
-          limit: typeof a.limit === "number" ? a.limit : 1000,
-          delimiter: a.delimiter ? String(a.delimiter) : undefined,
-        });
-        return {
-          value: {
-            objects: listed.objects,
-            truncated: listed.truncated,
-            delimitedPrefixes: listed.delimitedPrefixes,
-            ...(listed.cursor ? { cursor: listed.cursor } : {}),
-          },
-        };
-      }
-      case "head": {
-        const got = await bucket.head(this.env, keyOf(String(a.key ?? "")));
-        return { value: got };
-      }
-      case "get": {
-        const got = await bucket.open(this.env, keyOf(String(a.key ?? "")));
-        if (!got) return { value: null };
-        if (got.size > STREAM_ABOVE && got.response.body) {
-          return { value: { key: got.key, size: got.size, etag: got.etag }, stream: got.response.body };
-        }
-        const bytes = new Uint8Array(await got.response.arrayBuffer());
-        return { value: { key: got.key, size: bytes.byteLength, etag: got.etag }, body: bytes };
-      }
-      case "put": {
-        const wrote = await bucket.putIf(this.env, keyOf(String(a.key ?? "")), stream ?? body ?? new Uint8Array(), {
-          onlyIf: a.onlyIf,
-          httpMetadata: a.httpMetadata,
-          size: typeof a.size === "number" ? a.size : undefined,
-        });
-        return { value: wrote };
-      }
-      case "delete": {
-        for (const key of (Array.isArray(a.keys) ? a.keys : []) as string[]) await bucket.remove(this.env, keyOf(key));
-        return { value: null };
-      }
-      case "move": {
-        const toPath = (p: string) => `${p.replace(/\/+$/, "")}/`;
-        await bucket.moved(this.env, keyOf(toPath(String(a.from ?? ""))), keyOf(toPath(String(a.to ?? ""))));
-        return { value: null };
-      }
-      default:
-        throw new Error(`artifacts has no ${op}`);
-    }
   }
 
   async #git(op: string, a: Record<string, any>): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
@@ -691,11 +526,8 @@ export class AppActor extends DurableObject<Env> {
   #eventsOf() {
     return new Events({
       storage: this.ctx.storage,
-      // An app that hooks into an event is told it by the server, which runs it where its Actor is (`one/invoke`).
-      invoke: async (hook) => {
-        const result = await asked(this.env, "one/invoke", hook, { app: hook.app, subject: hook.subject, actor: null });
-        return result.hooked !== false;
-      },
+      // An app that hooks into an event is told directly on its AppActor (`platform.ts`).
+      invoke: (hook) => invokeEventHook(this.env, hook),
       fetch: (request) => fetch(request),
     });
   }
@@ -718,7 +550,7 @@ export class AppActor extends DurableObject<Env> {
     const at = await this.#timers.app();
     if (at !== null && at <= Date.now()) {
       const subject = actor.name === "network" ? "network" : actor.subject;
-      const whose: Whose = { app: actor.app, subject, actor: null, prefix: actor.prefix };
+      const whose: Whose = { app: actor.app, subject, actor: null, caller: { kind: "housekeeping", permissions: [] }, prefix: actor.prefix };
       // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
       await this.ctx.storage.delete("alarm");
       let failed: string | null = null;

@@ -20,9 +20,11 @@ export default {
       return problem(404, "Notifications are sent at /notifications/send");
     }
     const body = await request.text();
-    const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
-    if (!server || !(await env.NETWORK.servers()).includes(server)) {
-      return problem(403, "Only a server acting for the network sends notifications");
+    if (request.headers.get("one-internal-edge") !== "1") {
+      const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
+      if (!server || !(await env.NETWORK.servers()).includes(server)) {
+        return problem(403, "Only a server acting for the network sends notifications");
+      }
     }
     const { devices }: { devices: Device[] } = JSON.parse(body);
     return Response.json(await send(env, devices));

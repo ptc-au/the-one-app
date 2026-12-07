@@ -213,30 +213,6 @@ impl Server {
         found
     }
 
-    /// Tells the app `app` that hooks into the event `name` through `export`, with `data`: whether it did, as `false`
-    /// is it no longer hooking into it, and otherwise why it failed. What `one/invoke` answers for the edge's Actors
-    /// that keep events (`core/edge/events/events.ts`).
-    pub(super) async fn invoke_hook(
-        &self,
-        app: &str,
-        export: &str,
-        name: &str,
-        data: &Value,
-        subject: Option<&str>,
-        caller: &Value,
-    ) -> Result<bool, String> {
-        if !self.hooking(name).iter().any(|(a, e)| a == app && e == export) {
-            return Ok(false);
-        }
-        let (_task, answer) = self.invoke(app, export, data, subject, Some(caller));
-        answer.await.map(|_| true).map_err(|why| {
-            serde_json::from_str::<Value>(&why)
-                .ok()
-                .and_then(|v| v["message"].as_str().map(String::from))
-                .unwrap_or(why)
-        })
-    }
-
     /// `events/list`: the events of the apps here, as `events/list` answers them, a hundred at a time.
     pub(super) fn events_list(&self, params: &Value, seen: &super::visible::Seen) -> Result<Value, Failed> {
         let mut events: Vec<Value> = vec![];

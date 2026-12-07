@@ -120,9 +120,6 @@ impl Server {
                 plain(Value::Array(self.installed(&seen, &owner, &added)))
             }
             "apps.deployed" => plain(Value::Array(self.deployed())),
-            "vault.apps" => plain(self.vault_apps(&who).await?),
-            // Only the edge's Vault asks it: no app is called vault.
-            "vault.contents" if call.app == "vault" => plain(self.vault_contents(args, &who).await?),
             "apps.skills" => plain(Value::Array(self.skills(&self.seen(who.subject.as_deref()).await))),
             "apps.readSkill" => plain(
                 self.read_skill(args["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await),

@@ -16,6 +16,7 @@ import { keepDevice, networkApp } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
 import { front, NOBODY } from "./front.ts";
+import { platformCall } from "../platform.ts";
 import * as shape from "./shape.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
 import rules from "./rules.md";
@@ -560,8 +561,9 @@ async function forward(
   } catch {
     return refuse(400, "That isn't a JSON-RPC request", Code.INVALID_ARGUMENT, "NOT_JSON_RPC");
   }
-  // A device's ask for its token is the edge's to answer: it signs them.
+  // A device's ask for its token or a platform binding (`device/blobs.rs`) is the edge's to answer.
   if (call.method === "one/token" && "device" in from) return issued(env, call, from.device, client);
+  if (call.method === "one/platform" && "device" in from) return platformed(env, call, from.device, client);
   const meta = call.params?._meta ?? {};
   const modern = headers && (VERSION in meta || (headers.get("mcp-protocol-version") ?? "") >= "2026-07-28");
   if ("device" in from) {
@@ -646,6 +648,31 @@ async function issued(env: Env, call: Call, device: string, client?: { ctx?: Exe
   if (client?.ctx) client.ctx.waitUntil(kept);
   else await kept;
   return Response.json(shape.reply(call.id, { token, who: user }));
+}
+
+const CORE_SERVICES = ["permissions", "soft-delete", "encryption", "vault"];
+
+/** `one/platform` asked directly by a device running a device function (`core/runtime/src/device/blobs.rs`), answered on the edge. */
+async function platformed(env: Env, call: Call, device: string, client?: { user?: () => Promise<string | undefined> }) {
+  const user = await client?.user?.();
+  if (!user?.startsWith("users/") || user.includes("/links/")) return Response.json(shape.nobody(call.id, NOBODY));
+  const params = (call.params ?? {}) as Record<string, unknown>;
+  const app = String(params.app ?? "");
+  const what = String(params.what ?? "");
+  if (!CORE_SERVICES.includes(app)) {
+    const built = await durable(env.DEPLOY, "network", (d) => (d as unknown as { app(name: string): Promise<unknown> }).app(app));
+    if (!built) return Response.json(shape.error(call.id, -32000, `There's no app ${app} on this network`));
+  }
+  const meta = (params._meta ?? {}) as Record<string, unknown>;
+  const subject = typeof meta.subject === "string" ? meta.subject : user;
+  const body = typeof params.body === "string" ? Uint8Array.fromBase64(params.body) : undefined;
+  try {
+    const res = await platformCall(env, what, params.args ?? {}, { app, subject, actor: user, caller: { kind: "person", user, device }, device }, body);
+    const bytes = res.body ?? (res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : undefined);
+    return Response.json(shape.reply(call.id, { value: res.value, ...(bytes !== undefined && { body: bytes.toBase64() }) }));
+  } catch (error) {
+    return Response.json(shape.error(call.id, -32000, error instanceof Error ? error.message : String(error)));
+  }
 }
 
 /**

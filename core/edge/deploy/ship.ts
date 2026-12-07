@@ -7,7 +7,7 @@
 import { strFromU8, unzipSync } from "fflate";
 import { list, put, read } from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
-import { asked, describe } from "../actor/actor.ts";
+import { describe } from "../actor/actor.ts";
 import { Job, Refused, alone } from "./build.ts";
 import { build as readBuild, kept, listing, type Files, type Listing } from "./code.ts";
 
@@ -114,12 +114,7 @@ async function finish(env: Env, job: Job, resolve: Resolve, deploy: Deploy, sour
   return { code, commit: source.commit };
 }
 
-/** Tells the network's active server what's listed now, which loads it; one that can't be reached is told nothing, and reads it as it starts. */
-async function told(env: Env): Promise<void> {
-  await asked(env, "one/listings", {}, { app: "deploy", subject: null, actor: null }).catch((error) => console.log(`the servers weren't told of a deploy: ${error}`));
-}
-
-/** `deploy` and `apps_update`: builds the app a server decided and lists it, then has the servers load it. */
+/** `deploy` and `apps_update`: builds the app and lists it in the bucket. */
 export function deploy(env: Env, listed: Listed, tools: Uint8Array, call: Deploy): Promise<{ code: string; commit: string }> {
   return alone(async () => {
     const job = new Job(env, crypto.randomUUID());
@@ -132,9 +127,7 @@ export function deploy(env: Env, listed: Listed, tools: Uint8Array, call: Deploy
         const was = await listing(env, call.subject, call.name);
         if (was?.from?.commit === source.commit) throw refuse(`${call.name} is up to date: ${call.from.source} has nothing newer.`);
       }
-      const done = await finish(env, job, kept_(env, listed), call, source);
-      await told(env);
-      return done;
+      return await finish(env, job, kept_(env, listed), call, source);
     } finally {
       await job.clear();
     }
@@ -178,7 +171,6 @@ export function core(env: Env, listed: Listed, tools: Uint8Array, short: string,
           await app.clear();
         }
       }
-      if (deployed.length) await told(env);
       return { deployed, failed };
     } finally {
       await job.clear();

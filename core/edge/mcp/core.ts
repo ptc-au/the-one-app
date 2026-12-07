@@ -3,6 +3,7 @@
 import { durable } from "../durable.ts";
 import CORE_TOOLS from "../../runtime/src/serve/tools.json";
 import { searchOf, skillsOf } from "../deploy/service.ts";
+import { deployTool, updateTool } from "../deploy/authorize.ts";
 import { path } from "../search/search.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Input, Principal } from "./front.ts";
@@ -28,7 +29,7 @@ export type Context = {
 };
 
 /** The tools of One Core's own the edge answers. */
-const PORTED = ["search", "skills", "call", "execute", "apps"];
+const PORTED = ["search", "skills", "call", "execute", "apps", "deploy", "apps_update"];
 export const ported = (name: string) => PORTED.includes(name);
 
 const refused = (why: string) => mcp.failure(JSON.stringify({ name: "RefusedError", message: why }));
@@ -78,6 +79,18 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
     }
     case "apps":
       return mcp.answered(await listed(ctx, typeof args.name === "string" ? args.name : undefined));
+    case "deploy":
+      try {
+        return mcp.answered(await deployTool(env, String(args.name ?? ""), args, { app: "deploy", subject: ctx.who.subject, actor: ctx.who.actor, caller: ctx.who.caller }));
+      } catch (error) {
+        return mcp.failure(error instanceof Error ? error.message : String(error));
+      }
+    case "apps_update":
+      try {
+        return mcp.answered(await updateTool(env, String(args.name ?? ""), { app: "deploy", subject: ctx.who.subject, actor: ctx.who.actor, caller: ctx.who.caller }));
+      } catch (error) {
+        return mcp.failure(error instanceof Error ? error.message : String(error));
+      }
     default:
       return null;
   }

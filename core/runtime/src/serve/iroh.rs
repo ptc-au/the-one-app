@@ -163,29 +163,6 @@ impl Server {
         Some(super::mcp::reply(&id, json!({})))
     }
 
-    /// What a device function asks of its server (`env.BLOBS`, `env.APPS`, ...), as its person's own request: for the
-    /// subject they may ask for (`principal`), its bytes in base64 each way.
-    pub(super) async fn platform_for_device(self: &Arc<Self>, who: &Principal, params: &Value) -> Result<Value, String> {
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let app = params["app"].as_str().unwrap_or_default().to_string();
-        if self.served(&app).is_none() && !super::workers::SERVICES.contains(&app.as_str()) {
-            return Err(format!("There's no app {app} on this network"));
-        }
-        let body =
-            params["body"].as_str().map(|b| b64.decode(b)).transpose().map_err(|e| e.to_string())?.map(Into::into);
-        let call = crate::bindings::PlatformCall {
-            app,
-            subject: who.subject.clone(),
-            caller: Some(who.caller.to_string()),
-            what: params["what"].as_str().unwrap_or_default().to_string(),
-            args: params["args"].clone(),
-            body,
-        };
-        let (value, bytes) = self.given(call).await?;
-        Ok(json!({ "value": value, "body": bytes.map(|b| b64.encode(b)) }))
-    }
-
     /// The build of an app that runs for `who`, which a device runs its device functions from (`device::OnDevice`), as
     /// the server runs it, named by its code: its server code by path, in base64, its entry and the bindings each
     /// function names. Its page isn't, as a device draws none.

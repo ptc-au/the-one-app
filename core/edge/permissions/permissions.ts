@@ -7,7 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
-import { asked } from "../actor/actor.ts";
+import { platformCall } from "../platform.ts";
 import * as bucket from "../bucket.ts";
 import { Refused, SCHEMA, groupsOf, may, usersWith, type Principal, type Row } from "./graph.ts";
 import { ensureOwner, reach, renamed, tool, type Host } from "./tools.ts";
@@ -49,7 +49,7 @@ export class Permissions extends DurableObject<Env> {
     return {
       transaction: (work) => storage.transactionSync(() => work(sql)),
       bucket: { list: (prefix) => bucket.list(this.env, prefix), moved: (from, to) => bucket.moved(this.env, from, to) },
-      platform: async (what, args, who) => (await asked(this.env, "one/platform", { what, args }, { app: "permissions", subject: who.subject, actor: who.actor })).value,
+      platform: async (what, args, who) => (await platformCall(this.env, what, args, { app: "permissions", subject: who.subject, actor: who.actor, caller: who.caller })).value,
     };
   }
 

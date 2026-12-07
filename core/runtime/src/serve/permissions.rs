@@ -48,17 +48,4 @@ impl Server {
     pub(super) async fn permissions_tool(&self, tool: &str, args: &Value, who: &Principal) -> Result<Value, String> {
         self.permissions_service(tool, args.clone(), who).await
     }
-
-    /// Whether `app`, running for `owner`, says that what it made can move to someone else: it hooks `permissions.transferred`.
-    pub(super) async fn transfer_hooked(&self, app: &str, owner: &str) -> bool {
-        let seen = self.seen(Some(owner)).await;
-        self.served(app).is_some_and(|served| {
-            seen.contains_key(app)
-                && served.described["triggers"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|t| t["kind"] == "hook" && t["hook"] == "permissions.transferred")
-        })
-    }
 }

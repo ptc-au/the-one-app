@@ -5,7 +5,7 @@
 // than one owner lists a name, the broadest is the one: the network's, a group's, then a user's (`listed.rs`).
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
-import { list, read } from "../bucket.ts";
+import { list, read as readBucket } from "../bucket.ts";
 import { readBlob } from "../network.ts";
 import { build, kept, listing, type Listing } from "./code.ts";
 import { describe } from "../actor/actor.ts";
@@ -26,7 +26,7 @@ const CORE_REPO = "https://github.com/ptc-au/the-one-app";
 
 /** The skill files of the source `owner`'s app `name` was deployed from at `code`. */
 async function sourceSkills(env: Env, owner: string, name: string, code: string) {
-  const zip = await read(env, `${kept(owner, name, code)}source.zip`);
+  const zip = await readBucket(env, `${kept(owner, name, code)}source.zip`);
   return zip ? unzipSync(zip, { filter: (f) => skillFile(f.name) }) : {};
 }
 
@@ -52,6 +52,7 @@ export type Built = {
   bindings: Record<string, string[]>;
   trusted: boolean;
   from: Record<string, unknown> | null;
+  icon: string | null;
   error: string | null;
 };
 
@@ -127,7 +128,7 @@ export class Deploy extends DurableObject<Env> {
         const was = held.get(name);
         const said = described.get(name);
         // Its code is read again where it couldn't say what it is and this edge is another build (which may), or where it was never asked.
-        const stale = !said || said.built.code !== read.code || said.built.owner !== owner || (said.built.error !== null && said.version !== this.env.VERSION);
+        const stale = !said || said.built.code !== read.code || said.built.owner !== owner || !("icon" in said.built) || (said.built.error !== null && said.version !== this.env.VERSION);
         if (was?.owner === owner && was.code === read.code && !stale) return;
         await this.#index(name, owner, read, was?.owner === owner && was.code === read.code);
       }),
@@ -223,7 +224,7 @@ export class Deploy extends DurableObject<Env> {
   /** What its build says of the app: its code run once to list what it has, which a build never changes. */
   async #built(name: string, owner: string, read: Listing): Promise<Built> {
     const code = read.code;
-    const base = { name, owner, code, ui: "", described: null, routes: [] as Route[], bindings: {} as Record<string, string[]>, trusted: read.trusted !== false, from: (read.from as Record<string, unknown> | null) ?? null };
+    const base = { name, owner, code, ui: "", described: null, routes: [] as Route[], bindings: {} as Record<string, string[]>, trusted: read.trusted !== false, from: (read.from as Record<string, unknown> | null) ?? null, icon: null as string | null };
     try {
       const files = await build(this.env, owner, name, code);
       if (!files) return { ...base, error: "its build isn't kept" };
@@ -235,7 +236,17 @@ export class Deploy extends DurableObject<Env> {
       parts.reduce((at, p) => (bytes.set(p, at), at + p.length), 0);
       const ui = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
       const described = (await describe(this.env, name, code, files)) as Described;
-      return { ...base, ui, described, routes, bindings, error: null };
+      const iconPath = typeof described?.app?.icon === "string" && !described.app.icon.includes("..") ? described.app.icon : null;
+      let icon: string | null = null;
+      if (iconPath) {
+        const zip = await readBucket(this.env, `${kept(owner, name, code)}source.zip`);
+        const data = zip ? unzipSync(zip, { filter: (f) => f.name === iconPath })[iconPath] : undefined;
+        if (data) {
+          const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
+          icon = `ui://icons/${hash}/icon.${iconPath.split(".").pop() ?? "svg"}`;
+        }
+      }
+      return { ...base, ui, described, routes, bindings, icon, error: null };
     } catch (e) {
       return { ...base, error: String((e as Error)?.message ?? e) };
     }
@@ -324,6 +335,20 @@ export class Deploy extends DurableObject<Env> {
     } catch {
       return undefined;
     }
+  }
+
+  /** Which apps in `seen` have a `SKILL.md` file (`env.APPS.skills()`). */
+  async skillApps(seen: string[]): Promise<string[]> {
+    await this.refresh();
+    const have = new Set(this.ctx.storage.sql.exec("select app from skill_file where path = 'SKILL.md'").toArray().map((r) => r.app as string));
+    return seen.filter((name) => have.has(name));
+  }
+
+  /** One file of `app`'s skill folder (`env.APPS.readSkill()`), or `null` where it has none. */
+  async readSkill(app: string, path: string): Promise<string | null> {
+    await this.refresh();
+    const bytes = this.#folder(app)[path];
+    return bytes ? new TextDecoder().decode(bytes) : null;
   }
 
   /** This network's skills as a skill set for devices (`agent_files`). */

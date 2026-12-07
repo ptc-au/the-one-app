@@ -11,9 +11,17 @@
 //! A request is for a subject (`users/<name>`, `groups/<name>` or `network`, or a sharing link's holder, which is for
 //! whoever the link leads to), and reaches only the apps that run for it. The network's apps are for everyone, so a
 //! call of one asks nothing.
-use super::{Served, Server, deploy::network_repo, tools::owner};
+use super::{Served, Server, tools::owner};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+
+/// The repo of this network's Git Repos a source names, `<owner>/made/git-repos/<name>`, as `<transport>::<address>`.
+fn network_repo(source: &str) -> Option<String> {
+    let pattern =
+        regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
+            .expect("a pattern");
+    pattern.captures(source).map(|c| c[1].to_string())
+}
 
 /// The apps that run for a subject, by name, each with who it runs `for`: `network`, a group, or the subject's owner.
 pub type Seen = BTreeMap<String, String>;

@@ -10,7 +10,7 @@ import { moved, Snapshots } from "../snapshots.ts";
 import * as bucket from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { durable } from "../durable.ts";
-import { asked } from "../actor/actor.ts";
+import { platformCall } from "../platform.ts";
 import { Refused, type Principal, type Row } from "../permissions/graph.ts";
 import type { Answer, ServiceCall } from "../permissions/permissions.ts";
 import { SCHEMA } from "./items.ts";
@@ -54,7 +54,7 @@ export class SoftDelete extends DurableObject<Env> {
       reach: async (who, relation, artifact) => {
         return (await durable(this.env.PERMISSIONS, "network", (permissions) => permissions.reach(who, relation, artifact))).refused;
       },
-      platform: async (what, args, who) => (await asked(this.env, "one/platform", { what, args }, { app: "soft-delete", subject: who.subject, actor: who.actor })).value,
+      platform: async (what, args, who) => (await platformCall(this.env, what, args, { app: "soft-delete", subject: who.subject, actor: who.actor, caller: who.caller })).value,
     };
   }
 

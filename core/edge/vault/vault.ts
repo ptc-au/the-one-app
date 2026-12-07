@@ -5,7 +5,7 @@
 // (`/network/service`); what it can't do here, the apps, it asks of a server back (`one/platform`). Its rows come from the
 // bucket by `apps_move_data vault`, which a server opens with the key it holds, as an app's Actor's do (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { asked } from "../actor/actor.ts";
+import { platformCall, vaultApps } from "../platform.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
 import { durable } from "../durable.ts";
@@ -48,7 +48,7 @@ export class Vault extends DurableObject<Env> {
   }
 
   /** What the tools ask of the world, for a call for `subject`. */
-  #host(subject: string, call: { prefix?: string; outside?: unknown }): Host {
+  #host(subject: string, call: { prefix?: string; outside?: unknown; caller?: Call["caller"] }): Host {
     const { env } = this;
     const contexts = new Map<string, Promise<Context>>();
     return {
@@ -62,10 +62,10 @@ export class Vault extends DurableObject<Env> {
         }
       },
       sealedTo: (device, xWing, about, value) => env.WHO!.sealedTo!(device, xWing, about, value),
-      platform: async (what, args, as) => (await asked(env, "one/platform", { what, args }, as)).value,
+      platform: async (what, args, as) => (await platformCall(env, what, args, { ...as, caller: call.caller })).value,
       context: (who: Who) => {
         const key = `${who.actor}`;
-        if (!contexts.has(key)) contexts.set(key, asked(env, "one/platform", { what: "vault.apps", args: {} }, { app: "vault", subject, actor: who.actor }).then((a) => a.value as Context));
+        if (!contexts.has(key)) contexts.set(key, vaultApps(env, { app: "vault", subject, actor: who.actor, caller: who.caller }) as Promise<Context>);
         return contexts.get(key)!;
       },
       exists: async (key) => (await bucket.head(env, key)) !== null,

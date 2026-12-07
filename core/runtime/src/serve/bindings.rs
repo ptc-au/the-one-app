@@ -34,7 +34,7 @@ impl Held {
 pub fn answers(what: &str) -> bool {
     ["container.", "telemetry.", "push.", "webhooks."].iter().any(|p| what.starts_with(p))
         || ["notify.send", "events.emit", "events.subscribed"].contains(&what)
-        || ["network.active", "network.firstOwner", "network.setOwner", "permissions.transferHooked", "core.ownsNamespace", "network.program", "devices.owner", "apps.deploy"].contains(&what)
+        || ["network.active", "network.firstOwner", "network.program", "devices.owner"].contains(&what)
 }
 
 /// The network's own housekeeping, which a moment no person asked for is hooked as.
@@ -60,23 +60,7 @@ impl Server {
                 None => Value::Null,
             },
             "devices.owner" => self.whose(text("device")).await?,
-            "apps.deploy" => {
-                self.deploy_tool(text("name"), &json!({ "from": args["from"], "new": true }), who).await?;
-                Value::Null
-            }
             "network.firstOwner" => self.network_owner().await?,
-            // What Permissions on Workers asks of this server: the edge's owners, which it tells on the person's own signature,
-            // and whether an app says what it made may move (`core/edge/permissions/tools.ts`).
-            "network.setOwner" => {
-                let mut by = who.clone();
-                if args["signed"].is_object() {
-                    by.caller["client"]["signed"] = args["signed"].clone();
-                }
-                self.set_owner(text("change"), text("owner"), &by).await?;
-                Value::Null
-            }
-            "core.ownsNamespace" => json!(super::tools::owns_namespace(text("name"))),
-            "permissions.transferHooked" => json!(self.transfer_hooked(text("app"), text("owner")).await),
             "network.program" => self.network_program().await?,
             "container.start" => {
                 let served = self.served(&call.app).ok_or_else(|| format!("{} isn't served here", call.app))?;
@@ -273,29 +257,6 @@ impl Server {
     }
 }
 
-impl Server {
-    /// Whether the app `subject` deploys from `source` runs trusted, with its server's full access:
-    /// trust is by source, as a person trusts what comes from their own
-    /// network. An app of a git repo of this network is trusted, and so is one for the network or a group, which only
-    /// an owner deploys. Any other, someone's own from outside, runs behind the wall.
-    pub(super) async fn trusted(&self, source: &str, subject: &str) -> Result<bool, String> {
-        let repo =
-            regex::Regex::new(r"^[a-z][a-z0-9+.-]*::((?:users/[^/]+|groups/[^/]+|network)/made/git-repos/[^/]+)$")
-                .expect("a pattern")
-                .captures(source)
-                .map(|c| format!("{}/repo.json", &c[1]));
-        let bucket = self.config.bucket.clone();
-        let ours = match repo {
-            Some(key) => tokio::task::spawn_blocking(move || bucket.read(&key).map(|r| r.is_some()))
-                .await
-                .map_err(|e| e.to_string())?
-                .map_err(|e| e.to_string())?,
-            None => false,
-        };
-        Ok(ours || subject == "network" || subject.starts_with("groups/"))
-    }
-}
-
 /// What a webhook's address leads to: whose it is, the app and its `webhook` of that name.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Hooked {
@@ -456,28 +417,5 @@ impl Server {
             }
         }
         Ok(json!("one"))
-    }
-
-    /// Tells the network's edge `owner` is added or removed, as the call's caller asked, with
-    /// what their device signed where it signed the call; nothing without an address.
-    pub(super) async fn set_owner(&self, change: &str, owner: &str, who: &Principal) -> Result<(), String> {
-        let Some(address) = self.config.address.as_deref() else { return Ok(()) };
-        if !["add", "remove"].contains(&change) {
-            return Err(refused(format!("{change} isn't add or remove")));
-        }
-        let asker = who.actor.clone().or(who.subject.clone());
-        let mut asked = json!({ "ask": format!("{change}_owner"), "who": asker, "owner": owner });
-        if who.caller["client"]["signed"].is_object() {
-            asked["signed"] = who.caller["client"]["signed"].clone();
-            asked["asker"] = json!(asker);
-        }
-        let (status, answer) =
-            edge::ask(address, "/sign-in/ask", asked.to_string(), &self.secret().map_err(refused)?, self.first_owner())
-                .await?;
-        match answer["error"].as_str() {
-            Some(why) => Err(refused(why)),
-            None if status == 200 => Ok(()),
-            None => Err(edge::refusal(status, &answer)),
-        }
     }
 }
