@@ -121,7 +121,7 @@ function fetch(folder: string) {
   writeFileSync(join(folder, "from.json"), JSON.stringify({ from: kept, commit }));
 }
 
-type Listed = { kind: "absent" | "nocommit" | "other" } | { kind: "core"; commit: string };
+type Listed = { kind: "absent" | "removed" | "nocommit" | "other" } | { kind: "core"; commit: string };
 type CoreJob = { short: string; listed: Record<string, Listed> };
 
 /** The core's apps at `job.short` that are behind it, each as `apps/<name>.zip` and what it's from. */
@@ -140,8 +140,8 @@ function core(folder: string) {
   for (const name of names) {
     const listed = job.listed[name] ?? { kind: "absent" };
     const path = `apps/${name}`;
-    // Not behind: the listed one isn't the core's, or it's the commit, or it's from a newer commit, or its folder is the same.
-    if (listed.kind === "other") continue;
+    // Not behind: its owner removed it, or the listed one isn't the core's, or it's the commit, or it's from a newer commit, or its folder is the same.
+    if (listed.kind === "other" || listed.kind === "removed") continue;
     if (listed.kind === "core") {
       if (listed.commit === commit) continue;
       const newer = git(copy, [], ["merge-base", "--is-ancestor", commit, listed.commit]).code === 0;

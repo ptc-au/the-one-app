@@ -4,7 +4,7 @@
 // one of those is its own transaction, and one cut short is finished by asking again.
 import type { Principal, Row, Sql } from "../permissions/graph.ts";
 import { Refused, article, asking } from "../permissions/graph.ts";
-import { APP, MADE, RETENTION, RETRY, appOf, listingKey, ownerOf, renamedIn, type Item } from "./items.ts";
+import { APP, MADE, RETENTION, RETRY, appOf, listingKey, ownerOf, removedKey, renamedIn, type Item } from "./items.ts";
 
 export type Host = {
   transaction<T>(work: (sql: Sql) => T): T;
@@ -86,7 +86,9 @@ async function notify(host: Host, item: Item, to: string, extra: Record<string, 
 /** Hides what `item` names: Permissions refuses it, and an app's listing comes off, so it stops running. */
 async function hide(host: Host, item: Item): Promise<void> {
   await host.setDeleted(item.artifacts, item.at);
-  await host.bucket.remove(item.artifacts.filter((name) => APP.test(name)).map(listingKey));
+  const apps = item.artifacts.filter((name) => APP.test(name));
+  await host.bucket.remove(apps.map(listingKey));
+  for (const name of apps.filter((app) => ownerOf(app) === "network")) await host.bucket.writeIfAbsent(removedKey(name), "{}");
 }
 
 /** Purges `id` for good: its blobs, then its flag and record. One that fails is tried again tomorrow. */
@@ -222,6 +224,7 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
       for (const name of item.artifacts.filter((a) => APP.test(a))) {
         const listed = item.listings?.[name];
         if (listed !== undefined) await host.bucket.writeIfAbsent(listingKey(name), listed);
+        await host.bucket.remove([removedKey(name)]);
       }
       host.transaction((sql) => void sql.exec("delete from items where id = ?", id));
       await notify(host, item, "active");

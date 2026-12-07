@@ -41,6 +41,13 @@ export const ownerOf = (name: string) => permissionsOwnerOf(name) ?? "network";
 /** Where an app's listing among those deployed is: `network/deployed/<owner>/<name>`. */
 export const listingKey = (app: string) => `network/deployed/${ownerOf(app)}/${app.split("/").at(-1)}`;
 
+/**
+ * Where the network remembers a core app its owner deleted: `network/removed/<name>`. The edge's releases deploy the core's apps the
+ * network doesn't list (`deploy.ts`), and skip these, as a built-in app deleted on a phone stays deleted. Deploying the app again
+ * or restoring it takes it off.
+ */
+export const removedKey = (app: string) => `network/removed/${app.split("/").at(-1)}`;
+
 /** Rewrites `old` to `to` wherever a JSON record names it (as a whole string, path prefix, or `::old/`). */
 export function renamedIn(value: unknown, old: string, to: string): unknown {
   const rewrite = (s: string) => (s === old ? to : s.startsWith(`${old}/`) ? `${to}${s.slice(old.length)}` : s.replaceAll(`::${old}/`, `::${to}/`));

@@ -6,7 +6,7 @@ import { beforeEach, expect, mock, test } from "bun:test";
 // `ship.ts` runs on Workers, and what it imports reaches `cloudflare:workers` and files only a build makes. Its deploy fails
 // in the sandbox before it reads or keeps anything, so what it imports besides `build.ts` is never called.
 mock.module("cloudflare:workers", () => ({ DurableObject: class {}, RpcTarget: class {}, WorkerEntrypoint: class {} }));
-mock.module("../bucket.ts", () => ({ list: async () => [], put: async () => {}, read: async () => null }));
+mock.module("../bucket.ts", () => ({ list: async () => [], put: async () => {}, read: async () => null, remove: async () => {} }));
 mock.module("../network.ts", () => ({ readBlob: async () => null, writeBlob: async () => true }));
 mock.module("../actor/actor.ts", () => ({ describe: async () => {} }));
 mock.module("./code.ts", () => ({ build: async () => ({}), kept: () => "", listing: async () => null }));
