@@ -40,10 +40,6 @@ declare module "*.dynamic.js" {
 	const value: string;
 	export default value;
 }
-declare module "*/runtime/js/one.js" {
-	const value: string;
-	export default value;
-}
 declare module "*.bin" {
 	const value: ArrayBuffer;
 	export default value;

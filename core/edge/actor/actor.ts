@@ -16,7 +16,7 @@ import { takeMove } from "./move.js";
 import MOVE from "./move.js" with { type: "text" };
 import { Events, Failed, type Who } from "../events/events.ts";
 // The `one` package, the same as the server's runtime gives an app (`one.js`).
-import ONE from "../../runtime/js/one.js";
+import ONE from "../../runtime/js/one.js" with { type: "text" };
 
 /** Who a call is by, as the server says it (`one.d.ts`'s `Caller`): a person's, a sharing link's, or housekeeping. */
 type Caller = { kind: string; user?: string; link?: string } | null;
