@@ -44,8 +44,14 @@ function asked(r, call, name, args) {
   throw new Error(`replay: the call asked for ${name} ${JSON.stringify(args)} where it asked for ${e ? `${e.name} ${JSON.stringify(e.args)}` : "nothing"}`);
 }
 
+/** Throws where this host hasn't the primitive: the function reaches what's elsewhere, so its placement is wrong. */
+function reachable(name) {
+  if (typeof host[name] !== "function") throw elsewhere(`This ${here()} has no ${name}: a function that reaches it is placed where it is (its placement).`);
+}
+
 /** A primitive that answers at once. */
 function ask(name, args, primitive) {
+  reachable(name);
   const r = current();
   if (r === null) return primitive();
   const call = r.calls++;
@@ -67,6 +73,11 @@ function ask(name, args, primitive) {
 
 /** A primitive that waits. */
 function wait(name, args, primitive) {
+  try {
+    reachable(name);
+  } catch (e) {
+    return Promise.reject(e);
+  }
   const r = current();
   if (r === null) return primitive();
   const call = r.calls++;
@@ -332,6 +343,27 @@ export const CATEGORIES = Object.freeze(["Connectors", "Privacy & Security", "Da
 let written = 0;
 export const query = (def) => Object.freeze({ ...def, kind: "query", written: written++ });
 export const mutation = (def) => Object.freeze({ ...def, kind: "mutation", written: written++ });
+/** Where a function may run (`fn`). */
+const PLACEMENTS = Object.freeze(["device", "server", "smart"]);
+/**
+ * A function, as an app writes one: `run(args, env, ctx)` is what it does, `readOnly` says it only reads (a query,
+ * else a mutation), and `placement` is where it may run: the caller's `"device"`, where it reaches nothing of the
+ * network's (no Actor data, no server binding), or the `"server"`, where its Actor and data are. `"smart"`, the
+ * default, is the server, or the device whose own bindings it reaches.
+ */
+export function fn({ run, readOnly = false, placement = "smart", ...def }) {
+  if (!PLACEMENTS.includes(placement)) throw new TypeError(`placement is ${PLACEMENTS.join(", ")}, not ${placement}`);
+  return Object.freeze({ ...def, placement, handler: run, kind: readOnly ? "query" : "mutation", written: written++ });
+}
+
+/** Whether this host is a device's or the network's server. */
+export const here = () => (HERE.device === null ? "server" : "device");
+
+/** Whether a host (`here`) runs a function written with `fn`: one placed on a device runs on a device, and any other on the server. */
+export const serves = (def, at) => (def.placement === "device") === (at === "device");
+
+/** Why a host doesn't run what it was given: it's placed where this host isn't, and is handed on. */
+export const elsewhere = (message) => new StatusError({ code: "failed_precondition", reason: "ELSEWHERE", message });
 export const defineApp = (def) => Object.freeze({ ...def });
 export const schedule = (def) => Object.freeze({ ...def, kind: "schedule" });
 export const onEvent = (def) => Object.freeze({ ...def, kind: "event" });

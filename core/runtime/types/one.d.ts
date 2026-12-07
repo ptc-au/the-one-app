@@ -1128,6 +1128,31 @@ export declare function mutation<
   D extends Actor<any> = Actor,
 >(definition: MutationDefinition<Args, Result, B, D>): MutationHandle<Args, Result>;
 
+/**
+ * Where a function may run: the caller's `device`, where it reaches nothing of the network's (no Actor data, no server
+ * binding), or the network's `server`, where its Actor and data are. `smart`, the default, is where all it reaches is:
+ * the server, which asks a device for that device's own bindings. A host never runs one placed elsewhere: it hands it on.
+ */
+export type Placement = "device" | "server" | "smart";
+
+/**
+ * A function, as an app writes one: `run` is what it does, `readOnly` says it only reads (a query, which clients keep
+ * the answers of), else it's a mutation, and `placement` is where it may run (`smart` if left out).
+ */
+export declare function fn<
+  const Args extends ObjectSchema = EmptyObjectSchema,
+  Result = unknown,
+  const B extends BindingName = never,
+  D extends Actor<any> = Actor,
+>(
+  definition: Exposure &
+    Omit<QueryDefinition<Args, Result, B, D> & MutationDefinition<Args, Result, B, D>, "handler" | keyof Exposure> & {
+    readonly readOnly?: boolean;
+    readonly placement?: Placement;
+    readonly run: Definition<Args, Result, B, D>["handler"];
+  },
+): QueryHandle<Args, Result> | MutationHandle<Args, Result>;
+
 // Schedules, events, hooks and webhooks. They run on servers.
 //
 // One with `permissions` is housekeeping: it runs once, with no subject, and its permissions are listed to the

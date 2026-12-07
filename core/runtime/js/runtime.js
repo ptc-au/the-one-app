@@ -410,6 +410,7 @@ function failure(e) {
 globalThis[Symbol.for("one.app")] = Object.freeze({
   query: one.query,
   mutation: one.mutation,
+  fn: one.fn,
   defineApp: one.defineApp,
   Actor: one.Actor,
   schedule: one.schedule,
@@ -498,6 +499,8 @@ function start(t, code, kind, actor, member, args, subject, caller, record) {
     if (kind === 0) {
       const fn = ns[member];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${member}`);
+      // A function placed where this host isn't is handed on, before any of its code runs.
+      if (fn.placement !== undefined && !one.serves(fn, one.here())) throw one.elsewhere(`${member} is placed on the ${fn.placement === "device" ? "device" : "server"}, not this ${one.here()}`);
       const env = one.env(ns, app, subject, fn.kind === "query");
       const ctx = context(subject, caller === null ? null : JSON.parse(caller), waiting);
       if (fn.kind === "webhook") {
