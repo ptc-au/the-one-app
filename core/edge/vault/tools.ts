@@ -642,7 +642,6 @@ async function fetch_(host: Host, args: Record<string, any>, who: Who) {
 async function items(host: Host, _args: Record<string, any>, who: Who) {
   const app = forApp(who, "items");
   const subject = whose(who);
-  if (app === "chrome-profiles") throw refused(`DEBUG vault items app=${app} subject=${subject} total=${host.transaction(everything).length} accesses=${JSON.stringify(host.transaction(everything).map((i) => i.access))}`);
   return {
     items: host
       .transaction(everything)
