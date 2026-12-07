@@ -40,6 +40,9 @@ const frame = (id: number, bytes: Uint8Array) => {
   return out;
 };
 
+/** In Telemetry as a span of its own, as `Relay` says who connects. */
+const say = (name: string, attributes: Record<string, string | number | boolean>) => console.log(JSON.stringify({ telemetry: { name, start: Date.now(), end: Date.now(), attributes } }));
+
 export class DeviceLink extends DurableObject<Env> {
   /** The id the next call gets: up from 1, so no call on a socket is taken for another's. */
   #next = 1;
@@ -58,6 +61,7 @@ export class DeviceLink extends DurableObject<Env> {
     };
     this.ctx.acceptWebSocket(server, [attached.run]);
     server.serializeAttachment(attached);
+    say("edge link opened", { "one.device": attached.device, "one.run": attached.run, "link.until": attached.until, "link.sockets": this.ctx.getWebSockets().length });
     this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, true)).catch(() => {}));
     return new Response(null, { status: 101, webSocket: client });
   }
@@ -84,6 +88,7 @@ export class DeviceLink extends DurableObject<Env> {
    */
   async call(asked: Asked, body?: ReadableStream<Uint8Array>): Promise<Answered> {
     const socket = this.#socket();
+    say("edge link call", { "one.what": asked.what, "link.sockets": this.ctx.getWebSockets().length, "link.found": socket !== undefined });
     if (!socket) throw new Error("This device isn't connected to the network's edge: none of its programs is running, or its network is down.");
     const id = this.#next++;
     const session = this.#session(socket);
@@ -138,8 +143,9 @@ export class DeviceLink extends DurableObject<Env> {
     this.#apply(socket, { kind: message.byteLength === 4 ? "end" : "chunk", id }, undefined, new Uint8Array(message, 4));
   }
 
-  async webSocketClose(socket: WebSocket) {
+  async webSocketClose(socket: WebSocket, code: number, reason: string, wasClean: boolean) {
     const attached = socket.deserializeAttachment() as Attached | null;
+    say("edge link closed", { "one.device": attached?.device ?? "", "link.code": code, "link.reason": reason, "link.clean": wasClean });
     this.#apply(socket, { kind: "close" });
     socket.close();
     if (attached?.device && !this.connected()) {
@@ -147,8 +153,9 @@ export class DeviceLink extends DurableObject<Env> {
     }
   }
 
-  async webSocketError(socket: WebSocket) {
+  async webSocketError(socket: WebSocket, error: unknown) {
     const attached = socket.deserializeAttachment() as Attached | null;
+    say("edge link error", { "one.device": attached?.device ?? "", "link.error": String(error) });
     this.#apply(socket, { kind: "close" });
     if (attached?.device && !this.connected()) {
       this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
