@@ -45,8 +45,9 @@ behind. `tooling/testflight` is how a build is finished; this is what it and the
 - That key can't make an App Store Connect app, an App Group, or put a group on an App ID: the API has nothing for
   them, and Xcode's own developer services, which `xcodebuild -allowProvisioningUpdates -authenticationKeyPath ...`
   uses, refuse it (401). The owner does them on the website. The One App's group (`group.app.theone.client`) is on
-  both its App IDs and in all four of their profiles, so its client is kept in the group and its notification
-  extension reads its key there. A profile made before a group is ticked has none, and is made again once it is. Its
+  both its App IDs and in all four of their profiles, so its client is kept in the group, which its widgets read. The
+  device's key is in the keychain, in the group `<team>.<identifier>` that the app and both extensions are signed with
+  (`core/client/src/key.rs`). A profile made before a group is ticked has none, and is made again once it is. Its
   widget extension has an App ID of its own, `<identifier>.widgets`, which needs the same group and an App Store
   profile made after, or `tooling/testflight` leaves the widgets out.
 - A development profile's `aps-environment` is `development` and an App Store one's `production`. The network's edge
@@ -58,9 +59,9 @@ behind. `tooling/testflight` is how a build is finished; this is what it and the
 
 1. Build with `xcodebuild -project clients/app/gen/apple/app.xcodeproj -scheme app_iOS -configuration release -sdk iphoneos -archivePath clients/app/gen/apple/build/app_iOS.xcarchive CODE_SIGNING_ALLOWED=NO archive`, and the app is `clients/app/gen/apple/build/app_iOS.xcarchive/Products/Applications/<name>.app`. Or build for the simulator with `-configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`, which needs no signing. Finish it for the network as `tooling/testflight` does: its identifier and link schemes in each target's `Info.plist` (`AppGroup` too), and its address in the app's `network` file.
 2. Put each target's profile in it as `embedded.mobileprovision`, and sign it with that profile's own entitlements
-   less `keychain-access-groups` (a wildcard, which a signature can't hold), which keeps its
-   `com.apple.security.application-groups`, `group.app.theone.client`: `security cms -D -i <profile> > p.plist`,
-   `plutil -extract Entitlements xml1 -o e.plist p.plist`, then `/usr/libexec/PlistBuddy -c "Delete :<key>" e.plist`
+   with `keychain-access-groups` set to `<team>.<identifier>` (a profile's own is a wildcard, which a signature can't
+   hold), which keeps its `com.apple.security.application-groups`, `group.app.theone.client`: `security cms -D -i <profile> > p.plist`,
+   `plutil -extract Entitlements xml1 -o e.plist p.plist`, then `/usr/libexec/PlistBuddy -c "Set :keychain-access-groups:0 <team>.<identifier>" e.plist`
    (`plutil` reads the dots in `com.apple...` as a path). A profile's `com.apple.developer.associated-domains` is `*`,
    which a signature can't hold either: set it to the network's own (`webcredentials:` and `applinks:` its domain), or
    its web view offers no passkeys. Sign
