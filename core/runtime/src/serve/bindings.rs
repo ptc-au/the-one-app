@@ -467,7 +467,7 @@ impl Server {
         let url = format!("{}{path}", self.config.address.as_deref().unwrap_or_default());
         let request =
             json!({ "url": url, "method": method, "headers": headers, "body": String::from_utf8_lossy(&body) });
-        let (_task, answer) = self.node.call_as(&hooked.app, &export, &request, Some(&hooked.owner), Some(&caller));
+        let (_task, answer) = self.invoke(&hooked.app, &export, &request, Some(&hooked.owner), Some(&caller));
         match answer.await {
             Ok(r) => {
                 let body = base64::Engine::decode(

@@ -283,7 +283,7 @@ impl Server {
                 .collect();
             for export in subscribed {
                 let (_task, answer) =
-                    self.node.call_as(&app.name, &export, &about, who.subject.as_deref(), Some(&who.caller));
+                    self.invoke(&app.name, &export, &about, who.subject.as_deref(), Some(&who.caller));
                 let answer = match answer.await {
                     Ok(answer) => answer,
                     Err(why) if kind == "collect" => {

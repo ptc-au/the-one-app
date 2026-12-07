@@ -585,7 +585,7 @@ impl Server {
         }
         let data: Value = serde_json::from_str(hook["data"].as_str().unwrap_or("null")).unwrap_or_default();
         let caller: Value = serde_json::from_str(hook["caller"].as_str().unwrap_or("null")).unwrap_or_default();
-        let (_task, answer) = self.node.call_as(app, export, &data, hook["subject"].as_str(), Some(&caller));
+        let (_task, answer) = self.invoke(app, export, &data, hook["subject"].as_str(), Some(&caller));
         answer.await.map(|_| ()).map_err(|why| {
             serde_json::from_str::<Value>(&why)
                 .ok()

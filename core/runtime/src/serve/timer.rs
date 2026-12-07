@@ -164,7 +164,7 @@ impl Server {
                     // An untrusted app's code is in its own process, behind the wall, not the node's.
                     let answer = match &served.untrusted {
                         Some(process) => me.rt.block_on(process.call(&export, &args, subject.as_deref()).1),
-                        None => me.rt.block_on(me.node.call_as(&name, &export, &args, subject.as_deref(), Some(&caller)).1),
+                        None => me.rt.block_on(me.invoke(&name, &export, &args, subject.as_deref(), Some(&caller)).1),
                     };
                     if let Err(why) = answer {
                         eprintln!("{name}'s schedule {export}{}: {why}", subject.map(|s| format!(" for {s}")).unwrap_or_default());

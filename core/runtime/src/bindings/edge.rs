@@ -22,15 +22,34 @@ pub async fn ask(
     secret: &SecretKey,
     owner: &str,
 ) -> Result<(u16, Value), String> {
+    post(address, path, body, secret, owner, Some(ANSWERS)).await
+}
+
+/// `ask`, for a call of an app's code the edge runs (`/network/actor`), which takes as long as that code does: its
+/// caller going drops it, as it does a call this server runs.
+pub async fn run(address: &str, path: &str, body: String, secret: &SecretKey, owner: &str) -> Result<(u16, Value), String> {
+    post(address, path, body, secret, owner, None).await
+}
+
+async fn post(
+    address: &str,
+    path: &str,
+    body: String,
+    secret: &SecretKey,
+    owner: &str,
+    timeout: Option<Duration>,
+) -> Result<(u16, Value), String> {
     let at =
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().to_string();
     let signature = hex::encode(secret.sign(format!("one/ask/1\n{path}\n{at}\n{body}").as_bytes()).to_bytes());
     // This server's token: the list of servers it's on.
     let token =
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "list": format!("{owner}/") }).to_string());
-    let response = WEB
-        .post(format!("{address}{path}"))
-        .timeout(ANSWERS)
+    let mut request = WEB.post(format!("{address}{path}"));
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let response = request
         .header("content-type", "application/json")
         .header("one-key", secret.public().to_string())
         .header("one-at", at)

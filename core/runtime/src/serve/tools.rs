@@ -62,6 +62,10 @@ impl Server {
                     Err(why) => mcp::failure(&why),
                 }
             }
+            "apps_workers" => match self.workers_tool(args, who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => mcp::failure(&why),
+            },
             "apps_update" => match self.update_tool(args["name"].as_str().unwrap_or_default(), who).await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),

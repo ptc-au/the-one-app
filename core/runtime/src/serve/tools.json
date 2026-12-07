@@ -615,6 +615,63 @@
   }
  },
  {
+  "name": "apps_workers",
+  "description": "Runs an app's code for whoever it's for on Cloudflare Workers, with their data in a Durable Object of its own, or back on\nthe network's servers. Only its code moves: data it kept before stays where it was, so this is for an app with nothing kept\nfor them yet, or once its data is copied. One of the network's owners chooses it.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "on"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The name it runs by"
+    },
+    "subject": {
+     "type": "string",
+     "description": "Whose data: users/<name>, groups/<name> or network. Yours where it's left out; the network's for an app whose data is the network's"
+    },
+    "on": {
+     "type": "boolean",
+     "description": "true to run it on Workers, false to run it on the network's servers"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "actor",
+    "on",
+    "workers"
+   ],
+   "properties": {
+    "app": {
+     "type": "string"
+    },
+    "actor": {
+     "type": "string",
+     "description": "Whose data it runs on: users/<name>, groups/<name> or network"
+    },
+    "on": {
+     "type": "boolean"
+    },
+    "workers": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Everyone the app runs for on Workers now"
+    }
+   }
+  }
+ },
+ {
   "name": "library_add",
   "description": "Adds an app from the App Store to your App Library, as an iPhone's Get does: at once, with nothing built. Asked for a group or for the network, to theirs, by one of their owners. An app is in the App Library of whoever it's deployed for already; one added to the App Store from outside the network (`deploy`'s `store`) runs only for whoever's App Library has it, theirs, a group's of theirs or everyone's. Home Screen's `add` then puts it on a page.\n",
   "inputSchema": {

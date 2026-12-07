@@ -75,6 +75,9 @@ impl Server {
         let mut seen = self.listed.lock().await;
         // An App Library another server changed is read again as it's next asked, as the listings are now.
         self.forget_libraries();
+        if let Err(e) = self.read_workers().await {
+            eprintln!("which apps run on Workers ({}): {e:#}", super::workers::KEY);
+        }
         let (bucket, mut known) = (self.config.bucket.clone(), std::mem::take(&mut *self.etags.lock().unwrap()));
         let (read, known) = tokio::task::spawn_blocking(move || read(&*bucket, &mut known).map(|read| (read, known))).await??;
         *self.etags.lock().unwrap() = known;

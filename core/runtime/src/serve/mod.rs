@@ -38,6 +38,7 @@ pub mod timer;
 pub mod tools;
 pub mod tunnel;
 pub mod vault;
+pub mod workers;
 pub mod writes;
 
 use crate::apps::{Built, Route};
@@ -232,6 +233,8 @@ pub struct Server {
     pub listed: tokio::sync::Mutex<BTreeMap<String, listed::Seen>>,
     /// What `listings` read of each listing, by its etag, so it reads only those that changed.
     etags: std::sync::Mutex<listed::Etags>,
+    /// The Actors whose app's code runs on Workers (`workers`).
+    workers: std::sync::RwLock<workers::Workers>,
     /// What it read of the network's list of servers and their addresses (`servers`).
     known: std::sync::Mutex<servers::Known>,
     /// Whose each device the edge said is somebody's is, and when it said so (`whose`).
@@ -289,6 +292,7 @@ impl Server {
             held,
             listed: Default::default(),
             etags: Default::default(),
+            workers: Default::default(),
             known: Default::default(),
             owners: Default::default(),
             network_update: tokio::sync::watch::channel(Value::Null).0,
@@ -535,10 +539,9 @@ impl Server {
             self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
                 .await?
         } else {
-            let (task, answer) =
-                self.node.call_as(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
+            let (task, answer) = self.invoke(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
             // Whoever asked going away, or a script that stops, drops this call: its task is killed with it.
-            let mut running = KillOnDrop(Some((&self.node, task)));
+            let mut running = KillOnDrop(task.map(|task| (&self.node, task)));
             let answer = answer.await;
             running.0 = None;
             answer?
