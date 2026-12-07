@@ -28,6 +28,7 @@ export { SoftDelete } from "./soft-delete/soft-delete.ts";
 export { Deploy } from "./deploy/deploy.ts";
 export { Writes } from "./mcp/writes.ts";
 export { Tasks } from "./mcp/tasks.ts";
+export { Schedules } from "./mcp/schedules.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {
@@ -59,6 +60,8 @@ declare global {
     /** The idempotency keys of each person's writes (`mcp/writes.ts`), and each person's tasks (`mcp/tasks.ts`). */
     WRITES: DurableObjectNamespace<import("./mcp/writes.ts").Writes>;
     TASKS: DurableObjectNamespace<import("./mcp/tasks.ts").Tasks>;
+    /** The schedules of the apps that run on Workers (`mcp/schedules.ts`). */
+    SCHEDULES: DurableObjectNamespace<import("./mcp/schedules.ts").Schedules>;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
     /** The network's relay tunnel's token, which the server running the relay runs its connector with
@@ -112,6 +115,8 @@ export default {
     ctx.waitUntil(followCore(env));
     // And the network's core apps, taken to the commit this edge was built from, once (`deploy/deploy.ts`).
     ctx.waitUntil(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
+    // And the schedules of the apps that run on Workers, found again as apps move here or deploy (`mcp/schedules.ts`).
+    ctx.waitUntil(durable(env.SCHEDULES, "network", (schedules) => schedules.wake()));
   },
 } satisfies ExportedHandler<Env>;
 

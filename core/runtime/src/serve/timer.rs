@@ -127,7 +127,9 @@ impl Server {
         let apps: Vec<_> = self.apps.read().unwrap().values().cloned().collect();
         // One from the App Store has no one its schedules are for: it runs for whoever adds it, and the network's own
         // are no stranger's code's to reach (`library`).
-        for app in apps.into_iter().filter(|app| !app.stored()) {
+        // An app whose Actors run on Workers has its schedules there (`core/edge/mcp/schedules.ts`), as its alarms are.
+        let on_workers = self.workers.read().unwrap().clone();
+        for app in apps.into_iter().filter(|app| !app.stored() && !on_workers.contains(&app.name)) {
             for trigger in
                 app.described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule")
             {
