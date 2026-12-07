@@ -13,8 +13,6 @@ export type Host = {
     remove(keys: string[]): Promise<void>;
     read(key: string): Promise<string | null>;
     writeIfAbsent(key: string, text: string): Promise<void>;
-    // Only for `migrateOld`.
-    moved(from: string, to: string): Promise<void>;
   };
   /** Whether `who` is `relation` of `artifact`, as the tuples say (`Permissions.may`). */
   may(who: string, relation: string, artifact: string): Promise<boolean>;
@@ -125,40 +123,6 @@ export async function expireAll(host: Host): Promise<string[]> {
   return purged;
 }
 
-/**
- * Temporary, once per network: items deleted the old way, with their blobs moved to `<owner>/made/soft-delete/<id>/<n>/`,
- * have them moved back and are rewritten as the new records, and Permissions told. Does `limit` items per call.
- */
-export async function migrateOld(host: Host, limit: number): Promise<number> {
-  type Old = Item & { state?: string; moved?: boolean };
-  let left = 0;
-  let done = 0;
-  for (const [id, record] of host.transaction(all)) {
-    const old = record as Old;
-    if (old.state === undefined) continue;
-    if (old.state !== "deleted" || done >= limit) {
-      left++;
-      if (old.state !== "deleted") console.log(`soft-delete: ${id} is ${old.state}, left as it is`);
-      continue;
-    }
-    if (old.moved) {
-      for (const [n, name] of old.artifacts.entries()) await host.bucket.moved(`${old.owner}/made/soft-delete/${id}/${n}/`, `${name}/`);
-    }
-    const { state: _s, moved: _m, since: _i, as: _a, retry: _r, partly: _p, erasing: _e, why: _w, ...rest } = old as Old & Record<string, unknown>;
-    const item: Item = { ...(rest as Item), due: old.at + RETENTION };
-    // A listing that's there (put back from a backup) is kept in the record, for restore.
-    for (const name of item.artifacts.filter((a) => APP.test(a) && item.listings?.[a] === undefined)) {
-      const listed = await host.bucket.read(listingKey(name));
-      if (listed !== null) item.listings = { ...item.listings, [name]: listed };
-    }
-    host.transaction((sql) => put(sql, id, item));
-    await hide(host, item);
-    done++;
-  }
-  console.log(`soft-delete: moved ${done} items to the new form, ${left} left`);
-  return left;
-}
-
 const deployedBy = (apps: any[], id: string | undefined) => (id ? apps.find((one) => one.id === id) : undefined);
 
 function opens(apps: any[], one: Item): boolean {
@@ -253,12 +217,8 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
       if (anyFailed) throw new Error("Some couldn't be deleted for good yet. They're tried again tomorrow.");
       return { purged };
     }
-    case "expire": {
-      // Temporary, with `migrateOld`.
-      if (Array.isArray(args.recover)) host.transaction((sql) => (args.recover as { id: string; record: Item }[]).forEach(({ id, record }) => put(sql, id, record)));
-      const left = await migrateOld(host, 3);
-      return { purged: await expireAll(host), migrating: left };
-    }
+    case "expire":
+      return { purged: await expireAll(host) };
     default:
       throw refused(`There's no tool soft-delete_${name}.`);
   }

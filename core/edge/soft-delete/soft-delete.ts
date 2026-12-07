@@ -53,7 +53,6 @@ export class SoftDelete extends DurableObject<Env> {
       transaction: (work) => storage.transactionSync(() => work(sql)),
       bucket: {
         list: (prefix) => bucket.list(this.env, prefix),
-        moved: (from, to) => bucket.moved(this.env, from, to),
         remove: async (keys) => {
           await bucket.removed(this.env, keys);
           await deployChanged(keys);
