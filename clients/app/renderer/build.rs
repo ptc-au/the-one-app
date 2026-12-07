@@ -73,6 +73,11 @@ fn text_input(ours: &[&str], plugin: &[&str]) {
         println!("cargo::rustc-link-lib=framework=UniformTypeIdentifiers");
         println!("cargo::rustc-link-lib=icucore");
     } else {
+        // Linux cross-compilation (cargo-xwin) is case-sensitive while Flutter includes <Windowsx.h>.
+        // Keep that forwarding header out of native Windows builds where NTFS is case-insensitive and it would recurse.
+        if !cfg!(windows) {
+            build.include("flutter/xwin");
+        }
         // std::wstring_convert, which Flutter's fml converts UTF-8 and UTF-16 with, is deprecated in C++17; and
         // MSVC's library, which cargo-xwin brings, asks for a newer clang than a Linux machine may have.
         build

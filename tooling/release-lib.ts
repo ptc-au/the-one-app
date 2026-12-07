@@ -294,9 +294,11 @@ async function cmdPublishRelease(args: string[]) {
   // Delete any stale drafts with the same tag.
   for (const one of all) if (one.draft && one.tag_name === tag) await ghRest("DELETE", `repos/${REPO}/releases/${one.id}`);
 
+  // Target `main` rather than an older commit SHA: GitHub requires `workflows: write` (unavailable to GITHUB_TOKEN)
+  // when `target_commitish` differs from `main` under `.github/workflows/`. The tag name and manifests carry the commit.
   const draft = await ghRest("POST", `repos/${REPO}/releases`, {
     tag_name: tag,
-    target_commitish: commit,
+    target_commitish: "main",
     name: tag,
     draft: true,
     body: "Edge and client builds for One App networks. Each list, `<target>.json`, names the newest build of each part.",
