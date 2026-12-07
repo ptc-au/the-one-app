@@ -52,7 +52,8 @@ pub(crate) async fn run(client: Weak<Client>) {
         let began = tokio::time::Instant::now();
         let ended = hold(&strong).await;
         // What it held for a while it opens again at once.
-        if began.elapsed() > MOST {
+        let held = began.elapsed() > MOST;
+        if held {
             wait = FIRST;
         }
         match ended {
@@ -62,6 +63,13 @@ pub(crate) async fn run(client: Weak<Client>) {
                 continue;
             }
             Ok(Ended::Closed) => said = None,
+            // A Durable Object, and the WebSockets it holds, can be reset at any time, e.g. "Durable Object reset
+            // because its code was updated" (developers.cloudflare.com/durable-objects/observability/troubleshooting).
+            // A link that was up and then dropped is logged as such, not as an error. Failing to open one is an error.
+            Err(why) if held => {
+                strong.report(json!({"name": "one.client.link", "attributes": {"one.outcome": "dropped", "one.why": format!("{why:#}")}}));
+                said = None;
+            }
             Err(why) => {
                 let why = format!("{why:#}");
                 if said.as_ref() != Some(&why) {
@@ -103,12 +111,18 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
     }
     let tls = iroh::tls::CaTlsConfig::default().client_config(iroh::tls::default_provider())?;
     let connector = tokio_tungstenite::Connector::Rustls(Arc::new(tls));
-    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, true, Some(connector)).await.map_err(|error| match error {
-        tokio_tungstenite::tungstenite::Error::Http(refused) => {
-            anyhow::anyhow!("the edge answered {}: {}", refused.status(), String::from_utf8_lossy(refused.body().as_deref().unwrap_or_default()))
-        }
-        error => error.into(),
-    })?;
+    let (socket, _) = tokio_tungstenite::connect_async_tls_with_config(request, None, true, Some(connector))
+        .await
+        .map_err(|error| match error {
+            tokio_tungstenite::tungstenite::Error::Http(refused) => {
+                anyhow::anyhow!(
+                    "the edge answered {}: {}",
+                    refused.status(),
+                    String::from_utf8_lossy(refused.body().as_deref().unwrap_or_default())
+                )
+            }
+            error => error.into(),
+        })?;
     let (mut sink, mut frames) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
     // What it sends goes on a task of its own, so a socket whose send stalls doesn't stall hearing that it's quiet.
@@ -180,7 +194,14 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
 }
 
 /// Answers the call `id` on a task of its own, with the bytes it came with, and sends the answer and its bytes.
-fn start(client: &Arc<Client>, out: &mpsc::UnboundedSender<Message>, running: &Arc<Mutex<HashMap<u64, AbortHandle>>>, id: u64, mut request: Value, body: Option<Vec<u8>>) {
+fn start(
+    client: &Arc<Client>,
+    out: &mpsc::UnboundedSender<Message>,
+    running: &Arc<Mutex<HashMap<u64, AbortHandle>>>,
+    id: u64,
+    mut request: Value,
+    body: Option<Vec<u8>>,
+) {
     if let Some(body) = body {
         request["params"]["arguments"]["args"]["body"] = json!(BASE64.encode(&body));
     }
