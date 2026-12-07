@@ -181,15 +181,16 @@ impl std::fmt::Display for Connection {
 /// How long its network not answering goes unshown: the window's page shows nothing for a moment's gap.
 const UNNOTICED: Duration = Duration::from_secs(3);
 
-/// While a client's network doesn't answer, it tries again by itself, after 1 s, then 2 s, then every 3 s at most,
-/// each wait a random time from half of it to all of it, and at once when its person tries again (`retry`) or the
+/// While a client's network doesn't answer, it tries again by itself, after 1 s, then 2 s, 4 s and so on, every 60 s
+/// at most, each wait a random time from half of it to all of it (so devices that lost the network together don't
+/// come back together), and at once when its person tries again (`retry`) or the
 /// device is back online or in front (`reconnect`), as the device or its network may be back any time: what's outside a
 /// device comes and goes, and no person should have to ask for what was going to come back anyway. A device that's
 /// opening asks its network's address to let it in, and one that's in and watching asks a server. Once its network
 /// answers again, it says again that it's watching, to every server, since one that was starting may not have heard.
 pub(crate) async fn reconnecting(client: std::sync::Weak<Client>) {
     const FIRST: Duration = Duration::from_secs(1);
-    const MOST: Duration = Duration::from_secs(3);
+    const MOST: Duration = Duration::from_secs(60);
     let Some((mut state, tried)) = client.upgrade().map(|client| (client.state(), client.again.clone())) else {
         return;
     };
