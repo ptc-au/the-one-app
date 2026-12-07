@@ -30,46 +30,9 @@ export class Presence extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.blockConcurrencyWhile(async () => {
-      // One row per device. `runs` is the JSON list of runs a relay reports for it (null when none does), `here` is
-      // what `moved` last recorded, and `seen` is when it was last recorded gone.
-      ctx.storage.sql.exec("create table if not exists devices (id text primary key, linked integer not null default 0, runs text, here integer, seen integer)");
-      await this.#moveKeyValues();
-    });
-  }
-
-  /** Moves what earlier builds kept as key-value blobs (`via`, `linked`, `here <id>`, `seen <id>`) into `devices`, then deletes them. */
-  async #moveKeyValues() {
-    const { storage } = this.ctx;
-    const [via, linked, here, seen] = await Promise.all([
-      storage.get<Record<string, string[]>>("via"),
-      storage.get<string[]>("linked"),
-      storage.list<boolean>({ prefix: "here " }),
-      storage.list<number>({ prefix: "seen " }),
-    ]);
-    if (!via && !linked && !here.size && !seen.size) return;
-    storage.transactionSync(() => {
-      const row = (id: string) => storage.sql.exec("insert or ignore into devices (id) values (?)", id);
-      for (const [id, runs] of Object.entries(via ?? {})) {
-        row(id);
-        storage.sql.exec("update devices set runs = ? where id = ?", JSON.stringify(runs), id);
-      }
-      for (const id of linked ?? []) {
-        row(id);
-        storage.sql.exec("update devices set linked = 1 where id = ?", id);
-      }
-      for (const [key, value] of here) {
-        const id = key.slice("here ".length);
-        row(id);
-        storage.sql.exec("update devices set here = ? where id = ?", value ? 1 : 0, id);
-      }
-      for (const [key, value] of seen) {
-        const id = key.slice("seen ".length);
-        row(id);
-        storage.sql.exec("update devices set seen = ? where id = ?", value, id);
-      }
-    });
-    await storage.delete(["via", "linked", ...here.keys(), ...seen.keys()]);
+    // One row per device. `runs` is the JSON list of runs a relay reports for it (null when none does), `here` is
+    // what `moved` last recorded, and `seen` is when it was last recorded gone.
+    ctx.storage.sql.exec("create table if not exists devices (id text primary key, linked integer not null default 0, runs text, here integer, seen integer)");
   }
 
   connectedCount() {
