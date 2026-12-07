@@ -5,6 +5,7 @@
 import { unzipSync } from "fflate";
 import mime from "mime";
 import CORE_TOOLS from "./mcp/tools.json";
+import { currentAccessStamp, ensureAccessScope, invalidateAccessScope, onAccessChange, syncAccessStamp } from "./access.ts";
 import { durable } from "./durable.ts";
 import { blob as blobUrl, bucket as s3Client, readBlob, writeBlob } from "./network.ts";
 import * as bucket from "./bucket.ts";
@@ -115,23 +116,23 @@ type DeployStub = {
 const deployDo = <R>(env: Env, fn: (d: DeployStub) => Promise<R>) =>
   durable(env.DEPLOY, "network", (d) => fn(d as unknown as DeployStub));
 
-const PERM_TTL = 60_000;
+const PERM_TTL = 5 * 60_000;
 const PERM_CAP = 500;
 const allowedCache = new Map<string, number>();
 const groupsCache = new Map<string, { value: string[]; until: number }>();
 
-/** Clears per-isolate permission caches after a `permissions_*` mutation in this isolate. */
-export function clearPermissionsCache() {
+onAccessChange(() => {
   allowedCache.clear();
   groupsCache.clear();
-}
+});
 
 export async function reaches(env: Env, who: string, relation: string, artifact: string): Promise<string | null> {
+  const stamp = await syncAccessStamp(env);
   const now = Date.now();
   const key = `${who}\0${relation}\0${artifact}`;
-  if ((allowedCache.get(key) ?? 0) > now) return null;
+  if (stamp !== null && (allowedCache.get(key) ?? 0) > now) return null;
   const refused = (await durable(env.PERMISSIONS, "network", (p) => p.reach(who, relation, artifact))).refused;
-  if (refused === null) {
+  if (refused === null && stamp !== null && currentAccessStamp() === stamp) {
     if (allowedCache.size > PERM_CAP) allowedCache.clear();
     allowedCache.set(key, now + PERM_TTL);
   }
@@ -139,12 +140,17 @@ export async function reaches(env: Env, who: string, relation: string, artifact:
 }
 
 async function cachedGroupsOf(env: Env, own: string): Promise<string[]> {
+  const stamp = await syncAccessStamp(env);
   const now = Date.now();
-  const hit = groupsCache.get(own);
-  if (hit && hit.until > now) return hit.value;
+  if (stamp !== null) {
+    const hit = groupsCache.get(own);
+    if (hit && hit.until > now) return hit.value;
+  }
   const groups = await durable(env.PERMISSIONS, "network", (p) => p.groupsOf(own));
-  if (groupsCache.size > PERM_CAP) groupsCache.clear();
-  groupsCache.set(own, { value: groups, until: now + PERM_TTL });
+  if (stamp !== null && currentAccessStamp() === stamp) {
+    if (groupsCache.size > PERM_CAP) groupsCache.clear();
+    groupsCache.set(own, { value: groups, until: now + PERM_TTL });
+  }
   return groups;
 }
 
@@ -277,6 +283,7 @@ async function callEdgePart(env: Env, path: string, body: string): Promise<{ sta
     }),
   );
   const text = await response.text();
+  if (first === "sign-in") invalidateAccessScope();
   let parsed: unknown = null;
   try {
     parsed = JSON.parse(text);
@@ -404,6 +411,7 @@ export async function callCoreService(env: Env, app: "permissions" | "soft-delet
     caller,
     prefix: who.prefix ?? "",
   } as Parameters<typeof service>[2])) as { value?: unknown; error?: string };
+  if (app === "permissions") invalidateAccessScope();
   if (typeof answer?.error === "string") throw new Error(answer.error);
   return answer?.value;
 }
@@ -1261,7 +1269,18 @@ async function usersRename(env: Env, from: string, to: string): Promise<{ unhear
 }
 
 /** Answers any platform call (`what`, `args`) directly on the edge, for an app's Actor or one of One Core's services. */
-export async function platformCall(
+export function platformCall(
+  env: Env,
+  what: string,
+  args: unknown,
+  whose: Whose,
+  body?: Uint8Array,
+  stream?: ReadableStream<Uint8Array>,
+): Promise<PlatformResult> {
+  return ensureAccessScope(() => runPlatformCall(env, what, args, whose, body, stream));
+}
+
+async function runPlatformCall(
   env: Env,
   what: string,
   args: unknown,

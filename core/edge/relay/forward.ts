@@ -224,6 +224,22 @@ export class Relay extends DurableObject<Env> {
     await durable(this.env.PRESENCE, "network", (presence) => presence.relayed(devices));
   }
 
+  /** Closes active relay sockets belonging to any removed device key. */
+  async disconnect(devices: string[]) {
+    if (!devices.length) return;
+    const removed = new Set(devices);
+    let closed = false;
+    for (const socket of this.ctx.getWebSockets()) {
+      const attached = socket.deserializeAttachment() as Attached | null;
+      if (attached?.state === "open" && (removed.has(attached.key) || (attached.device !== null && removed.has(attached.device)))) {
+        socket.close(1008, "This device was removed.");
+        await this.gone(socket);
+        closed = true;
+      }
+    }
+    if (closed) await this.report();
+  }
+
   /** Closes a connection that's quiet for two of iroh's ping intervals, and one whose token ended, as the network's relay does. */
   async alarm() {
     const now = Date.now();

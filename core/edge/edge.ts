@@ -8,6 +8,7 @@ import web, { browsing, page as clientPage } from "./web/web.ts";
 import { followCore } from "./updater/core.ts";
 import { tallied, type Tally } from "./relay/outage.ts";
 import { durable } from "./durable.ts";
+import { withAccessScope } from "./access.ts";
 
 export { Network, Own } from "./network.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
@@ -83,7 +84,7 @@ export default {
       if (report) ctx.waitUntil(durable(env.PRESENCE, "network", (presence) => presence.failed()).catch(() => {}));
     };
     try {
-      const answer = await handle(request, env, ctx);
+      const answer = await withAccessScope(() => handle(request, env, ctx));
       failed(answer.status >= 500);
       return answer;
     } catch (error) {

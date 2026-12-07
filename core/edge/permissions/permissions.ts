@@ -5,6 +5,7 @@
 // on Workers does (`actor/actor.ts`). Its data is the network's `permissions` database from the bucket
 // (`network/own/permissions/`), which `apps_move_data permissions` copies in byte for byte (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
+import { bumpAccessStamp } from "../access.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
 import { platformCall } from "../platform.ts";
@@ -17,6 +18,8 @@ export type ServiceCall = { service: string; tool: string; args: Record<string, 
 
 /** What it answers: the value, or why not, as a server wraps an app's failure. */
 export type Answer = { value: unknown } | { error: string };
+
+const READ_ONLY = new Set(["reach", "groups_of", "shared", "check", "users", "members", "groups", "transfers"]);
 
 /** Why a tool failed, as a server says it: a refusal as `RefusedError`, what a server said as it said it. */
 const failure = (error: unknown) => (error instanceof Refused ? JSON.stringify({ name: "RefusedError", message: error.message }) : error instanceof Error ? error.message : String(error));
@@ -83,26 +86,41 @@ export class Permissions extends DurableObject<Env> {
     }
   }
 
-  /** A service call of a server: one of the 14 `permissions_*` tools, or `reach`, `groups_of`, `ensure_owner`, `renamed`. */
+  /** Runs a Permissions tool or internal op, bumping the global access stamp after any mutating call. */
   async #run({ tool: name, args, subject, caller }: ServiceCall): Promise<Answer> {
     const host = this.#host();
     const who: Principal = { actor: caller?.kind === "person" ? (caller.user ?? null) : caller?.kind === "link" ? (caller.link ?? null) : null, subject, caller };
     try {
+      let value: unknown;
       switch (name) {
-        case "reach": return { value: await this.reach(String(args.who), String(args.relation), String(args.artifact)) };
-        case "groups_of": return { value: this.groupsOf(String(args.who)) };
-        case "ensure_owner": return { value: await ensureOwner(host, String(args.who)) ?? null };
-        case "renamed": return { value: renamed(host, String(args.old), String(args.to)) ?? null };
-        default: return { value: await tool(host, name, args, who) };
+        case "reach":
+          value = await this.reach(String(args.who), String(args.relation), String(args.artifact));
+          break;
+        case "groups_of":
+          value = this.groupsOf(String(args.who));
+          break;
+        case "ensure_owner":
+          value = (await ensureOwner(host, String(args.who))) ?? null;
+          break;
+        case "renamed":
+          value = renamed(host, String(args.old), String(args.to)) ?? null;
+          break;
+        default:
+          value = await tool(host, name, args, who);
+          break;
       }
+      if (!READ_ONLY.has(name)) await bumpAccessStamp(this.env);
+      return { value };
     } catch (error) {
       return { error: failure(error) };
     }
   }
 
-  /** A message of a move of the database from the bucket (`apps_move_data permissions`), which `takeMove` takes in. */
-  move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
-    return moved(this.env, this.ctx.storage, this.#snapshots, "permissions", message);
+  /** Handles snapshot/restore messages, bumping the access stamp if permissions data was restored. */
+  async move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
+    const result = await moved(this.env, this.ctx.storage, this.#snapshots, "permissions", message);
+    if (message.op !== "snapshot" && typeof result.failed !== "string") await bumpAccessStamp(this.env);
+    return result;
   }
 
   /** Its snapshot where it's due. */

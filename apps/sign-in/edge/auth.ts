@@ -43,6 +43,7 @@ declare global {
         admits(key: string, token: string | null): Promise<{ until?: number } | null>;
         forward(message: string): Promise<{ answer: string } | null>;
         presence(keys: string[]): Promise<Record<string, { connected: boolean; last_seen?: number } | null>>;
+        accessChanged?(revoked?: { devices?: string[] }): Promise<void>;
       };
       /** The apps that use this network's passkeys and open its links (`vars` in `wrangler.jsonc`). */
       APPLE_APPS: string[];
@@ -153,13 +154,6 @@ interface Invite {
 const FRESH = 5 * 60;
 /** The only paths a session Google alone made is good for: making a link to set a passkey up by, and ending itself. */
 const SETUP_ONLY = ["/sign-in/auth/passkey/setup", "/sign-in/auth/sign-out"];
-/**
- * How long a browser's session, once checked against the database, is believed without checking again, in seconds:
- * Better Auth's cookie cache, and an app's page's session (`worker.ts`). A session signed out or removed is still
- * let in here that long at most. The servers stop answering it at once, as its device is nobody's from then on
- * (`gone`), so all it still reaches is `/apps`, and app files' code.
- */
-export const BELIEVED = 60;
 /**
  * How long a browser's session lasts without being used, in seconds, as Google's and GitHub's do: Better Auth moves
  * its end on each day it's used, and one not used for this long ends and leaves the list of devices.
@@ -308,13 +302,10 @@ async function replaced(session: { token: string }, ctx: GenericEndpointContext 
   if (old && old !== session.token) await ctx.context.internalAdapter.deleteSession(old);
 }
 
-/**
- * Makes what changed of whose a device is, as a device that's let in, replaced or taken out, or a browser's sign-in that ended,
- * known on every server: each is told to ask again whose a device is, as it asks the edge (`whoseDevice`), after the
- * answer, as where none answers the relay waits 30 s for one. One that's off asks as it's back, and keeps nothing for
- * longer than five minutes (`core/runtime/src/serve/bindings.rs`).
- */
-async function gone() {}
+/** Bumps the edge's global access stamp and disconnects active sockets for any removed devices. */
+async function gone(devices?: string[]) {
+  await env.NETWORK?.accessChanged?.(devices?.length ? { devices } : undefined);
+}
 
 /**
  * Deletes the sessions that ended (`UNUSED`), which Better Auth otherwise deletes only as one is used again, and the
@@ -340,8 +331,9 @@ async function whoseDevice(device: string) {
 /** Makes `device` the user's, under `name`, from now on, and says which command ran it if it was run from a terminal. */
 async function place(adapter: Adapter, device: string, kind: Device["kind"], name: string, user: { id: string; name: string }, command?: string | null) {
   const [was] = await adapter.findMany<Device>({ model: "device", where: [{ field: "id", value: device }] });
-  if (was) await remove(adapter, was);
+  if (was) await adapter.delete({ model: "device", where: [{ field: "id", value: was.id }] });
   await adapter.create({ model: "device", data: { id: device, userId: user.id, kind, name, command: command ?? null, createdAt: new Date() }, forceAllowId: true });
+  await gone(was ? [was.id] : undefined);
 }
 
 /**
@@ -380,10 +372,10 @@ async function created(user: User) {
   await keepNetwork((await network()).icon?.png ?? null, false);
 }
 
-/** Makes a device nobody's, on every server. */
+/** Removes a device from D1, bumps the global access stamp, and drops its open sockets. */
 async function remove(adapter: Adapter, device: { id: string }) {
   await adapter.delete({ model: "device", where: [{ field: "id", value: device.id }] });
-  await gone();
+  await gone([device.id]);
 }
 
 /**
@@ -394,11 +386,12 @@ async function remove(adapter: Adapter, device: { id: string }) {
 async function removePerson(adapter: Adapter, user: User) {
   const mine = [{ field: "userId", value: user.id }];
   if (await joined(adapter, user)) await retire([user.name, ...JSON.parse(user.was ?? "[]")]);
-  for (const device of await adapter.findMany<Device>({ model: "device", where: mine })) await remove(adapter, device);
+  const removed = (await adapter.findMany<Device>({ model: "device", where: mine })).map((d) => d.id);
+  if (removed.length) await adapter.deleteMany({ model: "device", where: mine });
   for (const model of ["oauthRefreshToken", "oauthAccessToken", "oauthConsent", "session", "passkey", "invite", "account"])
     await adapter.deleteMany({ model, where: mine });
   await adapter.delete({ model: "user", where: [{ field: "id", value: user.id }] });
-  await gone();
+  await gone(removed);
   await env.OWN.remove(`people/${user.name}`);
   await removeAll(user.name);
   return user.called ?? user.name;
@@ -865,7 +858,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
     // The JWT plugin signs the tokens an assistant is given, and hands out none of its own. A device asks for its
     // answer at the token endpoint, which passes it on to `/device/token` once it's checked its signature.
     disabledPaths: ["/token", "/device/token"],
-    session: { expiresIn: UNUSED, freshAge: FRESH, cookieCache: { enabled: true, maxAge: BELIEVED } },
+    session: { expiresIn: UNUSED, freshAge: FRESH },
     // The name a person chose as they joined, which they can change: the one they're `users/<name>` by is chosen
     // for them, as they're invited, and never changes.
     user: {
@@ -933,7 +926,7 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
           },
         },
         // After, as a device is removed (`remove`): what servers copy is what's here.
-        delete: { after: gone },
+        delete: { after: async () => gone() },
       },
     },
     // Better Auth limits how often an address asks only where NODE_ENV says production, which a Worker's doesn't,
@@ -1128,8 +1121,8 @@ async function answer(adapter: Adapter, code: DeviceCode, user: { id: string; na
     ).bind(code.clientId, user.id, code.name, code.command ?? null, new Date().toISOString(), code.id, code.userId ?? null),
     DB.prepare(`update "deviceCode" set status = ?, "userId" = ?, "letInBy" = ? where ${waiting}`).bind(set.status, set.userId, set.letInBy, code.id, code.userId ?? null),
   ]);
-  // It may have been someone else's device until now, so servers ask again whose it is.
-  if (approved.meta.changes) await gone();
+  // Invalidate edge caches and drop any previous owner's socket if the device key was reassigned.
+  if (approved.meta.changes) await gone([code.clientId]);
   return approved.meta.changes === 1;
 }
 
@@ -1167,6 +1160,7 @@ async function inviteOwner(adapter: Adapter, origin: string, name: string, user:
   if (!user && !(await free(adapter, name))) return { error: USERNAME.test(name) ? `${name} is taken: someone has it, had it, or the network's addresses use it.` : RULE };
   const first = user ?? (await made(adapter, origin, name));
   await addOwner(first.id);
+  await gone();
   return { link: joinLink(origin, await invitation(adapter, first, INVITED_FOR)) };
 }
 
@@ -1514,6 +1508,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
     if (ask === "add_owner") await addOwner(person.id);
     else if ((await DB.prepare(`delete from owner where "userId" = ? and (select count(*) from owner) > 1`).bind(person.id).run()).meta.changes === 0 && (await owners()).includes(owner))
       return { error: `${owner} is the network's only owner. Make someone else one first.` };
+    await gone();
     return { owners: await owners() };
   }
   // The network's owners, as this edge keeps them, for any of its servers.
@@ -1753,6 +1748,7 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
   }
   if (ask === "revoke_grant") {
     const { meta } = await DB.prepare('delete from "grant" where id = ? and "userId" = ?').bind(String(about.id ?? ""), user.id).run();
+    if (meta.changes) await gone();
     return meta.changes ? { revoked: true } : { error: "That isn't one of your grants." };
   }
   if (ask === "remove_device") {

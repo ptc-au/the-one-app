@@ -1,6 +1,7 @@
 // The network's MCP front door on the edge: answers initialize, server/discover, ping, tools/list, tools/call,
 // tasks/*, resources/list|read, events/list|poll|subscribe|unsubscribe, one/event, and one/built directly on Workers.
 import tools from "./tools.json";
+import { invalidateAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
 import { signedBy, step } from "../ask.ts";
 import { build as readBuild } from "../deploy/code.ts";
@@ -368,6 +369,7 @@ async function scripted(env: Env, input: Input, who: Principal, link: boolean, n
   const inner: Input = { ...input, call: { id: input.call.id, method: "tools/call", params } };
   const tool = await found(env, who, name);
   const done = await outcome(env, inner, who, link, tool, params);
+  if (!("missing" in tool) && tool.def?.kind !== "query") invalidateAccessScope();
   return done.error ? mcp.failed(done.error.message, 2) : done.result;
 }
 

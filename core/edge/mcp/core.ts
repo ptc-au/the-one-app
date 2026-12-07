@@ -15,7 +15,6 @@ import { path } from "../search/search.ts";
 import type { Built } from "../deploy/deploy.ts";
 import {
   callCoreService,
-  clearPermissionsCache,
   DEVICE_EVENTS,
   firstOwner,
   heard,
@@ -187,7 +186,6 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
         }
         try {
           const result = mcp.answered(await callCoreService(env, serviceName, subtool, args, { ...whose, app: serviceName }));
-          if (serviceName === "permissions") clearPermissionsCache();
           if (serviceName === "soft-delete") clearDeployCache();
           return result;
         } catch (error) {

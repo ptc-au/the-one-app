@@ -10,7 +10,7 @@ import { Code, problem, status } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
 import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, sealedTo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
-import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
+import { asked, assistant, at, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
   fetch: (request: Request, _env, ctx) => said(() => handle(request, ctx)),
@@ -311,6 +311,10 @@ export class Who extends WorkerEntrypoint {
     const refused = await requireMcpAuth(auth, async (_, verified) => ((claims = verified), new Response()), { resource })(request);
     if (!claims) return { refused };
     const device = await assistant(claims.azp as string, claims.sub as string);
+    const challenge = `Bearer error="invalid_token", resource_metadata="${metadata}"`;
+    // Verify the assistant is still registered in D1 so removing it takes effect before its JWT expires.
+    const active = await DB.prepare("select 1 from device where id = ? and kind = 'assistant'").bind(device).first();
+    if (!active) return { refused: new Response(null, { status: 401, headers: { "www-authenticate": challenge } }) };
     // Its apps' files are at an address of their own too, for the page of an MCP App it shows, whose frame asks with
     // no token (`core/edge/mcp/mcp.ts`): signed with who it is, until its token ends.
     const shown: Shown = { device, who: claims.who as string, until: (claims.exp as number) * 1000 };
@@ -318,7 +322,7 @@ export class Who extends WorkerEntrypoint {
       device,
       who: shown.who,
       apps: await appsAddress(auth, shownAs(shown)),
-      challenge: `Bearer error="invalid_token", resource_metadata="${metadata}"`,
+      challenge,
     };
   }
 
@@ -385,13 +389,7 @@ interface Shown {
 }
 const shownAs = (shown: Shown) => `${ASSISTANT}${btoa(JSON.stringify(shown)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
 
-/**
- * The sessions of apps' pages this copy of the Worker found in the database, believed for `BELIEVED` seconds, or
- * until they end if that's sooner, as a cookie's session is: an app's page asks for each of its files.
- */
-const believed = new Map<string, { signed: Signed; until: number }>();
-
-/** Who an app's page's request is from, by the session signed into its address, `/apps/<session>.<signature>/…`. */
+/** Authenticates an app page request from `/apps/<session>.<signature>/...`, checking live D1 state. */
 async function appsSession(auth: Auth, url: URL): Promise<Signed | null> {
   const [session, hex = ""] = url.pathname.slice("/apps/".length).split("/")[0].split(".");
   const { adapter, internalAdapter, secret } = await auth.$context;
@@ -400,17 +398,14 @@ async function appsSession(auth: Auth, url: URL): Promise<Signed | null> {
   const now = Date.now();
   if (session.startsWith(ASSISTANT)) {
     const { device, who, until } = JSON.parse(atob(session.slice(ASSISTANT.length).replace(/-/g, "+").replace(/_/g, "/"))) as Shown;
-    return until > now ? { device, who } : null;
+    if (!(until > now)) return null;
+    const active = await DB.prepare("select 1 from device where id = ?").bind(device).first();
+    return active ? { device, who } : null;
   }
-  const known = believed.get(session);
-  if (known && known.until > now) return known.signed;
   const stored = await adapter.findOne<{ userId: string; expiresAt: Date }>({ model: "session", where: [{ field: "id", value: session }] });
   if (!stored || stored.expiresAt.getTime() < now) return null;
   const user = (await internalAdapter.findUserById(stored.userId))!;
-  const signed = { device: await browserDevice(session), who: who(user) };
-  for (const [gone, { until }] of believed) if (until <= now) believed.delete(gone);
-  believed.set(session, { signed, until: Math.min(now + BELIEVED * 1000, stored.expiresAt.getTime()) });
-  return signed;
+  return { device: await browserDevice(session), who: who(user) };
 }
 
 /**

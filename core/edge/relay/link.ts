@@ -126,6 +126,18 @@ export class DeviceLink extends DurableObject<Env> {
     if (at) this.#apply(at.socket, { kind: "cancel", id: at.id });
   }
 
+  /** Closes all active WebSockets for this device when it is removed from the network. */
+  disconnect(device: string) {
+    const sockets = this.ctx.getWebSockets();
+    for (const socket of sockets) {
+      this.#apply(socket, { kind: "close" });
+      socket.close(1008, "This device was removed.");
+    }
+    if (sockets.length) {
+      this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(device, false)).catch(() => {}));
+    }
+  }
+
   /** Sends a call's body, a frame at a time, and its end. */
   async #send(socket: WebSocket, id: number, body: ReadableStream<Uint8Array>) {
     for await (const chunk of body) {

@@ -2,6 +2,8 @@
 // plus device token verification (`admits`) and direct R2 bucket reads/writes.
 import { WorkerEntrypoint } from "cloudflare:workers";
 import { AwsClient } from "aws4fetch";
+import { bumpAccessStamp, currentAccessStamp, onAccessChange, syncAccessStamp, withAccessScope } from "./access.ts";
+import { durable } from "./durable.ts";
 import { front } from "./mcp/front.ts";
 import { originOf } from "./platform.ts";
 import { presence } from "./relay/common.ts";
@@ -62,11 +64,11 @@ async function forwardTraced(env: Env, message: string) {
 /** Service binding exposed to app edge Workers. */
 export class Network extends WorkerEntrypoint<Env> {
   admits(key: string, token: string | null): Promise<Admitted | null> {
-    return admits(this.env, key, token);
+    return withAccessScope(() => admits(this.env, key, token));
   }
 
   forward(message: string) {
-    return forwardTraced(this.env, message);
+    return withAccessScope(() => forwardTraced(this.env, message));
   }
 
   presence(keys: string[]) {
@@ -79,6 +81,17 @@ export class Network extends WorkerEntrypoint<Env> {
 
   unsigned(url: string, headers: HeadersInit): Response {
     return unsigned(new Request(url, { headers }));
+  }
+
+  /** Advances the global access stamp after a Sign-In change and drops active sockets for removed devices. */
+  async accessChanged(revoked?: { devices?: string[] }): Promise<void> {
+    await bumpAccessStamp(this.env);
+    const devices = revoked?.devices?.filter((d): d is string => typeof d === "string" && d.length > 0) ?? [];
+    if (!devices.length) return;
+    await Promise.allSettled([
+      ...devices.map((device) => durable(this.env.LINK, device, (link) => link.disconnect(device))),
+      durable(this.env.RELAY, "network", (relay) => relay.disconnect(devices)),
+    ]);
   }
 }
 
@@ -153,7 +166,7 @@ export const blob = (env: Env, key: string) => `${env.BUCKET}/${key.split("/").m
 
 type Admitted = { until: number };
 
-/** Verifies an edge-signed device token (with optional per-run attestation). */
+/** Verifies an edge-signed device token (with optional per-run attestation) and checks the device is still active. */
 export async function admits(env: Env, key: string, shown: string | null): Promise<Admitted | null> {
   const [token, device = key, attestation] = (shown ?? "").split(".");
   const { list, by, until, signature } = claims(token);
@@ -161,19 +174,21 @@ export async function admits(env: Env, key: string, shown: string | null): Promi
   if (!(until !== undefined && until > Date.now())) return null;
   if (device !== key && !(await signedBy(device, attestation, `one/run/1\n${key}`))) return null;
   if (!(await signedBy(by, signature, `one/token/1\n${device}\n${list}\n${until}`))) return null;
-  return by === (await edgeKey(env)) ? { until } : null;
+  if (by !== (await edgeKey(env))) return null;
+  if (env.WHO?.device && !(await cachedDevice(env, await originOf(env), device))) return null;
+  return { until };
 }
 
 let signer: string | undefined;
 const edgeKey = async (env: Env) => (signer ??= (await env.WHO?.machine?.())?.edge);
 
-/** Settled-value isolate caches (never caching Promises, avoiding cross-request I/O errors) to avoid paying a
- * `network-sign-in` Service Binding request or R2 read on every incoming request. */
+/** Settled-value isolate caches (never caching Promises, avoiding cross-request I/O errors),
+ * validated on every request against the globally consistent R2 access stamp (`access.ts`). */
 type CachedWho = { device: string; who: string; challenge?: string; session?: string; apps?: string; cookies?: string[] };
 type ListedWhoDevice = { id: string; who: string; name: string; command: string | null };
 
 const DEVICE_TTL = 5 * 60_000;
-const LIST_TTL = 60_000;
+const LIST_TTL = 5 * 60_000;
 const CACHE_CAP = 500;
 
 const deviceCache = new Map<string, { value: CachedWho; until: number }>();
@@ -181,47 +196,64 @@ let ownersCache: { value: string[]; until: number } | undefined;
 const devicesCache = new Map<string, { value: ListedWhoDevice[]; until: number }>();
 const deviceBlobCache = new Map<string, { value: Record<string, unknown>; until: number }>();
 
+onAccessChange(() => {
+  deviceCache.clear();
+  ownersCache = undefined;
+  devicesCache.clear();
+});
+
 function prune<V>(map: Map<string, { value: V; until: number }>, now: number) {
   if (map.size <= CACHE_CAP) return;
   for (const [k, v] of map) if (v.until <= now) map.delete(k);
   if (map.size > CACHE_CAP) map.clear();
 }
 
-/** Looks up which user owns `device` via `WHO.device`, caching positive results per isolate for 5 minutes. */
+/** Looks up which user owns `device` via `WHO.device`, cached per isolate while the global access stamp matches. */
 export async function cachedDevice(env: Env, origin: string, device: string): Promise<CachedWho | null> {
   if (!env.WHO?.device) return null;
+  const stamp = await syncAccessStamp(env);
   const now = Date.now();
   const key = `${origin}\0${device}`;
-  const hit = deviceCache.get(key);
-  if (hit && hit.until > now) return hit.value;
+  if (stamp !== null) {
+    const hit = deviceCache.get(key);
+    if (hit && hit.until > now) return hit.value;
+  }
   const found = await env.WHO.device(origin, device);
-  if (found) {
+  if (found && stamp !== null && currentAccessStamp() === stamp) {
     prune(deviceCache, now);
     deviceCache.set(key, { value: found, until: now + DEVICE_TTL });
   }
   return found;
 }
 
-/** Returns network owners via `WHO.owners`, cached per isolate for 60 s. */
+/** Returns network owners via `WHO.owners`, cached per isolate while the global access stamp matches. */
 export async function cachedOwners(env: Env): Promise<string[]> {
   if (!env.WHO?.owners) return [];
+  const stamp = await syncAccessStamp(env);
   const now = Date.now();
-  if (ownersCache && ownersCache.until > now) return ownersCache.value;
+  if (stamp !== null && ownersCache && ownersCache.until > now) return ownersCache.value;
   const found = (await env.WHO.owners()) ?? [];
-  ownersCache = { value: found, until: now + LIST_TTL };
+  if (stamp !== null && currentAccessStamp() === stamp) {
+    ownersCache = { value: found, until: now + LIST_TTL };
+  }
   return found;
 }
 
-/** Returns app devices via `WHO.devices`, cached per isolate for 60 s. */
+/** Returns app devices via `WHO.devices`, cached per isolate while the global access stamp matches. */
 export async function cachedDevices(env: Env, user?: string): Promise<ListedWhoDevice[]> {
   if (!env.WHO?.devices) return [];
+  const stamp = await syncAccessStamp(env);
   const now = Date.now();
   const key = user ?? "";
-  const hit = devicesCache.get(key);
-  if (hit && hit.until > now) return hit.value;
+  if (stamp !== null) {
+    const hit = devicesCache.get(key);
+    if (hit && hit.until > now) return hit.value;
+  }
   const found = (await env.WHO.devices(user)) ?? [];
-  prune(devicesCache, now);
-  devicesCache.set(key, { value: found, until: now + LIST_TTL });
+  if (stamp !== null && currentAccessStamp() === stamp) {
+    prune(devicesCache, now);
+    devicesCache.set(key, { value: found, until: now + LIST_TTL });
+  }
   return found;
 }
 
