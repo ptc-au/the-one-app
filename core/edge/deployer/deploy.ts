@@ -316,10 +316,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   if (kind === "logpush") {
     const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
     if (bucket) {
-      const bound = await telemetryPipelines(api, account, bucket, deploy.token).catch((err) => {
-        console.warn(`telemetryPipelines skipped: ${err instanceof Error ? err.message : String(err)}`);
-        return [];
-      });
+      const bound = await telemetryPipelines(api, account, bucket, deploy.token);
       pipelineBindings.push(...bound);
       if (pipelineBindings.length) tag = (await hex(`${tag} ${JSON.stringify(pipelineBindings)}`)).slice(0, 24);
     }
@@ -671,11 +668,12 @@ async function telemetryPipelines(api: Cloudflare, account: string, bucket: stri
       if (loc) tables[spec.table] = loc.replace(new RegExp(`^s3://${bucket}/`), "");
     }
     if (Object.keys(tables).length) {
-      await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/${bucket}/objects/telemetry/tables.json`, {
+      const put = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/${bucket}/objects/telemetry/tables.json`, {
         method: "PUT",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: JSON.stringify(tables),
-      }).catch(() => {});
+      });
+      if (!put.ok) throw new Error(`The bucket ${bucket} didn't take telemetry/tables.json (${put.status} ${await put.text()})`);
     }
   }
   return bindings;
