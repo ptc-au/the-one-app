@@ -33,7 +33,8 @@ permissions:
 env:
   RUST_VERSION: "1.99.1"
   BUN_VERSION: "1.4.4"
-  RCODESIGN_VERSION: "0.29.0"
+  # Not RCODESIGN_*: rcodesign reads every RCODESIGN_ variable as a setting of its own and refuses one it doesn't know.
+  APPLE_CODESIGN_VERSION: "0.29.0"
   JSIGN_VERSION: "7.6"
   APKTOOL_VERSION: "2.12.1"
   KEY_PUB: "3fd5f3516020dafc3690044ac56dceef578b1f162b72ec4687af2d764192d2f2"
@@ -451,7 +452,7 @@ jobs:
       - uses: mozilla-actions/sccache-action@v0.0.9
       - name: Install rcodesign
         run: |
-          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
             | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
           chmod +x "$RUNNER_TEMP/rcodesign"
       - name: Build and sign macOS binary
@@ -627,7 +628,7 @@ jobs:
           bun-version: ${{ env.BUN_VERSION }}
       - name: Install rcodesign and ImageMagick
         run: |
-          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
             | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
           chmod +x "$RUNNER_TEMP/rcodesign"
           brew install imagemagick
@@ -955,7 +956,7 @@ jobs:
           path: ios-plain
       - name: Install rcodesign and ImageMagick
         run: |
-          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${RCODESIGN_VERSION}/apple-codesign-${RCODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
+          curl -fsSL "https://github.com/indygreg/apple-platform-rs/releases/download/apple-codesign%2F${APPLE_CODESIGN_VERSION}/apple-codesign-${APPLE_CODESIGN_VERSION}-aarch64-apple-darwin.tar.gz" \
             | tar -xz --strip-components=1 -C "$RUNNER_TEMP"
           chmod +x "$RUNNER_TEMP/rcodesign"
           brew install imagemagick
