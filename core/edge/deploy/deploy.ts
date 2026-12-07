@@ -5,7 +5,7 @@
 // than one owner lists a name, the broadest is the one: the network's, a group's, then a user's (`listed.rs`).
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
-import { blobAt, keysAt } from "../network.ts";
+import { list, read } from "../bucket.ts";
 import { kept, listing, type Listing } from "./code.ts";
 import { CORE } from "../skills/core.ts";
 import * as skills from "../skills/skills.ts";
@@ -52,7 +52,7 @@ export class Deploy extends DurableObject<Env> {
   async #follow(): Promise<Indexed[]> {
     const chosen = new Map<string, { owner: string; listing: Listing }>();
     const owners = new Map<string, string[]>();
-    for (const key of await keysAt(this.env, PREFIX)) {
+    for (const key of await list(this.env, PREFIX)) {
       const at = key.lastIndexOf("/");
       const [owner, name] = [key.slice(PREFIX.length, at), key.slice(at + 1)];
       owners.set(name, [...(owners.get(name) ?? []), owner]);
@@ -87,7 +87,7 @@ export class Deploy extends DurableObject<Env> {
 
   /** Reads the source `owner`'s app `name` was deployed from at `code`, and holds its skills. */
   async #index(name: string, owner: string, code: string) {
-    const zip = await blobAt(this.env, `${kept(owner, name, code)}source.zip`);
+    const zip = await read(this.env, `${kept(owner, name, code)}source.zip`);
     const files = zip ? unzipSync(zip, { filter: (f) => skillFile(f.name) }) : {};
     this.ctx.storage.transactionSync(() => {
       const { sql } = this.ctx.storage;

@@ -330,29 +330,6 @@ export async function networkApp(env: Env, app: string, name: string): Promise<s
   return got.text();
 }
 
-/** What the bucket keeps at `key` (a whole key, as `network/deployed/<owner>/<name>`), or null where it keeps nothing. */
-export async function blobAt(env: Env, key: string): Promise<Uint8Array | null> {
-  const got = await bucket(env).fetch(blob(env, key));
-  if (got.status === 404) return null;
-  if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${key}`);
-  return new Uint8Array(await got.arrayBuffer());
-}
-
-/** The keys the bucket keeps that start with `prefix`, in its order. */
-export async function keysAt(env: Env, prefix: string): Promise<string[]> {
-  const keys: string[] = [];
-  for (let token: string | undefined; ; ) {
-    const url = new URL(env.BUCKET);
-    url.search = new URLSearchParams({ "list-type": "2", prefix, ...(token && { "continuation-token": token }) }).toString();
-    const got = await bucket(env).fetch(url);
-    if (!got.ok) throw new Error(`The bucket answered ${got.status} for a list of ${prefix}`);
-    const xml = await got.text();
-    for (const [, key] of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) keys.push(key!.replaceAll("&amp;", "&"));
-    token = /<NextContinuationToken>([^<]+)</.exec(xml)?.[1];
-    if (!token) return keys;
-  }
-}
-
 /**
  * The first key, in the bucket's order, that the network's own app `app` keeps under `prefix`, or null where it keeps
  * none: the oldest of what's named by when it was made, as GreptimeDB's telemetry waiting for a server to send it on is
