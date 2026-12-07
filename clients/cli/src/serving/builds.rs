@@ -18,7 +18,7 @@ pub(super) async fn fetched_program(client: &Client, one: &Value, program: &Path
         true => networks_build(client, build, &program).await?,
         false => unpacked(one, &program).await?,
     };
-    let started = checked(one, &new, &program).await;
+    let started = checked(&new, &program).await;
     if !started.as_ref().is_ok_and(|started| started.as_deref() == Some(build)) {
         started?;
         bail!("The build {build} of one doesn't start here.")
@@ -116,12 +116,12 @@ async fn unpacked(one: &Value, program: &Path) -> Result<PathBuf> {
 }
 
 /// Whether `program` is a network's own app's, which takes its network's own build of itself (`networks_build`),
-/// with its name and icon: on a Mac, a bundle that's another app's than the One App's (`bundle_of`), and on Windows, one
+/// with its name and icon: on a Mac, any app bundle (`bundle_of`), which updates as a whole, and on Windows, one
 /// its network's installer put in place, with its `network` beside it (`tooling/installers`). On Linux a network's own
 /// program is the platform's, as nothing of its network is in it, and its `network` stays beside it as it's replaced.
 pub(super) fn networks_own(program: &Path) -> bool {
     #[cfg(target_os = "macos")]
-    return bundle_of(program).is_some_and(|(_, another)| another);
+    return bundle_of(program).is_some();
     #[cfg(windows)]
     return program.with_file_name("network").exists();
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -131,12 +131,12 @@ pub(super) fn networks_own(program: &Path) -> bool {
     };
 }
 
-/// What an update replaces of `program`: on a Mac, a network's own app's whole bundle, as its network's disk image has
-/// it (`networks_build`), and otherwise the program alone.
+/// What an update replaces of `program`: on a Mac, its app's whole bundle, as its network's disk image has it
+/// (`networks_build`), and otherwise the program alone.
 pub(super) fn installed(program: &Path) -> Result<PathBuf> {
     let program = program.canonicalize()?;
     #[cfg(target_os = "macos")]
-    if let Some((contents, true)) = bundle_of(&program) {
+    if let Some(contents) = bundle_of(&program) {
         return Ok(contents.parent().context("a bundle is in a folder")?.to_owned());
     }
     Ok(program)
@@ -171,14 +171,14 @@ pub(super) fn remove(path: &Path) {
 
 /// The build the build `new` says it is, as `program` is to run it, once it's checked it may: on a Mac, signed by the
 /// platform for its bundle (`bundled`); on Windows, signed by whoever signed the program in place (`signed_alike`).
-async fn checked(one: &Value, new: &Path, program: &Path) -> Result<Option<String>> {
+async fn checked(new: &Path, program: &Path) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
-    return bundled(one, new, program).await;
+    return bundled(new, program).await;
     #[cfg(windows)]
     signed_alike(new, program).await?;
     #[cfg(not(target_os = "macos"))]
     return {
-        let _ = (one, program);
+        let _ = program;
         build_of(new).await
     };
 }
@@ -209,7 +209,6 @@ async fn entry(client: &Client, key: &str) -> Result<Option<Value>> {
         "size": found["size"],
         "sha256": found["sha256"],
         "signature": found["signature"],
-        "bundle": found["bundle"],
         "link": {"url": url},
     });
     signed(&name(), &build)?;
@@ -303,48 +302,16 @@ async fn networks_build(_: &Client, _: &str, _: &Path) -> Result<PathBuf> {
     bail!("A network's own app updates itself only on a Mac and on Windows.")
 }
 
-/// The One App's bundle but its program: its Info.plist, icon and seal, which each build of `one` is signed in
-/// (`tooling/release`), so an update replaces the program alone, as before it was signed. macOS runs a program signed in
-/// a bundle only as a bundle's program, with an Info.plist, and kills it anywhere else in it. These are the ones this
-/// build was made with, put in place for a build that publishes none of its own (`bundle_files`).
-#[cfg(target_os = "macos")]
-pub(super) const BUNDLE: &[(&str, &[u8])] = &[
-    ("Info.plist", include_bytes!("../../../app/macos/Contents/Info.plist")),
-    ("Resources/The One App.icns", include_bytes!("../../../app/macos/Contents/Resources/The One App.icns")),
-    ("_CodeSignature/CodeResources", include_bytes!("../../../app/macos/Contents/_CodeSignature/CodeResources")),
-];
-
-/// The files of the bundle the build `one` is signed in: the program is signed with its Info.plist's hash, so an Info.plist
-/// that changed with it must be the one the build says (`bundle` in its list, which `tooling/release` publishes, a file
-/// by its path in base64), and not the one the build that takes it was made with, which fails `codesign --verify`
-/// ("invalid Info.plist (plist or signature have been modified)", on Andre's Mac on 25 Nov 2026). The icon is too big to
-/// publish with it, so it's this build's, and a change to it goes out in a build signed without it first.
-#[cfg(target_os = "macos")]
-fn bundle_files(one: &Value) -> Result<Vec<(&'static str, Vec<u8>)>> {
-    BUNDLE
-        .iter()
-        .map(|(file, bytes)| match one["bundle"][*file].as_str() {
-            Some(published) => Ok((*file, data_encoding::BASE64.decode(published.as_bytes())?)),
-            None => Ok((*file, bytes.to_vec())),
-        })
-        .collect()
-}
-
 /// The platform's Apple Developer ID team, which signs every program it makes for a Mac, the One App's and each
 /// network's app's (`rcodesign sign`), as `KEY` is its key for every build: a program is put in a Mac's
 /// bundle only signed by it, for that bundle.
 #[cfg(target_os = "macos")]
 const TEAM: &str = "X96JC3HCV7";
 
-/// The `Contents` of the app bundle a Mac's `program` is the program of, if it's one, and whether the bundle is
-/// another app's than the One App's, as a network's own app is (`tooling/mac-app`), by its identifier.
+/// The `Contents` of the app bundle a Mac's `program` is the program of, if it's one.
 #[cfg(target_os = "macos")]
-pub(super) fn bundle_of(program: &Path) -> Option<(PathBuf, bool)> {
-    let contents = program.parent().filter(|folder| folder.ends_with("Contents/MacOS"))?.parent()?.to_owned();
-    let identifier = |info: Option<plist::Value>| Some(info?.into_dictionary()?.get("CFBundleIdentifier")?.as_string()?.to_owned());
-    let ours = identifier(plist::from_bytes(BUNDLE[0].1).ok());
-    let another = identifier(plist::Value::from_file(contents.join("Info.plist")).ok()).is_some_and(|its| Some(its) != ours);
-    Some((contents, another))
+pub(super) fn bundle_of(program: &Path) -> Option<PathBuf> {
+    Some(program.parent().filter(|folder| folder.ends_with("Contents/MacOS"))?.parent()?.to_owned())
 }
 
 /// The build `build` of a network's own app for a Mac: the whole app, from the network's installer for a Mac, its
@@ -382,33 +349,18 @@ async fn networks_build(client: &Client, build: &str, program: &Path) -> Result<
     Ok(new)
 }
 
-/// The build a Mac's build `new` says it is, as `program` is to run it, once macOS would: a network's whole app
-/// (`networks_build`) signed by the platform as this app, by its identifier, and notarised (`checked_app`); and a
-/// program alone run as the program of a copy of the bundle it's to be put in, once it's signed for it (`Checking`).
-/// The One App's bundle has the files the build is signed in (`bundle_files`) put in place once it's checked with them.
+/// The build a Mac's build `new` says it is, as `program` is to run it, once macOS would: an app's whole bundle
+/// (`networks_build`) signed by the platform as this app, by its identifier, and notarised (`checked_app`). A program
+/// that isn't in a bundle is only run.
 #[cfg(target_os = "macos")]
-pub(super) async fn bundled(one: &Value, new: &Path, program: &Path) -> Result<Option<String>> {
-    let Some((contents, another)) = bundle_of(program) else { return build_of(new).await };
-    if new.is_dir() {
-        checked_app(new, program)?;
-        let named = new.join("Contents/MacOS").join(program.file_name().context("a program has a name")?);
-        ensure!(named.exists(), "The network's app names its program otherwise now, so it's installed again from its download page.");
-        return build_of(&named).await;
+pub(super) async fn bundled(new: &Path, program: &Path) -> Result<Option<String>> {
+    if bundle_of(program).is_none() {
+        return build_of(new).await;
     }
-    let files = if another { Vec::new() } else { bundle_files(one)? };
-    let checking = Checking::new(new, program, &files)?;
-    // Only a build that's checked changes the bundle it's to run in, as the one in place runs from it until it's replaced.
-    for (file, bytes) in &files {
-        let path = contents.join(file);
-        if fs::read(&path).is_ok_and(|was| was == *bytes) {
-            continue;
-        }
-        fs::create_dir_all(path.parent().context("a file is in a folder")?)?;
-        let writing = path.with_file_name(format!(".{}.{}.new", path.file_name().context("a file has a name")?.to_string_lossy(), std::process::id()));
-        fs::write(&writing, bytes)?;
-        fs::rename(&writing, &path)?;
-    }
-    build_of(&checking.checked).await
+    checked_app(new, program)?;
+    let named = new.join("Contents/MacOS").join(program.file_name().context("a program has a name")?);
+    ensure!(named.exists(), "The app names its program otherwise now, so it's installed again from its download page.");
+    build_of(&named).await
 }
 
 /// Checks the app `new` is the app `program` is in, as macOS opens it: signed by the platform (`TEAM`) with the same
@@ -416,7 +368,7 @@ pub(super) async fn bundled(one: &Value, new: &Path, program: &Path) -> Result<O
 /// Gatekeeper, notarised (`spctl --assess`).
 #[cfg(target_os = "macos")]
 pub(super) fn checked_app(new: &Path, program: &Path) -> Result<()> {
-    let (contents, _) = bundle_of(program).context("a program in a bundle")?;
+    let contents = bundle_of(program).context("a program in a bundle")?;
     let info = plist::Value::from_file(contents.join("Info.plist"))?;
     let identifier = info.as_dictionary().and_then(|info| info.get("CFBundleIdentifier")?.as_string()).context("an app has an identifier")?;
     let requirement = format!("=identifier \"{identifier}\" and anchor apple generic and certificate leaf[subject.OU] = \"{TEAM}\"");
@@ -435,59 +387,6 @@ pub(super) fn checked_app(new: &Path, program: &Path) -> Result<()> {
     Ok(())
 }
 
-/// The program `new`, beside a Mac's `program`, checked as the program of a copy of the app bundle `program` is in
-/// (`Contents/Updates/<pid>.app`), its own files but the program copied as `ditto` copies a bundle: made only where
-/// it's signed by the platform for that bundle (`TEAM`), `codesign --verify --strict`, as macOS kills one that isn't
-/// there ("Code Signature Invalid"). It's put back beside `program` as it's dropped.
-#[cfg(target_os = "macos")]
-pub(super) struct Checking {
-    new: PathBuf,
-    checked: PathBuf,
-    contents: PathBuf,
-}
-
-#[cfg(target_os = "macos")]
-impl Checking {
-    pub(super) fn new(new: &Path, program: &Path, files: &[(&str, Vec<u8>)]) -> Result<Self> {
-        let (contents, _) = bundle_of(program).context("a program in a bundle")?;
-        let copy = contents.join("Updates").join(format!("{}.app", std::process::id()));
-        let checked = copy.join("Contents/MacOS").join(program.file_name().context("a program has a name")?);
-        fs::create_dir_all(checked.parent().context("a program is in a folder")?)?;
-        fs::rename(new, &checked)?;
-        let checking = Checking { new: new.to_owned(), checked, contents: contents.clone() };
-        for entry in fs::read_dir(&contents)?.flatten() {
-            if !["MacOS", "Updates"].contains(&entry.file_name().to_string_lossy().as_ref()) {
-                let copied = command("ditto").arg(entry.path()).arg(copy.join("Contents").join(entry.file_name())).output()?;
-                ensure!(copied.status.success(), "{}", String::from_utf8_lossy(&copied.stderr).trim());
-            }
-        }
-        for (file, bytes) in files {
-            let path = copy.join("Contents").join(file);
-            fs::create_dir_all(path.parent().context("a file is in a folder")?)?;
-            fs::write(path, bytes)?;
-        }
-        let requirement = format!("=anchor apple generic and certificate leaf[subject.OU] = \"{TEAM}\"");
-        let verified = command("codesign").args(["--verify", "--strict", "-R", &requirement]).arg(&copy).output()?;
-        ensure!(
-            verified.status.success(),
-            "It isn't signed by the platform for this app, so macOS would kill it there, and the one there is kept: {}",
-            String::from_utf8_lossy(&verified.stderr).trim()
-        );
-        Ok(checking)
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for Checking {
-    fn drop(&mut self) {
-        let _ = fs::rename(&self.checked, &self.new);
-        let updates = self.contents.join("Updates");
-        let _ = fs::remove_dir_all(updates.join(format!("{}.app", std::process::id())));
-        // Another's may be checking beside it, as the app and the server take a build at once.
-        let _ = fs::remove_dir(&updates);
-    }
-}
-
 /// The build the program `program` says it is (`one --version`), if it starts. It's run as `tar` is (`ran`), on a
 /// thread of its own and with a minute, and the one thread all of `one serve` runs on goes on meanwhile: a build of
 /// `one` that hangs as it starts fails the update that asked for it, saying so, where it held the server for hours.
@@ -502,7 +401,7 @@ pub async fn build_of(program: &Path) -> Result<Option<String>> {
     Ok(String::from_utf8_lossy(&output.stdout).split_whitespace().nth(1).map(str::to_owned))
 }
 
-/// Puts the build `new` in place of `program`, in one step: a program, or on a Mac a network's whole app, swapped with
+/// Puts the build `new` in place of `program`, in one step: a program, or on a Mac its whole app, swapped with
 /// the one there (`renamex_np`'s `RENAME_SWAP`, as Sparkle swaps an app), which then goes, at the same path, so its
 /// server's agent, its Dock icon and its link on the PATH find it as before. Windows replaces or removes no program
 /// that's running, but lets it be renamed: the one before is put aside under a name of its own (`one.<ms>.old`), as one
