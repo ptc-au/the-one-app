@@ -8,33 +8,34 @@ metadata:
   category: Developer tools
 ---
 
-The network's telemetry flows through Cloudflare Basin Pipelines (`one_traces`, `one_logs`, `one_metrics`) into
-Apache Iceberg tables in the network's R2 bucket (`__r2_data_catalog/`, indexed by `telemetry/tables.json`, 60 s roll,
-~90–100 s end-to-end visibility, 14-day snapshot expiration), and is queried with DuckDB (`env.TELEMETRY.query`) using
-the server's own R2 S3 credentials. During migration on a network whose pipelines aren't provisioned yet, queries fall
-back to GreptimeDB. The edge stamps client batches (`notifications/one/measured`) with the verified `one.for` and
-`one.device` and forwards them straight to the pipelines even while servers sleep; servers POST signed batches to
-`/telemetry/ingest`.
+The network's telemetry flows from its servers, clients and the edge, as OTLP, into GreptimeDB: a container of this
+app that runs beside the network's active server (`server/image/`). The runtime holds each batch a minute, writes it
+there while its server is the active one, and has the alert rules evaluated on it. It sleeps with its server, so a
+network asleep takes no telemetry until a call wakes it. Queries read what it wrote a minute or two ago, and it keeps
+14 days (the database `public`'s `ttl`).
 
     one greptimedb sql --sql "SELECT count(*) FROM opentelemetry_traces"
 
 `ptc greptimedb sql` for PTC's network. The answer is `results`, one per statement, each `columns` and `rows`, and
-`took_ms`. Queries run in DuckDB SQL with `TimeZone = 'UTC'`: `now() - INTERVAL '6 hours'`,
-`time_bucket(INTERVAL '1 hour', timestamp)`, `approx_quantile(x, 0.95)`, `json_extract_string(json, '$."key"')`,
-`epoch(timestamp)`. Non-owners read only `opentelemetry_traces`, `opentelemetry_logs`, and `opentelemetry_metrics`
-filtered to the apps they see or their own `one_for`, with `users/<name>` redacted to `users/…`.
+`took_ms`. Queries run in GreptimeDB's SQL (DataFusion): a time bucket is `date_bin(INTERVAL '1 hour', timestamp)`, a
+percentile `approx_percentile_cont(x, 0.95)`, a time in seconds `to_unixtime(timestamp)`, and a log's attribute
+`json_get_string(log_attributes, '["event.name"]')`. Non-owners read `opentelemetry_traces`, `opentelemetry_logs` and
+the metric tables by those names (`scope.ts`), only the rows of the apps they see or about them, with `users/<name>`
+redacted to `users/…`.
 
 ## Tables
 
 - `opentelemetry_traces`: a span a row. `timestamp`, `timestamp_end`, `duration_nano`, `trace_id`, `span_id`,
-  `parent_span_id`, `span_kind`, `span_name`, `span_status_code`, `span_status_message`, `service_name`,
-  `host_name`, `service_version`, `os_type`, `one_app`, `one_tool`, `one_outcome`, `one_for`, `one_device`,
-  `one_server`, `http_status_code`, `span_attributes` (JSON), `resource_attributes` (JSON), `span_events` (JSON).
+  `parent_span_id`, `span_kind`, `span_name`, `span_status_code`, `span_status_message`, `service_name`, and each span's
+  and each resource's attribute as a column of its own: `"span_attributes.one.tool"`, `"span_attributes.one.app"`,
+  `"span_attributes.one.outcome"`, `"span_attributes.http.response.status_code"`, `"resource_attributes.host.name"`,
+  `"resource_attributes.service.version"`. `span_events` and `span_links` are JSON.
 - `opentelemetry_logs`: `timestamp`, `observed_timestamp`, `trace_id`, `span_id`, `severity_number`, `severity_text`,
-  `body`, `event_name`, `service_name`, `host_name`, `one_app`, `one_for`, `one_device`, `log_attributes` (JSON),
-  `resource_attributes` (JSON).
-- `opentelemetry_metrics`: `timestamp`, `metric_name`, `value`, `le`, `service_name`, `host_name`, `one_app`,
-  `one_tool`, `one_outcome`, `one_for`, `one_device`, `attributes` (JSON).
+  `body`, `event_name`, `service_name`, and `log_attributes` and `resource_attributes`, JSON, whose keys are read with
+  `json_get_string(log_attributes, '["one.app"]')`.
+- One table per metric, named for it with `.` and `-` as `_`: `one_relay_devices`, `one_tool_duration_milliseconds_count`.
+  Each has `greptime_timestamp`, `greptime_value`, `le` for a histogram's buckets, and its resource attributes as columns
+  (`host_name`, `one_app`, `one_tool`, `one_outcome`, `one_for`, `one_device`).
 
 ## Questions
 
@@ -119,7 +120,7 @@ Which apps are slow to answer hooks, and which didn't:
 
 When and where each app's version started (a restart, an update, a deploy), newest first:
 
-    SELECT timestamp, "resource_attributes" AS server, log_attributes FROM opentelemetry_logs
+    SELECT timestamp, json_get_string(resource_attributes, '["host.name"]') AS server, log_attributes FROM opentelemetry_logs
     WHERE body LIKE '%: version %' AND timestamp > now() - INTERVAL '1 day' ORDER BY timestamp DESC LIMIT 20
 
 How much telemetry costs, in rows a minute:

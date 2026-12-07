@@ -80,15 +80,15 @@ export class Telemetry extends Actor<Bindings> {
     if (reader === null) return this.#sql(statement);
     if (/^\s*(show\s+tables|desc(ribe)?\s+(table\s+)?[\w."]+)\s*;?\s*$/i.test(statement)) return this.#sql(statement);
     const columns = (
-      await this.#greptimeSql("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'")
+      await this.#sql("SELECT table_name, column_name, data_type FROM information_schema.columns WHERE table_schema = 'public'")
     ).results[0]!.rows!.map(([table, column, type]) => ({ table: String(table), column: String(column), type: String(type) }));
     const nonce = hex(crypto.getRandomValues(new Uint8Array(16)));
     const scoped = Scope.query(statement, columns, reader.apps, reader.me, nonce);
     // Only the first statement is planned; what followed it ran read-only, and isn't answered.
-    const plan = (await this.#greptimeSql(`EXPLAIN VERBOSE ${scoped}`)).results[0];
+    const plan = (await this.#sql(`EXPLAIN VERBOSE ${scoped}`)).results[0];
     if (!plan?.rows) throw new RefusedError("One statement at a time: you read your telemetry with one SELECT");
     Scope.check(plan.rows, nonce);
-    return this.#greptimeSql(scoped);
+    return this.#sql(scoped);
   }
 
   /** Evaluates the alert rules once, as a batch of telemetry sent to GreptimeDB does. */
@@ -292,13 +292,8 @@ export class Telemetry extends Actor<Bindings> {
     }
   }
 
-  // Keep reads on GreptimeDB during dual-write verification until Iceberg matches GreptimeDB's hourly volume.
+  // Runs `statement` as the read-only user on the GreptimeDB container.
   async #sql(statement: string): Promise<QueryResult & { took_ms: number }> {
-    return this.#greptimeSql(statement);
-  }
-
-  // Runs SQL as the read-only user on the GreptimeDB container (expand fallback).
-  async #greptimeSql(statement: string): Promise<QueryResult & { took_ms: number }> {
     if (!this.#container || !holds({ by: this.env.NETWORK.self, until: this.#until }, this.env.NETWORK.self, Date.now())) {
       throw new StartingError(this.#failed);
     }
