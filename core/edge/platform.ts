@@ -338,15 +338,20 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
 
 /** `env.APPS.call`: calls another deployed app or one of One Core's own services (`core/runtime/src/serve/platform.rs`). */
 export async function appsCall(env: Env, app: string, tool: string, args: Json, who: Whose, callerApp: string, reading = false): Promise<unknown> {
-  const { apps } = await deployDo(env, (d) => d.apps());
-  const built = apps.find((a) => a.name === app);
-  const mutation = built ? toolOf(built, tool)?.kind === "mutation" : isCoreMutation(app, tool);
-  if (reading && mutation) throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
   const caller = normalizedCaller(who);
   const withApp: Whose = {
     ...who,
     caller: caller.kind === "person" || caller.kind === "housekeeping" ? { ...caller, app: callerApp } : caller,
   };
+  if (app === "permissions" || app === "soft-delete" || app === "encryption" || app === "vault") {
+    if (reading && isCoreMutation(app, tool)) throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
+    return callCoreService(env, app, tool, args, withApp);
+  }
+  const { apps } = await deployDo(env, (d) => d.apps());
+  const built = apps.find((a) => a.name === app);
+  if (reading && built && toolOf(built, tool)?.kind === "mutation") {
+    throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
+  }
   if (built) {
     if ((await new Viewer(env, withApp.subject).sees(built)) === null) throw refused(`There's no tool ${app}_${tool}.`);
     const def = toolOf(built, tool);
@@ -366,9 +371,6 @@ export async function appsCall(env: Env, app: string, tool: string, args: Json, 
       }
     }
     return value;
-  }
-  if (app === "permissions" || app === "soft-delete" || app === "encryption" || app === "vault") {
-    return callCoreService(env, app, tool, args, withApp);
   }
   throw refused(`There's no tool ${app}_${tool}.`);
 }

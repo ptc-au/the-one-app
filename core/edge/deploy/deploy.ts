@@ -5,6 +5,7 @@
 // than one owner lists a name, the broadest is the one: the network's, a group's, then a user's (`listed.rs`).
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
+import CORE_TOOLS from "../../runtime/src/serve/tools.json";
 import { list, read as readBucket } from "../bucket.ts";
 import { readBlob } from "../network.ts";
 import { build, kept, listing, type Listing } from "./code.ts";
@@ -16,6 +17,8 @@ import { Refused } from "./build.ts";
 import { core, deploy, repoOf, type CoreListed, type Deploy as Ask } from "./ship.ts";
 
 const PREFIX = "network/deployed/";
+/** Namespaces owned by One Core (`core/runtime/src/serve/listed.rs`'s `owns_namespace`): never served from `network/deployed/`. */
+const CORE_NAMESPACES = new Set((CORE_TOOLS as { _meta?: { app?: string } }[]).map((t) => t._meta?.app).filter((a): a is string => typeof a === "string"));
 /** How long what the bucket lists is believed, in milliseconds, where nothing says it changed. */
 const FRESH = 30_000;
 const RANK: Record<string, number> = { network: 0, groups: 1, users: 2 };
@@ -107,6 +110,7 @@ export class Deploy extends DurableObject<Env> {
     for (const key of await list(this.env, PREFIX)) {
       const at = key.lastIndexOf("/");
       const [owner, name] = [key.slice(PREFIX.length, at), key.slice(at + 1)];
+      if (CORE_NAMESPACES.has(name)) continue;
       owners.set(name, [...(owners.get(name) ?? []), owner]);
     }
     for (const [name, of] of owners) {
