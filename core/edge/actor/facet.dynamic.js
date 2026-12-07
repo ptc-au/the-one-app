@@ -7,6 +7,7 @@
 import { DurableObject } from "cloudflare:workers";
 import * as ns from "./index.js";
 import { Actor, RefusedError, StatusError, ToolResult } from "one";
+import { takeMove } from "move";
 
 /** The app's database Actor class: the one `defineApp({ database })` names, or the one Actor class it exports. */
 const Database = ns.app?.database ?? Object.values(ns).find((v) => typeof v === "function" && v.prototype instanceof Actor);
@@ -187,6 +188,11 @@ export class App extends DurableObject {
     } catch (e) {
       return { error: failure(e) };
     }
+  }
+
+  /** Takes in a message of a move of the Actor's database (`move.dynamic.js`), whose alarm is the Durable Object's. */
+  move(message, alarm) {
+    return takeMove({ sql: this.ctx.storage.sql, transactionSync: (f) => this.ctx.storage.transactionSync(f), setAlarm: (t) => alarm.set(t) }, message);
   }
 
   /** A call of the app's query, mutation, schedule or webhook `name`, for `subject`, by `caller`. */

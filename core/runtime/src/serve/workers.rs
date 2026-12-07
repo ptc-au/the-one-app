@@ -6,7 +6,8 @@
 //! (`one/platform`), until those move to the edge too. `apps_workers` moves an Actor there or back; its data stays
 //! where it was, which the `data move` tool copies.
 use super::{Principal, Server, Served};
-use crate::database::bucket::{BucketStore, WriteStatus};
+use crate::database::bucket::{BucketStore, Codec, WriteStatus};
+use crate::database::export;
 use crate::node::Answer;
 use futures::FutureExt;
 use futures::future::BoxFuture;
@@ -125,4 +126,100 @@ impl Server {
         *self.workers.write().unwrap() = workers;
         Ok(json!({ "app": name, "actor": actor, "on": on, "workers": names }))
     }
+
+    /// `apps_move_data`: copies `app`'s database for `subject` from the bucket into its Durable Object on Workers
+    /// (`core/edge/actor/move.dynamic.js`), verifies it there row by row, then runs the Actor on Workers
+    /// (`apps_workers`), for one of the network's owners. The bucket's copy is never changed, so `apps_workers` with
+    /// `on: false` goes back to it. A write this server's runtime logged while it copied is behind: it copies again,
+    /// and says what's behind once it has switched.
+    pub(super) async fn move_data_tool(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<Value, String> {
+        if !who.actor.as_deref().is_some_and(|a| self.config.owners.iter().any(|o| o == a)) {
+            return Err(refused("Only the network's owners move its apps' data"));
+        }
+        let name = args["app"].as_str().unwrap_or_default();
+        let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
+        let database = crate::bindings::DatabaseOf::of(&served.described["app"]).map_err(refused)?;
+        if database.encrypted.is_some() {
+            return Err(refused(format!("{name}'s database is encrypted, which Workers doesn't open yet")));
+        }
+        let actor = actor(&served, args["subject"].as_str().or(who.subject.as_deref()));
+        let prefix = format!("{actor}/own/{name}/");
+        let bucket = Arc::new(super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone()));
+        let (address, secret) = (self.config.address.clone(), self.secret().map_err(refused)?);
+        let address = address.ok_or_else(|| refused("This network has no edge"))?;
+        let post = |message: Value| {
+            let (address, secret) = (address.clone(), secret.clone());
+            let body = json!({ "app": name, "name": actor, "code": served.code, "subject": args["subject"].as_str().or(who.subject.as_deref()).filter(|_| actor != "network"), "message": message }).to_string();
+            async move {
+                let (status, answer) = crate::bindings::edge::run(&address, "/network/move", body, &secret, "network").await?;
+                match (status, answer["failed"].as_str()) {
+                    (200, None) => Ok(answer),
+                    (_, why) => Err(format!("the network's edge answered {status}: {}", why.unwrap_or("")))
+                }
+            }
+        };
+        let mut copied = 0;
+        for _ in 0..3 {
+            // Reads the database as of the log's end, into a SQLite file of this server's scratch space.
+            let (b, p) = (bucket.clone(), prefix.clone());
+            let (read, manifest, file) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+                let file = tempfile_in_scratch();
+                let read = export::read(&*b, &p, &Codec::Plain, &file)?;
+                let db = rusqlite::Connection::open(&file)?;
+                let manifest = export::manifest(&db)?;
+                export::check(&manifest)?;
+                Ok((read, manifest, file))
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))?;
+            let from = format!("{prefix}@{}:{}", read.number, &manifest.schema_sha256[..16]);
+            let began = post(json!({ "op": "begin", "from": from, "manifest": manifest })).await?;
+            if began["done"] != true {
+                let (sender, mut messages) = tokio::sync::mpsc::channel::<Value>(4);
+                let (manifest, next, path) = (Arc::new(manifest), began["next"].clone(), file.clone());
+                let producer = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                    let db = rusqlite::Connection::open(&path)?;
+                    for table in &manifest.tables {
+                        let first = next[&table.name].as_u64().unwrap_or(0);
+                        export::rows(&db, table, first, |m| Ok(sender.blocking_send(m)?))?;
+                    }
+                    Ok(())
+                });
+                while let Some(message) = messages.recv().await {
+                    post(json!({ "op": "rows", "from": from, "message": message })).await?;
+                }
+                producer.await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
+                let finished = post(json!({ "op": "finish", "from": from })).await?;
+                if finished["ok"] != true {
+                    return Err(format!("{name}'s copy on Workers doesn't match the bucket's: {finished}"));
+                }
+            }
+            let _ = std::fs::remove_file(&file);
+            copied = read.number;
+            let (b, p) = (bucket.clone(), prefix.clone());
+            let end = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
+                let file = tempfile_in_scratch();
+                let end = export::read(&*b, &p, &Codec::Plain, &file)?.number;
+                let _ = std::fs::remove_file(&file);
+                Ok(end)
+            })
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| format!("{e:#}"))?;
+            if end == copied {
+                break;
+            }
+        }
+        let mut switched = self.workers_tool(&json!({ "app": name, "subject": args["subject"], "on": true }), who).await?;
+        switched["copied"] = json!(copied);
+        Ok(switched)
+    }
+}
+
+/// A file name in this server's scratch space for a database being read out.
+fn tempfile_in_scratch() -> std::path::PathBuf {
+    let mut id = [0u8; 8];
+    getrandom::fill(&mut id).expect("the OS has randomness");
+    std::env::temp_dir().join(format!("move-{}.sqlite", hex::encode(id)))
 }

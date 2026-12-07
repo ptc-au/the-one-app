@@ -615,6 +615,30 @@
   }
  },
  {
+  "name": "apps_move_data",
+  "description": "Copies an app's data for whoever it's for from the network's bucket into its Durable Object on Cloudflare Workers, checks\nevery table there row by row, then runs the app's code for them on Workers (`apps_workers`). The bucket's copy is never\nchanged: `apps_workers` with `on` false goes back to it. One of the network's owners chooses it.\n",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The name it runs by"
+    },
+    "subject": {
+     "type": "string",
+     "description": "Whose data: users/<name>, groups/<name> or network. Yours where it's left out; the network's for an app whose data is the network's"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
+  }
+ },
+ {
   "name": "apps_workers",
   "description": "Runs an app's code for whoever it's for on Cloudflare Workers, with their data in a Durable Object of its own, or back on\nthe network's servers. Only its code moves: data it kept before stays where it was, so this is for an app with nothing kept\nfor them yet, or once its data is copied. One of the network's owners chooses it.\n",
   "inputSchema": {

@@ -62,6 +62,10 @@ impl Server {
                     Err(why) => mcp::failure(&why),
                 }
             }
+            "apps_move_data" => match self.move_data_tool(args, who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => mcp::failure(&why),
+            },
             "apps_workers" => match self.workers_tool(args, who).await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),

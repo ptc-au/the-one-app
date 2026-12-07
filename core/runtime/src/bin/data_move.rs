@@ -1,23 +1,22 @@
 //! Moves Actors' databases from the bucket (log and snapshots, `core/runtime/src/database`) into Durable Objects'
-//! SQLite (`core/edge/data-move.ts` takes them in). It reads as a server opens a database and changes nothing in the
+//! SQLite (`core/edge/actor/move.dynamic.js` takes them in). It reads as a server opens a database and changes nothing in the
 //! bucket.
 //!
 //!     data-move list    --bucket <url> --keys <file> [--root <prefix>]
 //!     data-move dry-run --bucket <url> --keys <file> [--root <prefix>] [--only <app>]
-//!     data-move move    --bucket <url> --keys <file> --prefix <actor's prefix> --to <url> --token <file>
 //!
 //! `--keys` names a file of `ACCESS_KEY_ID=` and `SECRET_ACCESS_KEY=` lines. `dry-run` reads every Actor into a
 //! scratch file, loads it into a SQLite of its own (a copy) and says its size, its rows and what failed.
-//! `move` sends one Actor's database to `--to` (its Durable Object's address) as messages: `begin`, `rows`, `finish`.
+//! The move itself is the server's `apps_move_data`.
 use anyhow::{Context, Result, bail};
 use runtime::database::bucket::{Codec, S3Bucket};
 use runtime::database::export::{self, Manifest, Unreadable};
-use serde_json::{Value, json};
+use serde_json::json;
 use std::collections::HashMap;
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let command = args.next().context("list, dry-run or move")?;
+    let command = args.next().context("list or dry-run")?;
     let mut flags = HashMap::new();
     while let Some(flag) = args.next() {
         flags.insert(flag.trim_start_matches("--").to_string(), args.next().with_context(|| format!("{flag} needs a value"))?);
@@ -70,43 +69,6 @@ fn main() -> Result<()> {
             }
             let _ = std::fs::remove_dir_all(&scratch);
             println!("{}", json!({ "total_bytes": total, "failed": failed }));
-        }
-        "move" => {
-            let prefix = flag("prefix")?;
-            let to = flag("to")?;
-            let token = std::fs::read_to_string(flag("token")?)?.trim().to_string();
-            let scratch = std::env::temp_dir().join(format!("data-move-{}", std::process::id()));
-            std::fs::create_dir_all(&scratch)?;
-            let file = scratch.join("copy.sqlite");
-            let result = (|| {
-                let (read, manifest) = inspect(&bucket, &prefix, &file)?;
-                let db = rusqlite::Connection::open(&file)?;
-                let from = format!("{prefix}@{}:{}", read.number, &manifest.schema_sha256[..16]);
-                let send = |message: Value| -> Result<Value> {
-                    let mut res = ureq::post(&to)
-                        .header("Authorization", format!("Bearer {token}"))
-                        .header("Content-Type", "application/json")
-                        .send(serde_json::to_vec(&message)?)?;
-                    Ok(serde_json::from_str(&res.body_mut().read_to_string()?)?)
-                };
-                let began = send(json!({ "op": "begin", "from": from, "manifest": manifest }))?;
-                if began["done"] == true {
-                    return Ok(json!({ "prefix": prefix, "done": true, "from": from, "already": true }));
-                }
-                for table in &manifest.tables {
-                    let next = began["next"][&table.name].as_u64().unwrap_or(0);
-                    export::rows(&db, table, next, |m| send(json!({ "op": "rows", "from": from, "message": m })).map(|_| ()))?;
-                }
-                let finished = send(json!({ "op": "finish", "from": from }))?;
-                if finished["ok"] != true {
-                    bail!("the copy doesn't match: {finished}");
-                }
-                // What the source's log reached while this ran: entries it hasn't copied.
-                let behind = export::read(&bucket, &prefix, &Codec::Plain, &scratch.join("again.sqlite"))?.number - read.number;
-                Ok(json!({ "prefix": prefix, "done": true, "from": from, "behind": behind, "tables": manifest.tables.len() }))
-            })();
-            let _ = std::fs::remove_dir_all(&scratch);
-            println!("{}", result?);
         }
         other => bail!("no command {other}"),
     }

@@ -80,6 +80,13 @@ export default {
       }));
       return Response.json(answer);
     }
+    // A message of a move of an Actor's database to Workers (`apps_move_data`).
+    if (pathname === "/network/move" && request.method === "POST") {
+      if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers move its apps' Actors");
+      const call: { app: string; name: string; code: string; subject: string | null; message: unknown } = JSON.parse(body);
+      const answer = await durable(env.ACTORS, `${call.app}/${call.name}`, (actor) => actor.move(call)).catch((error: Error) => ({ failed: error.message }));
+      return Response.json(answer);
+    }
     return problem(404, "The network's active server is at /network/server");
   },
 } satisfies ExportedHandler<Env>;

@@ -7,6 +7,7 @@
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { forward } from "../origin.ts";
 import FACET from "./facet.dynamic.js";
+import MOVE from "./move.dynamic.js";
 import ONE from "./one.dynamic.js";
 
 /** Who a call is by, as the server says it (`one.d.ts`'s `Caller`): a person's, a sharing link's, or housekeeping. */
@@ -66,6 +67,7 @@ class Alarm extends RpcTarget {
 /** The facet's RPC, as `facet.dynamic.js` gives it. */
 type Facet = {
   call(call: Omit<ActorCall, "app" | "code" | "name" | "export"> & { name: string }, platform: Fetcher, alarm: Alarm): Promise<Answer>;
+  move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
   runAlarm(call: { subject: string | null }, platform: Fetcher, alarm: Alarm): Promise<Answer>;
 };
 
@@ -85,6 +87,13 @@ export class AppActor extends DurableObject<Env> {
       this.#platform({ app: call.app, subject: call.subject, actor: actorOf(call.caller) }),
       new Alarm(this.ctx.storage),
     );
+  }
+
+  /** A message of a move of the Actor's database from the bucket (`move.dynamic.js`), which its facet takes in. */
+  async move(call: { app: string; code: string; subject: string | null; message: unknown }): Promise<Record<string, unknown>> {
+    if (this.#actor?.code !== call.code) await this.ctx.storage.put("actor", (this.#actor = { app: call.app, code: call.code, subject: call.subject }));
+    const whose = { app: call.app, subject: call.subject, actor: null };
+    return this.#facet(call.app, call.code, whose).move(call.message, new Alarm(this.ctx.storage));
   }
 
   /** The app's database Actor's alarm, as housekeeping. */
@@ -108,7 +117,7 @@ export class AppActor extends DurableObject<Env> {
     const worker = this.env.LOADER.get(id, async () => ({
       compatibilityDate: COMPATIBILITY,
       mainModule: "facet.js",
-      modules: { "facet.js": FACET, one: { js: ONE }, ...(await this.#built(whose)) },
+      modules: { "facet.js": FACET, one: { js: ONE }, move: { js: MOVE }, ...(await this.#built(whose)) },
       // It reaches the internet only through `env.FETCH`, the server's, which adds a Vault item's secret.
       globalOutbound: null,
     }));
