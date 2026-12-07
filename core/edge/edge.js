@@ -305,6 +305,10 @@ const bundle = async (/** @type {string} */ out, /** @type {string} */ config, /
     cpSync(resolve(from, database.migrations_dir), `${at}/migrations/${database.binding}`, { recursive: true });
     return { ...database, migrations_dir: `migrations/${database.binding}` };
   });
+  // Its sandboxes' images, which its package says by class and folder (`containers`) and `tooling/publish-images`
+  // publishes: named as published, for the deploy to copy to the account's registry. A local network has none.
+  const images = existsSync(`${from}/package.json`) ? (await Bun.file(`${from}/package.json`).json()).containers : undefined;
+  if (images && what !== "dev") shipped.containers = await Promise.all(Object.entries(images).map(async ([class_name, folder]) => ({ name: folder, class_name, image: await Bun.file(`${from}/${folder}/published.json`).json() })));
   await Bun.write(`${at}/wrangler.jsonc`, JSON.stringify(shipped, null, 2));
   return { at, shipped, d1 };
 };
@@ -345,7 +349,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   // it changes nothing of as it is.
   const hash = new Bun.CryptoHasher("sha256").update(JSON.stringify(shipped));
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
-  listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), d1 });
+  listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), d1, containers: Boolean(shipped.containers) });
 };
 for (const worker of [...all, [serverConfig, server, "server", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
 await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));

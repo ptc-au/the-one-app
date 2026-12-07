@@ -1,0 +1,12 @@
+{
+  "name": "network-containers",
+  "main": "worker.ts",
+  "compatibility_date": "2026-11-01",
+  // The Sandbox SDK reads Linux error names through node:os.
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  // A sandbox is a Durable Object and the Container it starts, from the image in `sandbox/` (`package.json`'s
+  // `containers`), which the deploy copies into the account's registry and names here (`../../../core/edge/deployer/deploy.ts`).
+  "exports": { "Sandbox": { "type": "durable-object", "storage": "sqlite" } },
+  "durable_objects": { "bindings": [{ "name": "SANDBOX", "class_name": "Sandbox" }] }
+}

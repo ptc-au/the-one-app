@@ -44,6 +44,8 @@ interface Built {
   kind: "logpush" | "part" | "edge" | "server" | "deployer";
   tag: string;
   d1: string[];
+  /** Whether it has sandboxes' images to copy to the account's registry (`partImages`). */
+  containers: boolean;
 }
 
 /** What Cloudflare says is live of a Worker: its active version, the share of traffic it takes, its tag and its build (`VERSION`). */
@@ -123,6 +125,8 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
     for (const worker of workers) {
       if (worker.kind === "deployer") continue;
       if (worker.kind === "server") await upload(worker).catch(unfinishedBy(unfinished, "The Cloudflare server isn't deployed"));
+      // A part with images as the Cloudflare server has, which GitHub's release has to serve: the network's edge goes on without it.
+      else if (worker.containers) await upload(worker).catch(unfinishedBy(unfinished, `${worker.name} isn't deployed`));
       else await upload(worker);
     }
     const why = await step("check", () => checked(api, plan, at, deployed));
@@ -138,7 +142,8 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   // The registry keeps only the images the Cloudflare server's live Worker and the version before it name: those it
   // pushed for this deploy are named now, and no other deploy runs at once.
   const server = workers.find(({ kind }) => kind === "server");
-  if (server) await timed("prune registry", () => pruned(api, plan.account.id, server.name)).catch(unfinishedBy(unfinished, "The account's image registry isn't pruned"));
+  if (server) await timed("prune registry", () => pruned(api, plan.account.id, server.name, [server.name, `${server.name}-apps`])).catch(unfinishedBy(unfinished, "The account's image registry isn't pruned"));
+  for (const part of workers.filter(({ containers }) => containers)) await timed(`prune ${part.name}'s images`, () => pruned(api, plan.account.id, part.name, [part.name])).catch(unfinishedBy(unfinished, `${part.name}'s images aren't pruned`));
   // The network's deployer once the edge is live, as this deploy may be running in it. So a change to this file first
   // runs in the release after its own (6 Dec: a one-time step ran a release late), and a deploy that fails leaves it.
   const deployer = workers.find(({ kind }) => kind === "deployer");
@@ -327,6 +332,11 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   // The release is read only for a Worker that's deployed.
   const files = await deploy.files(folder);
   const config = JSON.parse(decoded(files.get(`${folder}wrangler.jsonc`))!);
+  if (config.containers) {
+    const images = await partImages(api, plan, name, config.containers, config.exports ?? {});
+    containers = images.containers;
+    exports = images.exports;
+  }
   exports ??= config.exports;
   if (kind === "edge" || kind === "server") {
     // The edge reaches the network's servers at its tunnel's address (`origin.ts`), and the Cloudflare server's container
@@ -822,6 +832,33 @@ async function serverImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: s
 }
 
 /**
+ * A part's containers (`containers` in the config `edge.js` ships), each from the image `tooling/publish-images` published
+ * for its folder, copied the first time from GitHub's release to the account's registry, as an OCI archive
+ * (`archived`), tagged by what it was built from and named by its digest, as a container of Cloudflare's `durable_object`
+ * scheduling policy takes no image from another registry. Gives its containers and its Durable Object classes' exports, each with its container.
+ */
+async function partImages(api: Cloudflare, plan: Plan, name: string, wanted: { name: string; class_name: string; image: { hash: string; url: string } }[], exported: Record<string, object>) {
+  const account = plan.account.id;
+  const { username, password } = await api.ask(`/accounts/${account}/containers/registries/registry.cloudflare.com/credentials`, { method: "POST", body: JSON.stringify({ expiration_minutes: 30, permissions: ["push", "pull"] }) });
+  const registry = new Registry(`https://registry.cloudflare.com/v2/${account}/${name}`, `Basic ${btoa(`${username}:${password}`)}`);
+  const containers: { name: string; class_name: string; images: Record<string, string> }[] = [];
+  const exports: Record<string, object> = { ...exported };
+  for (const { name: container, class_name, image } of wanted) {
+    const tag = image.hash.slice(0, 16);
+    const digest =
+      (await registry.has(tag)) ??
+      (await archived(registry, tag, async () => {
+        const answer = await fetch(image.url);
+        if (!answer.ok || !answer.body) throw new Error(`${name}'s image ${image.url} isn't there (${answer.status})`);
+        return answer.body;
+      }));
+    containers.push({ name: container, class_name, images: { [container]: `registry.cloudflare.com/${account}/${name}@${digest}` } });
+    exports[class_name] = { ...exported[class_name], container };
+  }
+  return { containers, exports };
+}
+
+/**
  * The apps' container images, each by its name in the Cloudflare server's Worker (`app-<id>`) and its reference in `registry`,
  * where it's copied the first time from the network's bucket, which keeps
  * each as an OCI archive, `containers/<id>.tar`. An image no live Worker names any more goes from the registry
@@ -961,7 +998,7 @@ export async function untar(stream: ReadableStream<Uint8Array>, each: (path: str
  * its live deployment nor the one before names (`unused`), as `wrangler containers images delete` does: each tag, then
  * Cloudflare's garbage collection of the layers (the account's limit is in `checks/assumptions.ts`, `registry-size`).
  */
-async function pruned(api: Cloudflare, account: string, name: string) {
+async function pruned(api: Cloudflare, account: string, name: string, repositories: string[]) {
   const deployments = (await api.ask(`/accounts/${account}/workers/scripts/${name}/deployments`)).deployments as { versions: { version_id: string }[] }[];
   const named = new Map<string, string[]>();
   const images = async (version: string) => {
@@ -976,7 +1013,7 @@ async function pruned(api: Cloudflare, account: string, name: string) {
   const { username, password } = await api.ask(`/accounts/${account}/containers/registries/registry.cloudflare.com/credentials`, { method: "POST", body: JSON.stringify({ expiration_minutes: 30, permissions: ["push", "pull"] }) });
   const authorization = `Basic ${btoa(`${username}:${password}`)}`;
   let deleted = 0;
-  for (const repository of [name, `${name}-apps`]) {
+  for (const repository of repositories) {
     const registry = new Registry(`https://registry.cloudflare.com/v2/${account}/${repository}`, authorization);
     // Each tag with its digest. A `sha256:` tag is Cloudflare's own (an artifact it made for an image, which a delete refuses: 409), not one to delete.
     const tags = (await Promise.all((await registry.tags()).filter((tag) => !tag.startsWith("sha256:")).map(async (tag) => [tag, await registry.has(tag)] as const))).filter((pair): pair is [string, string] => pair[1] !== null);
