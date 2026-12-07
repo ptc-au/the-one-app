@@ -12,7 +12,7 @@ import { durable } from "../durable.ts";
 import * as bucket from "../bucket.ts";
 import { ask, Refused } from "./secrets.ts";
 import { Failure, SCHEMA, refused, statusError, type Sql } from "./items.ts";
-import { expire, nextAlarm, resealContents, tool, whoOf, type Call, type Context, type Host, type Who } from "./tools.ts";
+import { expire, nextAlarm, tool, whoOf, type Call, type Context, type Host, type Who } from "./tools.ts";
 
 /** The answer to a call: its value, or why it failed, as the server's Rust says a refusal. */
 export type Answer = { value: unknown } | { error: string };
@@ -22,6 +22,7 @@ export type ServiceCall = Call & { prefix?: string; outside?: unknown };
 
 export class Vault extends DurableObject<Env> {
   #snapshots = new Snapshots(this.ctx.storage, async () => nextAlarm(this.#sql()));
+  #resealing = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -62,7 +63,19 @@ export class Vault extends DurableObject<Env> {
         }
       },
       sealedTo: (device, xWing, about, value) => env.WHO!.sealedTo!(device, xWing, about, value),
-      platform: async (what, args, as) => (await platformCall(env, what, args, { ...as, caller: call.caller })).value,
+      platform: async (what, args, as) => {
+        if (what === "vault.contents") {
+          const id = `${args.item}/${args.name}`;
+          if (this.#resealing.has(id)) throw refused("These contents are already being migrated. Try again in a moment.");
+          this.#resealing.add(id);
+          try {
+            return (await platformCall(env, what, args, { ...as, caller: call.caller })).value;
+          } finally {
+            this.#resealing.delete(id);
+          }
+        }
+        return (await platformCall(env, what, args, { ...as, caller: call.caller })).value;
+      },
       context: (who: Who) => {
         const key = `${who.actor}`;
         if (!contexts.has(key)) contexts.set(key, vaultApps(env, { app: "vault", subject, actor: who.actor, caller: who.caller }) as Promise<Context>);
@@ -93,7 +106,6 @@ export class Vault extends DurableObject<Env> {
     await this.#snapshots.remember({ prefix: call.prefix ?? "", name: subject, app: "vault" });
     try {
       const host = this.#host(subject, call);
-      await resealContents(host, subject, whoOf(call));
       return { value: (await tool(host, call)) ?? null };
     } catch (error) {
       if (error instanceof Failure) return { error: error.message };

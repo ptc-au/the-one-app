@@ -859,36 +859,38 @@ async function contentsKeep(host: Host, args: Record<string, any>, who: Who) {
 async function contentsRead(host: Host, args: Record<string, any>, who: Who) {
   const app = forApp(who, "contents_read");
   const subject = whose(who);
+  const name = text(args.name);
   const there = host.transaction((sql) => may(found(sql, text(args.item)), { app }));
-  const kept = there.contents[text(args.name)];
+  const kept = there.contents[name];
   if (!kept) return null;
-  return { artifact: await contentsArtifact(host, subject, who, there, [app, ...strings(args.with)]), key: kept.key };
+  let key = kept.key;
+  if (!key.startsWith("contents/")) {
+    const migrated = await resealOne(host, subject, who, there.id, name, key);
+    if (!migrated) return null;
+    key = migrated;
+  }
+  return { artifact: await contentsArtifact(host, subject, who, there, [app, ...strings(args.with)]), key };
 }
 
 /**
- * Contents kept before Vault was folded into One Core (7 Dec), whose key is an AES key rather than a blob's: a server
- * opens each with it and a device seals it again with the Vault's key under a new name (`vault.contents`), so the old key
- * opens nothing kept now and none stays here, where Cloudflare reads what's kept. Contents whose blob is gone go too.
- * A device does it only for a call its person signed, so it's done on the next call they make from one of theirs.
+ * One-off migration for a pre-core-Vault `contents` row whose `key` is a raw AES-256 key rather than a
+ * `contents/<id>` blob key. Re-seals the blob via a trusted online device and updates the row in place so
+ * subsequent reads take the normal blob path and other Vault calls never touch large blobs.
  */
-export async function resealContents(host: Host, subject: string, who: Who) {
+async function resealOne(host: Host, subject: string, who: Who, item: string, name: string, key: string): Promise<string | null> {
   const proof = signed(who);
-  if (!proof) return;
-  const old = host.transaction((sql) => sql.exec("select item, name, key from contents where key not like 'contents/%'"));
-  for (const row of old) {
-    // A device of their owner's seals it only when it's online and agrees to (the call their person signed), which is its own
-    // choice: where it doesn't, the row is left for a later call, and the call that's running isn't failed by it.
-    const sealed = await host.platform("vault.contents", { item: row.item, name: row.name, key: row.key, signed: proof }, { app: "vault", subject, actor: who.actor }).catch((error: Error) => {
-      console.warn(`vault: ${subject}'s contents ${row.item}/${row.name} weren't sealed again: ${error.message}`);
-      return { pending: true };
-    });
-    if (sealed.pending) continue;
-    host.transaction((sql) =>
-      sealed.gone
-        ? sql.exec("delete from contents where item = ? and name = ? and key = ?", row.item, row.name, row.key)
-        : sql.exec("update contents set key = ?, size = ? where item = ? and name = ? and key = ?", sealed.key, sealed.size, row.item, row.name, row.key),
-    );
+  if (!proof) throw refused("Opening legacy Vault contents requires a signed call from one of your devices.");
+  const sealed = await host.platform("vault.contents", { item, name, key, signed: proof }, { app: "vault", subject, actor: who.actor });
+  if (sealed?.pending) throw refused("None of your trusted devices is online to finish migrating these contents.");
+  if (sealed?.gone) {
+    host.transaction((sql) => sql.exec("delete from contents where item = ? and name = ? and key = ?", item, name, key));
+    return null;
   }
+  if (typeof sealed?.key !== "string" || !sealed.key.startsWith("contents/")) {
+    throw refused("Failed to migrate legacy Vault contents.");
+  }
+  host.transaction((sql) => sql.exec("update contents set key = ?, size = ? where item = ? and name = ? and key = ?", sealed.key, sealed.size, item, name, key));
+  return sealed.key;
 }
 
 /** What Soft Delete says it did with an item's artifact (`soft-delete.moved`): deleted, restored, or gone for good. */

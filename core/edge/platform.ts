@@ -708,59 +708,117 @@ export async function vaultApps(env: Env, who: Whose): Promise<Json> {
   return { apps: outApps, types };
 }
 
-/** Opens contents kept before Vault was folded into One Core (7 Dec): Elixir's `sealed.rs` format (version `1`, 1 MiB AES-256-GCM chunks). */
-async function openChunked(raw: Uint8Array, keyB64: string): Promise<Uint8Array> {
+/** Decrypts pre-core-Vault chunked AES-256-GCM content (version `1`, 1 MiB chunks + 16 B tag) while streaming from R2. */
+export async function openChunkedStream(body: ReadableStream<Uint8Array>, totalSize: number, keyB64: string): Promise<Uint8Array> {
   const CHUNK = 1024 * 1024;
   const TAG = 16;
+  const FRAME = CHUNK + TAG;
   const keyBytes = Uint8Array.fromBase64(keyB64);
   if (keyBytes.byteLength !== 32) throw new Error("The contents' key isn't AES-256");
-  if (raw.byteLength < 1 + TAG || raw[0] !== 1) throw new Error("These contents aren't Elixir's chunked AES");
+  if (totalSize < 1 + TAG) throw new Error("These contents aren't Elixir's chunked AES");
   const key = await crypto.subtle.importKey("raw", keyBytes, "AES-GCM", false, ["decrypt"]);
   const nonce = (n: number) => {
     const iv = new Uint8Array(12);
     new DataView(iv.buffer).setBigUint64(4, BigInt(n), false);
     return iv;
   };
-  const chunks: Uint8Array[] = [];
-  let offset = 1;
-  let n = 0;
-  while (raw.byteLength - offset > CHUNK + TAG) {
-    const part = await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce(n), additionalData: new Uint8Array(0) }, key, raw.subarray(offset, offset + CHUNK + TAG));
-    chunks.push(new Uint8Array(part));
-    offset += CHUNK + TAG;
-    n++;
+  const payloadSize = totalSize - 1;
+  const chunkCount = Math.ceil(payloadSize / FRAME);
+  const out = new Uint8Array(payloadSize - chunkCount * TAG);
+  const stage = new Uint8Array(FRAME);
+  let stageLen = 0;
+  let seenVersion = false;
+  let outAt = 0;
+  let chunkIndex = 0;
+  let remaining = payloadSize;
+
+  const decryptFrame = async (len: number, isLast: boolean) => {
+    const aad = isLast ? encoder.encode("last") : new Uint8Array(0);
+    const part = await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce(chunkIndex), additionalData: aad }, key, stage.subarray(0, len));
+    out.set(new Uint8Array(part), outAt);
+    outAt += part.byteLength;
+    chunkIndex++;
+  };
+
+  const reader = body.getReader();
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      let offset = 0;
+      if (!seenVersion) {
+        if (value.byteLength === 0) continue;
+        if (value[0] !== 1) throw new Error("These contents aren't Elixir's chunked AES");
+        seenVersion = true;
+        offset = 1;
+      }
+      while (offset < value.byteLength) {
+        const take = Math.min(FRAME - stageLen, value.byteLength - offset);
+        stage.set(value.subarray(offset, offset + take), stageLen);
+        stageLen += take;
+        offset += take;
+        if (stageLen === FRAME && remaining > FRAME) {
+          await decryptFrame(FRAME, false);
+          remaining -= FRAME;
+          stageLen = 0;
+        }
+      }
+    }
+    if (!seenVersion || stageLen !== remaining || stageLen < TAG) {
+      throw new Error("These contents were truncated before the final chunk");
+    }
+    await decryptFrame(stageLen, true);
+    return out;
+  } finally {
+    await reader.cancel().catch(() => {});
   }
-  const last = await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce(n), additionalData: encoder.encode("last") }, key, raw.subarray(offset));
-  chunks.push(new Uint8Array(last));
-  const total = chunks.reduce((sum, c) => sum + c.byteLength, 0);
-  const out = new Uint8Array(total);
-  let at = 0;
-  for (const c of chunks) {
-    out.set(c, at);
-    at += c.byteLength;
-  }
-  return out;
 }
 
-/** `vault.contents`: re-seals pre-core-Vault contents via an online device of the subject's (`keys.open`/`keys.seal`). */
+/** Streams a Uint8Array in 1 MiB slices and drops its reference once sent so GC can reclaim it before the response arrives. */
+function streamOnce(bytes: Uint8Array): ReadableStream<Uint8Array> {
+  let buf: Uint8Array | null = bytes;
+  let offset = 0;
+  return new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (!buf || offset >= buf.byteLength) {
+        buf = null;
+        controller.close();
+        return;
+      }
+      const end = Math.min(offset + 1024 * 1024, buf.byteLength);
+      controller.enqueue(buf.subarray(offset, end));
+      offset = end;
+      if (offset >= buf.byteLength) {
+        buf = null;
+        controller.close();
+      }
+    },
+    cancel() {
+      buf = null;
+    },
+  });
+}
+
+/** `vault.contents`: one-off re-seal of a legacy pre-core-Vault blob via an online trusted device (`keys.open`/`keys.seal`). */
 async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Promise<Json> {
   const subject = whose.subject;
   if (!subject) throw refused("Whose Vault is it?");
   const [id, name, key] = [String(a.item ?? ""), String(a.name ?? ""), String(a.key ?? "")];
   const artifact = `${subject}/made/vault/${id}`;
-  const device = await pickOnlineDevice(env, whose, "vault", a).catch(() => null);
+  // Pick an online device that actually holds the owner's encryption key before reading any large blob from R2.
+  const keyInfo = (await callCoreService(env, "encryption", "key", {}, { ...whose, app: "vault" }).catch(() => null)) as { devices?: { device?: string }[] } | null;
+  const trusted = new Set((keyInfo?.devices ?? []).map((d) => d.device).filter((d): d is string => typeof d === "string"));
+  const online = (await devicesList(env, whose).catch(() => [])).filter((d) => d.online && trusted.has(d.id));
+  const device = online.find((d) => d.id === whose.caller?.device)?.id ?? online[0]?.id ?? null;
   if (!device) return { pending: true };
   const onDev: Whose = { ...whose, app: "vault", device };
-  const callKey = async (what: "keys.open" | "keys.seal", art: string, blobName: string, data: Uint8Array): Promise<Uint8Array> => {
-    const res = await callDeviceOp(env, what, { artifact: art, name: blobName }, data, undefined, onDev);
-    return res.body ?? (res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : new Uint8Array());
-  };
   const candidates: string[] = [];
   const itemKey = `${artifact}/item`;
   const sealedItem = await bucket.read(env, itemKey).catch(() => null);
   if (sealedItem) {
     try {
-      const plain = await callKey("keys.open", `${subject}/made/vault/items`, itemKey, sealedItem);
+      const opened = await callDeviceOp(env, "keys.open", { artifact: `${subject}/made/vault/items`, name: itemKey }, sealedItem, undefined, onDev);
+      const plain = opened.body ?? (opened.stream ? new Uint8Array(await new Response(opened.stream).arrayBuffer()) : new Uint8Array());
       const v = JSON.parse(decoder.decode(plain)) as { contents?: Record<string, { blob?: string }> };
       const blob = v.contents?.[name]?.blob;
       if (typeof blob === "string") candidates.push(`${subject}/made/vault/${blob}`);
@@ -771,18 +829,22 @@ async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Pr
   const newKey = `contents/${fresh.toBase64({ alphabet: "base64url", omitPadding: true })}`;
   const newFull = `${artifact}/${newKey}`;
   for (const old of candidates) {
-    const raw = await bucket.read(env, old).catch(() => null);
-    if (!raw) continue;
-    let plain: Uint8Array;
+    const opened = await bucket.open(env, old).catch(() => null);
+    if (!opened || !opened.response.body) continue;
+    let plain: Uint8Array | null;
     try {
-      plain = await openChunked(raw, key);
+      plain = await openChunkedStream(opened.response.body, opened.size, key);
     } catch {
       continue;
     }
-    const sealed = await callKey("keys.seal", `${subject}/made/vault/items`, newFull, plain);
+    const size = plain.byteLength;
+    const streamIn = streamOnce(plain);
+    plain = null;
+    const res = await callDeviceOp(env, "keys.seal", { artifact: `${subject}/made/vault/items`, name: newFull }, undefined, streamIn, onDev);
+    const sealed = res.body ?? (res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : new Uint8Array());
     await bucket.put(env, newFull, sealed);
     await bucket.remove(env, old);
-    return { key: newKey, size: plain.byteLength };
+    return { key: newKey, size };
   }
   return { gone: true };
 }
