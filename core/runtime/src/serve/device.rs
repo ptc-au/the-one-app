@@ -208,8 +208,10 @@ impl client::DeviceTools for Functions {
         async move {
             let (app, export) = function(tool);
             if (app, export) == ("runtime", "op") {
+                // Its value is the text and the whole answer, with its bytes (`body`, base64), is `structuredContent`: the
+                // bytes aren't in the text too, which the device's link to the edge sends as frames (`client::link`).
                 return Ok(match self.0.op(&arguments["args"]).await {
-                    Ok(answer) => crate::mcp::answered(answer),
+                    Ok(answer) => json!({ "content": [{ "type": "text", "text": answer["value"].to_string() }], "structuredContent": answer }),
                     Err(why) => json!({ "isError": true, "content": [{ "type": "text", "text": why }] }),
                 });
             }

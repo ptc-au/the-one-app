@@ -761,6 +761,7 @@ impl Client {
             new.stop_relay().await;
         }
         let old = std::mem::replace(&mut *self.link.write().expect("no renewal panics"), new).endpoint;
+        self.relinked.notify_one();
         self.reach.lock().await.open = None;
         if let Some(before) = self.retired.lock().expect("no renewal panics").replace(old) {
             tokio::spawn(async move { before.close().await });

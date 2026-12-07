@@ -26,6 +26,7 @@ pub mod events;
 pub mod load;
 #[cfg(feature = "relay")]
 pub mod relay;
+mod link;
 mod poll;
 mod resolve;
 mod rpc;
@@ -557,6 +558,8 @@ pub struct Client {
     probed: std::sync::Mutex<Option<Instant>>,
     /// Told when it wakes (`Client::awake`), which a call in the background held while asleep waits for.
     woke: tokio::sync::Notify,
+    /// Told when the run's link to the network's edge is made anew (`relink`), as its token ends: its WebSocket is of the old one (`link`).
+    relinked: Arc<tokio::sync::Notify>,
     /// Whether a call in the background last found the network unreachable (`rpc::unavailable`), so losing and
     /// regaining reachability is reported once each at INFO rather than per call.
     background_offline: AtomicBool,
@@ -641,7 +644,7 @@ impl Client {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
             again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
             listed, listing, local: Default::default(), tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
-            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), asleep: AtomicBool::new(false), probed: std::sync::Mutex::new(None), woke: tokio::sync::Notify::new(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
+            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), asleep: AtomicBool::new(false), probed: std::sync::Mutex::new(None), woke: tokio::sync::Notify::new(), relinked: Arc::default(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
         accept(endpoint, client.me.clone());
         client.panics();
@@ -650,6 +653,9 @@ impl Client {
         }
         tokio::spawn(sessions(Arc::downgrade(&client)));
         tokio::spawn(reconnecting(Arc::downgrade(&client)));
+        if !client.tools.is_empty() {
+            tokio::spawn(link::run(Arc::downgrade(&client)));
+        }
         tokio::spawn(cache::evicting(Arc::downgrade(&client)));
         Ok(client)
     }

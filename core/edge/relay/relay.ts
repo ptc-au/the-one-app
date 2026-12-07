@@ -7,7 +7,7 @@
 //
 // Parts of the platform talk where the protocols they speak overlap (`core/protocol.json`): a server says the range it
 // speaks, and its build, as it says what it is, and a call from outside says the edge's (`origin.ts`).
-import { verifiedKey } from "../ask.ts";
+import { isKey, unsigned, verifiedKey } from "../ask.ts";
 import type { Subscription } from "./presence.ts";
 import { inside, reached } from "../origin.ts";
 import { admits, servers } from "../network.ts";
@@ -15,6 +15,7 @@ import { followCore } from "../updater/core.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { durable } from "../durable.ts";
 import { presence, SPEAKS, type Presence } from "./common.ts";
+import { callDevice } from "./link.ts";
 
 const refuse = (status: number, why: string) => new Response(why, { status });
 
@@ -39,6 +40,8 @@ export default {
     const url = new URL(request.url);
     // `/relay/seen` is what clients and servers from before 2 Dec ask it as.
     if (url.pathname === "/presence" || url.pathname === "/relay/seen") return handleSeen(env, request, url);
+    if (url.pathname === "/relay/link") return handleLink(env, request);
+    if (url.pathname.startsWith("/relay/call/")) return handleCall(env, request, url);
     if (url.pathname === "/relay/update") return handleUpdate(env, request);
     if (url.pathname === "/relay/released") return handleReleased(env, request);
     if (url.pathname === "/relay/admits") return handleAdmits(env, request);
@@ -88,6 +91,100 @@ async function handleSeen(env: Env, request: Request, url: URL) {
   const keys = (url.searchParams.get("keys") ?? "").split(",").filter((key) => /^[0-9a-f]{64}$/.test(key));
   const [here, active] = await Promise.all([presence(env, keys.slice(0, 1000)), relay(env, (relay) => relay.current())]);
   return Response.json({ presence: here, protocol: SPEAKS, active }, { headers: { "one-version": env.VERSION } });
+}
+
+/**
+ * A run of a device's client opens a WebSocket here, signed as a GET is and showing its token, held while it runs and
+ * until its token ends: the device's link, down which a Worker calls a binding only the device has (`link.ts`).
+ */
+async function handleLink(env: Env, request: Request) {
+  const admitted = await admit(env, request, "");
+  if (admitted instanceof Response) return admitted;
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return refuse(426, "A device's link is a WebSocket");
+  if (admitted.admitted.until === undefined) return refuse(403, "Only a device's run of a client holds a link");
+  const device = (request.headers.get("one-token") ?? "").split(".")[1] ?? admitted.key;
+  const passed = new Request(request);
+  passed.headers.set("one-until", String(admitted.admitted.until));
+  // A WebSocket is opened once, so it isn't asked again.
+  return durable(env.LINK, device, (link) => link.fetch(passed), { repeat: false });
+}
+
+/**
+ * Whoever's signed in, or a device of the network's signing it as it signs what it asks (`ask.ts`), calls a binding on
+ * one of their own devices, `POST /relay/call/<device>/<app>/<what>` (`what` as a binding names its call: `shell.run`).
+ * The body is the call's arguments and how long its caller waits, as JSON on one line, `{"args": ..., "timeout": <ms>}`,
+ * and then the bytes it takes: what a device signs, so none of it can be changed. It's answered with the bytes the
+ * device answers as the body and the device's JSON-RPC response as `one-response`, URI-encoded; or 502 and why, as
+ * where the device isn't connected.
+ */
+async function handleCall(env: Env, request: Request, url: URL) {
+  if (request.method !== "POST") return refuse(405, "A call is made with a POST");
+  if (!env.WHO) return refuse(401, "This network has no app that signs people in");
+  // A device signs the bytes it sends, which it has to have whole to; a browser or an assistant's go on as they come.
+  let body: ReadableStream<Uint8Array> | null = request.body;
+  let who: string;
+  if (request.headers.has("one-key")) {
+    const bytes = new Uint8Array(await request.arrayBuffer());
+    const key = await verifiedKey(request, bytes);
+    if (!key) return unsigned(request);
+    const caller = await env.WHO.device(url.origin, key);
+    if (!caller) return refuse(403, "Only a device of someone's calls another of theirs");
+    who = caller.who;
+    body = new Blob([bytes]).stream();
+  } else {
+    const signedIn = await env.WHO.who(new Request(request.url, { method: request.method, headers: request.headers }));
+    if ("refused" in signedIn) return signedIn.refused;
+    who = signedIn.who;
+  }
+  const [, , , device, app, ...what] = url.pathname.split("/");
+  if (!isKey(device) || !app || !what.length) return refuse(400, "A call is POSTed to /relay/call/<device>/<app>/<what>");
+  const { head, rest } = await split(body ?? new Blob([]).stream());
+  let said: { args?: unknown; timeout?: unknown };
+  try {
+    said = JSON.parse(head || "{}");
+  } catch {
+    return refuse(400, 'The body begins with {"args": ..., "timeout": ...} on one line');
+  }
+  try {
+    const answered = await callDevice(env, who, url.origin, device, { app, what: what.join("/"), args: said.args, timeout: typeof said.timeout === "number" ? said.timeout : undefined }, rest, request.signal);
+    return new Response(answered.bytes ?? null, { headers: { "one-response": encodeURIComponent(JSON.stringify(answered.response)) } });
+  } catch (error) {
+    return refuse(502, error instanceof Error ? error.message : String(error));
+  }
+}
+
+/** A stream's first line, up to its first newline, and the rest of it, which is `undefined` if it's empty. */
+async function split(stream: ReadableStream<Uint8Array>) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder();
+  let head = "";
+  let left: Uint8Array | undefined;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    const at = value.indexOf(10);
+    if (at < 0) {
+      head += decoder.decode(value, { stream: true });
+      continue;
+    }
+    head += decoder.decode(value.subarray(0, at));
+    left = value.subarray(at + 1);
+    break;
+  }
+  const rest = left
+    ? new ReadableStream<Uint8Array>({
+    start: (controller) => {
+      if (left.length) controller.enqueue(left);
+    },
+    pull: async (controller) => {
+      const { done, value } = await reader.read();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel: (why) => reader.cancel(why),
+  })
+    : undefined;
+  return { head, rest };
 }
 
 /**

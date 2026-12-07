@@ -342,6 +342,10 @@ pub(crate) struct Reach {
 #[derive(Clone)]
 pub(crate) struct Link {
     pub(crate) endpoint: Endpoint,
+    /// This run's key, which the link to the edge is signed with (`link`).
+    pub(crate) key: SecretKey,
+    /// Where it's in, showing the token its run shows (`Network::shown`), where it is.
+    pub(crate) shown: Option<Network>,
     network: Option<Network>,
     pub(crate) who: Option<String>,
     pub(crate) attestation: String,
@@ -357,12 +361,12 @@ impl Link {
         let key = SecretKey::generate();
         let attestation = hex(&device.sign(format!("one/run/1\n{}", key.public()).as_bytes()).to_bytes());
         let shown = network.as_ref().map(|network| network.shown(device, &attestation, tools));
-        let endpoint = endpoint(key, shown.as_ref(), 0).await?;
-        let relay = match shown {
+        let endpoint = endpoint(key.clone(), shown.as_ref(), 0).await?;
+        let relay = match shown.clone() {
             Some(Network { address, token }) => relays(&address)?.map(|url| (url.clone(), Arc::new(RelayConfig::new(url, None).with_auth_token(token.clone())))).into(),
             None => vec![],
         };
-        Ok(Self { endpoint, network, who, attestation, relay })
+        Ok(Self { endpoint, key, shown, network, who, attestation, relay })
     }
 
     /// Stops this run's connection to the relay, and the probes of how far away it is, which iroh makes again and again
@@ -615,12 +619,19 @@ impl Client {
     /// else of the network is refused, as is anything else.
     async fn answer(&self, from: EndpointId, message: &[u8]) -> Value {
         let request: Value = serde_json::from_slice(message).unwrap_or_default();
-        let error = |code: i64, message: String| json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": code, "message": message}});
         let ours = matches!(self.servers(false).await, Ok(Some(servers)) if servers.iter().any(|server| server.id == from));
         if !ours {
             let refused = Status::new(code::PERMISSION_DENIED, "NOT_A_SERVER_OF_THIS_DEVICE", "Only a server acting for this device's person asks it");
             return json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": refused.message, "data": refused}});
         }
+        self.answer_request(request).await
+    }
+
+    /// What this device answers `request`, a call of a tool of the device's own, once whoever it's from is known to be
+    /// who may ask: a server of the network, over the relay (`answer`), or the network's edge, down this device's link to it
+    /// (`link`). Either way it's done only where its person signed it (`vouched`).
+    pub(crate) async fn answer_request(&self, request: Value) -> Value {
+        let error = |code: i64, message: String| json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": code, "message": message}});
         let name = request["params"]["name"].as_str().unwrap_or_default();
         let meta = &request["params"]["_meta"];
         let found = self.tools.iter().find_map(|tools| Some((tools, tools.tool(name, meta)?)));

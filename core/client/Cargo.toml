@@ -12,7 +12,7 @@ data-encoding = "2"
 hkdf = "0.13"
 hmac = "0.13"
 dirs = "7"
-futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3", default-features = false, features = ["alloc", "sink"] }
 # What this device is called, which its person is shown before they let it in.
 gethostname = "1"
 # Reading a folder as git would keep it, leaving out what its .gitignore files do, with no git needed.
