@@ -381,7 +381,7 @@ iphone_done() {
   exec 9>&-
   installers() { tooling/installers "$1" > >(sed -u "s|^|installers $(basename "$1"): |") 2>&1; }
   # Every network's at once, as each waits most of its time for Apple's notary and needs nothing of the others'.
-  if [[ $status == 0 ]]; then
+  if [[ $status == 0 || -n ${published:-} ]]; then
     for network in "${networks[@]}"; do
       installers "$network" &
       installing+=($!)
@@ -767,20 +767,20 @@ signed() {
 
 # The release's draft is made once, here, before the parts that sign off do it at once.
 tooling/signoff draft "$part-v$build" "$commit" >/dev/null
-clients=()
+clients=() client_names=()
 for name in "${mine[@]}"; do
   file=$(tr / - <<<"$name")
   if [[ $name == one/macos-* && $here != macos-* ]]; then
     (signed "$file" mac_client "$name" || { echo "$name wasn't built." >&2 && exit 1; }) &
-    clients+=($!)
+    clients+=($!) client_names+=("$name")
   elif [[ $name == one/android-* ]]; then
     signed "$file" android "$name" &
-    clients+=($!)
+    clients+=($!) client_names+=("$name")
   elif [[ $name == one/* || $name == one-cli/* ]]; then
     stems=$file
     [[ $name != one/windows-* ]] || stems="$file one-setup-${name#*/}"
     signed "$stems" client "$name" &
-    clients+=($!)
+    clients+=($!) client_names+=("$name")
   fi
 done
 
@@ -883,12 +883,23 @@ if ((${#servers[@]})); then
   for assembled in "${assembling[@]}"; do wait "$assembled" || { echo "A server wasn't built." >&2 && exit 1; }; done
 fi
 
-for client in "${clients[@]}"; do wait "$client" || { echo "A client wasn't built." >&2 && exit 1; }; done
-
+# A client that wasn't built doesn't hold back the others: each kind of machine updates on its own, so what was built is
+# published, and the release fails at its end, naming what wasn't (7 Dec: Android's build failed, and no desktop client
+# was published or had its installer made for three releases).
+unbuilt=()
+for at in "${!clients[@]}"; do
+  wait "${clients[at]}" && continue
+  unbuilt+=("${client_names[at]}")
+  file=$(tr / - <<<"${client_names[at]}")
+  rm -rf "$out/$file".* "$out/one-setup-${client_names[at]#*/}".*
+done
+((${#unbuilt[@]} == 0 || ${#unbuilt[@]} < ${#clients[@]})) || { echo "No client was built." >&2 && exit 1; }
 ! ((${#mine[@]})) || publish "$out"
+published=yes
 unlock
 case $part in
   server) live "$(count "$build")" ;;
   edge) live_edge "$(count "$build")" ;;
   *) echo "A device takes the clients by itself, or with \`one update\`." ;;
 esac
+((${#unbuilt[@]} == 0)) || { echo "Published without ${unbuilt[*]}, which weren't built." >&2 && exit 1; }
