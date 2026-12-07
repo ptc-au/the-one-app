@@ -9,6 +9,7 @@
 // runs in a network of its own (pasta), reaching the internet as the machine does but nothing on its 127.0.0.1, which
 // takes in only the phone's console and adb ports.
 import { defineApp, mutation, onHook, query, RefusedError, schedule, type CallContext, type Env, type JsonObject } from "one";
+import { ask, failedSchema, machines as discover, said, stopUnused, type About, type Machine as Base } from "../../containers/server/machines.ts";
 
 export const app = defineApp({
   name: "android-emulator",
@@ -51,7 +52,6 @@ const STEPS: Record<string, State> = {
 const KEPT: readonly State[] = ["starting", "removing"];
 // A call can die with its server, leaving its state kept: it's let go after the longest a start or removal takes.
 const KEPT_FOR_MS = 15 * 60 * 1000;
-const IDLE_MS = 2 * 60 * 60 * 1000;
 
 function refused(was: State, event: Event) {
   if (was === "removing") return "It's being removed.";
@@ -76,12 +76,6 @@ interface Row extends Record<string, string | number | null> {
   why: string | null;
   kept_at: number | null;
 }
-
-const failedSchema = {
-  type: "object",
-  additionalProperties: { type: "string" },
-  description: "Why each machine that didn't answer couldn't, by its name: what it has is left out",
-} as const;
 
 const listed = {
   type: "object",
@@ -487,52 +481,15 @@ export const stream = mutation({
 
 // ---- On the server ----
 
-interface Machine_ {
-  readonly id: string;
-  readonly name: string;
-  readonly folder?: string;
-}
+type Machine_ = Base & { readonly folder?: string };
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-const said = (why: unknown) => (why instanceof Error ? why.message : String(why));
-
-/** Asks a machine, its name first in what went wrong. */
-function ask<T>(env: Env<"DEVICES">, machine: Machine_, tool: string, args: JsonObject = {}): Promise<T> {
-  return env.DEVICES.call<T>(machine.id, tool, args).catch((why: unknown) => {
-    if (why instanceof RefusedError) throw why;
-    throw new RefusedError(`${machine.name}: ${said(why)}`);
-  });
-}
-
-// The caller's Linux machines that are up and can run emulators, each asked together: one that doesn't answer in
-// time has none. `lacks` is what the others miss, by name.
+// The caller's Linux machines that are up and can run emulators. `lacks` is what the others miss, by name, and those that
+// didn't answer in time are in it too, saying so.
 async function machines(env: Env<"DEVICES">): Promise<{ ready: Machine_[]; lacks: Record<string, string>; off: Machine_[] }> {
-  const all = (await env.DEVICES.list()).filter((d) => d.os === "linux");
-  const ready: Machine_[] = [];
-  const lacks: Record<string, string> = {};
-  await Promise.all(
-    all
-      .filter((d) => d.online)
-      .map(async (d) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const about = await Promise.race([
-            env.DEVICES.call<{ lacks: string | null; folder: string }>(d.id, "about"),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
-            }),
-          ]);
-          if (about.lacks === null) ready.push({ id: d.id, name: d.name, folder: about.folder });
-          else lacks[d.name] = about.lacks;
-        } catch (why) {
-          lacks[d.name] = said(why);
-        } finally {
-          clearTimeout(timer);
-        }
-      }),
-  );
-  return { ready, lacks, off: all.filter((d) => !d.online).map((d) => ({ id: d.id, name: d.name })) };
+  const { ready, lacks, failed, off } = await discover<About & { folder: string }>(env, ["linux"]);
+  return { ready, lacks: { ...lacks, ...failed }, off };
 }
 
 interface Shown extends Row {
@@ -1018,18 +975,9 @@ export const look = query({
 /** Stops each running emulator that's gone unused for two hours, and gives the ones it stopped. */
 async function stopIdle(env: Env<"DB" | "DEVICES">) {
   const { shown, failed } = await emulators(env);
-  const stopped: { machine: string; name: string }[] = [];
-  for (const e of shown) {
-    if (e.state !== "running" || Date.now() - e.last_used <= IDLE_MS) continue;
-    const machine = { id: e.machine, name: e.machineName };
-    try {
-      if (step(env, e, "stop") === "stopping") await ask(env, machine, "saveAndStop", { id: e.id });
-      stopped.push({ machine: machine.name, name: e.name });
-    } catch (why) {
-      failed[machine.name] = said(why);
-    }
-  }
-  return { stopped, failed };
+  return stopUnused(shown, failed, async (e, machine) => {
+    if (step(env, e, "stop") === "stopping") await ask(env, machine, "saveAndStop", { id: e.id });
+  });
 }
 
 export const stop_idle = mutation({

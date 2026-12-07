@@ -7,6 +7,7 @@
 // idb's companion, from idb's own release, pinned here and checked, and its CLI, in a Python of its own made with
 // uv, are installed the first time, in this app's folder on the Mac.
 import { defineApp, mutation, onHook, query, RefusedError, schedule, type CallContext, type Env, type JsonObject } from "one";
+import { ask, failedSchema, machines as discover, said, stopUnused, type About, type Machine as Base } from "../../containers/server/machines.ts";
 
 export const app = defineApp({
   name: "iphone-simulator",
@@ -54,7 +55,6 @@ const STEPS: Record<string, State> = {
 const KEPT: readonly State[] = ["starting", "stopping", "removing"];
 // A call can die with its server, leaving its state kept: it's let go after the longest a start, stop or removal takes.
 const KEPT_FOR_MS = 15 * 60 * 1000;
-const IDLE_MS = 2 * 60 * 60 * 1000;
 
 function refused(was: State, event: Event) {
   if (was === "removing") return "It's being removed.";
@@ -82,12 +82,6 @@ interface Row extends Record<string, string | number | null> {
   why: string | null;
   kept_at: number | null;
 }
-
-const failedSchema = {
-  type: "object",
-  additionalProperties: { type: "string" },
-  description: "Why each machine that didn't answer couldn't, by its name: what it has is left out",
-} as const;
 
 const listed = {
   type: "object",
@@ -391,47 +385,14 @@ export const stream = mutation({
 
 // ---- On the server ----
 
-interface Machine {
-  readonly id: string;
-  readonly name: string;
-  readonly folder?: string;
-}
+/** A Mac, with the folder its app keeps things in. */
+type Machine = Base & { readonly folder?: string };
 
-const said = (why: unknown) => (why instanceof Error ? why.message : String(why));
-
-/** Asks a Mac, its name first in what went wrong. */
-function ask<T>(env: Env<"DEVICES">, mac: Machine, tool: string, args: JsonObject = {}): Promise<T> {
-  return env.DEVICES.call<T>(mac.id, tool, args).catch((why: unknown) => {
-    if (why instanceof RefusedError) throw why;
-    throw new RefusedError(`${mac.name}: ${said(why)}`);
-  });
-}
-
-// The caller's Macs with the One App open that have Xcode, each asked together: one that doesn't answer in time has none.
+// The caller's Macs with the One App open that have Xcode: what the others lack, and why a Mac that didn't answer in time
+// couldn't, are `lacks`.
 async function macs(env: Env<"DEVICES">): Promise<{ ready: Machine[]; lacks: Record<string, string> }> {
-  const all = (await env.DEVICES.list()).filter((d) => d.os === "macos" && d.online);
-  const ready: Machine[] = [];
-  const lacks: Record<string, string> = {};
-  await Promise.all(
-    all.map(async (d) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const about = await Promise.race([
-          env.DEVICES.call<{ lacks: string | null; folder: string }>(d.id, "about"),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
-          }),
-        ]);
-        if (about.lacks === null) ready.push({ id: d.id, name: d.name, folder: about.folder });
-        else lacks[d.name] = about.lacks;
-      } catch (why) {
-        lacks[d.name] = said(why);
-      } finally {
-        clearTimeout(timer);
-      }
-    }),
-  );
-  return { ready, lacks };
+  const { ready, lacks, failed } = await discover<About & { folder: string }>(env, ["macos"]);
+  return { ready, lacks: { ...lacks, ...failed } };
 }
 
 interface Shown extends Row {
@@ -852,18 +813,7 @@ export const look = query({
 /** Shuts down each running simulator that's gone unused for two hours, and gives the ones it shut down. */
 async function stopIdle(env: Env<"DB" | "DEVICES">) {
   const { shown, failed } = await simulators(env);
-  const stopped: { machine: string; name: string }[] = [];
-  for (const s of shown) {
-    if (s.state !== "running" || Date.now() - s.last_used <= IDLE_MS) continue;
-    const mac = { id: s.machine, name: s.machineName };
-    try {
-      await stop_(env, s, mac);
-      stopped.push({ machine: mac.name, name: s.name });
-    } catch (why) {
-      failed[mac.name] = said(why);
-    }
-  }
-  return { stopped, failed };
+  return stopUnused(shown, failed, (s, mac) => stop_(env, s, mac));
 }
 
 export const stop_idle = mutation({

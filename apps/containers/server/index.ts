@@ -11,6 +11,7 @@
 // when none of theirs is on and when it's asked for by name. Its containers are in `names` too, with what `list` says of
 // them, since nothing else keeps it; it runs commands and holds files, nothing of a desktop, an image of its own, ports or mounts.
 import { defineApp, mutation, query, RefusedError, schedule, onHook, type Env, type JsonObject } from "one";
+import { ask, failedSchema, IDLE_MS, machines as discover, said, type About, type Machine as Base, type Machines } from "./machines.ts";
 
 export const app = defineApp({
   name: "containers",
@@ -31,19 +32,12 @@ export const app = defineApp({
   ],
 });
 
-const IDLE_MS = 2 * 60 * 60 * 1000;
 const REMOVE_AFTER_MS = 3 * 24 * 60 * 60 * 1000;
 // The most of each of what a command prints that's given back: the end of it, where errors usually are.
 const MAX_BYTES = 64 * 1024;
 // The most of a file, a screenshot or a response's body that's given back.
 const LARGEST = 16 * 1024 * 1024;
 const SIZES: Record<string, [string, string]> = { small: ["1", "1g"], medium: ["2", "4g"], large: ["4", "8g"] };
-
-const failedSchema = {
-  type: "object",
-  additionalProperties: { type: "string" },
-  description: "Why each machine that didn't answer couldn't, by its name: what it has is left out",
-} as const;
 
 const listed = {
   type: "object",
@@ -737,57 +731,19 @@ export const streamOf = mutation({
 
 // ---- On the server ----
 
-interface Mach {
-  readonly id: string;
-  readonly name: string;
-  readonly folder?: string;
+/** A machine, with the folder its app keeps things in, where it said which. */
+type Mach = Base & { readonly folder?: string };
+
+/** What a Linux machine's app says of itself: what it lacks to run containers, the key it seals with and its folder. */
+interface Here extends About {
+  readonly sealingKey: string;
+  readonly folder: string;
 }
 
-const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
+type Servers = Machines<Here>;
 
-/** Asks a machine, its name first in what went wrong. */
-function ask<T>(env: Env<"DEVICES">, machine: Mach, tool: string, args: JsonObject = {}): Promise<T> {
-  return env.DEVICES.call<T>(machine.id, tool, args).catch((e: unknown) => {
-    if (e instanceof RefusedError) throw e;
-    throw new RefusedError(`${machine.name}: ${said(e)}`);
-  });
-}
-
-type Servers = {
-  ready: (Mach & { sealingKey: string; folder: string })[];
-  lacks: Record<string, string>;
-  failed: Record<string, string>;
-  off: Mach[];
-};
-
-// The caller's Linux machines, each asked together: the ones that run containers, what the others lack, those that
-// didn't answer in time, and those that are off.
-async function machines(env: Env<"DEVICES">): Promise<Servers> {
-  const all = (await env.DEVICES.list()).filter((d) => d.os === "linux");
-  const found: Servers = { ready: [], lacks: {}, failed: {}, off: all.filter((d) => !d.online).map((d) => ({ id: d.id, name: d.name })) };
-  await Promise.all(
-    all
-      .filter((d) => d.online)
-      .map(async (d) => {
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        try {
-          const about = await Promise.race([
-            env.DEVICES.call<{ lacks: string | null; sealingKey: string; folder: string }>(d.id, "about"),
-            new Promise<never>((_, reject) => {
-              timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
-            }),
-          ]);
-          if (about.lacks === null) found.ready.push({ id: d.id, name: d.name, sealingKey: about.sealingKey, folder: about.folder });
-          else found.lacks[d.name] = about.lacks;
-        } catch (e) {
-          found.failed[d.name] = said(e);
-        } finally {
-          clearTimeout(timer);
-        }
-      }),
-  );
-  return found;
-}
+/** The caller's Linux machines: the ones that run containers, what the others lack, those that didn't answer in time, and those that are off. */
+const machines = (env: Env<"DEVICES">): Promise<Servers> => discover<Here>(env, ["linux"]);
 
 // Why no machine runs containers: each that can't says what it lacks.
 function none(m: Servers): string {
@@ -1340,7 +1296,7 @@ function shaped(path: string, data: Uint8Array) {
     if (data.includes(0)) throw new Error("binary");
     return { path, text: new TextDecoder("utf-8", { fatal: true }).decode(data) };
   } catch {
-    return new Response(data, { headers: { "content-type": mimeOf(path) } });
+    return new Response(new Uint8Array(data), { headers: { "content-type": mimeOf(path) } });
   }
 }
 
@@ -1621,7 +1577,7 @@ export const screen = mutation({
   },
 });
 
-async function picture(env: Env<"DEVICES" | "BLOBS">, id: string, machine: Parameters<typeof ask>[1]) {
+async function picture(env: Env<"DEVICES" | "BLOBS">, id: string, machine: Mach) {
   const key = `shots/${crypto.randomUUID()}`;
   try {
     await ask(env, machine, "screenshotOf", { id, key, ...(machine.folder && { folder: machine.folder }) });

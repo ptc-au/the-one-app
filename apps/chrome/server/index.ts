@@ -46,6 +46,7 @@ import {
   type Env,
   type JsonObject,
 } from "one";
+import { ask as askMachine, machines, type About } from "../../containers/server/machines.ts";
 import { act, host, screen as screenAction, taken, type Cdp } from "./page.ts";
 
 export const app = defineApp({
@@ -64,11 +65,11 @@ export const app = defineApp({
 
 // ---- On the device ----
 
-/** What a device is, which the server picks it by: its name, its system, and whether it has Google Chrome. */
+/** Whether this device has Google Chrome, and what it lacks if not. */
 export const about = query({
   internal: true,
   args: { type: "object" },
-  handler: async (_args, env: Env<"DEVICE" | "CHROME">) => ({ name: env.DEVICE.name, os: env.DEVICE.os, chrome: (await env.CHROME.version()) !== null }),
+  handler: async (_args, env: Env<"CHROME">): Promise<About> => ({ lacks: (await env.CHROME.version()) === null ? "Google Chrome isn't installed" : null }),
 });
 
 /** The browsers with a folder here. */
@@ -231,49 +232,13 @@ const running = (env: Env<"DB">, name: string): Browser => {
   return found;
 };
 
-async function ask<T>(
-  env: Env<"DEVICES">,
-  browser: Pick<Browser, "device" | "machine">,
-  tool: string,
-  args: JsonObject = {},
-  options?: { readonly direct?: boolean },
-): Promise<T> {
-  try {
-    return await env.DEVICES.call<T>(browser.device, tool, args, options);
-  } catch (why) {
-    if (why instanceof RefusedError) throw why;
-    throw new RefusedError(`${browser.machine}: ${why instanceof Error ? why.message : String(why)}`);
-  }
-}
-
-// Which of the caller's computers have Chrome and answer, each asked together: one that doesn't answer in time has none.
-async function computers(env: Env<"DEVICES">) {
-  const asked = (await env.DEVICES.list()).filter((d) => d.online && (d.os === "macos" || d.os === "linux" || d.os === "windows"));
-  const answers = await Promise.all(
-    asked.map(async (d) => {
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      try {
-        const answer = await Promise.race([
-          env.DEVICES.call<{ name: string; chrome: boolean }>(d.id, "about"),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
-          }),
-        ]);
-        return answer.chrome ? { id: d.id, name: answer.name } : null;
-      } catch {
-        return null;
-      } finally {
-        clearTimeout(timer);
-      }
-    }),
-  );
-  return answers.filter((d): d is { id: string; name: string } => d !== null);
-}
+const ask = <T>(env: Env<"DEVICES">, browser: Pick<Browser, "device" | "machine">, tool: string, args: JsonObject = {}, options?: { readonly direct?: boolean }): Promise<T> =>
+  askMachine<T>(env, { id: browser.device, name: browser.machine }, tool, args, options);
 
 // Where a new browser starts: the computer named, else the one the caller is asking from where it has Chrome, else
 // (unless it's headed, which opens only on the screen its person is looking at) the first of theirs that does.
 async function place(env: Env<"DEVICES">, ctx: CallContext, name: string | undefined, headed: boolean) {
-  const all = await computers(env);
+  const all = (await machines<About>(env, ["macos", "linux", "windows"])).ready;
   const asking = ctx.caller.kind === "person" ? ctx.caller.device : undefined;
   const found =
     name !== undefined
