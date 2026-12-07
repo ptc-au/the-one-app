@@ -11,7 +11,8 @@ import { durable } from "./durable.ts";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
 import { isService, service } from "./service.ts";
-import type { ActorCall, Move } from "./actor/actor.ts";
+import type { ActorCall, Caller, Move } from "./actor/actor.ts";
+import { deployTool, updateTool } from "./deploy/authorize.ts";
 import { agentSkillsOf, searchOf, skillsOf } from "./deploy/service.ts";
 import { problem } from "./status.ts";
 
@@ -75,12 +76,43 @@ export default {
     if (pathname === "/network/actor" && request.method === "POST") {
       if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers run its apps' Actors");
       const call: ActorCall = JSON.parse(body);
+      // Normalize legacy 16-char UI hash codes from servers to `<commit>.<generation>` so edge and server calls share one facet id.
+      if (call.code && !call.code.includes(".")) {
+        const built = await durable(env.DEPLOY, "network", (d) => (d as unknown as { app(name: string): Promise<{ code?: string } | null> }).app(call.app)).catch(() => null);
+        if (built?.code) call.code = built.code;
+      }
       // Not tried again: a mutation that ran once isn't run twice. What failed here is the call's failure, said as the
       // app's code's would be.
       const answer = await durable(env.ACTORS, `${call.app}/${call.name}`, (actor) => actor.run(call), { repeat: false }).catch((error: Error) => ({
         error: JSON.stringify({ name: "Error", message: `${call.app}'s Actor on Workers failed: ${error.message}` }),
       }));
       return Response.json(answer);
+    }
+    // `deploy` and `apps_update` forwarded by a server (e.g. a CLI over iroh), authorized and run on the edge (`deploy/authorize.ts`).
+    if (pathname === "/network/deploy" && request.method === "POST") {
+      if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers deploy its apps");
+      const { tool, args, subject, actor, caller } = JSON.parse(body) as {
+        tool: string;
+        args?: Record<string, unknown>;
+        subject: string | null;
+        actor: string | null;
+        caller: Caller;
+      };
+      const whose = { app: "deploy", subject, actor, caller };
+      try {
+        const value =
+          tool === "apps_update"
+            ? await updateTool(env, String(args?.name ?? ""), whose)
+            : await deployTool(env, String(args?.name ?? ""), args ?? {}, whose);
+        return Response.json({ value });
+      } catch (error) {
+        const raw = error instanceof Error ? error.message : String(error);
+        try {
+          const parsed = JSON.parse(raw) as { message?: string };
+          if (typeof parsed?.message === "string") return Response.json({ refused: parsed.message });
+        } catch {}
+        return Response.json({ refused: raw });
+      }
     }
     // What the apps the network has deployed say, which a server asks as it answers `skills`, `agent_files` and `search`.
     if (pathname === "/network/skills" || pathname === "/network/agent-skills" || pathname === "/network/search") {

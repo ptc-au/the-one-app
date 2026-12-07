@@ -148,7 +148,7 @@ impl Server {
             return (Some(task), answer.boxed());
         };
         let body = json!({
-            "app": app, "code": served.code, "name": name, "prefix": self.config.prefix, "export": export, "args": args,
+            "app": app, "code": served.commit, "name": name, "prefix": self.config.prefix, "export": export, "args": args,
             "subject": subject, "caller": caller,
         })
         .to_string();

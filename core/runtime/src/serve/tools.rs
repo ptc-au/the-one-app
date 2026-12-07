@@ -47,6 +47,13 @@ impl Server {
         let refused = |why: String| mcp::failure(&json!({ "name": "RefusedError", "message": why }).to_string());
         Some(match name {
             "apps" => mcp::answered(self.apps_listed(args["name"].as_str(), who).await),
+            "deploy" | "apps_update" => {
+                let body = json!({ "tool": name, "args": args, "subject": who.subject, "actor": who.actor, "caller": who.caller });
+                match self.at_edge("/network/deploy", body).await {
+                    Ok(answer) => mcp::answered(answer),
+                    Err(why) => mcp::failure(&why),
+                }
+            }
             "search" => {
                 let limit = args["limit"].as_u64().unwrap_or(8) as usize;
                 let seen = self.seen(who.subject.as_deref()).await;

@@ -546,7 +546,7 @@ async function appsList(env: Env, subject: string | null): Promise<Json[]> {
       subtitle: m.subtitle,
       category: m.category,
       icon: app.icon ?? null,
-      code: app.code,
+      code: app.ui || app.code,
       trusted: app.trusted,
       settings,
       entrypoints: entrypointsOf(app),
