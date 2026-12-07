@@ -50,9 +50,10 @@ export const MIGRATIONS = [
 // the round trips that cost. Whatever goes over every blob goes a page at a time too, each in a turn of its own: the
 // runtime stops a step that runs 50 ms without an `await`, which SQLite takes for some 10,000 rows.
 const PAGE = 1000;
-// How many changed blobs are read, hashed, uploaded, and committed to SQLite at once, so work is saved before a
-// Worker invocation's subrequest limit can be reached.
+// How many changed blobs are read, hashed, uploaded, and committed to SQLite at once, and how many changed blobs a
+// single Worker invocation reads before yielding cleanly to a 1-second alarm with a fresh subrequest budget.
 const READ_BATCH = 200;
+const STEP_BLOBS = 2_000;
 const READS = 8;
 // How many objects are sent to the storage at once, and how big a blob is that's read again to send, rather than held
 // whole, so a Durable Object's memory stays bounded.
@@ -126,7 +127,7 @@ const isSubrequestLimit = (error: unknown) => /too many subrequests/i.test((erro
 export class Run {
   readonly reach: Reach;
   /** The backup this holder is making, if any: gone with it, as the row of `run` isn't. */
-  #running: Promise<(Made & { gone: number; orphans: number }) | "running"> | null = null;
+  #running: Promise<(Made & { gone: number; orphans: number }) | "continuing"> | null = null;
 
   constructor(reach: Reach) {
     this.reach = reach;
@@ -148,8 +149,8 @@ export class Run {
     this.sql.exec("insert into settings (name, value) values (?, ?) on conflict (name) do update set value = excluded.value", name, String(value));
   }
 
-  /** Backs up now, and says what was sent, or `"running"` where this holder is making one already. A failure is kept as the problem. */
-  now(): Promise<(Made & { gone: number; orphans: number }) | "running"> {
+  /** Backs up now, and says what was sent, `"running"` where this holder is making one already, or `"continuing"` when it yielded for the next alarm. A failure is kept as the problem. */
+  now(): Promise<(Made & { gone: number; orphans: number }) | "running" | "continuing"> {
     if (this.#running) return Promise.resolve("running");
     this.#running = this.#backUp().finally(() => (this.#running = null));
     return this.#running;
@@ -180,6 +181,10 @@ export class Run {
     else this.sql.exec("insert into run (id, server, at, first) values (1, ?, ?, ?)", this.reach.server, began, began);
     try {
       const made = was?.made ? this.latest() : await this.make(opened, began);
+      if (made === "continuing") {
+        this.sql.exec("update run set at = ?", Date.now());
+        return "continuing";
+      }
       const [gone, orphans] = await this.prune(opened, began);
       this.sql.exec("delete from run");
       return { ...made, gone, orphans };
@@ -187,7 +192,7 @@ export class Run {
       if (isSubrequestLimit(error)) {
         // Carry on in the next Worker invocation (alarm) with a fresh subrequest budget; keep `run` and progress intact.
         this.sql.exec("update run set at = ?", Date.now());
-        return "running";
+        return "continuing";
       }
       const text = (error as Error).message;
       this.failed(began, text);
@@ -204,11 +209,12 @@ export class Run {
   }
 
   /** Makes a backup of the bucket as it is: its list, sent to the storage, and kept here. */
-  async make(opened: Storage, began: number): Promise<Made> {
+  async make(opened: Storage, began: number): Promise<Made | "continuing"> {
     await this.recover(opened);
     const changing = [...(await this.reach.changing())];
-    await this.walk(opened, "other", changing);
-    await this.walk(opened, "log", changing);
+    const budget = { read: 0 };
+    if ((await this.walk(opened, "other", changing, budget)) === "continuing") return "continuing";
+    if ((await this.walk(opened, "log", changing, budget)) === "continuing") return "continuing";
     // What an app was changing as it began, or is as it ends, may be held in part, so it's left out.
     changing.push(...(await this.reach.changing()));
     const parts: string[] = [];
@@ -252,7 +258,8 @@ export class Run {
    * `blobs` has with the same tag, and an object the storage still holds, isn't read again. What each page changed is
    * kept in one turn, with how far it got: rows for what's new or changed, and none for what's gone from the page's range.
    */
-  async walk(opened: Storage, pass: "log" | "other", changing: readonly string[]) {
+  async walk(opened: Storage, pass: "log" | "other", changing: readonly string[], budget = { read: 0 }): Promise<"done" | "continuing"> {
+    if (this.setting(`walked:${pass}`) === END) return "done";
     const skip = [this.reach.own, ...changing, ...this.reach.artifacts.remade];
     let after = this.setting(`walked:${pass}`) ?? "";
     let kept = Date.now();
@@ -274,8 +281,10 @@ export class Run {
       this.reach.progress(`Backing up: ${run.listed + mine.length} blobs listed`);
       let readCount = 0;
       for (let at = 0; at < changed.length; at += READ_BATCH) {
-        const [read, sent] = await this.read(opened, changed.slice(at, at + READ_BATCH));
+        const batch = changed.slice(at, at + READ_BATCH);
+        const [read, sent] = await this.read(opened, batch);
         readCount += read.length;
+        budget.read += batch.length;
         if (sent.length) {
           this.sql.exec("insert or ignore into objects (object, sha256, stored) select value->>'object', value->>'sha256', value->>'size' from json_each(?)", marks(sent));
           this.sql.exec("update run set sent = sent + ?, sent_bytes = sent_bytes + ?", sent.length, sent.reduce((all, one) => all + one.size, 0));
@@ -286,6 +295,8 @@ export class Run {
             pass, marks(read),
           );
         }
+        // Yield cleanly before approaching Workers' per-invocation subrequest limit so progress stays saved and status stays responsive.
+        if (budget.read >= STEP_BLOBS && at + READ_BATCH < changed.length) return "continuing";
       }
 
       const last = listed.at(-1);
@@ -298,10 +309,11 @@ export class Run {
       if (readCount || gone || Date.now() - kept >= FLUSH || !page.truncated) {
         if (gone) this.sql.exec("delete from blobs where pass = ? and key > ? and key <= ? and key not in (select value from json_each(?))", pass, after, end, marks(listed));
         this.sql.exec("update run set listed = listed + ?", mine.length);
-        if (page.truncated) this.set(`walked:${pass}`, last!);
+        this.set(`walked:${pass}`, page.truncated ? last! : END);
         kept = Date.now();
       } else this.sql.exec("update run set listed = listed + ?", mine.length);
-      if (!page.truncated) return;
+      if (!page.truncated) return "done";
+      if (budget.read >= STEP_BLOBS) return "continuing";
       after = last!;
     }
   }

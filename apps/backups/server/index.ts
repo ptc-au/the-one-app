@@ -46,13 +46,18 @@ export class Backups extends Actor<Bound> {
   async backUp(): Promise<(Made & { gone: number; orphans: number }) | "running"> {
     this.#added();
     await this.ctx.storage.setAlarm(Date.now() + AGAIN);
+    let continuing = false;
     try {
       const done = await this.run.now();
-      // If the invocation hit Workers' subrequest limit and yielded cleanly, continue almost immediately in a fresh alarm.
-      if (done === "running" && !this.run.running()) await this.ctx.storage.setAlarm(Date.now() + 1_000);
+      if (done === "continuing") {
+        continuing = true;
+        await this.ctx.storage.setAlarm(Date.now() + 1_000);
+        return "running";
+      }
       return done;
     } finally {
-      await this.#stand();
+      // Skip telemetry on intermediate continuation hops so a near-limit invocation never throws in finally.
+      if (!continuing) await this.#stand();
     }
   }
 
@@ -97,7 +102,7 @@ export class Backups extends Actor<Bound> {
     // Its alarm goes once nothing's under way or to be tried again.
     const settled = this.standing();
     if (!settled.run && settled.state !== "failed") await this.ctx.storage.deleteAlarm();
-    await this.#stand();
+    if (made !== "running") await this.#stand();
     return { backup: made === "running" ? null : made, failed, running: made === "running" };
   }
 
