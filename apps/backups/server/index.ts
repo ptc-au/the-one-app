@@ -153,8 +153,14 @@ const since = (ms: number) => (ms < 2 * 3_600_000 ? `${Math.floor(ms / 60_000)} 
 async function split(data: Uint8Array, page: number) {
   const blobs = (JSON.parse(new TextDecoder().decode(data)) as { blobs: { size: number }[] }).blobs;
   const pages: string[] = [];
-  for (let at = 0; at < blobs.length; at += page) pages.push(JSON.stringify(blobs.slice(at, at + page)));
-  return { pages, blobs: blobs.length, bytes: blobs.reduce((all, blob) => all + blob.size, 0) };
+  let bytes = 0;
+  for (let at = 0; at < blobs.length; at += page) {
+    const slice = blobs.slice(at, at + page);
+    pages.push(JSON.stringify(slice));
+    for (const blob of slice) bytes += blob.size;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  }
+  return { pages, blobs: blobs.length, bytes };
 }
 
 export const app = defineApp({

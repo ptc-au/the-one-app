@@ -150,14 +150,33 @@ export class HostBlob {
   get size() { return this.#size; }
   get type() { return ""; }
   async bytes() {
+    const stream = host.stream?.(this.#id);
+    if (stream) {
+      host.release?.(this.#id);
+      const parts = [];
+      let total = 0;
+      for await (const part of stream) {
+        parts.push(part);
+        total += part.byteLength;
+      }
+      const out = new Uint8Array(total);
+      let at = 0;
+      for (const part of parts) (out.set(part, at), (at += part.byteLength));
+      return out;
+    }
     const out = host.read(this.#id, 0, this.#size);
     host.release?.(this.#id);
     return out;
   }
   async arrayBuffer() { return (await this.bytes()).buffer; }
   async text() { return new TextDecoder().decode(await this.bytes()); }
-  /** Its bytes 64 KiB at a time. A binding handed the stream unread is handed the blob, so they never enter the heap. */
+  /** Its bytes 64 KiB at a time, or the host's stream directly where it kept one. A binding handed the stream unread is handed the blob, so they never enter the heap. */
   stream() {
+    const direct = host.stream?.(this.#id);
+    if (direct) {
+      hosted.set(direct, this);
+      return direct;
+    }
     const id = this.#id, size = this.#size;
     let at = 0;
     const stream = new ReadableStream({
@@ -667,7 +686,7 @@ export function env(ns, app, subject, reading = false) {
 }
 
 /**
- * What only a server gives: its runtime's view of the calls (`env.RUNTIME`), its environment (`env.ENVIRONMENT`), the
+ * What only a server gives: its environment (`env.ENVIRONMENT`), the
  * app's container (`env.CONTAINER`), its telemetry (`env.TELEMETRY`) and the push services (`env.PUSH`).
  */
 function serverBindings(app) {
@@ -683,13 +702,6 @@ function serverBindings(app) {
     USERS: Object.freeze({
       firstOwner: () => call("users.firstOwner"),
       rename: (from, to) => call("users.rename", { from, to }),
-    }),
-    RUNTIME: Object.freeze({
-      app: (name, subject) => call("runtime.app", { name, subject }),
-      isolates: (options) => call("runtime.isolates", options),
-      follow: (options) => call("runtime.follow", options),
-      trace: (options) => call("runtime.trace", options),
-      wall: (server) => call("runtime.wall", { server }),
     }),
     ARTIFACTS: artifacts(),
     ENVIRONMENT: Object.freeze({

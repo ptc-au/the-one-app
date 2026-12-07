@@ -172,9 +172,17 @@ async function recordTelemetry(env: Env, records: Record<string, unknown>[], ove
   });
 }
 
+/** Blobs bigger than this stream over RPC rather than buffering in Worker memory. */
+const STREAM_ABOVE = 2_000_000;
+
 /** What an app's code asks of the platform: `program.output` runs in the `cloudflare` sandbox, plain fetches, `artifacts.*`, telemetry, and alert events run directly on the edge, and the rest go to a server (`one/platform`) until ported. */
 export class Platform extends WorkerEntrypoint<Env, Whose> {
-  async call(what: string, args: unknown, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
+  async call(
+    what: string,
+    args: unknown,
+    body?: Uint8Array,
+    stream?: ReadableStream<Uint8Array>,
+  ): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
     if (what === "program.output") {
       if (!this.env.SANDBOXES) {
         throw new Error(JSON.stringify({ name: "RefusedError", message: "This network's edge has no sandbox to run programs in" }));
@@ -190,8 +198,8 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       return { value: { code: out.code, stderr: out.stderr.toBase64() }, body: out.stdout };
     }
     const a = (args ?? {}) as Record<string, any>;
-    if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body);
-    if (what.startsWith("artifacts.")) return this.#artifacts(what.slice("artifacts.".length), a, body);
+    if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body, stream);
+    if (what.startsWith("artifacts.")) return this.#artifacts(what.slice("artifacts.".length), a, body, stream);
     if (what === "telemetry.query") {
       const service = telemetryService(this.env);
       if (!service) throw new Error(JSON.stringify({ name: "RefusedError", message: "Telemetry SQL isn't bound on this network's edge" }));
@@ -262,7 +270,11 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
   }
 
-  async #fetch(a: Record<string, any>, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
+  async #fetch(
+    a: Record<string, any>,
+    body?: Uint8Array,
+    stream?: ReadableStream<Uint8Array>,
+  ): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
     let url = String(a.url ?? "");
     if (a.query && typeof a.query === "object") {
       const params = new URLSearchParams();
@@ -275,12 +287,26 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       if (extra) url += (url.includes("?") ? "&" : "?") + extra;
     }
     const method = String(a.method ?? "GET").toUpperCase();
-    const answer = await fetch(url, { method, headers: a.headers as HeadersInit | undefined, body: method === "GET" || method === "HEAD" ? undefined : body });
+    const answer = await fetch(url, {
+      method,
+      headers: a.headers as HeadersInit | undefined,
+      body: method === "GET" || method === "HEAD" ? undefined : (stream ?? body),
+    });
+    const headers = Object.fromEntries(answer.headers);
+    const length = Number(answer.headers.get("content-length") ?? 0);
+    if (length > STREAM_ABOVE && answer.body) {
+      return { value: { status: answer.status, headers, size: length }, stream: answer.body };
+    }
     const bytes = new Uint8Array(await answer.arrayBuffer());
-    return { value: { status: answer.status, headers: Object.fromEntries(answer.headers) }, body: bytes };
+    return { value: { status: answer.status, headers }, body: bytes };
   }
 
-  async #artifacts(op: string, a: Record<string, any>, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
+  async #artifacts(
+    op: string,
+    a: Record<string, any>,
+    body?: Uint8Array,
+    stream?: ReadableStream<Uint8Array>,
+  ): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
     const keyOf = (key: string) => {
       if (key.includes("..") || key.startsWith("/")) throw new Error(JSON.stringify({ name: "RefusedError", message: `${key} isn't a blob's name` }));
       return key;
@@ -308,12 +334,20 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
         return { value: got };
       }
       case "get": {
-        const got = await bucket.get(this.env, keyOf(String(a.key ?? "")));
+        const got = await bucket.open(this.env, keyOf(String(a.key ?? "")));
         if (!got) return { value: null };
-        return { value: { key: got.key, size: got.size, etag: got.etag }, body: got.bytes };
+        if (got.size > STREAM_ABOVE && got.response.body) {
+          return { value: { key: got.key, size: got.size, etag: got.etag }, stream: got.response.body };
+        }
+        const bytes = new Uint8Array(await got.response.arrayBuffer());
+        return { value: { key: got.key, size: bytes.byteLength, etag: got.etag }, body: bytes };
       }
       case "put": {
-        const wrote = await bucket.putIf(this.env, keyOf(String(a.key ?? "")), body ?? new Uint8Array(), { onlyIf: a.onlyIf, httpMetadata: a.httpMetadata });
+        const wrote = await bucket.putIf(this.env, keyOf(String(a.key ?? "")), stream ?? body ?? new Uint8Array(), {
+          onlyIf: a.onlyIf,
+          httpMetadata: a.httpMetadata,
+          size: typeof a.size === "number" ? a.size : undefined,
+        });
         return { value: wrote };
       }
       case "delete": {

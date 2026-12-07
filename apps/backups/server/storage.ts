@@ -19,8 +19,21 @@ const hex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).pa
 /** The SHA-256 of `data`, as hex. */
 export const digest = async (data: ArrayBuffer | Uint8Array) => hex(new Uint8Array(await crypto.subtle.digest("SHA-256", data as BufferSource)));
 
-/** The size and SHA-256 of a stream, hashed a part at a time as it's read. */
+/** The size and SHA-256 of a stream, using Workers' native `crypto.DigestStream` when available so large blobs use almost no JS CPU or memory. */
 export async function hashed(body: ReadableStream<Uint8Array>) {
+  const DigestStream = (crypto as unknown as { DigestStream?: new (algorithm: string) => WritableStream<Uint8Array> & { digest: Promise<ArrayBuffer> } }).DigestStream;
+  if (DigestStream) {
+    const digestStream = new DigestStream("SHA-256");
+    let bytes = 0;
+    const count = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        bytes += chunk.byteLength;
+        controller.enqueue(chunk);
+      },
+    });
+    await body.pipeThrough(count).pipeTo(digestStream);
+    return { bytes, sha256: hex(new Uint8Array(await digestStream.digest)) };
+  }
   const hash = sha256.create();
   let bytes = 0;
   for await (const part of body as unknown as AsyncIterable<Uint8Array>) {
@@ -60,7 +73,17 @@ export function storage(env: Env<"ENVIRONMENT" | "FETCH">): Storage {
   async function s3(name: string, method: string, init: RequestInit = {}, query = ""): Promise<Response> {
     for (let tries = 1; ; tries++) {
       try {
-        const answer = await env.FETCH(await aws.sign(at(name) + query, { method, ...init }));
+        let answer: Response;
+        if (init.body instanceof ReadableStream) {
+          // Sign headers without wrapping the ReadableStream in a new Request so `one.js` streams the HostBlob directly without buffering it.
+          const signed = await aws.sign(at(name) + query, {
+            method,
+            headers: { ...(init.headers as Record<string, string> | undefined), "x-amz-content-sha256": "UNSIGNED-PAYLOAD" },
+          });
+          answer = await env.FETCH(signed.url, { method, headers: signed.headers, body: init.body });
+        } else {
+          answer = await env.FETCH(await aws.sign(at(name) + query, { method, ...init }));
+        }
         if (answer.status < 500 || tries === 3 || init.body instanceof ReadableStream) return answer;
       } catch (error) {
         if (tries === 3 || init.body instanceof ReadableStream) throw error;
@@ -75,7 +98,9 @@ export function storage(env: Env<"ENVIRONMENT" | "FETCH">): Storage {
   return {
     where: `${url.host}/${url.pathname.replace(/^\/|\/$/g, "")}`,
     async put(name, body, size) {
-      await ok(await s3(name, "PUT", { body: body as BodyInit, headers: size === undefined ? {} : { "content-length": String(size) } }), name);
+      const answer = await s3(name, "PUT", { body: body as BodyInit, headers: size === undefined ? {} : { "content-length": String(size) } });
+      await ok(answer, name);
+      await answer.body?.cancel();
     },
     async get(name) {
       const answer = await s3(name, "GET");

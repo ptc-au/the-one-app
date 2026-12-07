@@ -34,7 +34,7 @@ const call = () => {
   return c;
 };
 
-/** Bytes a call keeps, by the id `one.js` hands about. */
+/** Bytes or a stream a call keeps, by the id `one.js` hands about. */
 function keep(bytes) {
   const c = call();
   const id = c.nextBlob++;
@@ -42,20 +42,33 @@ function keep(bytes) {
   return id;
 }
 
-/** What the server or edge answers for a binding, a body it's sent from the bytes the call keeps, and one it answers kept. */
+function keepStream(stream, size) {
+  const c = call();
+  const id = c.nextBlob++;
+  c.blobs.set(id, { stream, size });
+  return id;
+}
+
+/** What the server or edge answers for a binding, a body it's sent from the bytes or stream the call keeps, and one it answers kept. */
 async function platform(what, args, rawBody) {
   const { platform, blobs } = call();
   const { blob, ...rest } = args ?? {};
-  const body = rawBody ?? (blob === undefined ? undefined : blobs.get(blob));
+  const kept = blob === undefined ? undefined : blobs.get(blob);
+  const body = rawBody ?? (kept instanceof Uint8Array ? kept : undefined);
+  const stream = kept && !(kept instanceof Uint8Array) ? kept.stream : undefined;
+  const payload = stream !== undefined && rest.size === undefined && kept.size ? { ...rest, size: kept.size } : rest;
   let r;
   try {
-    r = await platform.call(what, rest, body);
+    r = await platform.call(what, payload, body, stream);
   } catch (e) {
     throw one.errorFrom(e?.message ?? String(e));
   } finally {
     if (blob !== undefined) blobs.delete(blob);
   }
-  return r.body === undefined || r.value === null ? r.value : { ...r.value, blob: keep(r.body) };
+  if (r.value === null) return null;
+  if (r.stream !== undefined) return { ...r.value, blob: keepStream(r.stream, r.value?.size ?? 0) };
+  if (r.body !== undefined) return { ...r.value, blob: keep(r.body) };
+  return r.value;
 }
 
 const refused = (what) => new Error(`A query only reads, so its answers can be kept and asked again: write in a mutation. (${what})`);
@@ -113,10 +126,17 @@ one.install(
       return keep(all);
     },
     read: (id, at, len) => {
-      const bytes = call().blobs.get(id);
-      return bytes ? bytes.subarray(at, at + len) : new Uint8Array();
+      const kept = call().blobs.get(id);
+      return kept instanceof Uint8Array ? kept.subarray(at, at + len) : new Uint8Array();
     },
-    size: (id) => call().blobs.get(id)?.byteLength ?? 0,
+    size: (id) => {
+      const kept = call().blobs.get(id);
+      return kept instanceof Uint8Array ? kept.byteLength : (kept?.size ?? 0);
+    },
+    stream: (id) => {
+      const kept = call().blobs.get(id);
+      return kept && !(kept instanceof Uint8Array) ? kept.stream : null;
+    },
     release: (id) => void call().blobs.delete(id),
   },
   () => calls.getStore()?.record ?? null,

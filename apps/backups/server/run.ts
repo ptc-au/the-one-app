@@ -582,9 +582,16 @@ export async function restore(artifacts: Pick<Artifacts, "head" | "put">, opened
   for (const blob of gone) {
     const object = await opened.get(`objects/${blob.object}`);
     if (!object) throw new Error(`${blob.key} is missing from the backup.`);
-    const data = await object.arrayBuffer();
-    if ((await digest(data)) !== blob.sha256) throw new Error(`${blob.key} isn't what was backed up: the backup was changed.`);
-    await artifacts.put(blob.key, data);
+    if (blob.size > WHOLE && object.body) {
+      if ((await hashed(object.body)).sha256 !== blob.sha256) throw new Error(`${blob.key} isn't what was backed up: the backup was changed.`);
+      const again = await opened.get(`objects/${blob.object}`);
+      if (!again?.body) throw new Error(`${blob.key} is missing from the backup.`);
+      await artifacts.put(blob.key, again.body);
+    } else {
+      const data = await object.arrayBuffer();
+      if ((await digest(data)) !== blob.sha256) throw new Error(`${blob.key} isn't what was backed up: the backup was changed.`);
+      await artifacts.put(blob.key, data);
+    }
   }
   return { backup, restored: gone.map((blob) => blob.key), bytes: gone.reduce((all, blob) => all + blob.size, 0), there: there.filter(Boolean).length, took: Date.now() - began };
 }

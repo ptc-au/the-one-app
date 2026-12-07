@@ -57,17 +57,34 @@ export async function get(env: Env, key: string): Promise<{ key: string; size: n
   return { key, size: bytes.byteLength, etag: tagOf(got.headers.get("etag")), bytes };
 }
 
+/** A blob's metadata and raw response (`GET`), without buffering its body, or `null` where there's none. */
+export async function open(env: Env, key: string): Promise<{ key: string; size: number; etag: string; response: Response } | null> {
+  const got = await bucket(env).fetch(blob(env, key));
+  if (got.status === 404) return null;
+  if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${key}`);
+  return { key, size: Number(got.headers.get("content-length") ?? 0), etag: tagOf(got.headers.get("etag")), response: got };
+}
+
 /** Writes `key` with optional `onlyIf` condition (`etagDoesNotMatch: "*"` or `etagMatches`). Returns `null` on 412. */
 export async function putIf(
   env: Env,
   key: string,
-  body: Uint8Array,
-  options: { onlyIf?: { etagDoesNotMatch?: string; etagMatches?: string }; httpMetadata?: { contentType?: string } } = {},
+  body: Uint8Array | ReadableStream<Uint8Array>,
+  options: { onlyIf?: { etagDoesNotMatch?: string; etagMatches?: string }; httpMetadata?: { contentType?: string }; size?: number } = {},
 ): Promise<{ key: string; size: number; etag: string; httpMetadata: Record<string, unknown> } | null> {
   const headers: Record<string, string> = {};
   if (options.onlyIf?.etagDoesNotMatch === "*") headers["if-none-match"] = "*";
   else if (options.onlyIf?.etagMatches) headers["if-match"] = `"${options.onlyIf.etagMatches.replace(/^"|"$/g, "")}"`;
   if (options.httpMetadata?.contentType) headers["content-type"] = options.httpMetadata.contentType;
+  if (body instanceof ReadableStream) {
+    headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
+    if (options.size !== undefined) headers["content-length"] = String(options.size);
+    const signed = await bucket(env).sign(blob(env, key), { method: "PUT", headers });
+    const wrote = await fetch(signed.url, { method: "PUT", headers: signed.headers, body });
+    if (wrote.status === 412) return null;
+    if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
+    return { key, size: options.size ?? 0, etag: tagOf(wrote.headers.get("etag")), httpMetadata: options.httpMetadata ?? {} };
+  }
   const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body, headers });
   if (wrote.status === 412) return null;
   if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
