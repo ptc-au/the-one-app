@@ -105,7 +105,8 @@ mac() {
     echo "mac: $name.dmg is $build already"
   else
     build=$("$root/tooling/mac-dmg" "$network" "$work/$name.dmg" | tail -1)
-    one software-update publish_installer --platform mac --name "$name.dmg" --build "$build" --file-from "$work/$name.dmg" >/dev/null
+    one software-update publish_installer --platform mac --name "$name.dmg" --build "$build" --file-from "$work/$name.dmg" \
+      --sha256 "$(sha256sum "$work/$name.dmg" | cut -d' ' -f1)" >/dev/null
     echo "mac: published $name.dmg, $build"
   fi
 }
@@ -142,3 +143,40 @@ done
 failed=
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
 [[ -z $failed ]] || exit 1
+
+# The update feed (`publish_update`, <address>/download/latest.json), which an app reads with a plain GET to take its next
+# build, once the installers it names are published, signed by the platform as every build is (BUILD_SIGNING_KEY, resolved
+# as `tooling/release` does): a Mac's app and Windows' program are the network's installers' files, and a Linux program,
+# and the Mac program of an app that isn't the network's own, are the core's, where its release put them. Each target is
+# published again whatever its build, so the feed is never behind the installers.
+[[ -n ${BUILD_SIGNING_KEY:-} ]] || BUILD_SIGNING_KEY=$(varlock printenv --path "$root" BUILD_SIGNING_KEY) || exit 1
+# The platform's Ed25519 signature of `$1 $2 $3` (name, build, SHA-256), in base64.
+sign() {
+  local message=$work/message
+  printf '%s' "$1 $2 $3" >"$message"
+  openssl pkeyutl -sign -rawin -in "$message" -inkey <(base64 -d <<<"$BUILD_SIGNING_KEY" | openssl pkey -inform DER) | base64 -w0
+}
+published=$(one software-update installers)
+# What an installer's file is updated to: the installer of platform `$1` is the feed's target `$2`, signed by the name `$3`.
+installed() {
+  local row build sha
+  row=$(jq -c --arg platform "$1" '.installers[] | select(.platform == $platform and .sha256 != null)' <<<"$published")
+  if [[ -z $row ]]; then echo "update: no $1 with a SHA-256 yet, so none in the feed" && return; fi
+  build=$(jq -r .build <<<"$row") sha=$(jq -r .sha256 <<<"$row")
+  one software-update publish_update --target "$2" --version "$build" --url "update/$(jq -r .name <<<"$row")" --sha256 "$sha" \
+    --signature "$(sign "$3" "$build" "$sha")" --size "$(jq -r .size <<<"$row")" >/dev/null
+  echo "update: $2 is $build"
+}
+# What the core's build of `one` for a kind of machine `$1` is updated to: the feed's target `$2`, as its release signed it.
+released() {
+  local one bundle=()
+  one=$(latest "$1" one)
+  if jq -e .bundle <<<"$one" >/dev/null; then bundle=(--bundle "$(jq -c .bundle <<<"$one")"); fi
+  one software-update publish_update --target "$2" --version "$(jq -r .build <<<"$one")" --url "$(jq -r .link.url <<<"$one")" \
+    --sha256 "$(jq -r .sha256 <<<"$one")" --signature "$(jq -r .signature <<<"$one")" --size "$(jq -r .size <<<"$one")" "${bundle[@]}" >/dev/null
+  echo "update: $2 is $(jq -r .build <<<"$one")"
+}
+installed mac darwin-aarch64 one/macos-aarch64
+installed windows-program windows-x86_64 one/windows-x86_64
+released macos-aarch64 darwin-aarch64-program
+released linux-x86_64 linux-x86_64

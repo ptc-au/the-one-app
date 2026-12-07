@@ -13,6 +13,7 @@ declare global {
     /** Its bindings: its page's files, and what the edge gives every app's part (`core/edge/edge.js`). */
     interface Env {
       ASSETS: Fetcher;
+      OWN: { read(name: string, range?: string): Promise<Response | null> };
       NETWORK: { servers(): Promise<string[]>; forward(message: string): Promise<{ answer: string } | null> };
       WHO: { who(request: Request): Promise<Signed | { refused: Response }> };
     }
@@ -83,6 +84,9 @@ export default {
   async fetch(request: Request) {
     const url = new URL(request.url);
     if (url.pathname.startsWith("/download/page/")) return env.ASSETS.fetch(request);
+    // What an app updates itself from is for any app that asks, signed in or not, and needs no server: a plain GET.
+    if (url.pathname === "/download/latest.json") return feed(url);
+    if (url.pathname.startsWith("/download/update/")) return update(request, decodeURIComponent(url.pathname.slice("/download/update/".length)));
     const signed = await env.WHO.who(new Request(request.url, { headers: request.headers }));
     if ("refused" in signed) {
       // Someone who isn't signed in signs in first, and comes back to the page: an installer is only for the network's
@@ -100,6 +104,26 @@ export default {
     return new Response(answer.body, { status: answer.status, headers });
   },
 } satisfies ExportedHandler;
+
+/** The network's update feed (`feed` in `server/index.ts`, which says its shape), with each file's link whole. */
+async function feed(url: URL) {
+  const got = await env.OWN.read("feed");
+  if (!got) return new Response("This network has published no update yet.", { status: 404 });
+  const kept = (await got.json()) as { platforms: Record<string, { url: string }> };
+  for (const entry of Object.values(kept.platforms)) entry.url = new URL(entry.url, `${url.origin}/download/`).href;
+  return Response.json(kept, { headers: { "cache-control": "no-cache" } });
+}
+
+/** A file of the update feed that this app keeps, which is what an installer of that name is (`installers` in `server/index.ts`). */
+async function update(request: Request, name: string) {
+  const kept = JSON.parse((await (await env.OWN.read("installers"))?.text()) ?? "{}") as Record<string, { name: string; file: string }>;
+  const file = Object.values(kept).find((installer) => installer.name === name)?.file;
+  const got = file && (await env.OWN.read(file, request.headers.get("range") ?? undefined));
+  if (!got) return new Response("The network has no such file.", { status: 404 });
+  const headers = new Headers({ "content-type": "application/octet-stream", "accept-ranges": "bytes", "cache-control": "no-cache" });
+  for (const kept of ["content-length", "content-range", "etag", "last-modified"]) if (got.headers.has(kept)) headers.set(kept, got.headers.get(kept)!);
+  return new Response(got.body, { status: got.status, headers });
+}
 
 /** Calls the tool `name` of the network's apps as whoever's signed in, as their device, and gives what it answered. */
 async function call<T>(signed: Signed, name: string, args: object): Promise<T> {

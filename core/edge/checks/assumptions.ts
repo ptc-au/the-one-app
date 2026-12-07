@@ -43,6 +43,12 @@ export const assumptions = [
     rulesOut: "an app reading two of the page's files and getting two builds' (`update.json` and its signature, in the app's page update): what it reads together is one file, `update.signed.json`",
   },
   {
+    id: "bucket-object-whole",
+    says: "A GET of an object in the bucket answers with that object's bytes whole, or the part a Range header asks for, as it was when the last PUT of that key finished, and a 404 where there is none: the update feed (`feed`) and the file it names, each written once their publisher's call returned.",
+    doc: "https://developers.cloudflare.com/r2/api/s3/api/#getobject, https://developers.cloudflare.com/r2/reference/consistency/",
+    rulesOut: "an app reading a feed that names a file the bucket doesn't have yet (`tooling/installers` publishes a file before it publishes the feed that names it)",
+  },
+  {
     id: "do-alarm",
     says: "A Durable Object's alarm runs at least once after the time it's set for, and is retried when alarm() throws.",
     doc: "https://developers.cloudflare.com/durable-objects/api/alarms/",

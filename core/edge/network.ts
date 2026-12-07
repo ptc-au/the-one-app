@@ -238,6 +238,17 @@ export class Own extends WorkerEntrypoint<Env, { app: string }> {
     }
   }
 
+  /**
+   * The blob `name` as the bucket answers it, whole or the part of it `range` asks for, or null where there is none: an
+   * app's edge function that serves what its servers keep (Software Update's update feed and the files it names).
+   */
+  async read(name: string, range?: string): Promise<Response | null> {
+    const got = await bucket(this.env).fetch(this.blob(name), { headers: range ? { range } : {} });
+    if (got.status === 404) return null;
+    if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${name}`);
+    return got;
+  }
+
   /** Removes the blob `name`. */
   async remove(name: string): Promise<void> {
     const removed = await bucket(this.env).fetch(this.blob(name), { method: "DELETE" });

@@ -2,6 +2,7 @@
 // in `env.BLOBS`), its public TestFlight link, and the Dev Builds Home Screen widget.
 import { defineApp, mutation, query, RefusedError, type Env } from "one";
 
+const UPDATE_TARGETS = ["darwin-aarch64", "darwin-aarch64-program", "windows-x86_64", "linux-x86_64"] as const;
 const PLATFORMS = ["mac", "windows", "windows-program", "linux", "android"] as const;
 const devicesSchema = {
   type: "object",
@@ -194,8 +195,60 @@ export const publish_installer = mutation({
     // The edge reads this blob where it is (`networkApp(env, "software-update", "installers")`): each installer's build, by
     // platform, which its network's `latest` for a kind of machine follows (`core/edge/updater/core.ts`).
     const kept = readInstallers(env);
-    await env.BLOBS.put("installers", JSON.stringify(Object.fromEntries(kept.map(({ platform, build }) => [platform, { build }]))));
+    await env.BLOBS.put("installers", JSON.stringify(installersBlob(env)));
     return { installers: kept };
+  },
+});
+
+/** What the edge reads of the installers (`installers`, `core/edge/updater/core.ts`) and serves of them (`update/<name>`, `edge/worker.ts`). */
+const installersBlob = (env: Env<"DB">) =>
+  Object.fromEntries(
+    env.DB.sql.exec<InstallerRow>("select platform, name, build, file, size, sha256 from installers").toArray().map(({ platform, build, name, file }) => [platform, { build, name, file }]),
+  );
+
+/**
+ * The network's update feed, `latest.json` at its edge (`download/latest.json`), which an app reads with a plain GET to
+ * take its next build, with no sign-in and no server up. Its shape is Tauri's updater's static file, and it is frozen:
+ * an app of any build reads it, so a field is only ever added, never renamed, moved or removed, and a target only ever
+ * added. `version` is the newest of its targets', `notes` is what people read of the release, `pub_date` is when it
+ * was last written (RFC 3339), and `platforms` has an entry for each target (`darwin-aarch64`, `windows-x86_64`,
+ * `linux-x86_64`): `url` (relative to `<address>/download/`, or absolute), `signature` (the platform's Ed25519 signature,
+ * base64, of `one/<os>-<arch> <version> <sha256>`, checked with the key built into `core/client/src/builds.rs`),
+ * `version`, `sha256` and `size`. A Mac's `darwin-aarch64-program` is the platform's program for an app that isn't a
+ * network's own, with its `bundle`.
+ */
+const feedBlob = (env: Env<"DB">) => {
+  const platforms = Object.fromEntries(
+    env.DB.sql.exec<{ target: string; entry: string }>("select target, entry from updates order by target").toArray().map(({ target, entry }) => [target, JSON.parse(entry)]),
+  );
+  const newest = Object.values<{ version: string }>(platforms).sort((a, b) => count(b.version) - count(a.version))[0]?.version ?? "";
+  return JSON.stringify({ version: newest, notes: "", pub_date: new Date().toISOString(), platforms });
+};
+
+/** The count of commits in a build's metadata (`0.32.198+4449.03d2afd33ea1` is 4449), which only grows on main. */
+const count = (build: string) => Number(build.split("+")[1]?.split(".")[0] ?? 0);
+
+export const publish_update = mutation({
+  description:
+    "Publishes what the network's apps update to for a kind of computer, in the network's update feed, <address>/download/latest.json, which anyone reads with a plain GET: its build, where it's downloaded, and the platform's signature of it (`tooling/installers` makes it)",
+  args: {
+    type: "object",
+    required: ["target", "version", "url", "sha256", "signature", "size"],
+    properties: {
+      target: { type: "string", enum: UPDATE_TARGETS, description: "Tauri's name for the kind of computer: darwin-aarch64, windows-x86_64, linux-x86_64" },
+      version: { type: "string", description: "The build, as `one builds` names it" },
+      url: { type: "string", description: "Where it's downloaded: `update/<an installer's name>` for a file this app keeps, or a link" },
+      sha256: { type: "string", description: "Its SHA-256, in hex" },
+      signature: { type: "string", description: "The platform's Ed25519 signature of `one/<os>-<arch> <version> <sha256>`, in base64" },
+      size: { type: "integer", description: "In bytes" },
+      bundle: { type: "object", description: "A Mac program's Info.plist and seal, by path in base64, as its release lists them" },
+    },
+  },
+  returns: { type: "object", required: ["targets"], properties: { targets: { type: "array", items: { type: "string" } } } },
+  async handler({ target, ...entry }, env: Env<"DB" | "BLOBS">) {
+    env.DB.sql.exec("insert into updates (target, entry) values (?, ?) on conflict(target) do update set entry = excluded.entry", target, JSON.stringify(entry));
+    await env.BLOBS.put("feed", feedBlob(env));
+    return { targets: env.DB.sql.exec<{ target: string }>("select target from updates order by target").toArray().map((row) => row.target) };
   },
 });
 
@@ -238,6 +291,7 @@ export const app = defineApp({
     "create table dev_builds_off (device text primary key)",
     "create table installers (platform text primary key, name text not null, build text not null, file text not null, size integer not null, sha256 text)",
     "create table kv (key text primary key, value text not null)",
+    "create table updates (target text primary key, entry text not null)",
   ],
   widgets: [{ name: "Dev Builds", query: widget, sizes: ["4x4"] }],
   settings: [{ in: "settings", name: "Updates", component: "updates", icon: "client/updates.svg", group: "system", order: 3 }],

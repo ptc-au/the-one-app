@@ -44,8 +44,19 @@ The network's own installers, its app as a person installs it the first time on 
 kept here: `installers` lists them, and `tooling/release client` publishes each (`publish_installer`, the file sent as
 an upload: `one software-update publish_installer --platform mac --name "the PTC App.dmg" --build <build> --file-from
 <path>`), in place of the one before, and `installer` gives one with a link that downloads it. From then on the app
-updates itself: a Mac's from its disk image, and Windows' from its program, `windows-program`, published beside its
-installer with its SHA-256, which the download page doesn't offer.
+updates itself, from the update feed.
+
+## The update feed
+
+<address>/download/latest.json is what a desktop app reads to take its next build: a plain GET, with no sign-in and no
+server up (PTC asleep, or the app signed out), as Sparkle's appcast and Tauri's `latest.json` are read. It's Tauri's
+updater's static file: `version`, `notes`, `pub_date` and `platforms`, an entry for each of `darwin-aarch64` (the
+network's app, its disk image), `windows-x86_64` (its program), `linux-x86_64` and `darwin-aarch64-program` (the
+platform's program, for a Mac app that isn't the network's own), each with `url`, `version`, `sha256`, `size` and the
+platform's `signature`, which the app checks with the key built into it before it downloads anything. Its shape never
+changes, so no app of any build is stranded by it. `tooling/installers` publishes each entry (`publish_update`) once
+the installers are, and the files it names that this app keeps are served at <address>/download/update/<name>, public
+the same way.
 
 ## The oldest build
 
