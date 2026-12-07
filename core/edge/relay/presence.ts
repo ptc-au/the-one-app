@@ -494,6 +494,21 @@ export class Presence extends DurableObject<Env> {
     told("one.environment.sealed", { "one.names": Object.keys(environment).sort().join(","), "one.count": Object.keys(environment).length });
   }
 
+  /**
+   * Adds any missing environment values (such as a Cloudflare-only network's `network-server` Worker secrets, synced by
+   * Infisical) without replacing what a home server posted (`hold`).
+   */
+  async seed(defaults: Record<string, string>) {
+    const sealed = (await this.ctx.storage.get<Record<string, string>>("environment sealed")) ?? {};
+    const missing = Object.entries(defaults).filter(([name]) => !(name in sealed));
+    if (missing.length === 0) return;
+    const who = this.env.WHO;
+    if (!who?.environmentSealed) return;
+    const added = Object.fromEntries(await Promise.all(missing.map(async ([name, value]) => [name, await who.environmentSealed!(name, value)])));
+    await this.ctx.storage.put("environment sealed", { ...sealed, ...added });
+    told("one.environment.sealed", { "one.names": Object.keys({ ...sealed, ...added }).sort().join(","), "one.count": Object.keys(sealed).length + missing.length });
+  }
+
   /** What the build before kept as servers said it, in plain (`environment`), sealed where it is, and gone. */
   async sealing() {
     const plain = await this.ctx.storage.get<Record<string, string>>("environment");

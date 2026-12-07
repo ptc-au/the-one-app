@@ -566,13 +566,17 @@ export class AppActor extends DurableObject<Env> {
     return this.ctx.facets.get(FACET_NAME, () => ({ class: worker.getDurableObjectClass("App") })) as unknown as Facet;
   }
 
-  /** The values of the environment names the app's manifest declares, read from `Presence.environment()`. */
+  /** The values of the environment names the app's manifest declares, read from `Presence.environment()` or the Worker's own secrets. */
   async #env(facet: Facet): Promise<Record<string, string>> {
     const keys = (this.#envKeys ??= await facet.envKeys());
     if (keys.length === 0) return {};
     const all = await durable(this.env.PRESENCE, "network", (presence) => presence.environment());
+    const self = this.env as unknown as Record<string, unknown>;
     const out: Record<string, string> = {};
-    for (const key of keys) if (typeof all[key] === "string") out[key] = all[key];
+    for (const key of keys) {
+      if (typeof all[key] === "string") out[key] = all[key];
+      else if (typeof self[key] === "string") out[key] = self[key];
+    }
     return out;
   }
 

@@ -98,8 +98,14 @@ async function object<R>(env: ServerEnv, call: (server: DurableObjectStub<Server
   return durable(env.SERVER, name, call, { hint: PLACES.find((one) => one === place) });
 }
 
+const OWNED = new Set(["ADDRESS", "BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "TUNNEL_TOKEN", "RELAY_TOKEN"]);
+const workerEnvironment = (env: ServerEnv) =>
+  Object.fromEntries(Object.entries(env).filter((entry): entry is [string, string] => typeof entry[1] === "string" && !OWNED.has(entry[0]) && !entry[0].startsWith("ONE_")));
+
 export default {
   async scheduled(_controller, env) {
+    const own = workerEnvironment(env);
+    if (Object.keys(own).length > 0) await durable(env.PRESENCE, "network", (presence) => presence.seed(own)).catch(() => {});
     await object(env, (server) => server.look());
   },
 } satisfies ExportedHandler<ServerEnv>;
@@ -238,6 +244,8 @@ export class Server extends DurableObject<ServerEnv> {
     const identity = await this.ctx.storage.get<string>("identity");
     // What the network's servers say of their environment, as they last started (`/relay/environment`), and the
     // bucket's keys, as the edge gives them, over what its Worker's secrets give.
+    const own = workerEnvironment(this.env);
+    if (Object.keys(own).length > 0) await durable(this.env.PRESENCE, "network", (presence) => presence.seed(own)).catch(() => {});
     const environment = await durable(this.env.PRESENCE, "network", async (presence) => ({ ...(await presence.environment()) }));
     this.container.start({
       image: this.container.images.server,
