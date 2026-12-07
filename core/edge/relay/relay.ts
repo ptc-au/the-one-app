@@ -104,6 +104,7 @@ async function handleLink(env: Env, request: Request) {
   if (admitted.admitted.until === undefined) return refuse(403, "Only a device's run of a client holds a link");
   const device = (request.headers.get("one-token") ?? "").split(".")[1] ?? admitted.key;
   const passed = new Request(request);
+  passed.headers.set("one-device", device);
   passed.headers.set("one-until", String(admitted.admitted.until));
   // A WebSocket is opened once, so it isn't asked again.
   return durable(env.LINK, device, (link) => link.fetch(passed), { repeat: false });

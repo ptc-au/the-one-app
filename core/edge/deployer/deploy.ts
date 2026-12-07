@@ -323,7 +323,10 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     if (bucket) {
       const bound = await telemetryPipelines(api, account, bucket, deploy.token);
       pipelineBindings.push(...bound);
-      if (pipelineBindings.length) tag = (await hex(`${tag} ${JSON.stringify(pipelineBindings)}`)).slice(0, 24);
+      vars.ACCOUNT_ID = account;
+      vars.TELEMETRY_BUCKET = bucket;
+      if (!live) secrets.BASIN_SQL_TOKEN = deploy.token;
+      tag = (await hex(`${tag} ${account} ${bucket} ${JSON.stringify(pipelineBindings)}`)).slice(0, 24);
     }
   }
   // A Worker whose containers have no application yet is deployed again, as below: a Durable Object class has a container
@@ -344,7 +347,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     // runs its connectors, with the tunnels' tokens, the same until a tunnel's made again.
     const [servers, relay] = await Promise.all(["servers", "relay"].map((kind) => tunnel(api, { ...plan.zone, account }, at, kind)));
     Object.assign(secrets, { TUNNEL_TOKEN: servers.token, RELAY_TOKEN: relay.token });
-    if (kind === "edge") Object.assign(vars, { ORIGIN: `https://${servers.host}`, RELAY_ORIGIN: `https://${relay.host}` });
+    if (kind === "edge") Object.assign(vars, { ADDRESS: at.origin, ORIGIN: `https://${servers.host}`, RELAY_ORIGIN: `https://${relay.host}` });
     if (kind === "server") vars.ADDRESS = at.origin;
   }
   if (kind === "deployer") {

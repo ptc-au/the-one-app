@@ -36,10 +36,10 @@ const TROUBLE: Record<string, Question> = {
     "Not a crash loop",
   ],
   telemetry_database: [
-    "telemetry database",
-    "Is the network's telemetry database (GreptimeDB) failing, restarting or failing its elections?",
-    "The telemetry database is in trouble",
-    "It is not about the telemetry database",
+    "telemetry pipeline",
+    "Is the network's telemetry pipeline, R2 Iceberg storage, or Basin SQL query/alert evaluation failing or not receiving data?",
+    "Telemetry is in trouble",
+    "It is not about telemetry",
   ],
   backups: ["backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"],
 };

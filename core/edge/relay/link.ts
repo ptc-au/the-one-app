@@ -31,7 +31,7 @@ type Session = {
   open: Map<number, { caller: string; answer: (answered: Answered) => void; fail: (error: Error) => void; bytes?: WritableStreamDefaultWriter<Uint8Array> }>;
 };
 
-type Attached = { run: string; until: number; at: number };
+type Attached = { device: string; run: string; until: number; at: number };
 
 const frame = (id: number, bytes: Uint8Array) => {
   const out = new Uint8Array(4 + bytes.length);
@@ -50,9 +50,15 @@ export class DeviceLink extends DurableObject<Env> {
   /** The run of a client on this device opens its WebSocket here (`relay.ts`'s `/relay/link`), good until its token ends. */
   async fetch(request: globalThis.Request) {
     const [client, server] = Object.values(new WebSocketPair());
-    const attached: Attached = { run: request.headers.get("one-key")!, until: Number(request.headers.get("one-until")), at: Date.now() };
+    const attached: Attached = {
+      device: request.headers.get("one-device") ?? request.headers.get("one-key")!,
+      run: request.headers.get("one-key")!,
+      until: Number(request.headers.get("one-until")),
+      at: Date.now(),
+    };
     this.ctx.acceptWebSocket(server, [attached.run]);
     server.serializeAttachment(attached);
+    this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, true)).catch(() => {}));
     return new Response(null, { status: 101, webSocket: client });
   }
 
@@ -133,12 +139,20 @@ export class DeviceLink extends DurableObject<Env> {
   }
 
   async webSocketClose(socket: WebSocket) {
+    const attached = socket.deserializeAttachment() as Attached | null;
     this.#apply(socket, { kind: "close" });
     socket.close();
+    if (attached?.device && !this.connected()) {
+      this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
+    }
   }
 
   async webSocketError(socket: WebSocket) {
+    const attached = socket.deserializeAttachment() as Attached | null;
     this.#apply(socket, { kind: "close" });
+    if (attached?.device && !this.connected()) {
+      this.ctx.waitUntil(durable(this.env.PRESENCE, "network", (presence) => presence.linked(attached.device, false)).catch(() => {}));
+    }
   }
 
   #session(socket: WebSocket): Session {

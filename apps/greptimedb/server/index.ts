@@ -1,18 +1,12 @@
-// GreptimeDB: the network's telemetry, what its servers, clients and edge did, kept in GreptimeDB (`telemetry.ts`), with
-// its data in a bucket of its own, and read in SQL (`sql`): all of it by the network's owners, and by anyone else as
-// `scope.ts` lets them. GreptimeDB runs beside the network's active server, as the edge names it, so on a network whose
-// own server is up, nothing of it runs on Cloudflare.
+// Telemetry & alerts (`greptimedb`): the network's telemetry flows through Cloudflare Basin Pipelines into Apache
+// Iceberg tables in R2 (`opentelemetry_traces`, `opentelemetry_logs`, `opentelemetry_metrics`) and is queried via
+// Cloudflare Basin SQL (`sql`): all of it by the network's owners, and by anyone else as `scope.ts` lets them.
 //
-// Each server's OpenTelemetry SDK exports what it gathered once a minute (the hook `exported`), and each client what it
-// gathered of itself (the hook `measured`), stamped with the device and person its request proved it is; the edge keeps
-// its spans a minute at a time (`apps/greptimedb/edge/worker.ts`) in the app's own artifact. The server running GreptimeDB
-// writes what it was given to it each minute; any other keeps it in the artifact too, as OTLP, for the one running it to
-// send on from there, oldest first, each minute, and then evaluate the alert rules. While no server runs, it all waits
-// there, and nothing is woken for it.
-import { defineApp, mutation, onHook, query, type Database, type Env, type JsonObject } from "one";
-import { stamp } from "./otlp.ts";
+// Alert rules and state live in this Actor's SQLite Durable Object on Workers; its 1-minute alarm evaluates every rule
+// against Basin SQL, judges candidates through AI Gateway, and emits `greptimedb.alert_firing` / `alert_resolved`.
+import { defineApp, mutation, query, type Database, type Env, type JsonObject } from "one";
 import * as Rules from "./rules.ts";
-import { ENVIRONMENT, SIGNALS, Telemetry, type Signal } from "./telemetry.ts";
+import { ENVIRONMENT, Telemetry } from "./telemetry.ts";
 
 const alert = {
   type: "object",
@@ -32,12 +26,12 @@ const alert = {
 
 export const app = defineApp({
   name: "greptimedb",
-  title: "GreptimeDB",
+  title: "Telemetry",
   subtitle: "The network's telemetry, in SQL",
-  about: "Keeps what your network's servers, apps and devices did, how long it took and how it ended, for 14 days, for agents to ask in SQL. It keeps names and timings, never what anyone wrote.",
+  about: "Keeps what your network's servers, apps and devices did, how long it took and how it ended, in R2 Iceberg tables queried via Basin SQL. It keeps names and timings, never what anyone wrote.",
   category: "Developer tools",
   icon: "client/icon.svg",
-  // Its data is the network's: every call's spans and every app's errors, for whoever looks after it.
+  // Its data is the network's: every alert rule, instance and candidate, for whoever looks after it.
   own: "network",
   database: Telemetry,
   environment: ENVIRONMENT,
@@ -70,44 +64,13 @@ export const app = defineApp({
 // The app's database with its own `Actor` class's methods.
 const actor = (env: Env<"DB">) => env.DB as Database<Telemetry>;
 
-// What this server's runtime exported, which is told on a server acting for the network.
-export const exported = onHook({
-  hook: "exported",
-  handler(about: JsonObject, env: Env<"DB">) {
-    const { signal, otlp } = about as { signal: Signal; otlp: string };
-    if (SIGNALS.includes(signal)) actor(env).hold(signal, otlp);
-  },
-});
-
-const unb64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
-const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
-
-// What a client exported of itself, as from the device and person its request proved it is, whatever it says of itself;
-// or what a client before OTLP reported, as `record` takes it.
-export const measured = onHook({
-  hook: "measured",
-  async handler(raw: JsonObject, env: Env<"DB" | "TELEMETRY">) {
-    const about = raw as { device: string; who?: string | null; otlp?: { signal: Signal; otlp: string }[]; records?: { attributes?: unknown }[] };
-    // Whose it is, by the owner `who` names (`users/alice` of `users/alice/...`, a group, the network), else a link's.
-    const owner = /^(?:(?:users|groups)\/[^/]+|network)(?=\/|$)/.exec(about.who ?? "")?.[0] ?? "link";
-    const proved = { "one.device": about.device, "one.for": owner };
-    for (const { signal, otlp } of about.otlp ?? []) {
-      if (SIGNALS.includes(signal)) actor(env).hold(signal, b64(stamp(unb64(otlp), proved)));
-    }
-    if (about.records) {
-      const plain = about.records.filter((r) => typeof (r.attributes ?? {}) === "object");
-      await env.TELEMETRY.record(plain as never, proved);
-    }
-  },
-});
-
 export const sql = query({
   description:
-    "Runs SQL on the network's telemetry in GreptimeDB: the tables opentelemetry_traces (a span a row), opentelemetry_logs, and a table per metric. The network's owners read all of it; anyone else how the apps they see are doing, and who did something only where it was them. The skill says what's in them",
+    "Runs read-only SQL (Cloudflare Basin SQL / DataFusion) on the network's Iceberg telemetry tables in R2: opentelemetry_traces, opentelemetry_logs, and opentelemetry_metrics. The network's owners read all of it; anyone else how the apps they see are doing, and who did something only where it was them. The skill says what's in them",
   args: {
     type: "object",
     required: ["sql"],
-    properties: { sql: { type: "string", description: "One or more statements, `;` between them" } },
+    properties: { sql: { type: "string", description: "One or more SELECT statements, `;` between them" } },
   },
   returns: {
     type: "object",
@@ -120,7 +83,7 @@ export const sql = query({
           type: "object",
           properties: {
             columns: { type: "array", items: { type: "string" } },
-            rows: { type: "array", items: { type: "array", items: { type: ["string", "number", "boolean", "null", "object", "array"] } } },
+            rows: { type: "array", items: { type: "array", items: {} } },
             affected_rows: { type: "integer" },
           },
         },
@@ -170,7 +133,7 @@ export const record = mutation({
 export const alertRules = query({
   name: "alert_rules",
   description:
-    "The network's alert rules, each with its alerts as they are now (pending, judging, firing, or quiet where the judge didn't send it) and why its query last failed. A rule is a query of GreptimeDB whose rows are what's wrong now, each an alert by its columns but `value` and `detail`, as Prometheus's alerting rules are",
+    "The network's alert rules, each with its alerts as they are now (pending, judging, firing, or quiet where the judge didn't send it) and why its query last failed. A rule is a Basin SQL SELECT over opentelemetry_traces, opentelemetry_logs, or opentelemetry_metrics whose rows are what's wrong now, each an alert by its columns but `value` and `detail`",
   args: { type: "object" },
   returns: { type: "object", required: ["rules"], properties: { rules: { type: "array", items: { type: "object" } } } },
   handler: (_args, env: Env<"DB">) => ({ rules: Rules.list(env.DB) as never }),
@@ -179,7 +142,7 @@ export const alertRules = query({
 export const setAlertRule = mutation({
   name: "set_alert_rule",
   description:
-    "Adds an alert rule, or changes the one of that name. Its sql is one SELECT on the telemetry, run each minute, whose rows are what's wrong now (the threshold is in the query, as a Prometheus rule's expr has it): each row is an alert by its columns but `value` and `detail`, so keep those to names (a server, an app, a kind of error), never a time or a count; `detail` is text the judge and the event carry, as what the last error said. A row that has shown for `for` seconds is a candidate, which a model judges worth sending or not, once; it's over once its row has been gone `keep_firing_for` seconds. The description says what it means and what's normal, which the judge reads",
+    "Adds an alert rule, or changes the one of that name. Its sql is one SELECT on the telemetry (Basin SQL over opentelemetry_traces, opentelemetry_logs, opentelemetry_metrics), run each minute on Workers, whose rows are what's wrong now: each row is an alert by its columns but `value` and `detail`, so keep those to names (a server, an app, a kind of error), never a time or a count; `detail` is text the judge and the event carry. A row that has shown for `for` seconds is a candidate, which a model judges worth sending or not, once; it's over once its row has been gone `keep_firing_for` seconds. The description says what it means and what's normal, which the judge reads",
   args: {
     type: "object",
     required: ["name", "sql", "description"],
@@ -238,7 +201,7 @@ export const setAlertJudge = mutation({
 });
 
 export const evaluate = mutation({
-  description: "Evaluates the alert rules once, as a batch of telemetry sent to GreptimeDB does",
+  description: "Evaluates all alert rules once against R2 Iceberg telemetry (Basin SQL), as the 1-minute alarm on Workers does",
   args: { type: "object" },
   returns: { type: "object", properties: { rules: { type: "integer" }, judged: { type: "integer" } } },
   handler: (_args, env: Env<"DB">) => actor(env).evaluate(),

@@ -41,6 +41,8 @@ declare global {
     PARTS: Record<string, string>;
     /** The web client's files. */
     ASSETS: Fetcher;
+    /** The network's HTTPS address (`https://<host>`), set by `deployer/deploy.ts`. */
+    ADDRESS?: string;
     /** Where the edge reaches the network's servers: its tunnel's hostname, as `deployer/deploy.ts` names it (`origin.ts`). */
     ORIGIN: string;
     /** The network's tunnel's token, which its servers run their replicas of it with
@@ -117,6 +119,8 @@ export default {
     ctx.waitUntil(durable(env.DEPLOY, "network", (deploy) => deploy.catchUp()));
     // And the schedules of the apps that run on Workers, found again as apps move here or deploy (`mcp/schedules.ts`).
     ctx.waitUntil(durable(env.SCHEDULES, "network", (schedules) => schedules.wake()));
+    // And Presence's 1-minute `one_relay_devices` metric alarm (`relay/presence.ts`).
+    ctx.waitUntil(durable(env.PRESENCE, "network", (presence) => presence.ensureMetricAlarm()));
   },
 } satisfies ExportedHandler<Env>;
 

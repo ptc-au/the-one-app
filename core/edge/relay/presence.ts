@@ -20,7 +20,7 @@ import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { notify } from "../origin.ts";
-import { firstOwn, latestTelemetry, servers as listed } from "../network.ts";
+import { latestTelemetry, servers as listed } from "../network.ts";
 import type { Input, Reported } from "../updater/rules.ts";
 import { active, here, holder, KEEPALIVE, type Active } from "./holder.ts";
 import { reportOf, type Presence as Here, type Protocol, type ServerReadyReason, type ServerStatus } from "./common.ts";
@@ -53,8 +53,9 @@ type Delivery = { id: string; subscription: Subscription; body: string; tries: n
 const WAITS = [60_000, 300_000, 1_800_000];
 const TRIES = 5;
 const SENDING = 60_000;
-/** How often the telemetry waiting for a server to take it is looked at (`taking`), and how long the alerts the edge raised are kept for a device to poll, as a server keeps events (`core/runtime/src/serve/events.rs`). */
+/** How often the telemetry waiting for a server to take it is looked at (`taking`), how often `one_relay_devices` is emitted, and how long the alerts the edge raised are kept for a device to poll. */
 const TAKING = 5 * 60_000;
+const DEVICES_METRIC = 60_000;
 const RAISED = 7 * 24 * 3_600_000;
 /** An alert the edge raised, as `events/poll` gives it, with its number among them. */
 type Raised = { seq: number; occurrence: { eventId: string; name: string; timestamp: string; data: Record<string, unknown>; _meta: { place: string } } };
@@ -97,6 +98,8 @@ export class Presence extends DurableObject<Env> {
   devices = new Map<string, string[]>();
   /** The runs of clients connected to the edge's own relay (`forward.ts`), by the device each is for, as it last said. */
   via = new Map<string, string[]>();
+  /** Devices holding a WebSocket link to the edge (`DeviceLink`, `link.ts`). */
+  linkedDevices = new Set<string>();
   /** Whether the Cloudflare server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
   cloudflare = false;
   /** When the edge last answered each server whose WebSocket ended without its saying it's stopping (`KEEPALIVE`). */
@@ -108,6 +111,7 @@ export class Presence extends DurableObject<Env> {
     ctx.blockConcurrencyWhile(async () => {
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
       this.via = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("via")) ?? {}));
+      this.linkedDevices = new Set((await ctx.storage.get<string[]>("linked")) ?? []);
       this.cloudflare = (await ctx.storage.get<boolean>("cloudflare")) ?? false;
       // A server's `ping` is answered without waking this object (`KEEPALIVE`).
       ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -284,6 +288,65 @@ export class Presence extends DurableObject<Env> {
     const all = new Map(this.devices);
     for (const [device, runs] of this.via) all.set(device, [...new Set([...(all.get(device) ?? []), ...runs])]);
     return all;
+  }
+
+  /** Total distinct devices connected over either relay or `DeviceLink`. */
+  connectedCount() {
+    return new Set([...this.devices.keys(), ...this.via.keys(), ...this.linkedDevices]).size;
+  }
+
+  /** Tracks whether `device` holds a `DeviceLink` WebSocket (`link.ts`), and keeps the 1-minute metric alarm armed. */
+  async linked(device: string, on: boolean) {
+    const had = this.linkedDevices.has(device);
+    if (on === had) return;
+    if (on) this.linkedDevices.add(device);
+    else this.linkedDevices.delete(device);
+    await this.ctx.storage.put("linked", [...this.linkedDevices]);
+    await this.ensureMetricAlarm();
+  }
+
+  /** The network's HTTPS address, as set on the edge or last told by a server. */
+  async networkAddress(): Promise<string | null> {
+    return this.env.ADDRESS ?? (await this.ctx.storage.get<string>("network")) ?? null;
+  }
+
+  /** Ensures the 1-minute alarm that emits `one_relay_devices` is armed. */
+  async ensureMetricAlarm() {
+    await this.wake(Date.now() + DEVICES_METRIC);
+  }
+
+  /** Emits the connected device count once a minute to Basin Pipelines (`one_relay_devices`), so the `devices dropping` alert rule has data. */
+  async emitDeviceCount() {
+    const now = Date.now();
+    const last = (await this.ctx.storage.get<number>("devices metric at")) ?? 0;
+    if (now - last < DEVICES_METRIC - 5_000) return;
+    await this.ctx.storage.put("devices metric at", now);
+    const part = this.env.PARTS?.["telemetry"];
+    const service = part ? (this.env[part as keyof Env] as unknown as Fetcher | undefined) : undefined;
+    if (typeof service?.fetch !== "function") return;
+    const count = this.connectedCount();
+    await service.fetch("https://internal/telemetry/client", {
+      method: "POST",
+      headers: { "content-type": "application/json", "one-internal-telemetry": "1" },
+      body: JSON.stringify({
+        metrics: [
+          {
+            timestamp: now * 1000,
+            metric_name: "one_relay_devices",
+            value: count,
+            le: null,
+            service_name: "one-edge",
+            host_name: "edge",
+            one_app: null,
+            one_tool: null,
+            one_outcome: null,
+            one_for: null,
+            one_device: null,
+            attributes: { "service.name": "one-edge", "host.name": "edge" },
+          },
+        ],
+      }),
+    });
   }
 
   /** The runs of clients connected to the edge's own relay (`forward.ts`) are `devices`, by the device each is for: each device that came or went moved. */
@@ -518,8 +581,8 @@ export class Presence extends DurableObject<Env> {
         ? `The edge's Worker has failed most of its requests for ${minutes} min.`
         : `The edge's Worker answers its requests again, after ${minutes} min failing most of them.`,
       "telemetry not taken": firing
-        ? `A server is ready, and none of the network's telemetry has been taken from the bucket for ${minutes} min: GreptimeDB isn't taking it.`
-        : `The network's telemetry is taken again, after ${minutes} min with none.`,
+        ? `A server is ready, and no new telemetry has landed in R2 for ${minutes} min.`
+        : `Telemetry is landing in R2 again, after ${minutes} min with none.`,
     }[cause];
     const data = { network: network ?? null, rule, labels: { cause }, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: cause ${cause} (${minutes}). ${description}` };
     const event = firing ? "greptimedb.alert_firing" : "greptimedb.alert_resolved";
@@ -562,24 +625,21 @@ export class Presence extends DurableObject<Env> {
   }
 
   /**
-   * Whether the network's telemetry is being taken (`outage.ts`, `taken`), every `TAKING` while a server is here: the
-   * app that keeps it has its servers send what the edge and they keep on to GreptimeDB each minute, and remove it, so
-   * the oldest left in the bucket says whether any is. It's the edge that says so, as a network whose GreptimeDB can't
-   * start has nothing that could.
+   * Whether the network's telemetry is landing in R2 (`outage.ts`, `taken`), every `TAKING` while a server is here:
+   * checks the newest Iceberg metadata commit of `opentelemetry_traces` (`latestTelemetry`).
    */
   async taking() {
     const { storage } = this.ctx;
     const now = Date.now();
     if (now - ((await storage.get<number>("taking at")) ?? 0) < TAKING) return;
     await storage.put("taking at", now);
-    const first = await firstOwn(this.env, "greptimedb", "otlp/").catch(() => undefined);
+    const latest = await latestTelemetry(this.env).catch(() => undefined);
     // A failed look is no news.
-    if (first === undefined) return;
-    const made = first === null ? undefined : /\/(\d{13})\d*-[^/]*$/.exec(first)?.[1];
+    if (latest === undefined) return;
     const servers = await listed(this.env);
     const presence = await this.presence(servers);
     const was = (await storage.get<Outage>("untaken")) ?? null;
-    const { kept, send } = taken(was, { now, waiting: made ? now - Number(made) : null, served: Object.values(presence).some((here) => here?.server_ready) });
+    const { kept, send } = taken(was, { now, waiting: latest === null ? null : Math.max(0, now - latest), served: Object.values(presence).some((here) => here?.server_ready) });
     if (kept) {
       if (kept.since !== was?.since || kept.fired !== was.fired) await storage.put("untaken", kept);
     } else if (was) await storage.delete("untaken");
@@ -745,6 +805,7 @@ export class Presence extends DurableObject<Env> {
     }
     await this.look();
     await this.taking().catch((error) => told("edge telemetry check failed", {}, String(error)));
+    await this.emitDeviceCount().catch((error) => told("edge device count metric failed", {}, String(error)));
     await this.active();
     // With the server running the relay gone, nobody is connected to it, and a server here with its WebSocket open runs
     // it, which says what it is only as that changes.
@@ -754,6 +815,7 @@ export class Presence extends DurableObject<Env> {
       for (const key of new Set(this.ctx.getWebSockets().map((socket) => this.ctx.getTags(socket)[0])))
         if (this.on(key) && (await this.relay(key)) !== relay) break;
     }
+    await this.wake(Date.now() + DEVICES_METRIC);
     for (const closed of this.closed.values()) await this.wake(closed + KEEPALIVE);
     for (const socket of this.ctx.getWebSockets()) if (socket.readyState === WebSocket.OPEN) await this.wake(this.last(socket) + KEEPALIVE);
   }

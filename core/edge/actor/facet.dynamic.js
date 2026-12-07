@@ -165,7 +165,8 @@ export class App extends DurableObject {
   }
 
   /** Runs `run` as a call for `subject`: what its code answered, or why it failed. */
-  async #answer({ subject, env }, platform, alarm, run) {
+  async #answer({ subject, env, address }, platform, alarm, run) {
+    if (address) one.network({ address });
     // An app whose data is the network's (`own: "network"`) has one Actor, whoever the call is for.
     const name = ns.app?.own === "network" ? "network" : (subject ?? "network");
     const state = { storage: this.ctx.storage, platform, alarm, name, env: env ?? {}, blobs: new Map(), nextBlob: 0, record: null, instance: () => this.#database(name) };
@@ -192,14 +193,14 @@ export class App extends DurableObject {
   }
 
   /** A call of the app's query, mutation, schedule or webhook `name`, for `subject`, by `caller`. */
-  async call({ name, args, subject, caller, env }, platform, alarm) {
+  async call({ name, args, subject, caller, env, address }, platform, alarm) {
     // A query writes nothing, so a snapshot needn't follow it.
     const wrote = ns[name]?.kind !== "query";
-    return { ...(await this.#call({ name, args, subject, caller, env }, platform, alarm)), wrote };
+    return { ...(await this.#call({ name, args, subject, caller, env, address }, platform, alarm)), wrote };
   }
 
-  #call({ name, args, subject, caller, env }, platform, alarm) {
-    return this.#answer({ subject, env }, platform, alarm, () => {
+  #call({ name, args, subject, caller, env, address }, platform, alarm) {
+    return this.#answer({ subject, env, address }, platform, alarm, () => {
       const fn = ns[name];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${name}`);
       if (fn.placement !== undefined && !one.serves(fn, "server")) throw one.elsewhere(`${name} is placed on the device, not a Worker`);
@@ -221,8 +222,8 @@ export class App extends DurableObject {
   }
 
   /** The Actor's alarm, as housekeeping: its database Actor's `alarm`. (`alarm` itself isn't called over RPC.) */
-  runAlarm({ subject, env }, platform, alarm) {
-    return this.#answer({ subject, env }, platform, alarm, () => call().instance().alarm());
+  runAlarm({ subject, env, address }, platform, alarm) {
+    return this.#answer({ subject, env, address }, platform, alarm, () => call().instance().alarm());
   }
 }
 

@@ -75,7 +75,104 @@ export async function asked(env: Env, method: string, params: Record<string, unk
 
 const actorOf = (caller: Caller) => caller?.user ?? caller?.link ?? null;
 
-/** What an app's code asks of the platform: `program.output` runs in the `cloudflare` sandbox, plain fetches and `artifacts.*` run directly on the edge, and the rest go to a server (`one/platform`) until ported. */
+/** The telemetry edge Worker (`network-greptimedb`), bound via `PARTS.telemetry`. */
+function telemetryService(env: Env): Fetcher | null {
+  const part = env.PARTS?.["telemetry"];
+  if (!part) return null;
+  const service = env[part as keyof Env] as unknown as Fetcher | undefined;
+  return typeof service?.fetch === "function" ? service : null;
+}
+
+/** Converts `env.TELEMETRY.record` entries into Basin Pipelines rows and sends them to `network-greptimedb`. */
+async function recordTelemetry(env: Env, records: Record<string, unknown>[], over: Record<string, unknown>, owner: string) {
+  const service = telemetryService(env);
+  if (!service || !records.length) return;
+  const nowUs = Date.now() * 1000;
+  const traces: Record<string, unknown>[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const metrics: Record<string, unknown>[] = [];
+  for (const r of records) {
+    if (typeof r?.name !== "string") continue;
+    const attrs: Record<string, unknown> = {
+      ...over,
+      ...(typeof r.attributes === "object" && r.attributes !== null ? (r.attributes as Record<string, unknown>) : {}),
+      "one.for": owner,
+    };
+    const timeUs = typeof r.time === "number" ? Math.round(r.time * 1000) : nowUs;
+    const error = typeof r.error === "string" ? r.error.slice(0, 1000) : null;
+    const serviceName = typeof attrs["service.name"] === "string" ? (attrs["service.name"] as string) : "one-edge";
+    const device = typeof attrs["one.device"] === "string" ? (attrs["one.device"] as string) : null;
+    if (typeof r.value === "number") {
+      metrics.push({
+        timestamp: timeUs,
+        metric_name: r.name.replaceAll(/[^a-zA-Z0-9_]/g, "_").slice(0, 1000),
+        value: r.value,
+        le: null,
+        service_name: serviceName,
+        host_name: "edge",
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_tool: typeof attrs["one.tool"] === "string" ? attrs["one.tool"] : null,
+        one_outcome: typeof attrs["one.outcome"] === "string" ? attrs["one.outcome"] : null,
+        one_for: owner,
+        one_device: device,
+        attributes: attrs,
+      });
+    } else if (typeof r.took === "number") {
+      traces.push({
+        timestamp: Math.max(0, timeUs - Math.round(r.took * 1000)),
+        timestamp_end: timeUs,
+        duration_nano: Math.round(r.took * 1e6),
+        trace_id: typeof r.traceId === "string" ? r.traceId : "",
+        span_id: "",
+        parent_span_id: typeof r.spanId === "string" ? r.spanId : "",
+        span_kind: r.kind === "client" ? "SPAN_KIND_CLIENT" : r.kind === "server" ? "SPAN_KIND_SERVER" : "SPAN_KIND_INTERNAL",
+        span_name: r.name.slice(0, 1000),
+        span_status_code: error ? "STATUS_CODE_ERROR" : "STATUS_CODE_UNSET",
+        span_status_message: error ?? "",
+        service_name: serviceName,
+        host_name: "edge",
+        service_version: null,
+        os_type: null,
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_tool: typeof attrs["one.tool"] === "string" ? attrs["one.tool"] : null,
+        one_outcome: typeof attrs["one.outcome"] === "string" ? attrs["one.outcome"] : null,
+        one_for: owner,
+        one_device: device,
+        one_server: null,
+        http_status_code: typeof attrs["http.response.status_code"] === "number" ? Math.trunc(attrs["http.response.status_code"] as number) : null,
+        span_attributes: attrs,
+        resource_attributes: { "service.name": serviceName, "host.name": "edge", "one.for": owner, ...(device && { "one.device": device }) },
+        span_events: [],
+      });
+    } else {
+      logs.push({
+        timestamp: timeUs,
+        observed_timestamp: nowUs,
+        trace_id: typeof r.traceId === "string" ? r.traceId : "",
+        span_id: typeof r.spanId === "string" ? r.spanId : "",
+        severity_number: error ? 17 : 9,
+        severity_text: error ? "ERROR" : "INFO",
+        body: error ?? r.name.slice(0, 1000),
+        event_name: r.name.slice(0, 1000),
+        service_name: serviceName,
+        host_name: "edge",
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_for: owner,
+        one_device: device,
+        log_attributes: { ...attrs, "event.name": r.name.slice(0, 1000) },
+        resource_attributes: { "service.name": serviceName, "host.name": "edge", "one.for": owner, ...(device && { "one.device": device }) },
+      });
+    }
+  }
+  if (!traces.length && !logs.length && !metrics.length) return;
+  await service.fetch("https://internal/telemetry/client", {
+    method: "POST",
+    headers: { "content-type": "application/json", "one-internal-telemetry": "1" },
+    body: JSON.stringify({ traces, logs, metrics }),
+  });
+}
+
+/** What an app's code asks of the platform: `program.output` runs in the `cloudflare` sandbox, plain fetches, `artifacts.*`, telemetry, and alert events run directly on the edge, and the rest go to a server (`one/platform`) until ported. */
 export class Platform extends WorkerEntrypoint<Env, Whose> {
   async call(what: string, args: unknown, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
     if (what === "program.output") {
@@ -95,6 +192,83 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     const a = (args ?? {}) as Record<string, any>;
     if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body);
     if (what.startsWith("artifacts.")) return this.#artifacts(what.slice("artifacts.".length), a, body);
+    if (what === "telemetry.query") {
+      const service = telemetryService(this.env);
+      if (!service) throw new Error(JSON.stringify({ name: "RefusedError", message: "Telemetry SQL isn't bound on this network's edge" }));
+      let account: string | undefined;
+      let bucketName: string | undefined;
+      try {
+        const u = new URL(this.env.BUCKET);
+        account = u.hostname.split(".")[0];
+        bucketName = u.pathname.slice(1);
+      } catch {}
+      const response = await service.fetch("https://internal/telemetry/query", {
+        method: "POST",
+        headers: { "content-type": "application/json", "one-internal-telemetry": "1" },
+        body: JSON.stringify({ sql: a.sql, account, bucket: bucketName }),
+      });
+      const said = (await response.json().catch(() => ({ error: `Telemetry SQL answered ${response.status}` }))) as Record<string, unknown>;
+      if (!response.ok) {
+        const name = response.status === 400 ? "RefusedError" : "Error";
+        throw new Error(JSON.stringify({ name, message: typeof said.error === "string" ? said.error : `Telemetry SQL answered ${response.status}` }));
+      }
+      return { value: said };
+    }
+    if (what === "telemetry.record") {
+      const records = Array.isArray(a.records) ? (a.records as Record<string, unknown>[]) : [];
+      const over = typeof a.attributes === "object" && a.attributes !== null ? (a.attributes as Record<string, unknown>) : {};
+      const owner = this.ctx.props.actor ?? this.ctx.props.subject ?? "network";
+      await recordTelemetry(this.env, records, over, owner);
+      return { value: null };
+    }
+    if (what === "events.subscribed" && a.event === "alert_firing") {
+      const app = this.ctx.props.app;
+      const names = [`${app}.alert_firing`, `${app}.alert_resolved`];
+      const found = (await durable(this.env.ACTORS, `${app}/events/network`, (actor) =>
+        actor.run({ app, code: "", name: "events/network", prefix: "", export: "subscribers", args: { names }, subject: "network", caller: null }),
+      )) as Answer;
+      if ("error" in found) throw new Error(found.error);
+      const address = this.env.ADDRESS ?? (await durable(this.env.PRESENCE, "network", (p) => p.networkAddress())) ?? "";
+      await durable(this.env.PRESENCE, "network", (p) => p.subscribed((found.value as any) ?? [], address));
+      return { value: null };
+    }
+    if (what === "events.emit" && this.ctx.props.app === "greptimedb") {
+      const event = String(a.event ?? "");
+      const payload = (a.payload ?? {}) as Record<string, unknown>;
+      const subject = typeof a.subject === "string" ? a.subject : (this.ctx.props.subject ?? "network");
+      const emitted = (await durable(this.env.ACTORS, `greptimedb/events/${subject}`, (actor) =>
+        actor.run({
+          app: "greptimedb",
+          code: "",
+          name: `events/${subject}`,
+          prefix: "",
+          export: "emit",
+          args: {
+            app: "greptimedb",
+            event,
+            data: payload,
+            key: typeof a.idempotencyKey === "string" ? a.idempotencyKey : null,
+            declared: { place: "rule" },
+            hooks: [],
+          },
+          subject,
+          caller: null,
+        }),
+      )) as Answer;
+      if ("error" in emitted) throw new Error(emitted.error);
+      if (event === "alert_firing" || event === "alert_resolved") {
+        const now = Date.now();
+        const occurrence = {
+          eventId: `evt_greptimedb_workers_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
+          name: `greptimedb.${event}`,
+          timestamp: new Date(now).toISOString(),
+          data: payload,
+          _meta: { place: String(payload.rule ?? "") },
+        };
+        await durable(this.env.PRESENCE, "network", (p) => p.raised(occurrence, now)).catch(() => {});
+      }
+      return { value: null };
+    }
     const result = await asked(this.env, "one/platform", { what, args, body: body?.toBase64() }, this.ctx.props);
     return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
   }
@@ -211,10 +385,10 @@ const EVENTS_OPS = ["emit", "poll", "subscribe", "unsubscribe", "find", "subscri
 /** The facet's RPC, as `facet.dynamic.js` gives it. */
 type Facet = {
   /** `wrote`: the call wasn't a query, so what the database holds may have changed. */
-  call(call: { name: string; args: unknown; subject: string | null; caller: Caller; env?: Record<string, string> }, platform: Fetcher, alarm: Alarm): Promise<Answer & { wrote: boolean }>;
+  call(call: { name: string; args: unknown; subject: string | null; caller: Caller; env?: Record<string, string>; address?: string | null }, platform: Fetcher, alarm: Alarm): Promise<Answer & { wrote: boolean }>;
   move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
   dump(alarm: Alarm): Promise<{ manifest: unknown; messages: unknown[] }>;
-  runAlarm(call: { subject: string | null; env?: Record<string, string> }, platform: Fetcher, alarm: Alarm): Promise<Answer>;
+  runAlarm(call: { subject: string | null; env?: Record<string, string>; address?: string | null }, platform: Fetcher, alarm: Alarm): Promise<Answer>;
   envKeys(): Promise<string[]>;
 };
 
@@ -238,9 +412,12 @@ export class AppActor extends DurableObject<Env> {
     await this.#remember(call);
     const whose: Whose = { app: call.app, subject: call.subject, actor: actorOf(call.caller), prefix: call.prefix };
     const facet = this.#facet(call.app, call.code, whose);
-    const env = await this.#env(facet);
+    const [env, address] = await Promise.all([
+      this.#env(facet),
+      this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
+    ]);
     const { wrote, ...answer } = await facet.call(
-      { name: call.export, args: call.args, subject: call.subject, caller: call.caller, env },
+      { name: call.export, args: call.args, subject: call.subject, caller: call.caller, env, address },
       this.#platform(whose),
       new Alarm(this.#timers),
     );
@@ -347,8 +524,11 @@ export class AppActor extends DurableObject<Env> {
       // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
       await this.ctx.storage.delete("alarm");
       const facet = this.#facet(actor.app, actor.code, whose);
-      const env = await this.#env(facet);
-      const answer = await facet.runAlarm({ subject: actor.subject, env }, this.#platform(whose), new Alarm(this.#timers));
+      const [env, address] = await Promise.all([
+        this.#env(facet),
+        this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
+      ]);
+      const answer = await facet.runAlarm({ subject: actor.subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
       await this.#timers.snapshots.changed();
       if ("error" in answer) {
         // Its failure is tried again, as Workers tries a Durable Object's failed alarm.

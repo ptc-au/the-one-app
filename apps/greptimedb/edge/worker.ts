@@ -1,42 +1,20 @@
-// GreptimeDB's edge function: where Cloudflare's Logpush sends what the network's Workers did (`core/edge/edge.js`),
-// at `/telemetry`, a minute's worth at a time, as one request. Each request one of them handled for the network becomes
-// a span, kept with what servers recorded, so a request that failed or
-// hung at the edge, and one that never reached a server, is in the network's telemetry too. A span has the request's route, status,
-// duration and outcome, and what the Worker said of it in a line of its own, `{"telemetry": …}`: its `traceparent`,
-// which a server it reached carried on, the `parent` it came in with, `attributes` such as `one.server`, an
-// `error`, and the `start` and `end` of what it did, where that's less than the Worker's whole run. A line with a
-// `name` is a span of that name, kept whatever ran it, as the network's updater says each step of an update. Nothing else of a
-// request is kept: no query, header, cookie or body.
-//
-// Cloudflare bills a Tail Worker's invocation as a request, one for each invocation of every Worker of the network
-// (25,000 an hour on the personal network, 5 Dec), and Logpush $0.05 a million, 10 million a month included, with
-// nothing of its own to run.
-//
-// What a Worker logged (`console.log`, `.warn`, `.error`) and what it threw are logs under the request's span, as
-// OpenTelemetry's log data model has them: severity from the console's level, and the Worker's name. Its
-// `{"telemetry": …}` lines aren't, as they're what makes its spans.
-//
-// Each span and log is made with OpenTelemetry's own SDK, with the trace and span ids the Worker said it carried on,
-// and is gathered a minute at a time in a Durable Object as OTLP's protobuf, which OpenTelemetry's own serializer
-// writes. A minute is kept, for each signal, as one blob of the app's own artifact for the network,
-// `otlp/<day>/<hour>/<to>-edge-<bytes>.<signal>`, which a server sends on to GreptimeDB each minute
-// (`GreptimeDB.edge/1`): protobuf's messages one after another are one message, so it's one export request.
-//
-// What's watched from outside is whether the network's servers answer: each call the edge passes on either reaches one
-// or says none of them answered (`core/edge/origin.ts`). While none does, nothing on a server records or alerts,
-// so the Durable Object holds the outage, from the first request no server answered to the first a server answered or
-// a ready server said it's here, and keeps it then as a span of its own, `network unreachable`, that the first server
-// back sends on.
+// Telemetry's edge Worker (`network-greptimedb`):
+// 1. Ingests Cloudflare Logpush (`POST /telemetry`) for all edge Workers, turns each request/log/exception into
+//    structured rows and sends them to Basin Pipelines (`ONE_TRACES`, `ONE_LOGS`). Tracks `network unreachable`
+//    outages in its `Batch` Durable Object and emits an outage span when servers return.
+// 2. Ingests server batches (`POST /telemetry/ingest`, signed by a network server) and internal edge/client batches
+//    (`POST /telemetry/client`, header `one-internal-telemetry: 1`), decoding OTLP protobuf when needed (`otlp.ts`)
+//    and forwarding to Basin Pipelines (`ONE_TRACES`, `ONE_LOGS`, `ONE_METRICS`).
+// 3. Runs read-only SQL queries against the network's Iceberg telemetry tables via Cloudflare Basin SQL
+//    (`POST /telemetry/query`, header `one-internal-telemetry: 1`).
 import { DurableObject, env } from "cloudflare:workers";
 import { bytesToHex, randomBytes } from "@noble/hashes/utils.js";
 import { ROOT_CONTEXT, SeverityNumber, SpanKind, SpanStatusCode, trace, type Context } from "@opentelemetry/api";
 import { W3CTraceContextPropagator } from "@opentelemetry/core";
-import { ProtobufLogsSerializer, ProtobufTraceSerializer } from "@opentelemetry/otlp-transformer";
 import { resourceFromAttributes } from "@opentelemetry/resources";
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor, type ReadableLogRecord } from "@opentelemetry/sdk-logs";
 import { InMemorySpanExporter, SimpleSpanProcessor, TracerProvider, type IdGenerator, type ReadableSpan } from "@opentelemetry/sdk-trace";
 import { verifiedKey } from "../../../core/edge/ask.ts";
-import { minute, SIGNALS, type Minute, type Signal } from "./minute.ts";
 import { decodeOtlp } from "./otlp.ts";
 
 interface PipelineStream {
@@ -53,13 +31,17 @@ declare global {
   namespace Cloudflare {
     interface Env {
       BATCH: DurableObjectNamespace<Batch>;
-      OWN: { write(name: string, data: Uint8Array): Promise<boolean> };
       NETWORK?: { servers(): Promise<string[]> };
       ONE_TRACES?: PipelineStream;
       ONE_LOGS?: PipelineStream;
       ONE_METRICS?: PipelineStream;
-      /** What Logpush shows to say a request is its own, which `core/edge/deployer/deploy.ts` gives it and its job (`Authorization: Bearer <it>`). */
+      /** What Logpush shows to say a request is its own (`core/edge/deployer/deploy.ts`). */
       LOGPUSH_SECRET: string;
+      /** Cloudflare account id and R2 bucket holding the Iceberg telemetry tables, for Basin SQL queries. */
+      ACCOUNT_ID?: string;
+      TELEMETRY_BUCKET?: string;
+      /** Read-only Cloudflare token with Workers R2 SQL Read + R2 Data Catalog Read + R2 Storage Read. */
+      BASIN_SQL_TOKEN?: string;
     }
   }
 }
@@ -70,54 +52,35 @@ interface LogLine {
   parent?: string;
   attributes?: Record<string, string | number | boolean>;
   error?: string;
-  /** When what the span is of began and ended, in milliseconds since 1970, where the Worker ran on past it. */
   start?: number;
   end?: number;
-  /** What the span is called, where it's of something else than the request: such a span is never routine. */
   name?: string;
-  /** What happened within it, each at its time in milliseconds since 1970, as a decision's inputs (OpenTelemetry's span events). */
   events?: { name: string; time: number; attributes?: Record<string, string | number | boolean> }[];
 }
 
-/**
- * What Logpush says of one Worker's event (the `workers_trace_events` dataset, which `core/edge/deployer/deploy.ts`'s job asks for these
- * fields of): what a Tail Worker is told of an event, but for the request's headers, the model it ran in and its CPU time.
- */
+/** What Logpush says of one Worker's event (`workers_trace_events`). */
 interface Pushed {
   Event?: { Request?: { URL: string; Method: string }; Response?: { Status: number }; RPCMethod?: string };
   EventTimestampMs?: number;
-  /** `fetch`, `scheduled`, `alarm`, `queue`, `email`, `worker_rpc` or `hibernatable_web_socket`. */
   EventType?: string;
   Exceptions?: { Name: string; Message: string; TimestampMs: number }[];
   Logs?: { Level: string; Message: unknown[]; TimestampMs: number }[];
-  /** `ok`, `canceled`, `exception` or `unknown`, and what else Cloudflare ends one with (`exceededCpu`, `loadShed`). */
   Outcome?: string;
   ScriptName?: string;
-  /** The class a Durable Object's or an entrypoint's event ran in, empty for the Worker's own handlers. */
   Entrypoint?: string;
   WallTimeMs?: number;
 }
 
-/**
- * What's noise on its own, and kept only when it fails: iroh's relay and its pings, who's on, a file such as a page's
- * script, what a Durable Object does, and any call between Workers but the relay's `forward`. What clients ask of
- * `/network/server` is kept, as a client's connect waits on it.
- */
 const ROUTINE = /^\/(ping|relay|telemetry)$|\.[a-z0-9]+$/;
-/** How long a minute's spans wait to be kept, in milliseconds. */
-const EVERY = 60_000;
 
-/** A request that reached none of the network's servers (`error`), or one that reached one, from `start` to `end`. */
 interface Reach {
   start: number;
   end: number;
   error?: string;
 }
 
-/** A path as a route: what names a sharing link or a session in it isn't kept. */
 const route = (path: string) => path.replace(/^\/(link|apps)\/.*/, "/$1/*");
 
-/** The ids the next span is given: those the Worker carried on, so a server's span it reached is under it. */
 const next: { trace?: string; span?: string } = {};
 const random: IdGenerator = {
   generateTraceId: () => bytesToHex(randomBytes(16)),
@@ -128,7 +91,6 @@ const ids: IdGenerator = {
   generateSpanId: () => next.span ?? random.generateSpanId(),
 };
 
-// Spans and logs say who they're of as one resource, as a server's do: `host.name` is `edge`.
 const resource = resourceFromAttributes({ "service.name": "one-edge", "host.name": "edge" });
 const exported = new InMemorySpanExporter();
 const tracer = new TracerProvider({
@@ -141,10 +103,8 @@ const logger = new LoggerProvider({ resource, processors: [new SimpleLogRecordPr
 const severity = { error: SeverityNumber.ERROR, warn: SeverityNumber.WARN } as Record<string, SeverityNumber | undefined>;
 const propagator = new W3CTraceContextPropagator();
 const getter = { get: (carrier: Record<string, string>, key: string) => carrier[key], keys: (carrier: Record<string, string>) => Object.keys(carrier) };
-/** A `traceparent`'s span as a context, or none. */
 const under = (traceparent?: string): Context => (traceparent ? propagator.extract(ROOT_CONTEXT, { traceparent }, getter) : ROOT_CONTEXT);
 
-/** Makes the span for one Worker's event, unless it's routine and went well, and gives whether it reached a server. */
 function span(item: Pushed): Reach | undefined {
   const request = item.Event?.Request;
   const rpcMethod = item.Event?.RPCMethod;
@@ -154,13 +114,9 @@ function span(item: Pushed): Reach | undefined {
   const lines = (item.Logs ?? []).map(({ Level, Message, TimestampMs }) => ({ level: Level, message: Message, timestamp: TimestampMs }));
   const thrown_all = (item.Exceptions ?? []).map(({ Name, Message, TimestampMs }) => ({ name: Name, message: Message, timestamp: TimestampMs }));
   const record: LogLine = {};
-  // A line with a `name` and ids of its own under another span is a span within what the Worker did, as each step of
-  // a call the edge passes on is (`core/edge/origin.ts`).
   const within: LogLine[] = [];
   const telemetry = (text: unknown): text is string => typeof text === "string" && text.startsWith('{"telemetry"');
   for (const text of lines.flatMap(({ message }) => message).filter(telemetry)) {
-    // Logpush keeps 16,384 characters of an event's logs and exceptions together, so a line may be cut short: one that is
-    // isn't JSON, and what it said is lost with the rest of what was cut.
     let line: LogLine;
     try {
       line = JSON.parse(text).telemetry;
@@ -179,40 +135,24 @@ function span(item: Pushed): Reach | undefined {
     if (line.error) step.setStatus({ code: SpanStatusCode.ERROR, message: line.error.slice(0, 1000) });
     step.end(line.end);
   }
-  // The relay's WebSocket, which Logpush says nothing more of than its path.
   const upgraded = path === "/relay";
-  // Cloudflare ends a WebSocket a Worker holds when it sheds load from a machine (`loadShed`, thrown in the Worker as
-  // "internal error; reference = …"), as the relay's endpoints saw about six times an hour (18 Nov), and its endpoint
-  // connects again at once, as iroh's does: that's Cloudflare's, not a failure.
   const exceptions = upgraded && item.Outcome === "loadShed" ? [] : thrown_all;
   const thrown = exceptions[0];
   const error =
     record.error ||
     (thrown && `${thrown.name}: ${thrown.message}`) ||
-    // A WebSocket ends when either end leaves, a request when whoever sent it hangs up, as a browser that leaves the
-    // page does, and a call between Workers when its caller does, as a client that disconnects mid-request: none is a
-    // failure here, as OpenTelemetry has an HTTP server's span.
     (!upgraded && item.Outcome !== "canceled" && item.Outcome !== "ok" && `It ended ${item.Outcome}`) ||
     (status !== undefined && status >= 500 && `It answered ${status}`) ||
     undefined;
-  // As OpenTelemetry names an HTTP server's span, and a call between Workers by the Worker and its method.
-  // What ran with no request, call or trace (a cron trigger, a Durable Object's alarm, a queue) is named by its Worker and
-  // the kind of event it was, so what it threw isn't lost with it.
   const kind = item.EventType;
   const name =
     record.name ??
     (request ? `${request.Method} ${path}` : rpcMethod ? [worker, rpcMethod].filter(Boolean).join(" ") : record.traceparent ? worker : error ? [worker, kind].filter(Boolean).join(" ") : null);
-  // What carried a trace on to a server, as the relay's Durable Object does as it passes a call on, is that trace's.
-  // What a Durable Object does is an alarm, a call of its methods (`worker_rpc`, routine but for `forward`, below) or a request to its class, which a Worker's own handler (no `Entrypoint`) isn't.
   const durable = item.EventType === "alarm" || (!!item.Entrypoint && !!request);
   const routine = !record.name && !record.traceparent && (durable || (path ? ROUTINE.test(path) : rpcMethod !== "forward"));
-  // Cloudflare's times for a request that ended `unknown` aren't to be believed (one dated 9 days ahead): nothing here
-  // ends after the Worker is told of it.
   const now = Date.now();
   const start = Math.min(record.start ?? item.EventTimestampMs ?? now, now);
   const end = Math.min(record.end ?? start + (item.WallTimeMs ?? 0), now);
-  // A call passed on says how many servers it tried (`one.servers`), and the one it reached, if any; a server says
-  // whether it's ready as it says what it is.
   const a = record.attributes ?? {};
   const reach: Reach | undefined =
     a["one.server_ready"] === true || (a["one.servers"] !== undefined && a["one.server"] !== undefined)
@@ -220,7 +160,6 @@ function span(item: Pushed): Reach | undefined {
       : a["one.servers"] !== undefined && record.error
         ? { start, end, error: record.error }
         : undefined;
-  // What it logged and threw is kept under its span, where it has one, and otherwise under the trace it carried on.
   const attributes = worker ? { "one.worker": worker } : {};
   const logs = (context: Context) => {
     for (const { timestamp, level, message } of lines.filter(({ message }) => !message.some(telemetry))) {
@@ -238,7 +177,6 @@ function span(item: Pushed): Reach | undefined {
     return reach;
   }
 
-  // Its own ids are those it carried on, and it's under the span it came in with where that's of the same trace.
   const own = trace.getSpanContext(under(record.traceparent));
   const parent = trace.getSpanContext(under(record.parent));
   Object.assign(next, { trace: own?.traceId, span: own?.spanId });
@@ -338,41 +276,141 @@ async function sendToPipelines(batch: PipelineBatch): Promise<boolean> {
   return true;
 }
 
-/** The spans and logs made since the last were taken, each as an OTLP export request and pipeline rows, if any. */
-function taken(): { otlp: Exports; batch: PipelineBatch } {
+function taken(): PipelineBatch {
   const spans = exported.getFinishedSpans();
   const records = logged.getFinishedLogRecords();
   exported.reset();
   logged.reset();
-  // The serializer's bytes are a view of a buffer it uses again, so what's sent on is a copy of them.
   return {
-    otlp: {
-      traces: spans.length ? ProtobufTraceSerializer.serializeRequest(spans)?.slice() : undefined,
-      logs: records.length ? ProtobufLogsSerializer.serializeRequest(records)?.slice() : undefined,
-    },
-    batch: {
-      traces: spans.length ? spans.map(spanRow) : undefined,
-      logs: records.length ? records.map(logRow) : undefined,
-    },
+    traces: spans.length ? spans.map(spanRow) : undefined,
+    logs: records.length ? records.map(logRow) : undefined,
   };
 }
 
-/** What was made, as OTLP, for each signal. */
-type Exports = Partial<Record<Signal, Uint8Array>>;
-
-/** Whether `request` shows the secret Logpush's job is made with (`core/edge/deployer/deploy.ts`), as every byte of it. */
 async function pushed(request: Request): Promise<boolean> {
   const [shown, expected] = [request.headers.get("authorization") ?? "", `Bearer ${env.LOGPUSH_SECRET}`].map((text) => new TextEncoder().encode(text));
   return shown.length === expected.length && crypto.subtle.timingSafeEqual(shown, expected);
 }
 
+const TELEMETRY_TABLES = ["opentelemetry_traces", "opentelemetry_logs", "opentelemetry_metrics"] as const;
+
+/** Splits `;`-separated SQL statements while respecting single/double-quoted strings and `--` line comments. */
+function splitStatements(sql: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  let inSingle = false;
+  let inDouble = false;
+  let inComment = false;
+  for (let i = 0; i < sql.length; i++) {
+    const ch = sql[i]!;
+    if (inComment) {
+      if (ch === "\n") inComment = false;
+    } else if (inSingle) {
+      if (ch === "'") {
+        if (sql[i + 1] === "'") i++;
+        else inSingle = false;
+      }
+    } else if (inDouble) {
+      if (ch === '"') {
+        if (sql[i + 1] === '"') i++;
+        else inDouble = false;
+      }
+    } else if (ch === "-" && sql[i + 1] === "-") {
+      inComment = true;
+      i++;
+    } else if (ch === "'") {
+      inSingle = true;
+    } else if (ch === '"') {
+      inDouble = true;
+    } else if (ch === ";") {
+      const piece = sql.slice(start, i).trim();
+      if (piece) parts.push(piece);
+      start = i + 1;
+    }
+  }
+  const tail = sql.slice(start).trim();
+  if (tail) parts.push(tail);
+  return parts;
+}
+
+/** Strips leading `--` line comments so keyword checks see the statement's actual first keyword. */
+const stripLeadingComments = (s: string) => s.replace(/^(?:\s|--[^\n]*\n)*/g, "");
+
+/** Qualifies unqualified telemetry table names for Basin SQL (whose tables live in the `telemetry` namespace). */
+function prepareSql(raw: string): string {
+  const trimmed = stripLeadingComments(raw).trim();
+  if (/^show\s+tables\s*$/i.test(trimmed)) return "SHOW TABLES IN telemetry";
+  const desc = /^desc(?:ribe)?\s+(?:table\s+)?(?:"?(opentelemetry_(?:traces|logs|metrics))"?)\s*$/i.exec(trimmed);
+  if (desc) return `DESCRIBE telemetry.${desc[1]!.toLowerCase()}`;
+  const explain = /^explain\s+/i.exec(trimmed);
+  if (explain) return `EXPLAIN ${prepareSql(trimmed.slice(explain[0].length))}`;
+  // Add CTE aliases for any telemetry table referenced bare (not already defined as a CTE or qualified with `telemetry.`).
+  const aliases = TELEMETRY_TABLES.filter(
+    (t) => new RegExp(`(?<!telemetry\\.)\\b${t}\\b`, "i").test(trimmed) && !new RegExp(`\\b${t}\\s+as\\s*\\(`, "i").test(trimmed),
+  ).map((t) => `${t} AS (SELECT * FROM telemetry.${t})`);
+  if (!aliases.length) return trimmed;
+  if (/^with\s+/i.test(trimmed)) return `WITH ${aliases.join(", ")}, ${trimmed.replace(/^with\s+/i, "")}`;
+  return `WITH ${aliases.join(", ")} ${trimmed}`;
+}
+
+/** Runs one or more read-only SQL statements via Cloudflare Basin SQL and returns `{ took_ms, results }`. */
+async function runBasinSql(sql: string, account?: string, bucket?: string): Promise<Response> {
+  const accountId = env.ACCOUNT_ID ?? account;
+  const bucketName = env.TELEMETRY_BUCKET ?? bucket;
+  if (!accountId || !bucketName || !env.BASIN_SQL_TOKEN) {
+    return Response.json({ error: "Telemetry SQL isn't configured on this network's edge (missing ACCOUNT_ID, TELEMETRY_BUCKET or BASIN_SQL_TOKEN)" }, { status: 503 });
+  }
+  const statements = splitStatements(sql);
+  if (!statements.length) return Response.json({ took_ms: 0, results: [] });
+  const started = Date.now();
+  const endpoint = `https://api.sql.cloudflarestorage.com/api/v1/accounts/${accountId}/basin-sql/query/${bucketName}`;
+  const results: { columns: string[]; rows: unknown[][] }[] = [];
+  for (const statement of statements) {
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { authorization: `Bearer ${env.BASIN_SQL_TOKEN}`, "content-type": "application/json" },
+      body: JSON.stringify({ query: prepareSql(statement) }),
+    });
+    const body = (await response.json().catch(() => null)) as {
+      success?: boolean;
+      result?: { schema?: { name: string }[]; rows?: Record<string, unknown>[] };
+      errors?: { code?: number; message?: string }[];
+    } | null;
+    if (!response.ok || !body?.success || !body.result) {
+      const msg = body?.errors?.map((e) => e.message).filter(Boolean).join("; ") || `Basin SQL answered ${response.status}`;
+      return Response.json({ error: msg }, { status: response.status >= 400 && response.status < 500 ? 400 : 502 });
+    }
+    const columns = (body.result.schema ?? []).map((c) => c.name);
+    const rows = (body.result.rows ?? []).map((r) => columns.map((c) => (c in r ? r[c] : null)));
+    results.push({ columns, rows });
+  }
+  return Response.json({ took_ms: Date.now() - started, results });
+}
+
 export default {
   /**
    * Logpush's request (`POST /telemetry`), a network server's telemetry batch (`POST /telemetry/ingest`, signed by its
-   * key), or a client batch stamped by `core/edge/mcp/mcp.ts` (`POST /telemetry/client`, internal service binding).
+   * key), an internal client/edge batch (`POST /telemetry/client`), or an internal Basin SQL query (`POST /telemetry/query`).
    */
   async fetch(request: Request) {
     const pathname = new URL(request.url).pathname;
+    if (pathname === "/telemetry/query") {
+      if (request.method !== "POST" || request.headers.get("one-internal-telemetry") !== "1") {
+        return new Response("Forbidden", { status: 403 });
+      }
+      let payload: { sql?: unknown; account?: unknown; bucket?: unknown };
+      try {
+        payload = (await request.json()) as typeof payload;
+      } catch {
+        return Response.json({ error: "What was sent isn't JSON" }, { status: 400 });
+      }
+      if (typeof payload.sql !== "string") return Response.json({ error: "sql must be a string" }, { status: 400 });
+      return runBasinSql(
+        payload.sql,
+        typeof payload.account === "string" ? payload.account : undefined,
+        typeof payload.bucket === "string" ? payload.bucket : undefined,
+      );
+    }
     if (pathname === "/telemetry/client") {
       if (request.method !== "POST" || request.headers.get("one-internal-telemetry") !== "1") {
         return new Response("Forbidden", { status: 403 });
@@ -421,9 +459,9 @@ export default {
       .map((line): Pushed => JSON.parse(line))
       .filter((item) => item.EventType);
     const reached = items.map(span).filter((reach) => reach !== undefined);
-    const { otlp: made, batch } = taken();
+    const batch = taken();
     await sendToPipelines(batch).catch((err) => console.warn("pipeline send failed:", err instanceof Error ? err.message : String(err)));
-    if (Object.values(made).some(Boolean) || reached.length) await env.BATCH.get(env.BATCH.idFromName("edge")).add(made, reached);
+    if (reached.length) await env.BATCH.get(env.BATCH.idFromName("edge")).record(reached);
     return new Response(null, { status: 204 });
   },
 } satisfies ExportedHandler;
@@ -436,13 +474,11 @@ interface Outage {
   error: string;
 }
 
-/** A minute's spans and logs, kept once it's over, and the outage there is, if any. */
+/** Tracks an ongoing server outage across Logpush batches and emits a `network unreachable` span when servers answer again. */
 export class Batch extends DurableObject {
-  async add(made: Exports, reached: Reach[] = []) {
+  async record(reached: Reach[]) {
     let outage = await this.ctx.storage.get<Outage>("outage");
     const was = outage;
-    // By when each ended, as one Tail Worker's events may arrive after another's: a server that answered before the
-    // last request none answered doesn't end the outage.
     for (const reach of reached.sort((a, b) => a.end - b.end)) {
       if (reach.error) outage = { start: outage?.start ?? reach.start, end: reach.end, requests: (outage?.requests ?? 0) + 1, error: reach.error };
       else if (outage && reach.end >= outage.end) {
@@ -456,49 +492,10 @@ export class Batch extends DurableObject {
         outage = undefined;
       }
     }
-    const { otlp: ended, batch: endedBatch } = taken();
-    await sendToPipelines(endedBatch).catch((err) => console.warn("pipeline send failed:", err instanceof Error ? err.message : String(err)));
+    const endedBatch = taken();
+    if (endedBatch.traces?.length || endedBatch.logs?.length) {
+      await sendToPipelines(endedBatch).catch((err) => console.warn("pipeline send failed:", err instanceof Error ? err.message : String(err)));
+    }
     if (outage !== was) await (outage ? this.ctx.storage.put("outage", outage) : this.ctx.storage.delete("outage"));
-    // One write, so what one Tail Worker event made is kept whole or not at all.
-    const kept = Object.fromEntries(
-      SIGNALS.flatMap((signal) => [made[signal], ended[signal]].filter((otlp) => otlp).map((otlp) => [`otlp/${Date.now()}/${bytesToHex(randomBytes(4))}.${signal}`, otlp])),
-    );
-    if (Object.keys(kept).length) {
-      if (!(await this.ctx.storage.getAlarm())) await this.ctx.storage.setAlarm(Date.now() + EVERY);
-      await this.ctx.storage.put(kept);
-    }
-  }
-
-  /**
-   * Keeps the minute's spans, and its logs, each as one blob. The minute is chosen once (`minute.ts`) and kept here
-   * before the bucket is written, and its keys go with it in one write, so an alarm run again where it threw, after
-   * it wrote, as Cloudflare runs one (at least once), writes the same blob, which the bucket has, rather than another
-   * of the same exports. What's added meanwhile is the next minute's, with the alarm that adding set.
-   */
-  async alarm() {
-    for (const signal of SIGNALS) await this.keep(signal);
-  }
-
-  async keep(signal: Signal) {
-    let kept = await this.ctx.storage.get<Minute>(`minute.${signal}`);
-    if (!kept) {
-      const listed = await this.ctx.storage.list<Uint8Array>({ prefix: "otlp/" });
-      kept = minute([...listed].filter(([key]) => key.endsWith(`.${signal}`)).map(([key, otlp]) => [key, otlp.length]), Date.now(), signal);
-      await this.ctx.storage.put(`minute.${signal}`, kept);
-    }
-    // Storage reads at most 128 keys a call.
-    const exports: Uint8Array[] = [];
-    for (let from = 0; from < kept.keys.length; from += 128) {
-      const read = await this.ctx.storage.get<Uint8Array>(kept.keys.slice(from, from + 128));
-      exports.push(...kept.keys.slice(from, from + 128).map((key) => new Uint8Array(read.get(key)!)));
-    }
-    const data = new Uint8Array(exports.reduce((sum, otlp) => sum + otlp.length, 0));
-    exports.reduce((at, otlp) => (data.set(otlp, at), at + otlp.length), 0);
-    if (data.length) await env.OWN.write(kept.name, data);
-    // Deletes with no await between them are one write; storage deletes at most 128 keys a call.
-    const gone = [...kept.keys, ...kept.gone, `minute.${signal}`];
-    const deleted: Promise<unknown>[] = [];
-    for (let from = 0; from < gone.length; from += 128) deleted.push(this.ctx.storage.delete(gone.slice(from, from + 128)));
-    await Promise.all(deleted);
   }
 }

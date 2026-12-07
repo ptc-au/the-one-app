@@ -1,7 +1,0 @@
-{
-  "version": "v2.0.1",
-  "builds": {
-    "linux-x86_64": { "file": "duckdb-cli-linux-amd64.tar.gz", "sha256": "b676268be4d39e4e41a904442c9796c9914e645cc085c7505f048f2c992b5eca" },
-    "linux-aarch64": { "file": "duckdb-cli-linux-arm64.tar.gz", "sha256": "84e37891fcc45c887e30220f51a4914995cd8174139e87f8efd311ac83c956a7" }
-  }
-}

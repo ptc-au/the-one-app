@@ -1,8 +1,7 @@
-// The network's alert rules, kept in the app's database, and their evaluation each minute: each rule's query is run on
-// GreptimeDB, what it gave is decided on (`alerts.ts`), each candidate is judged (`judge.ts`), and an alert that fires or
-// resolves is said as an event, `greptimedb.alert_firing` or `greptimedb.alert_resolved`, which an agent subscribes to.
-// Every candidate is kept with its verdict for 30 days (`alert_candidates`), so whoever tunes the rules and the judge
-// reads what was sent and what wasn't, and why.
+// The network's alert rules, kept in the app's database, and their evaluation each minute on Workers: each rule's query
+// runs via Basin SQL, what it gave is decided on (`alerts.ts`), each candidate is judged (`judge.ts`), and an alert that
+// fires or resolves is emitted as `greptimedb.alert_firing` or `greptimedb.alert_resolved`. Every candidate is kept with
+// its verdict for 30 days (`alert_candidates`).
 import { RefusedError, type ActorStorage, type Env, type JsonObject } from "one";
 import { evaluate as decide, judged as decided, type Alert, type Row } from "./alerts.ts";
 import { ask, MODEL, type Caller } from "./judge.ts";
@@ -27,15 +26,14 @@ type Events = Env<"EVENTS" | "NETWORK" | "APPS">;
 /** How long candidates are kept, in seconds. */
 const KEPT = 30 * 86_400;
 
-// The rule no query can be: GreptimeDB not taking the network's telemetry, which no rule on GreptimeDB can see, decided
-// from the batches the network's servers send it, judged and said as every other is.
+// The rule no query can be: telemetry not arriving in R2 Iceberg, or Basin SQL failing, for 20 minutes or more.
 const ARRIVING: RuleRow = {
   name: "telemetry not arriving",
   sql: null,
   for: 0,
   keep_firing_for: 1200,
   description:
-    "GreptimeDB, the network's telemetry, hasn't taken a batch for 20 minutes or more (value: minutes since the oldest telemetry it hasn't taken; detail: why the last batch failed). While it doesn't, no other rule runs, so nothing else can fire. A release moves it, and it's back within 2-4 minutes.",
+    "The network's telemetry pipeline hasn't committed new spans to R2 Iceberg (or Basin SQL hasn't answered) for 20 minutes or more (value: minutes since the latest span or since SQL failed; detail: why). While telemetry isn't arriving, alert rules can't see fresh data.",
 };
 
 /** How long telemetry waits to be taken before it's an alert, in minutes. */
@@ -49,8 +47,8 @@ const RELEASES = `
 WITH took AS (
   SELECT min(timestamp) AS first
   FROM opentelemetry_traces
-  WHERE service_name = 'one-server' AND "resource_attributes.service.version" IS NOT NULL AND timestamp > now() - INTERVAL '4 hours'
-  GROUP BY "resource_attributes.host.name", "resource_attributes.service.version")
+  WHERE service_name = 'one-server' AND service_version IS NOT NULL AND timestamp > now() - INTERVAL '4 hours'
+  GROUP BY host_name, service_version)
 SELECT to_unixtime(first) AS at FROM took WHERE first > now() - INTERVAL '30 minutes'
 UNION ALL
 SELECT to_unixtime(min(timestamp)) FROM opentelemetry_logs
@@ -246,8 +244,15 @@ export async function evaluate(
   const lately = sql ? await releases(sql) : [];
   const judging: { rule: RuleRow; key: string; alert: Alert }[] = [];
 
-  for (const [rule, query] of built) {
-    const answer = await query();
+  // Run rule queries in parallel batches of 6 so all 18 rules complete in ~5 s within a Worker invocation.
+  const answers: ({ ok: Row[] } | { error: string })[] = [];
+  for (let i = 0; i < built.length; i += 6) {
+    answers.push(...(await Promise.all(built.slice(i, i + 6).map(([, query]) => query()))));
+  }
+
+  for (let i = 0; i < built.length; i++) {
+    const rule = built[i]![0];
+    const answer = answers[i]!;
     if ("error" in answer) {
       all(db, "update alert_rules set last_error = ? where name = ?", answer.error, rule.name);
       continue;
@@ -281,11 +286,11 @@ async function callers(sql: Sql, alert: Alert): Promise<Caller[]> {
   const seconds = now() - alert.since + 300;
   try {
     const rows = (
-      await sql(`SELECT t."span_attributes.mcp.client.name" AS client, t."resource_attributes.host.name" AS host, count(DISTINCT l.trace_id) AS calls
+      await sql(`SELECT json_get_str(t.span_attributes, 'mcp.client.name') AS client, t.host_name AS host, count(DISTINCT l.trace_id) AS calls
 FROM opentelemetry_logs l JOIN opentelemetry_traces t ON t.trace_id = l.trace_id
 WHERE l.severity_number >= 17 AND l.body LIKE '${pattern}%' AND l.timestamp > now() - INTERVAL '${seconds} seconds'
-  AND t.timestamp > now() - INTERVAL '${seconds} seconds' AND t."span_attributes.mcp.client.name" IS NOT NULL
-GROUP BY client, host ORDER BY calls DESC LIMIT 5`),
+  AND t.timestamp > now() - INTERVAL '${seconds} seconds' AND json_get_str(t.span_attributes, 'mcp.client.name') IS NOT NULL
+GROUP BY client, host ORDER BY calls DESC LIMIT 5`)
     ).results[0]?.rows ?? [];
     return rows.map(([client, host, calls]) => ({ client: String(client), host: String(host), calls: Math.trunc(number(calls) ?? 0) }));
   } catch {
@@ -309,16 +314,16 @@ async function took(sql: Sql, alert: Alert): Promise<{ lines: string[]; serversR
   };
   try {
     const builds = (
-      await sql(`SELECT "span_attributes.one.update.build" AS build, to_unixtime(min(timestamp)) AS published,
-  to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'restarting')) AS restarting,
-  to_unixtime(min(timestamp_end) FILTER (WHERE "span_attributes.one.update.status" = 'up_to_date' AND duration_nano > 0)) AS done,
+      await sql(`SELECT json_get_str(span_attributes, 'one.update.build') AS build, to_unixtime(min(timestamp)) AS published,
+  to_unixtime(min(timestamp_end) FILTER (WHERE json_get_str(span_attributes, 'one.update.status') = 'restarting')) AS restarting,
+  to_unixtime(min(timestamp_end) FILTER (WHERE json_get_str(span_attributes, 'one.update.status') = 'up_to_date' AND duration_nano > 0)) AS done,
   max(CAST(span_status_message AS VARCHAR)) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS went_back
 FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp_end > now() - INTERVAL '${seconds} seconds'
-GROUP BY build ORDER BY published`),
+GROUP BY build ORDER BY published`)
     ).results[0]?.rows ?? [];
     const starts = (
-      await sql(`SELECT "resource_attributes.host.name" AS host, "resource_attributes.service.version" AS build, to_unixtime(timestamp) AS began, to_unixtime(timestamp_end) AS ready
-FROM opentelemetry_traces WHERE span_name = 'one.server.start' AND timestamp > now() - INTERVAL '${seconds} seconds' ORDER BY timestamp`),
+      await sql(`SELECT host_name AS host, service_version AS build, to_unixtime(timestamp) AS began, to_unixtime(timestamp_end) AS ready
+FROM opentelemetry_traces WHERE span_name = 'one.server.start' AND timestamp > now() - INTERVAL '${seconds} seconds' ORDER BY timestamp`)
     ).results[0]?.rows ?? [];
     const rose = Math.round(((alert.rose ?? alert.since) - alert.since) / 60);
     const ready = Math.max(...starts.map(([, , , t]) => number(t) ?? 0));

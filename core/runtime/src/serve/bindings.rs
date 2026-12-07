@@ -4,7 +4,7 @@
 //! deploying an app from a repo (`env.APPS.deploy`).
 use super::{Principal, Server};
 use crate::bindings::{
-    PlatformAnswer, PlatformCall, container::Containers, duckdb, edge, push, runtime::Observe, telemetry,
+    PlatformAnswer, PlatformCall, container::Containers, edge, push, runtime::Observe, telemetry,
 };
 use crate::database::bucket::BucketStore;
 use serde_json::{Value, json};
@@ -161,8 +161,7 @@ impl Server {
                 Value::Null
             }
             "telemetry.query" => {
-                let sql = text("sql").to_string();
-                duckdb::query(self.config.work.clone(), self.config.bucket.clone(), sql).await.map_err(refused)?
+                return Err(refused("Telemetry queries run on Workers via Cloudflare Basin SQL, not on a server"));
             }
             "push.xWing" => push::x_wing(text("key"), text("signed")),
             "push.send" => {
@@ -261,18 +260,31 @@ impl Server {
         self.config.owners.first().map_or("network", String::as_str)
     }
 
-    /// Tells the apps that observe `measured` what a client said it measured of itself (`notifications/one/measured`),
-    /// with who `by` and the `device` its request proved it is.
+    /// Forwards what a client said it measured of itself (`notifications/one/measured`) over direct iroh to the edge's
+    /// telemetry pipeline, stamped with who `by` and the `device` its request proved it is.
     pub(super) async fn measured(&self, by: &str, device: Option<&str>, params: &Value) {
         let wrap = |v: &Value| if v.is_array() { v.clone() } else { json!([v]) };
-        let mut about = match params.get("otlp").filter(|o| !o.is_null()) {
-            Some(otlp) => json!({ "otlp": wrap(otlp) }),
-            None => json!({ "records": wrap(&params["records"]) }),
+        let Some(otlp) = params.get("otlp").filter(|o| !o.is_null()).map(wrap) else {
+            if let Some(records) = params.get("records").and_then(Value::as_array) {
+                let mut over = serde_json::Map::new();
+                if let Some(d) = device {
+                    over.insert("one.device".into(), json!(d));
+                }
+                let owner_prefix = by.split('/').take(2).collect::<Vec<_>>().join("/");
+                let owner = if owner_prefix.starts_with("users/") || owner_prefix.starts_with("groups/") {
+                    owner_prefix
+                } else if by == "network" || by.starts_with("network/") {
+                    "network".into()
+                } else {
+                    "link".into()
+                };
+                over.insert("one.for".into(), json!(owner));
+                let _ = self.export(records, &over).await;
+            }
+            return;
         };
-        about["device"] = json!(device);
-        about["who"] = json!(by);
         // Forward direct-iroh client OTLP batches to the edge's telemetry pipeline with verified owner + device.
-        if let (Some(address), Ok(secret), Some(otlp)) = (self.config.address.clone(), self.secret(), about.get("otlp").cloned()) {
+        if let (Some(address), Ok(secret)) = (self.config.address.clone(), self.secret()) {
             let owner_prefix = by.split('/').take(2).collect::<Vec<_>>().join("/");
             let owner = if owner_prefix.starts_with("users/") || owner_prefix.starts_with("groups/") {
                 owner_prefix
@@ -287,16 +299,13 @@ impl Server {
                 let _ = edge::ask(&address, "/telemetry/ingest", payload, &secret, &first).await;
             });
         }
-        // Lost where no app hears it, as telemetry about that would come here.
-        let _ = self.hook("observe", "measured", about, &housekeeping()).await;
     }
 
-    /// Tells the apps that observe `exported` what `records` make, as `env.TELEMETRY.record` does.
+    /// Sends server telemetry records to the edge's Basin Pipelines ingest endpoint (`/telemetry/ingest`).
     pub(super) async fn export(&self, records: &[Value], over: &serde_json::Map<String, Value>) -> Result<(), String> {
         let now =
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos() as u64;
         let random = |b: &mut [u8]| getrandom::fill(b).expect("the OS has randomness");
-        let housekeeping = housekeeping();
         let key = &self.config.key;
         let name = self.read_json(&format!("servers/{key}/name"));
         let name = name.as_str().map_or_else(|| key.chars().take(8).collect(), String::from);
@@ -308,9 +317,6 @@ impl Server {
             tokio::spawn(async move {
                 let _ = edge::ask(&address, "/telemetry/ingest", batch.to_string(), &secret, &owner).await;
             });
-        }
-        for exported in telemetry::exported(records, over, &server, now, random) {
-            self.hook("observe", "exported", exported, &housekeeping).await?;
         }
         Ok(())
     }

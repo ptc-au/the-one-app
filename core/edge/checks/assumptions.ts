@@ -182,8 +182,8 @@ export const assumptions = [
   },
   {
     id: "basin-pipelines-roll",
-    says: "A Cloudflare Basin Pipelines sink targeting Basin Catalog (R2 Data Catalog) enforces a 60-second minimum roll interval and commits Parquet + Iceberg metadata under `s3://<bucket>/__r2_data_catalog/<ns>/<tbl>/metadata/NNNNN-*.metadata.json` with UTC microsecond timestamps; measured end-to-end latency from `stream.send()` to DuckDB `iceberg_scan()` visibility is ~90–100 s.",
-    doc: "https://developers.cloudflare.com/pipelines/, https://developers.cloudflare.com/r2/data-catalog/, https://duckdb.org/docs/stable/core_extensions/iceberg",
-    rulesOut: "alert rules expecting sub-minute visibility or local-timezone `now()` comparisons against UTC Iceberg timestamps (`core/runtime/src/bindings/duckdb.rs` sets `TimeZone = 'UTC'`)",
+    says: "A Cloudflare Basin Pipelines sink targeting Basin Catalog (R2 Data Catalog) enforces a 60-second minimum roll interval and commits Parquet + Iceberg metadata under `s3://<bucket>/__r2_data_catalog/<ns>/<tbl>/metadata/NNNNN-*.metadata.json` with UTC microsecond timestamps; queries run via Cloudflare Basin SQL (`api.sql.cloudflarestorage.com`) in UTC DataFusion dialect.",
+    doc: "https://developers.cloudflare.com/pipelines/, https://developers.cloudflare.com/r2/data-catalog/, https://developers.cloudflare.com/basin-sql/",
+    rulesOut: "alert rules expecting sub-minute visibility",
   },
 ];
