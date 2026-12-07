@@ -295,10 +295,12 @@ export class Run {
       const blob = await this.reach.artifacts.get(one.key);
       // One removed since it was listed isn't there to back up.
       if (!blob) return null;
-      // Hashed whole by WebCrypto, off the JavaScript thread: the bucket's blob is already in the host, and hashing its
-      // stream here ran one turn past the runtime's cut-off for a big one (personal network, 5 Dec).
+      // One that fits is read whole and hashed by WebCrypto, off the JavaScript thread. A big one is hashed a part at a
+      // time, each in a turn of its own: reading it whole copies it into the isolate in one step, which the runtime stops
+      // past 50 ms (PTC, 6 Dec: one blob that size ended every backup).
+      if (blob.size > WHOLE) return { key: one.key, tag: blob.etag, size: blob.size, sha256: (await hashed(blob.body!)).sha256, data: null };
       const data = await blob.arrayBuffer();
-      return { key: one.key, tag: blob.etag, size: blob.size, sha256: await digest(data), data: blob.size <= WHOLE ? data : null };
+      return { key: one.key, tag: blob.etag, size: blob.size, sha256: await digest(data), data };
     });
     const present = got.filter((one) => one !== null);
     const known = new Map(
