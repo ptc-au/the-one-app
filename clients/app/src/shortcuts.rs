@@ -54,7 +54,12 @@ pub async fn with_icons(shortcuts: Vec<Shortcut>) -> Vec<Shortcut> {
     let mut kept = Vec::new();
     for mut shortcut in shortcuts {
         if !shortcut.icon.starts_with("data:") {
-            match crate::hosts::file_raw(&shortcut.icon).await {
+            // `ui://icons/<sha256>/icon.svg` is read as the file `icon.svg` of the version `<sha256>` of `icons` (`Views::resource`).
+            let address = match shortcut.icon.strip_prefix("ui://icons/").and_then(|rest| rest.split_once('/')) {
+                Some((sha256, file)) => format!("oneapp://files.localhost/icons@{sha256}/{file}"),
+                None => shortcut.icon.clone(),
+            };
+            match crate::hosts::file_raw(&address).await {
                 Ok((kind, bytes)) => shortcut.icon = format!("data:{kind};base64,{}", BASE64.encode(&bytes)),
                 Err(error) => {
                     eprintln!("{}'s icon didn't load: {error}", shortcut.entrypoint);
