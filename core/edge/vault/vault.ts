@@ -5,7 +5,9 @@
 // (`/network/service`); what it can't do here, the apps, it asks of a server back (`one/platform`). Its rows come from the
 // bucket by `apps_move_data vault`, which a server opens with the key it holds, as an app's Actor's do (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { platformCall, vaultApps } from "../platform.ts";
+import { withAccessScope } from "../access.ts";
+import { devicesList } from "../actor/devices.ts";
+import { appsCall, vaultApps, vaultContents, vaultDeviceOp, vaultRecipients } from "../platform.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
 import { durable } from "../durable.ts";
@@ -65,18 +67,20 @@ export class Vault extends DurableObject<Env> {
         }
       },
       sealedTo: (device, xWing, about, value) => env.WHO!.sealedTo!(device, xWing, about, value),
-      platform: async (what, args, as) => {
-        if (what === "vault.contents") {
-          const id = `${args.item}/${args.name}`;
-          if (this.#resealing.has(id)) throw refused("These contents are already being migrated. Try again in a moment.");
-          this.#resealing.add(id);
-          try {
-            return (await platformCall(env, what, args, { ...as, caller: call.caller })).value;
-          } finally {
-            this.#resealing.delete(id);
-          }
+      appsCall: (app, toolName, args, as) =>
+        appsCall(env, app, toolName, args, { ...as, caller: call.caller }, as.app),
+      devicesList: (as) => devicesList(env, { ...as, caller: call.caller }),
+      vaultRecipients: (as) => vaultRecipients(env, { ...as, caller: call.caller }),
+      vaultDeviceOp: (op, args, as) => vaultDeviceOp(env, { ...as, caller: call.caller }, op, args),
+      vaultContents: async (args, as) => {
+        const id = `${args.item}/${args.name}`;
+        if (this.#resealing.has(id)) throw refused("These contents are already being migrated. Try again in a moment.");
+        this.#resealing.add(id);
+        try {
+          return await vaultContents(env, { ...as, caller: call.caller }, args);
+        } finally {
+          this.#resealing.delete(id);
         }
-        return (await platformCall(env, what, args, { ...as, caller: call.caller })).value;
       },
       context: (who: Who) => {
         const key = `${who.actor}`;
@@ -108,8 +112,10 @@ export class Vault extends DurableObject<Env> {
     const subject = call.subject ?? "network";
     await this.#snapshots.remember({ prefix: call.prefix ?? "", name: subject, app: "vault" });
     try {
-      const host = this.#host(subject, call);
-      return { value: (await tool(host, call)) ?? null };
+      return await withAccessScope(async () => {
+        const host = this.#host(subject, call);
+        return { value: (await tool(host, call)) ?? null };
+      });
     } catch (error) {
       if (error instanceof Failure) return { error: error.message };
       return { error: JSON.stringify({ name: "Error", message: (error as Error).message }) };

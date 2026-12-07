@@ -9,7 +9,8 @@ import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, callDeviceTool, onDevice, pickOnlineDevice, prepareDirectCall, type DirectHandoffSpec } from "../actor/devices.ts";
-import { DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
+import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
+export { clearDeployCache };
 import { systemGrantFor } from "../system.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
@@ -102,35 +103,8 @@ async function published(device: string, said: unknown): Promise<string | null> 
   }
 }
 
-type OfDeploy = {
-  apps(): Promise<{ apps: Built[]; workers: string[] }>;
-  app(name: string): Promise<Built | null>;
-  of(name: string): Promise<{ app: Built; tool: string; workers: boolean } | null>;
-};
-
-/** Settled-value isolate cache for deployed apps metadata, avoiding a `Deploy` DO call on every MCP request. */
-const DEPLOY_TTL = 30_000;
-let appsCache: { value: { apps: Built[]; workers: string[] }; until: number } | undefined;
-
-export function clearDeployCache() {
-  appsCache = undefined;
-}
-
-async function deployedApps(env: Env): Promise<{ apps: Built[]; workers: string[] }> {
-  const now = Date.now();
-  if (appsCache && appsCache.until > now) return appsCache.value;
-  const value = await durable(env.DEPLOY, "network", (deploy) => (deploy as unknown as OfDeploy).apps());
-  appsCache = { value, until: now + DEPLOY_TTL };
-  return value;
-}
-
-async function deployedApp(env: Env, name: string): Promise<Built | null> {
-  const { apps } = await deployedApps(env);
-  return apps.find((a) => a.name === name) ?? null;
-}
-
 async function deployedOf(env: Env, name: string): Promise<{ app: Built; tool: string; workers: boolean } | null> {
-  const { apps } = await deployedApps(env);
+  const { apps } = await cachedDeployedApps(env);
   const app = apps
     .filter((a) => name.length > a.name.length + 1 && name.startsWith(a.name) && name[a.name.length] === "_")
     .sort((a, b) => b.name.length - a.name.length)[0];
@@ -246,7 +220,7 @@ async function tasks(env: Env, input: Input, who: Principal, link: boolean): Pro
 
 /** Deployed apps visible to `who` (plus App Store apps when `includeStore` is set for icon reads). */
 async function seeing(env: Env, who: Principal, includeStore = false): Promise<Built[]> {
-  const { apps } = await deployedApps(env);
+  const { apps } = await cachedDeployedApps(env);
   const viewer = new Viewer(env, who.subject);
   return (await Promise.all(apps.map(async (app) => ((includeStore && stored(app)) || (await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
 }
@@ -490,7 +464,20 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     }
   } else {
     const actor = ownerOfApp(app, who.subject);
-    const call = { app: app.name, owner: app.owner, code: app.code, name: actor, prefix: "", export: def.export, args, subject: who.subject, caller: who.caller };
+    const call = {
+      app: app.name,
+      owner: app.owner,
+      own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
+      code: app.code,
+      ui: app.ui,
+      trusted: app.trusted,
+      name: actor,
+      prefix: "",
+      export: def.export,
+      args,
+      subject: who.subject,
+      caller: who.caller,
+    };
     answer = await durable(env.ACTORS, `${app.name}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.name}'s Actor on Workers failed: ${error.message}` }),
     }));
@@ -609,7 +596,7 @@ async function declaredEvent(env: Env, name: string, subject: string): Promise<{
     const found = DEVICE_EVENTS.find((e) => e.name === event);
     return found ? { app: "device", event, schema: found } : missing();
   }
-  const built = await deployedApp(env, app);
+  const built = await cachedDeployedApp(env, app);
   const found = (built?.described?.app.events as Json[] | undefined)?.find((e) => e.name === event);
   return found ? { app: built!.name, event, schema: found } : missing();
 }
@@ -677,7 +664,7 @@ async function deviceEvent(env: Env, id: unknown, params: Json, who: Principal):
 
 async function builtForDevice(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {
   const appName = typeof params.app === "string" ? params.app : "";
-  const built = await deployedApp(env, appName);
+  const built = await cachedDeployedApp(env, appName);
   if (!built || (await new Viewer(env, who.subject).sees(built)) === null) {
     return JSON.stringify(mcp.error(id, -32000, `There's no app ${appName} on this network`));
   }

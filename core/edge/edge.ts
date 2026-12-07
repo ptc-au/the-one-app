@@ -16,7 +16,26 @@ export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
 export { Relay } from "./relay/forward.ts";
 export { DeviceLink } from "./relay/link.ts";
-export { AppActor, Platform } from "./actor/actor.ts";
+export { AppActor } from "./actor/actor.ts";
+export {
+  AccessBinding,
+  AppsBinding,
+  ArtifactsBinding,
+  AssetsBinding,
+  BlobsBinding,
+  DevicesBinding,
+  EdgeBinding,
+  EventsBinding,
+  FetchBinding,
+  GitBinding,
+  HooksBinding,
+  NetworkBinding,
+  NotifyBinding,
+  PushBinding,
+  TelemetryBinding,
+  UsersBinding,
+  WebhooksBinding,
+} from "./actor/bindings.ts";
 export { Encryption } from "./encryption/keeper.ts";
 export { Permissions } from "./permissions/permissions.ts";
 export { SoftDelete } from "./soft-delete/soft-delete.ts";

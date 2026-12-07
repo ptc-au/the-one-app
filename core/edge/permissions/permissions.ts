@@ -8,7 +8,7 @@ import { DurableObject } from "cloudflare:workers";
 import { bumpAccessStamp } from "../access.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
-import { platformCall } from "../platform.ts";
+import { appsCall, firstOwner, hooksRun, permissionsTransferHooked, setNetworkOwner } from "../platform.ts";
 import * as bucket from "../bucket.ts";
 import { Refused, SCHEMA, groupsOf, may, usersWith, type Principal, type Row } from "./graph.ts";
 import { ensureOwner, reach, renamed, setDeleted, tool, type Host } from "./tools.ts";
@@ -52,7 +52,14 @@ export class Permissions extends DurableObject<Env> {
     return {
       transaction: (work) => storage.transactionSync(() => work(sql)),
       bucket: { list: (prefix) => bucket.list(this.env, prefix), moved: (from, to) => bucket.moved(this.env, from, to) },
-      platform: async (what, args, who) => (await platformCall(this.env, what, args, { app: "permissions", subject: who.subject, actor: who.actor, caller: who.caller })).value,
+      firstOwner: () => firstOwner(this.env),
+      appsCall: (app, tool, args, who) =>
+        appsCall(this.env, app, tool, args, { app: "permissions", subject: who.subject, actor: who.actor, caller: who.caller }, "permissions"),
+      transferHooked: (app, owner) => permissionsTransferHooked(this.env, app, owner),
+      hooksCollect: (hook, about, subject, who) =>
+        hooksRun(this.env, "collect", hook, about, { app: "permissions", subject, actor: who.actor, caller: who.caller }),
+      setNetworkOwner: (change, owner, signed, who) =>
+        setNetworkOwner(this.env, { app: "permissions", subject: who.subject, actor: who.actor, caller: who.caller }, change, owner, signed),
     };
   }
 

@@ -193,7 +193,7 @@ type Client = { clientId: string; authorize: string; secret: { artifact: string;
 async function client(host: Host, subject: string, who: Who, s: Service, app: string): Promise<Client> {
   const kept = host.transaction((sql) => find(sql, s.client));
   if (!kept) {
-    const network = await host.platform("apps.call", { app, tool: "oauth_client", args: {} }, { app: "vault", subject, actor: who.actor });
+    const network = await host.appsCall(app, "oauth_client", {}, { app: "vault", subject, actor: who.actor });
     return { clientId: String(network?.client_id ?? ""), authorize: typeof network?.authorize === "string" ? network.authorize : s.authorize, secret: null, clientSecret: network?.client_secret || null };
   }
   may(kept, { app });
@@ -485,7 +485,7 @@ async function renewingClient(host: Host, subject: string, who: Who, item: Item,
   const kept = host.transaction((sql) => find(sql, oauth.client));
   if (!kept) {
     if (!item.app) throw refused(`${item.name} has no way to renew its sign-in. Sign in again.`);
-    const network = await host.platform("apps.call", { app: item.app, tool: "oauth_client", args: {} }, { app: "vault", subject, actor: who.actor });
+    const network = await host.appsCall(item.app, "oauth_client", {}, { app: "vault", subject, actor: who.actor });
     return [String(network?.client_id ?? ""), network?.client_secret || null, null];
   }
   const id = field(kept, "client_id")?.value;

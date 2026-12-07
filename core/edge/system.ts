@@ -51,34 +51,6 @@ export const DEFAULT_SYSTEM_APPS: Record<string, readonly string[]> = {
   "telemetry": [],
 };
 
-/** Platform operations allowed for normal (non-system) apps. Everything else requires `system` approval. */
-export const NORMAL_APP_OPS = new Set([
-  "fetch",
-  "blobs.get",
-  "blobs.put",
-  "blobs.head",
-  "blobs.delete",
-  "blobs.list",
-  "blobs.link",
-  "apps.call",
-  "events.emit",
-  "notify.send",
-  "assets.fetch",
-  "webhooks.create",
-  "webhooks.delete",
-  "owns",
-  "telemetry.record",
-  "images",
-]);
-
-/** Internal platform helpers used only by One Core's own Durable Objects; never callable by any app Worker. */
-export const CORE_ONLY_OPS = new Set([
-  "vault.apps",
-  "vault.contents",
-  "core.ownsNamespace",
-  "permissions.transferHooked",
-]);
-
 export type SystemAppGrant = {
   env: string[];
 };

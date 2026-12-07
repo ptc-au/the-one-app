@@ -1,24 +1,27 @@
-// The main module of an app's Dynamic Worker (`actor.ts`): the app's server code (`./index.js`) run in a
-// Durable Object facet, one per Actor, whose SQLite is that Actor's database: what its `ctx.storage.sql` and `env.DB`
-// reach. Its `env` is the `one` package's (`core/runtime/js/one.js`), over the primitives a Worker gives here: this
-// facet's SQLite, and for each call `platform`, a stub of the edge's `Platform` for whoever made it, which every other
-// binding asks. A facet can't set an alarm (Cloudflare: "Facets currently cannot set alarms"), so each call also
-// brings `alarm`, the Actor's own Durable Object's, which the app's code sets as it asks, and which calls `runAlarm` here.
-// Plain ESM shipped as text: it's loaded only as a Dynamic Worker's module, beside the app's bundle.
+// Main module of an app's Dynamic Worker (`actor.ts`): runs the app's compiled server code
+// (`./index.js`) inside a Durable Object facet whose SQLite is the Actor's database.
+//
+// Each call injects typed Workers RPC binding stubs (`bindings`, scoped to normal vs system
+// app privileges) and the parent DO's `alarm` stub; bytes and streams flow directly over
+// Workers RPC without a string-switch tunnel or integer blob handle table.
+// Plain ESM shipped as text and loaded as a Dynamic Worker module beside the app's bundle.
 import { AsyncLocalStorage } from "node:async_hooks";
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import * as ns from "./index.js";
 import * as one from "one";
 import { takeMove, dumpMove } from "move";
 
-/** The app's database Actor class: the one `defineApp({ database })` names, or the one Actor class it exports. */
 const Database = ns.app?.database ?? Object.values(ns).find((v) => typeof v === "function" && v.prototype instanceof one.Actor);
+const STREAM_ABOVE = 2_000_000;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
 
-/** Why a call failed, as `failure` in `core/runtime/js/runtime.js` says it, which the server reads. */
+/** Preserves byte buffers or known sizes when a blob's `.body` stream is piped back into `put` or `FETCH`. */
+const streamMeta = new WeakMap();
+
 const failure = (e) =>
   JSON.stringify(e instanceof Error ? { name: e.name, message: e.message, code: e.code, reason: e.reason, stack: e.stack } : { name: "Error", message: String(e) });
 
-/** A call's answer as plain data: a `Response` (a file) as its type and bytes, in base64. */
 async function plain(value) {
   if (value instanceof one.ToolResult) return { $result: { structuredContent: value.structuredContent, images: value.images } };
   if (!(value instanceof Response)) return value;
@@ -26,124 +29,448 @@ async function plain(value) {
   return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytes.toBase64() } };
 }
 
-/** The call whose code runs now: its facet's storage, `platform` and `alarm`, the bytes it keeps, and its recording. */
+function answered(value) {
+  if (value?.$result) return new one.ToolResult(value.$result.structuredContent, value.$result.images);
+  if (value?.$file) return new Response(Uint8Array.fromBase64(value.$file.base64), { headers: { "content-type": value.$file.mimeType } });
+  return value;
+}
+
 const calls = new AsyncLocalStorage();
 const call = () => {
   const c = calls.getStore();
-  if (c === undefined) throw new Error("time, randomness and bindings are only for a call or an actor");
+  if (c === undefined) throw new Error("bindings are only available inside a call or actor");
   return c;
 };
 
-/** Bytes or a stream a call keeps, by the id `one.js` hands about. */
-function keep(bytes) {
-  const c = call();
-  const id = c.nextBlob++;
-  c.blobs.set(id, bytes ?? new Uint8Array());
-  return id;
-}
-
-function keepStream(stream, size) {
-  const c = call();
-  const id = c.nextBlob++;
-  c.blobs.set(id, { stream, size });
-  return id;
-}
-
-/** What the server or edge answers for a binding, a body it's sent from the bytes or stream the call keeps, and one it answers kept. */
-async function platform(what, args, rawBody) {
-  const { platform, blobs } = call();
-  const { blob, ...rest } = args ?? {};
-  const kept = blob === undefined ? undefined : blobs.get(blob);
-  const body = rawBody ?? (kept instanceof Uint8Array ? kept : undefined);
-  const stream = kept && !(kept instanceof Uint8Array) ? kept.stream : undefined;
-  const payload = stream !== undefined && rest.size === undefined && kept.size ? { ...rest, size: kept.size } : rest;
-  let r;
-  try {
-    r = await platform.call(what, payload, body, stream);
-  } catch (e) {
+const rpc = (promise) =>
+  promise.catch((e) => {
     throw one.errorFrom(e?.message ?? String(e));
-  } finally {
-    if (blob !== undefined) blobs.delete(blob);
-  }
-  if (r.stream !== undefined) {
-    const size = r.value?.size ?? (r.value?.kind === "file" ? r.value?.bytes : 0) ?? 0;
-    return { ...(r.value ?? {}), blob: keepStream(r.stream, size) };
-  }
-  if (r.body !== undefined) return { ...(r.value ?? {}), blob: keep(r.body) };
-  if (r.value === null) return null;
-  return r.value;
+  });
+
+function sys(key, op) {
+  const binding = call().bindings[key];
+  if (!binding) throw new one.RefusedError(`${ns.app?.name ?? "app"} cannot call ${op}: requires system app approval in Settings.`);
+  return binding;
 }
 
-const refused = (what) => new Error(`A query only reads, so its answers can be kept and asked again: write in a mutation. (${what})`);
-
-one.network({ key: "workers" });
-
-// The `one` package's primitives, as a Worker gives them. A query's statement that wrote is rolled back, as the server's
-// runtime refuses it before it runs (`stmt.readonly()` in `database/storage.rs`).
-one.install(
-  {
-    sql(query, params, reading) {
-      const { storage } = call();
-      const run = () => {
-        const cursor = storage.sql.exec(query, ...params);
-        const rows = cursor.toArray();
-        if (reading && cursor.rowsWritten > 0) throw refused(query);
-        return { rows, written: cursor.rowsWritten };
-      };
-      return reading ? storage.transactionSync(run) : run();
+function bytesStream(bytes) {
+  const data = bytes ?? new Uint8Array();
+  const s = new ReadableStream({
+    start(c) {
+      if (data.byteLength > 0) c.enqueue(data);
+      c.close();
     },
+  });
+  streamMeta.set(s, { bytes: data, size: data.byteLength });
+  return s;
+}
+
+async function readStream(stream) {
+  const parts = [];
+  let total = 0;
+  for await (const part of stream) {
+    const u8 = part instanceof Uint8Array ? part : new Uint8Array(part);
+    parts.push(u8);
+    total += u8.byteLength;
+  }
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.byteLength;
+  }
+  return out;
+}
+
+function makeStream(r) {
+  if (r.stream !== undefined) {
+    if (typeof r.size === "number") streamMeta.set(r.stream, { size: r.size });
+    return r.stream;
+  }
+  return bytesStream(r.body);
+}
+
+function blobObject(r) {
+  if (r === null || r === undefined) return null;
+  const meta = { key: r.key, size: r.size, etag: r.etag, httpMetadata: r.httpMetadata ?? {} };
+  if (r.body === undefined && r.stream === undefined) return Object.freeze(meta);
+  if (r.stream !== undefined && typeof r.size === "number") streamMeta.set(r.stream, { size: r.size });
+  const getBytes = async () => (r.body !== undefined ? r.body : readStream(r.stream));
+  return Object.freeze({
+    ...meta,
+    get body() {
+      return r.stream ?? bytesStream(r.body);
+    },
+    arrayBuffer: async () => {
+      const b = await getBytes();
+      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+    },
+    text: async () => decoder.decode(await getBytes()),
+    json: async () => JSON.parse(decoder.decode(await getBytes())),
+    bytes: getBytes,
+  });
+}
+
+function blobLike(r) {
+  if (r === null || r === undefined) return null;
+  if (r.stream !== undefined && typeof r.size === "number") streamMeta.set(r.stream, { size: r.size });
+  const getBytes = async () => (r.body !== undefined ? r.body : readStream(r.stream));
+  return Object.freeze({
+    size: r.size ?? r.body?.byteLength ?? 0,
+    type: r.type ?? "",
+    bytes: getBytes,
+    arrayBuffer: async () => {
+      const b = await getBytes();
+      return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+    },
+    text: async () => decoder.decode(await getBytes()),
+    stream: () => r.stream ?? bytesStream(r.body),
+  });
+}
+
+async function toPayload(value) {
+  if (value === null || value === undefined) return { body: undefined, stream: undefined, size: undefined };
+  if (typeof value === "string") {
+    const body = encoder.encode(value);
+    return { body, stream: undefined, size: body.byteLength };
+  }
+  if (value instanceof Uint8Array) return { body: value, stream: undefined, size: value.byteLength };
+  if (ArrayBuffer.isView(value)) {
+    const body = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+    return { body, stream: undefined, size: body.byteLength };
+  }
+  if (value instanceof ArrayBuffer) {
+    const body = new Uint8Array(value);
+    return { body, stream: undefined, size: body.byteLength };
+  }
+  if (value instanceof Blob) {
+    if (value.size > STREAM_ABOVE) return { body: undefined, stream: value.stream(), size: value.size };
+    const body = new Uint8Array(await value.arrayBuffer());
+    return { body, stream: undefined, size: body.byteLength };
+  }
+  if (typeof value.getReader === "function") {
+    const meta = streamMeta.get(value);
+    if (meta?.bytes && !value.locked) return { body: meta.bytes, stream: undefined, size: meta.size };
+    return { body: undefined, stream: value, size: meta?.size };
+  }
+  if (Array.isArray(value)) {
+    const parts = value.map((p) => (typeof p === "string" ? encoder.encode(p) : p instanceof ArrayBuffer ? new Uint8Array(p) : ArrayBuffer.isView(p) ? new Uint8Array(p.buffer, p.byteOffset, p.byteLength) : new Uint8Array()));
+    const total = parts.reduce((n, p) => n + p.byteLength, 0);
+    const body = new Uint8Array(total);
+    let at = 0;
+    for (const p of parts) {
+      body.set(p, at);
+      at += p.byteLength;
+    }
+    return { body, stream: undefined, size: total };
+  }
+  const body = encoder.encode(String(value));
+  return { body, stream: undefined, size: body.byteLength };
+}
+
+const refusedQuery = (what) => new Error(`A query only reads, so its answers can be kept and asked again: write in a mutation. (${what})`);
+
+function cursor(rows, written) {
+  let at = 0;
+  const columnNames = rows.length ? Object.keys(rows[0]) : [];
+  return {
+    columnNames,
+    rowsRead: rows.length,
+    rowsWritten: written,
+    next: () => (at < rows.length ? { done: false, value: rows[at++] } : { done: true, value: undefined }),
+    toArray: () => rows.slice(at),
+    one() {
+      if (rows.length !== 1) throw new Error(`Expected exactly one row from the query, got ${rows.length}`);
+      return rows[0];
+    },
+    *raw() {
+      for (const r of rows) yield columnNames.map((c) => r[c]);
+    },
+    [Symbol.iterator]() {
+      return this;
+    },
+  };
+}
+
+function workerStorage(reading = false) {
+  const exec = (query, ...params) => {
+    const { storage } = call();
+    const run = () => {
+      const c = storage.sql.exec(query, ...params);
+      const rows = c.toArray();
+      if (reading && c.rowsWritten > 0) throw refusedQuery(query);
+      return cursor(rows, c.rowsWritten);
+    };
+    return reading ? storage.transactionSync(run) : run();
+  };
+  const checkWrite = () => {
+    if (reading) throw new Error("A query only reads, so its answers can be kept and asked again: set an alarm in a mutation.");
+  };
+  return Object.freeze({
+    sql: Object.freeze({
+      exec,
+      get databaseSize() {
+        return exec("select page_count * page_size as size from pragma_page_count(), pragma_page_size()").one().size;
+      },
+    }),
     transactionSync: (closure) => call().storage.transactionSync(closure),
-    alarm(op, at) {
-      const { alarm } = call();
-      return op === 0 ? alarm.get() : op === 1 ? alarm.set(at) : alarm.delete();
+    getAlarm: () => call().alarm.get(),
+    setAlarm: async (at) => void (checkWrite(), await call().alarm.set(Number(at instanceof Date ? at.getTime() : at))),
+    deleteAlarm: async () => void (checkWrite(), await call().alarm.delete()),
+  });
+}
+
+function blobArtifact(name) {
+  return Object.freeze({
+    name,
+    head: async (key) => blobObject(await rpc(call().bindings.BLOBS.head(key, name))),
+    get: async (key) => blobObject(await rpc(call().bindings.BLOBS.get(key, name))),
+    async put(key, value, options = {}) {
+      const { body, stream, size } = await toPayload(value);
+      return blobObject(await rpc(call().bindings.BLOBS.put(key, body, stream, { artifact: name, size, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata })));
     },
-    fetch: async (args) => {
-      const { body, ...rest } = args;
-      const bytes = typeof body === "string" ? new TextEncoder().encode(body) : undefined;
-      const { status, headers, blob } = await platform("fetch", rest, bytes);
-      return { status, headers, blob: blob ?? keep() };
+    delete: async (keys) => void (await rpc(call().bindings.BLOBS.delete(Array.isArray(keys) ? keys : [keys], name))),
+    list: (options = {}) => rpc(call().bindings.BLOBS.list({ ...options, artifact: name })),
+    link: (key, options = {}) => rpc(call().bindings.BLOBS.link(key, { ...options, artifact: name })),
+  });
+}
+
+function artifactsBinding() {
+  return Object.freeze({
+    head: async (key) => blobObject(await rpc(sys("ARTIFACTS", "artifacts.head").head(key))),
+    get: async (key) => blobObject(await rpc(sys("ARTIFACTS", "artifacts.get").get(key))),
+    async put(key, value, options = {}) {
+      const { body, stream, size } = await toPayload(value);
+      return blobObject(await rpc(sys("ARTIFACTS", "artifacts.put").put(key, body, stream, { size, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata })));
     },
-    call: platform,
-    // The Actor's own methods, on its instance here; another Actor's aren't reached from Workers yet.
-    async actor(to, method, args) {
-      const { instance, name } = call();
-      if (to.name !== name) throw new one.RefusedError(`${to.app}'s ${to.name} isn't reached from ${name} on Workers`);
-      return instance()[method](...args);
-    },
-    sleep: (ms) => new Promise((done) => setTimeout(done, ms)),
-    time: () => Date.now(),
-    random: () => Math.random(),
-    randomBytes: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n))),
-    environment(name) {
-      const value = call().env?.[name];
-      if (value === undefined) throw new one.RefusedError(`${name} isn't set in the network's environment.`);
-      return value;
-    },
-    blob(parts) {
-      const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
-      let at = 0;
-      for (const p of parts) {
-        all.set(p, at);
-        at += p.byteLength;
-      }
-      return keep(all);
-    },
-    read: (id, at, len) => {
-      const kept = call().blobs.get(id);
-      return kept instanceof Uint8Array ? kept.subarray(at, at + len) : new Uint8Array();
-    },
-    size: (id) => {
-      const kept = call().blobs.get(id);
-      return kept instanceof Uint8Array ? kept.byteLength : (kept?.size ?? 0);
-    },
-    stream: (id) => {
-      const kept = call().blobs.get(id);
-      return kept && !(kept instanceof Uint8Array) ? kept.stream : null;
-    },
-    release: (id) => void call().blobs.delete(id),
-  },
-  () => calls.getStore()?.record ?? null,
-);
+    delete: async (keys) => void (await rpc(sys("ARTIFACTS", "artifacts.delete").delete(Array.isArray(keys) ? keys : [keys]))),
+    list: async (options) =>
+      typeof options === "string"
+        ? (await rpc(sys("ARTIFACTS", "artifacts.list").list({ prefix: options }))).objects.map((o) => o.key)
+        : rpc(sys("ARTIFACTS", "artifacts.list").list(options ?? {})),
+    move: (from, to) => rpc(sys("ARTIFACTS", "artifacts.move").move(from, to)),
+    remade: Object.freeze(["cache/", "containers/", "__r2_data_catalog/"]),
+  });
+}
+
+async function workerFetch(input, init = {}) {
+  const request = input instanceof Request ? input : null;
+  const href = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+  const headers = {};
+  for (const [k, v] of new Headers(init.headers ?? request?.headers ?? {})) headers[k] = v;
+  const rawBody = init.body !== undefined ? init.body : request?.body;
+  let bodyInput = rawBody;
+  if (bodyInput instanceof URLSearchParams) {
+    headers["content-type"] ??= "application/x-www-form-urlencoded;charset=UTF-8";
+    bodyInput = bodyInput.toString();
+  }
+  const req = { url: href, method: init.method ?? request?.method ?? "GET", headers };
+  if (typeof init.vault === "string") req.vault = init.vault;
+  if (typeof init.account === "string") req.account = init.account;
+  if (init.query != null) req.query = init.query;
+  const { body, stream } = await toPayload(bodyInput);
+  const r = await rpc(call().bindings.FETCH.request(req, body, stream));
+  const responseBody = [101, 204, 205, 304].includes(r.status) ? null : makeStream(r);
+  return new Response(responseBody, { status: r.status, headers: r.headers });
+}
+
+function deviceOp(what, args = {}, body, stream) {
+  return rpc(sys("DEVICES", what).op(what, args, body, stream));
+}
+
+function deviceBindings() {
+  const onlyOnDevice = (name) => {
+    throw new one.RefusedError(`env.${name} here is the device's own, and this runs on a server`);
+  };
+  return {
+    INSPECTOR: Object.freeze({
+      call: async (op, args = {}) => (await deviceOp("inspector.call", { op, args })).value,
+    }),
+    CHROME: Object.freeze({
+      version: async () => (await deviceOp("chrome.version")).value,
+      async launch(session, options = {}) {
+        const { body, stream } = await toPayload(options.userData);
+        await deviceOp("chrome.launch", { session, headed: options.headed ?? false }, body, stream);
+      },
+      list: async () => (await deviceOp("chrome.list")).value,
+      send: async (session, method, params = {}, options = {}) => (await deviceOp("chrome.send", { session, method, params, target: options.target })).value,
+      quit: async (session) => (await deviceOp("chrome.quit", { session })).value,
+      packed: async (session) => makeStream(await deviceOp("chrome.packed", { session })),
+      close: async (session) => void (await deviceOp("chrome.close", { session })),
+      downloads: async (session) => (await deviceOp("chrome.downloads", { session })).value,
+      download: async (session, name, options = {}) => (await deviceOp("chrome.download", { session, name, remove: options.remove ?? false })).value,
+    }),
+    DESKTOP: Object.freeze({
+      call: async (tool, args = {}, options = {}) => (await deviceOp("desktop.call", { tool, args, ...options })).value,
+      openSettings: async (link) => (await deviceOp("desktop.openSettings", { link })).value,
+      secureInput: async () => (await deviceOp("desktop.secureInput")).value,
+      stream: async (request) => (await deviceOp("desktop.stream", { request })).value,
+    }),
+    ACCESSIBILITY: Object.freeze({
+      screen: async () => (await deviceOp("accessibility.screen")).value,
+      perform: async (action, inputs = {}) => (await deviceOp("accessibility.perform", { action, inputs })).value,
+    }),
+    SHELL: Object.freeze({
+      run: async (command, options = {}) => (await deviceOp("shell.run", { command, ...options })).value,
+    }),
+    FILES: Object.freeze({
+      async read(path) {
+        const r = await deviceOp("files.read", { path });
+        return { ...(r.value ?? {}), get body() { return makeStream(r); } };
+      },
+      async write(path, content, options) {
+        const { body, stream } = await toPayload(content);
+        return (await deviceOp("files.write", { path, ...options }, body, stream)).value;
+      },
+      copy: async (from, to) => (await deviceOp("files.copy", { from, to })).value,
+      append: async (path, text) => void (await deviceOp("files.append", { path, text })),
+      get folder() { return onlyOnDevice("FILES"); },
+    }),
+    MCP: Object.freeze({
+      call: async (server, tool, args = {}) => (await deviceOp("mcp.call", { server, tool, args })).value,
+    }),
+    DEVICE: Object.freeze({
+      get name() { return onlyOnDevice("DEVICE"); },
+      get os() { return onlyOnDevice("DEVICE"); },
+      get sealingKey() { return onlyOnDevice("DEVICE"); },
+      open: async (sealed, handle) => (await deviceOp("device.open", { sealed, handle })).value,
+    }),
+  };
+}
+
+function workerEnv(appName, actorName, reading = false) {
+  const db = workerStorage(reading);
+  const declared = ns.app?.environment ?? {};
+  const ownName = `${actorName}/own/${appName}`;
+  return Object.freeze({
+    FETCH: workerFetch,
+    IMAGES: Object.freeze({
+      info: () => Promise.reject(new one.RefusedError("env.IMAGES is only available on devices")),
+      input: () => { throw new one.RefusedError("env.IMAGES is only available on devices"); },
+      pdf: () => Promise.reject(new one.RefusedError("env.IMAGES is only available on devices")),
+    }),
+    ASSETS: Object.freeze({
+      async fetch(input) {
+        const url = new URL(input instanceof Request ? input.url : String(input), "https://assets.invalid/");
+        const r = await rpc(call().bindings.ASSETS.read(decodeURIComponent(url.pathname)));
+        return new Response(r.body ?? null, { status: r.status, headers: r.headers });
+      },
+    }),
+    DB: Database === undefined
+      ? db
+      : new Proxy({}, {
+          get: (_, k) => {
+            if (k in db) return db[k];
+            if (k === "then" || typeof k !== "string") return undefined;
+            return (...args) => Promise.resolve(call().instance()[k](...args));
+          },
+        }),
+    BLOBS: Object.freeze({
+      ...blobArtifact(""),
+      name: ownName,
+      create: async (id) => blobArtifact((await rpc(call().bindings.BLOBS.create(id))).name),
+      open: async (name, relation = "viewer") => blobArtifact((await rpc(call().bindings.BLOBS.open(name, relation))).name),
+    }),
+    APPS: Object.freeze({
+      call: async (app, tool, args = {}, options = {}) =>
+        answered(await rpc(call().bindings.APPS.call(app, tool, args, { idempotencyKey: options.idempotencyKey, subject: options.subject, reading }))),
+      list: (options = {}) => rpc(call().bindings.APPS.list(options)),
+      deployed: () => rpc(call().bindings.APPS.deployed()),
+      deploy: (name, from) => rpc(call().bindings.APPS.deploy(name, from)),
+      skills: () => rpc(call().bindings.APPS.skills()),
+      readSkill: (uri) => rpc(call().bindings.APPS.readSkill(uri)),
+    }),
+    HOOKS: Object.freeze({
+      collect: (hook, about, options = {}) => rpc(sys("HOOKS", "hooks.collect").collect(hook, about, options)),
+      validate: (hook, about) => rpc(sys("HOOKS", "hooks.validate").validate(hook, about)),
+      mutate: (hook, about) => rpc(sys("HOOKS", "hooks.mutate").mutate(hook, about)),
+    }),
+    DEVICES: Object.freeze({
+      list: (options = {}) => rpc(sys("DEVICES", "devices.list").list(options)),
+      owner: (device) => rpc(sys("DEVICES", "devices.owner").owner(device)),
+      call: (device, tool, args = {}, options) => rpc(sys("DEVICES", "devices.call").call(device, tool, args, options?.direct === true)),
+    }),
+    NETWORK: Object.freeze({
+      get address() { return call().address ?? null; },
+      self: "workers",
+      program: () => rpc(sys("NETWORK", "network.program").program()),
+      servers: () => rpc(sys("NETWORK", "network.servers").servers()),
+      active: () => rpc(sys("NETWORK", "network.active").active()),
+      firstOwner: () => rpc(sys("NETWORK", "network.firstOwner").firstOwner()),
+    }),
+    EDGE: Object.freeze({
+      async fetch(path, init = {}) {
+        const { status, body } = await rpc(sys("EDGE", "edge.fetch").post(path, typeof init.body === "string" ? init.body : ""));
+        return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      },
+    }),
+    USERS: Object.freeze({
+      firstOwner: () => rpc(sys("USERS", "users.firstOwner").firstOwner()),
+      rename: (from, to) => rpc(sys("USERS", "users.rename").rename(from, to)),
+    }),
+    ARTIFACTS: artifactsBinding(),
+    GIT: Object.freeze({
+      create: (name, opts) => rpc(sys("GIT", "git.create").create(name, opts)),
+      list: (opts) => rpc(sys("GIT", "git.list").list(opts)),
+      import: (params) => rpc(sys("GIT", "git.import").import(params)),
+      delete: (name) => rpc(sys("GIT", "git.delete").delete(name)),
+      get: (name) =>
+        Object.freeze({
+          info: () => rpc(sys("GIT", "git.info").info(name)),
+          createToken: (scope, ttl) => rpc(sys("GIT", "git.createToken").createToken(name, scope, ttl)),
+          listTokens: () => rpc(sys("GIT", "git.listTokens").listTokens(name)),
+          revokeToken: (tokenOrId) => rpc(sys("GIT", "git.revokeToken").revokeToken(name, tokenOrId)),
+          fork: (target, opts) => rpc(sys("GIT", "git.fork").fork(name, target, opts)),
+          log: (opts) => rpc(sys("GIT", "git.log").log(name, opts)),
+          readCommit: (hash) => rpc(sys("GIT", "git.readCommit").readCommit(name, hash)),
+          readTree: (hash) => rpc(sys("GIT", "git.readTree").readTree(name, hash)),
+          readBlob: async (hash) => blobLike(await rpc(sys("GIT", "git.readBlob").readBlob(name, hash))),
+          readFile: async (args) => blobLike(await rpc(sys("GIT", "git.readFile").readFile(name, args.ref, args.path))),
+        }),
+    }),
+    ENVIRONMENT: Object.freeze({
+      get(name) {
+        if (!Object.hasOwn(declared, name)) throw new one.RefusedError(`${name} isn't in the app's environment: its manifest lists what it reads`);
+        const value = call().env?.[name];
+        if (value === undefined) throw new one.RefusedError(`${name} isn't set in the network's environment.`);
+        return value;
+      },
+    }),
+    TELEMETRY: Object.freeze({
+      record: async (records, attributes = {}) => void (await rpc(call().bindings.TELEMETRY.record(records, attributes))),
+      query: (sql) => rpc(call().bindings.TELEMETRY.query(sql)),
+    }),
+    PUSH: Object.freeze({
+      send: (devices, notification) => rpc(sys("PUSH", "push.send").send(devices, notification)),
+      xWing: (key, signed) => rpc(sys("PUSH", "push.xWing").xWing(key, signed)),
+    }),
+    NOTIFY: Object.freeze({
+      send: async (n) => void (await rpc(call().bindings.NOTIFY.send(n))),
+    }),
+    EVENTS: Object.freeze({
+      emit: async (event, payload, options = {}) => void (await rpc(call().bindings.EVENTS.emit(event, payload, options))),
+    }),
+    WEBHOOKS: Object.freeze({
+      create: (name) => rpc(call().bindings.WEBHOOKS.create(name)),
+      delete: async (name) => void (await rpc(call().bindings.WEBHOOKS.delete(name))),
+    }),
+    ...deviceBindings(),
+  });
+}
+
+function workerContext(subject, caller, waiting) {
+  const controller = new AbortController();
+  return Object.freeze({
+    subject,
+    caller,
+    signal: controller.signal,
+    progress() {},
+    elicit: async () => ({ action: "cancel" }),
+    changed() {},
+    waitUntil: (promise) => void waiting.push(promise),
+    owns: (of) => rpc(call().bindings.ACCESS.owns(of)),
+  });
+}
 
 export class App extends DurableObject {
   constructor(ctx, env) {
@@ -151,8 +478,6 @@ export class App extends DurableObject {
     ctx.blockConcurrencyWhile(async () => this.#migrate());
   }
 
-  /** Runs the app's migrations it hasn't, in order, as the server's runtime does by `pragma user_version`, which a
-   * Durable Object's SQL doesn't take: how many ran is in `migrations_ran`. */
   #migrate() {
     const { sql } = this.ctx.storage;
     const all = ns.app?.migrations ?? [];
@@ -166,7 +491,6 @@ export class App extends DurableObject {
     });
   }
 
-  /** Tracks background `ctx.waitUntil` promises so `AppActor` can drain them before aborting the facet. */
   #pending = new Set();
   #track(promise) {
     const p = Promise.resolve(promise).finally(() => this.#pending.delete(p));
@@ -178,30 +502,26 @@ export class App extends DurableObject {
     while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
   }
 
-  /** The Actor's instance of the app's database class, made at its first message, as the server's runtime makes it. */
   #instance;
   #database(name) {
     return (this.#instance ??= new Database(
       Object.freeze({
         id: Object.freeze({ name }),
-        storage: one.storage(),
+        storage: workerStorage(false),
         blockConcurrencyWhile: (callback) => this.ctx.blockConcurrencyWhile(callback),
         waitUntil: (promise) => this.#track(promise),
       }),
-      one.env(ns, ns.app?.name, name),
+      workerEnv(ns.app?.name, name, false),
     ));
   }
 
-  /** The environment variable names the app's manifest declares (`defineApp({ environment })`). */
   envKeys() {
     return Object.keys(ns.app?.environment ?? {});
   }
 
-  /** Runs `run` as a call for `subject`: what its code answered, or why it failed. */
-  async #answer({ subject, actorName, env, address }, platform, alarm, run) {
-    if (address) one.network({ address });
+  async #answer({ subject, actorName, env, address }, bindings, alarm, run) {
     const name = actorName ?? (ns.app?.own === "network" ? "network" : (subject ?? "network"));
-    const state = { storage: this.ctx.storage, platform, alarm, name, env: env ?? {}, blobs: new Map(), nextBlob: 0, record: null, instance: () => this.#database(name) };
+    const state = { storage: this.ctx.storage, bindings, alarm, name, env: env ?? {}, address: address ?? null, instance: () => this.#database(name) };
     return calls.run(state, async () => {
       try {
         return { value: await plain(await run()) };
@@ -211,7 +531,6 @@ export class App extends DurableObject {
     });
   }
 
-  /** Takes in a message of a move of the Actor's database (`move.js`), whose alarm is the Durable Object's. */
   move(message, alarm) {
     return takeMove(
       { sql: this.ctx.storage.sql, transactionSync: (f) => this.ctx.storage.transactionSync(f), setAlarm: (t) => alarm.set(t), deleteAlarm: () => alarm.delete() },
@@ -219,70 +538,62 @@ export class App extends DurableObject {
     );
   }
 
-  /** The Actor's database as the messages of a move (`move.js`), which a snapshot keeps. */
   async dump(alarm) {
     return dumpMove({ sql: this.ctx.storage.sql }, await alarm.get());
   }
 
-  /** A call of the app's query, mutation, schedule or webhook `name`, for `subject`, by `caller`. */
-  async call({ name, args, subject, actorName, caller, env, address }, platform, alarm) {
-    // A query writes nothing, so a snapshot needn't follow it.
+  async call({ name, args, subject, actorName, caller, env, address }, bindings, alarm) {
     const wrote = ns[name]?.kind !== "query";
-    const result = await this.#call({ name, args, subject, actorName, caller, env, address }, platform, alarm);
+    const result = await this.#call({ name, args, subject, actorName, caller, env, address }, bindings, alarm);
     return { ...result, wrote, pending: this.#pending.size > 0 };
   }
 
-  #call({ name, args, subject, actorName, caller, env, address }, platform, alarm) {
-    return this.#answer({ subject, actorName, env, address }, platform, alarm, () => {
+  #call({ name, args, subject, actorName, caller, env, address }, bindings, alarm) {
+    return this.#answer({ subject, actorName, env, address }, bindings, alarm, () => {
       const fn = ns[name];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${name}`);
       if (fn.placement !== undefined && !one.serves(fn, "server")) throw one.elsewhere(`${name} is placed on the device, not a Worker`);
-      const env = one.env(ns, ns.app?.name, subject, fn.kind === "query");
+      const resolvedName = actorName ?? (ns.app?.own === "network" ? "network" : (subject ?? "network"));
+      const envObj = workerEnv(ns.app?.name, resolvedName, fn.kind === "query");
       const waiting = [];
-      const ctx = one.context(subject, caller, waiting);
+      const ctx = workerContext(subject, caller, waiting);
       const done = (r) => {
         for (const p of waiting) this.#track(p);
         return r;
       };
       if (fn.kind === "webhook") {
         const request = new Request(args.url, { method: args.method, headers: args.headers, body: args.body ?? null });
-        return Promise.resolve(fn.handler(request, env, ctx)).then(async (r) => done({
+        return Promise.resolve(fn.handler(request, envObj, ctx)).then(async (r) => done({
           $response: { status: r.status, headers: Object.fromEntries(r.headers), base64: new Uint8Array(await r.arrayBuffer()).toBase64() },
         }));
       }
-      return Promise.resolve(fn.kind === "schedule" ? fn.handler(env, ctx) : fn.handler(args, env, ctx)).then(done);
+      return Promise.resolve(fn.kind === "schedule" ? fn.handler(envObj, ctx) : fn.handler(args, envObj, ctx)).then(done);
     });
   }
 
-  /** The Actor's alarm, as housekeeping: its database Actor's `alarm`. (`alarm` itself isn't called over RPC.) */
-  async runAlarm({ subject, actorName, env, address }, platform, alarm) {
-    const result = await this.#answer({ subject, actorName, env, address }, platform, alarm, () => call().instance().alarm());
+  async runAlarm({ subject, actorName, env, address }, bindings, alarm) {
+    const result = await this.#answer({ subject, actorName, env, address }, bindings, alarm, () => call().instance().alarm());
     return { ...result, pending: this.#pending.size > 0 };
   }
 }
 
-/** What a deploy asks of the app's code before it lists it: its manifest, tools and triggers (`describe` in `core/runtime/js/one.js`), which is what a
- * server lists of an app's version. A code that doesn't load fails here. */
 export class Describer extends WorkerEntrypoint {
   describe() {
     return JSON.parse(one.describe(ns));
   }
 }
 
-/** Runs a stateless mixed function (device bindings + BLOBS/ASSETS, no DB) outside the Actor DO so calling it via
- * `env.DEVICES.call` from inside the same Actor never re-enters or aborts the Actor's facet. */
+/** Runs a stateless mixed function (device bindings + BLOBS/ASSETS, no DB) outside the Actor DO. */
 export class Runner extends WorkerEntrypoint {
-  async run({ name, args, subject, caller, address }, platform) {
-    if (address) one.network({ address });
+  async run({ name, args, subject, caller, address }, bindings) {
+    const actorName = subject ?? "network";
     const state = {
       storage: null,
-      platform,
+      bindings,
       alarm: null,
-      name: subject ?? "network",
+      name: actorName,
       env: {},
-      blobs: new Map(),
-      nextBlob: 0,
-      record: null,
+      address: address ?? null,
       instance: () => {
         throw new Error("DB is not available in a device-bound call");
       },
@@ -291,10 +602,10 @@ export class Runner extends WorkerEntrypoint {
       try {
         const fn = ns[name];
         if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${name}`);
-        const env = one.env(ns, ns.app?.name, subject, fn.kind === "query");
+        const envObj = workerEnv(ns.app?.name, actorName, fn.kind === "query");
         const waiting = [];
-        const ctx = one.context(subject, caller, waiting);
-        const value = await plain(await fn.handler(args, env, ctx));
+        const ctx = workerContext(subject, caller, waiting);
+        const value = await plain(await fn.handler(args, envObj, ctx));
         for (const p of waiting) this.ctx.waitUntil(p);
         return { value };
       } catch (e) {

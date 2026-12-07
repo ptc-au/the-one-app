@@ -20,8 +20,10 @@ export type Host = {
   may(who: string, relation: string, artifact: string): Promise<boolean>;
   /** Has Permissions refuse `artifacts` from `at` on, or `null` to stop refusing them. */
   setDeleted(artifacts: string[], at: number | null): Promise<void>;
-  /** What a server answers of the platform (`one/platform`, as `app` soft-delete), for `who`. */
-  platform(what: string, args: unknown, who: Principal): Promise<any>;
+  owns(subject: string, who: Principal): Promise<boolean>;
+  hooksCollect(hook: string, about: Record<string, unknown>, subject: string, who: Principal): Promise<unknown>;
+  ownsNamespace(name: string): boolean;
+  appsDeployed(): Promise<any[]>;
 };
 
 const refused = (why: string) => new Refused(why);
@@ -54,7 +56,7 @@ async function owner(host: Host, who: Principal, name: string): Promise<void> {
 
 async function owns(host: Host, who: Principal, item: Item): Promise<boolean> {
   if (item.app) {
-    if (who.subject === item.owner) return (await host.platform("owns", { subject: item.owner }, who)) === true;
+    if (who.subject === item.owner) return host.owns(item.owner, who);
     return owner(host, who, item.owner).then(() => true, () => false);
   }
   const first = item.artifacts[0];
@@ -79,7 +81,7 @@ async function shown(host: Host, who: Principal): Promise<[string, Item][]> {
 /** Tells the apps `item` moved to `to` (`soft-delete.moved`), for each artifact. */
 async function notify(host: Host, item: Item, to: string, extra: Record<string, unknown> = {}): Promise<void> {
   for (const name of item.artifacts) {
-    await host.platform("hooks.collect", { hook: "soft-delete.moved", about: { ...extra, artifact: name, to }, subject: item.owner }, housekeeping(item.owner));
+    await host.hooksCollect("soft-delete.moved", { ...extra, artifact: name, to }, item.owner, housekeeping(item.owner));
   }
 }
 
@@ -172,7 +174,7 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
       if (!(APP.test(artifact) || (MADE.test(artifact) && app !== "soft-delete"))) {
         throw refused(`${artifact} isn't something an app made, or an app someone deployed, as its name says.\n\nusers/alice/made/git-repos/notes, users/alice/apps/notes`);
       }
-      if (APP.test(artifact) && app && (await host.platform("core.ownsNamespace", { name: app }, who)) === true) throw refused(`${artifact} is part of One Core and can't be deleted.`);
+      if (APP.test(artifact) && app && host.ownsNamespace(app)) throw refused(`${artifact} is part of One Core and can't be deleted.`);
       await owner(host, who, artifact).catch((why) => { throw refused(why.message); });
       // Asking again for one a call cut short is how it's finished.
       const began = host.transaction(all).find(([, one]) => one.artifacts.includes(artifact));
@@ -187,7 +189,7 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
           const listed = await host.bucket.read(listingKey(artifact));
           if (listed !== null) listings[artifact] = listed;
         }
-        const deployed = (await host.platform("apps.deployed", {}, who)) as any[];
+        const deployed = await host.appsDeployed();
         const at = Date.now();
         id = [...crypto.getRandomValues(new Uint8Array(12))].map((b) => b.toString(16).padStart(2, "0")).join("");
         item = {
@@ -202,7 +204,7 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
       return { item: id, artifact };
     }
     case "list": {
-      const deployed = (await host.platform("apps.deployed", {}, who)) as any[];
+      const deployed = await host.appsDeployed();
       const rows = (await shown(host, who)).map(([id, one]) => {
         const first = one.artifacts[0] ?? "";
         const of = appOf(first);
@@ -228,7 +230,7 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
       }
       host.transaction((sql) => void sql.exec("delete from items where id = ?", id));
       await notify(host, item, "active");
-      const deployed = (await host.platform("apps.deployed", {}, who)) as any[];
+      const deployed = await host.appsDeployed();
       return { restored: item.artifacts.map((artifact) => ({ artifact })), opens: opens(deployed, item), title: item.title };
     }
     case "purge": {

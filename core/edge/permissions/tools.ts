@@ -18,8 +18,11 @@ export type Host = {
     /** Moves every blob under `from` to the same name under `to`: one already there is left if it's the same, and one that isn't stops it (`bindings::moved`). */
     moved(from: string, to: string): Promise<void>;
   };
-  /** What a server answers of the platform (`one/platform`, as `app` permissions), for `who`. */
-  platform(what: string, args: unknown, who: Principal): Promise<any>;
+  firstOwner(): Promise<string | null>;
+  appsCall(app: string, tool: string, args: Record<string, unknown>, who: Principal): Promise<any>;
+  transferHooked(app: string, owner: string): Promise<boolean>;
+  hooksCollect(hook: string, about: Record<string, unknown>, subject: string, who: Principal): Promise<unknown>;
+  setNetworkOwner(change: "add" | "remove", owner: string, signed: unknown, who: Principal): Promise<unknown>;
 };
 
 const text = (row: Row, key: string) => (typeof row[key] === "string" ? (row[key] as string) : "");
@@ -78,7 +81,7 @@ export const groupsOfWho = (host: Host, who: string) => host.transaction((sql) =
 
 /** Gives the network's first owner their `('network', 'owner', who)` tuple, as it's set up (`network.rs::set_up`). */
 export async function ensureOwner(host: Host, who: string): Promise<void> {
-  const first = await host.platform("network.firstOwner", {}, housekeeping());
+  const first = await host.firstOwner();
   if (first !== who) throw new Error(`${who} isn't the network's first owner`);
   host.transaction((sql) => void sql.exec("insert or ignore into tuples (artifact, relation, who) values ('network', 'owner', ?)", who));
 }
@@ -100,7 +103,7 @@ export const housekeeping = (): Principal => ({ actor: null, subject: "network",
 
 /** Whom the network's Sign-In has, as `sign_in_people`. */
 async function signInPeople(host: Host, who: Principal): Promise<string[]> {
-  const everyone = await host.platform("apps.call", { app: "sign-in", tool: "everyone", args: {} }, who);
+  const everyone = await host.appsCall("sign-in", "everyone", {}, who);
   return ((everyone?.people ?? []) as { who?: string }[]).map((p) => p.who).filter((w): w is string => typeof w === "string");
 }
 
@@ -119,7 +122,7 @@ async function transferFacts(host: Host, at: string, now: string): Promise<Trans
   const caps = madeBy(at);
   if (!caps) throw refused(`${at} isn't something an app made`);
   const [, owner, app] = caps;
-  const hooked = (await host.platform("permissions.transferHooked", { app, owner }, housekeeping())) === true;
+  const hooked = await host.transferHooked(app, owner);
   const blobs = await host.bucket.list(`${at}/`);
   const taken = (await host.bucket.list(`${now}/`)).length > 0;
   const marker = `${owner}/made/encryption/encrypted/${at}`;
@@ -137,20 +140,20 @@ async function notifyUsers(host: Host, users: string[], at: string, title: strin
   for (const to of users) {
     const asked: Record<string, unknown> = { title, text: body, to };
     if (app) asked.url = `one://${app}`;
-    await host.platform("apps.call", { app: "notifications", tool: "send", args: asked }, who).catch(() => {});
+    await host.appsCall("notifications", "send", asked, who).catch(() => {});
   }
 }
 
 async function moveTo(host: Host, at: string, to: string, now: string): Promise<void> {
   await host.bucket.moved(`${at}/`, `${now}/`);
   host.transaction((sql) => moveTuplesTx(sql, at, to, now));
-  await host.platform("hooks.collect", { hook: "permissions.transferred", about: { artifact: at, to: now }, subject: to }, { ...housekeeping(), subject: to });
+  await host.hooksCollect("permissions.transferred", { artifact: at, to: now }, to, { ...housekeeping(), subject: to });
   host.transaction((sql) => void sql.exec("delete from moving where artifact = ?", at));
 }
 
 /** Tells the network's edge `owner` is added or removed, where the network's owners change. */
 async function edgeOwners(host: Host, change: "add" | "remove", at: string, relation: string, target: string, who: Principal): Promise<void> {
-  if (at === "network" && relation === "owner" && target.startsWith("users/")) await host.platform("network.setOwner", { change, owner: target, signed: who.caller?.client?.signed }, who);
+  if (at === "network" && relation === "owner" && target.startsWith("users/")) await host.setNetworkOwner(change, target, who.caller?.client?.signed, who);
 }
 
 // ---- The tools ----
@@ -172,7 +175,7 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
     }
     case "unshare": {
       const [artifact, relation, target] = [arg("artifact"), arg("relation"), arg("who")];
-      const first = (await host.platform("network.firstOwner", {}, housekeeping())) as string | null;
+      const first = await host.firstOwner();
       const check = (sql: Sql) => {
         sharesTx(sql, asker, artifact, relation);
         keepsAnOwner(sql, first, artifact, relation, target);

@@ -86,8 +86,11 @@ export interface Host {
   secrets(what: string, asked: Record<string, unknown>, signed: unknown): Promise<any>;
   /** A value sealed to a device with the X-Wing key it published, for what `about` says (`Who.sealedTo`). */
   sealedTo(device: string, xWing: string, about: string, value: string): Promise<string>;
-  /** What a server answers of the platform (`one/platform`) as `app`, for `subject`, by `actor`. */
-  platform(what: string, args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
+  appsCall(app: string, tool: string, args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
+  devicesList(as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
+  vaultRecipients(as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
+  vaultDeviceOp(op: string, args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
+  vaultContents(args: Record<string, unknown>, as: { app: string; subject: string | null; actor: string | null }): Promise<any>;
   /** What the server says of the apps for this call (`vault.apps`). */
   context(who: Who): Promise<Context>;
   /** Whether the bucket has `key`, and keeping or removing one. */
@@ -159,7 +162,7 @@ const as = (who: Who, app: string, subject: string | null) => ({ app, subject, a
 export async function notify(host: Host, subject: string, who: Who, title: string, text_: string, section: string | null) {
   if (!subject.startsWith("users/")) return;
   const args = { title: [...title].slice(0, 120).join(""), text: text_, app: "settings", ...(section !== null && { section }) };
-  await host.platform("apps.call", { app: "notifications", tool: "send", args }, as(who, "settings", subject));
+  await host.appsCall("notifications", "send", args, as(who, "settings", subject));
 }
 
 /** The title of an app, or its name. */
@@ -312,7 +315,7 @@ export async function expire(host: Host, subject: string, who: Who) {
 async function contentsArtifact(host: Host, subject: string, who: Who, item: Item, apps: string[]) {
   const name = artifactOf(subject, item.id);
   const context = await host.context(who);
-  for (const app of apps) await host.platform("apps.call", { app: "permissions", tool: "share", args: { artifact: name, relation: "editor", who: appArtifact(context, app) } }, as(who, "vault", subject));
+  for (const app of apps) await host.appsCall("permissions", "share", { artifact: name, relation: "editor", who: appArtifact(context, app) }, as(who, "vault", subject));
   return name;
 }
 
@@ -346,7 +349,7 @@ const effectiveTier = (subject: string, item: Item, types: ItemType[]): Tier => 
 /** Fetches the user's device and recovery key recipients from the platform. */
 async function recipientsOf(host: Host, subject: string, who: Who): Promise<RecipientsInfo> {
   if (!subject.startsWith("users/")) return { devices: [], recovery: null };
-  const got = (await host.platform("vault.recipients", {}, as(who, "vault", subject))) as RecipientsInfo | null;
+  const got = (await host.vaultRecipients(as(who, "vault", subject))) as RecipientsInfo | null;
   return { devices: got?.devices ?? [], recovery: got?.recovery ?? null };
 }
 
@@ -380,7 +383,7 @@ async function moveItemToDevice(
   for (const f of cloudSecrets) {
     const about = `one/vault/2/migrate\n${artifact}\n${f.name}`;
     const opened = await host.secrets("open", { artifact, field: f.name, sealed: f.sealed, to: { device: picked.id, x_wing: picked.x_wing, about } }, proof);
-    const transferred = await host.platform(
+    const transferred = await host.vaultDeviceOp(
       "vault.seal_device",
       {
         device: picked.id,
@@ -428,7 +431,7 @@ async function moveItemToCloud(host: Host, subject: string, who: Who, item: Item
   const toSeal: Record<string, { toCloud: string }> = {};
   for (const f of deviceSecrets) {
     const env = parseDeviceEnvelope(f.sealed!);
-    const res = await host.platform(
+    const res = await host.vaultDeviceOp(
       "vault.reseal_cloud",
       { artifact, field: f.name, sealed: f.sealed, slots: Object.keys(env.slots) },
       as(who, "vault", subject),
@@ -757,7 +760,7 @@ async function redeem(host: Host, args: Record<string, any>, who: Who) {
     if (!(await host.context(who)).apps[app]?.trusted) throw refused("A handle's secret is handed only to a trusted app's code, which runs a command with it.");
     where = app;
   } else {
-    const devices = (await host.platform("devices.list", {}, as(who, "vault", subject))) as { id?: string; os?: string; name?: string }[] | null;
+    const devices = (await host.devicesList(as(who, "vault", subject))) as { id?: string; os?: string; name?: string }[] | null;
     const found_ = (devices ?? []).find((d) => d.id === device);
     if (who.caller?.kind !== "person" || who.caller.device !== device || !found_ || found_.os === "web")
       throw refused("A handle is used on a device of yours (`one vault run`), or by Remote Shell or Containers: never over the web.");
@@ -786,7 +789,7 @@ async function redeem(host: Host, args: Record<string, any>, who: Who) {
     if (!app && (slotKeys.some((k) => k.toLowerCase() === device.toLowerCase()) || slotKeys.includes("recovery"))) {
       return { tier: "device", artifact, field: name, sealed: kept };
     }
-    const res = await host.platform(
+    const res = await host.vaultDeviceOp(
       "vault.reseal_handle",
       { artifact, field: name, sealed: kept, slots: slotKeys, to: { device, x_wing: xWing, about: handleAbout(handle_) } },
       as(who, "vault", subject),
@@ -941,7 +944,7 @@ async function fetch_(host: Host, args: Record<string, any>, who: Who) {
         f.secret && f.sealed ? { sealed: f.sealed } : { value: f.value ?? "" },
       ]),
     );
-    got = await host.platform(
+    got = await host.vaultDeviceOp(
       "vault.device_fetch",
       { artifact: artifactOf(subject, named.id), item: named.name, fields, hosts: named.hosts, request, slots: allSlots },
       as(who, "vault", subject),
@@ -1142,7 +1145,7 @@ async function remove(host: Host, args: Record<string, any>, who: Who) {
     const there = find(sql, text(args.item));
     return there ? may(there, { app }).id : null;
   });
-  if (id) await host.platform("apps.call", { app: "soft-delete", tool: "delete", args: { artifact: artifactOf(subject, id) } }, as(who, "vault", subject));
+  if (id) await host.appsCall("soft-delete", "delete", { artifact: artifactOf(subject, id) }, as(who, "vault", subject));
   return {};
 }
 
@@ -1209,7 +1212,7 @@ async function contentsRead(host: Host, args: Record<string, any>, who: Who) {
 async function resealOne(host: Host, subject: string, who: Who, item: string, name: string, key: string): Promise<string | null> {
   const proof = signed(who);
   if (!proof) throw refused("Opening legacy Vault contents requires a signed call from one of your devices.");
-  const sealed = await host.platform("vault.contents", { item, name, key, signed: proof }, { app: "vault", subject, actor: who.actor });
+  const sealed = await host.vaultContents({ item, name, key, signed: proof }, { app: "vault", subject, actor: who.actor });
   if (sealed?.pending) throw refused("None of your trusted devices is online to finish migrating these contents.");
   if (sealed?.gone) {
     host.transaction((sql) => sql.exec("delete from contents where item = ? and name = ? and key = ?", item, name, key));

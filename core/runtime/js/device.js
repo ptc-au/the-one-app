@@ -60,9 +60,7 @@ one.install(
     read: (id, at, len) => host.read(id, at, len),
     size: (id) => host.size(id),
     release: (id) => host.release(id),
-  },
-  () => null,
-);
+  });
 
 // Timers backed by host sleep tasks; clearing aborts the underlying tokio::time::sleep task.
 let nextTimer = 1;

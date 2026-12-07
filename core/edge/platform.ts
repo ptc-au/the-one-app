@@ -1,12 +1,11 @@
-// What app code and core services on Workers ask of the platform (all-Workers step 5), answered directly on the edge:
-// Permissions (`env.PERMISSIONS`), Soft Delete (`env.SOFT_DELETE`), Encryption (`env.ENCRYPTION`), Vault (`env.VAULT`),
-// Deploy (`env.DEPLOY`), AppActors (`env.ACTORS`), devices (`callDevice`, `env.PRESENCE`, `env.WHO`), the bucket, and
-// app edge parts (`env.PARTS`). Replaces `one/platform` and `one/invoke`.
+// Edge platform services used by app bindings (`actor/bindings.ts`), MCP (`mcp/front.ts`),
+// and core Durable Objects (`vault`, `permissions`, `soft-delete`, `encryption`).
 import { unzipSync } from "fflate";
 import mime from "mime";
 import CORE_TOOLS from "./mcp/tools.json";
 import { currentAccessStamp, ensureAccessScope, invalidateAccessScope, onAccessChange, syncAccessStamp } from "./access.ts";
 import { durable } from "./durable.ts";
+import { LruCache } from "./lru.ts";
 import { blob as blobUrl, presigner, readBlob, writeBlob } from "./network.ts";
 import * as bucket from "./bucket.ts";
 import { signedBy } from "./ask.ts";
@@ -21,10 +20,7 @@ import type { ActorCall, Answer, Caller, Whose } from "./actor/actor.ts";
 import {
   callDeviceFunction,
   callDeviceOp,
-  callDeviceTool,
-  deviceOwner,
   devicesList,
-  isDeviceOp,
   onDevice,
   pickOnlineDevice,
   type ListedDevice,
@@ -94,6 +90,14 @@ export const stored = (app: Built) => app.owner === "network" && !app.trusted;
 export const ownerOfApp = (app: Built | undefined, subject: string | null) =>
   app && app.owner === "network" && app.trusted && app.described?.app.own === "network" ? "network" : (subject ?? "network");
 
+export function ownerOfAppFrom(whose: Whose, built?: Built): string {
+  if (whose.descriptor) {
+    const d = whose.descriptor;
+    return d.owner === "network" && d.trusted && d.own === "network" ? "network" : (whose.subject ?? "network");
+  }
+  return ownerOfApp(built, whose.subject);
+}
+
 const toolOf = (app: Built, name: string): mcp.Tool | undefined => app.described?.tools.find((t) => (t.name ?? t.export) === name);
 
 const CORE_LIST = CORE_TOOLS as Json[];
@@ -118,10 +122,38 @@ type DeployStub = {
 const deployDo = <R>(env: Env, fn: (d: DeployStub) => Promise<R>) =>
   durable(env.DEPLOY, "network", (d) => fn(d as unknown as DeployStub));
 
+const DEPLOY_TTL = 30_000;
+let appsCache: { value: { apps: Built[]; workers: string[] }; until: number } | undefined;
+
+/** Clears the isolate-local deployed apps cache after a deploy, update, or removal. */
+export function clearDeployCache(): void {
+  appsCache = undefined;
+}
+
+/** Returns deployed apps metadata from `Deploy` DO, cached per isolate for 30 s. */
+export async function cachedDeployedApps(env: Env): Promise<{ apps: Built[]; workers: string[] }> {
+  const now = Date.now();
+  if (appsCache && appsCache.until > now) return appsCache.value;
+  const value = await deployDo(env, (d) => d.apps());
+  appsCache = { value, until: now + DEPLOY_TTL };
+  return value;
+}
+
+/** Looks up one deployed app by name using the isolate-local `Deploy` cache. */
+export async function cachedDeployedApp(env: Env, name: string): Promise<Built | null> {
+  const { apps } = await cachedDeployedApps(env);
+  return apps.find((a) => a.name === name) ?? null;
+}
+
+async function deployChanged(env: Env): Promise<void> {
+  clearDeployCache();
+  await deployDo(env, (d) => d.changed()).catch(() => {});
+}
+
 const PERM_TTL = 5 * 60_000;
 const PERM_CAP = 500;
-const allowedCache = new Map<string, number>();
-const groupsCache = new Map<string, { value: string[]; until: number }>();
+const allowedCache = new LruCache<string, true>(PERM_CAP);
+const groupsCache = new LruCache<string, string[]>(PERM_CAP);
 
 onAccessChange(() => {
   allowedCache.clear();
@@ -132,11 +164,10 @@ export async function reaches(env: Env, who: string, relation: string, artifact:
   const stamp = await syncAccessStamp(env);
   const now = Date.now();
   const key = `${who}\0${relation}\0${artifact}`;
-  if (stamp !== null && (allowedCache.get(key) ?? 0) > now) return null;
+  if (stamp !== null && allowedCache.get(key, now) === true) return null;
   const refused = (await durable(env.PERMISSIONS, "network", (p) => p.reach(who, relation, artifact))).refused;
   if (refused === null && stamp !== null && currentAccessStamp() === stamp) {
-    if (allowedCache.size > PERM_CAP) allowedCache.clear();
-    allowedCache.set(key, now + PERM_TTL);
+    allowedCache.set(key, true, now + PERM_TTL);
   }
   return refused;
 }
@@ -145,13 +176,12 @@ async function cachedGroupsOf(env: Env, own: string): Promise<string[]> {
   const stamp = await syncAccessStamp(env);
   const now = Date.now();
   if (stamp !== null) {
-    const hit = groupsCache.get(own);
-    if (hit && hit.until > now) return hit.value;
+    const hit = groupsCache.get(own, now);
+    if (hit !== undefined) return hit;
   }
   const groups = await durable(env.PERMISSIONS, "network", (p) => p.groupsOf(own));
   if (stamp !== null && currentAccessStamp() === stamp) {
-    if (groupsCache.size > PERM_CAP) groupsCache.clear();
-    groupsCache.set(own, { value: groups, until: now + PERM_TTL });
+    groupsCache.set(own, groups, now + PERM_TTL);
   }
   return groups;
 }
@@ -186,7 +216,7 @@ async function readLibrary(env: Env, owner: string): Promise<Set<string>> {
   }
 }
 
-const thereRepos = new Map<string, boolean>();
+const thereRepos = new LruCache<string, boolean>(PERM_CAP);
 
 /** What runs for whom (`core/runtime/src/serve/visible.rs`), including App Store apps in App Libraries. */
 export class Viewer {
@@ -239,25 +269,27 @@ export class Viewer {
     const repo = source ? NETWORK_REPO.exec(source)?.[1] : undefined;
     if (!repo) return false;
     const id = `${app.name}@${app.code}`;
-    let there = thereRepos.get(id);
+    let there = thereRepos.get(id, 0);
     if (there !== true) {
       there = (await readBlob(this.env, `${repo}/repo.json`)) !== null;
-      if (there) thereRepos.set(id, true);
+      if (there) thereRepos.set(id, true, Infinity);
     }
     return there && (await reaches(this.env, who, "viewer", repo)) === null;
   }
 }
 
 /** `ctx.owns(subject)` (`core/runtime/src/serve/platform.rs`). */
-async function owns(env: Env, whose: Whose, subject: string): Promise<boolean> {
-  if (!whose.actor) return normalizedCaller(whose).kind === "housekeeping";
-  if (whose.actor === subject) return true;
-  if (subject === "network" && (await firstOwner(env)) === whose.actor) return true;
-  return (await reaches(env, whose.actor, "owner", subject)) === null;
+export async function owns(env: Env, whose: Whose, subject: string): Promise<boolean> {
+  return ensureAccessScope(async () => {
+    if (!whose.actor) return normalizedCaller(whose).kind === "housekeeping";
+    if (whose.actor === subject) return true;
+    if (subject === "network" && (await firstOwner(env)) === whose.actor) return true;
+    return (await reaches(env, whose.actor, "owner", subject)) === null;
+  });
 }
 
 /** Switches the call subject, always checking that the caller is a member of the target subject. */
-async function forSubject(env: Env, whose: Whose, subject: string | undefined): Promise<Whose> {
+export async function forSubject(env: Env, whose: Whose, subject: string | undefined): Promise<Whose> {
   if (!subject || subject === whose.subject) return whose;
   const linkLed = whose.actor && whose.subject === whose.actor ? led(whose.actor) : null;
   if (linkLed && subject === "network") throw refused("A sharing link's holder never runs as the network");
@@ -275,7 +307,7 @@ async function forSubject(env: Env, whose: Whose, subject: string | undefined): 
 }
 
 /** Calls an app's edge part (`env.PARTS[first]`) directly over its service binding as trusted edge code. */
-async function callEdgePart(env: Env, path: string, body: string): Promise<{ status: number; body: unknown }> {
+export async function callEdgePart(env: Env, path: string, body: string): Promise<{ status: number; body: unknown }> {
   if (!path.startsWith("/")) throw refused(`${path} isn't a path at the network's edge`);
   const first = path.split("/")[1] ?? "";
   const binding = env.PARTS?.[first];
@@ -332,7 +364,7 @@ async function vaultFromBrowser(
   const id = crypto.getRandomValues(new Uint8Array(12)).toBase64({ alphabet: "base64url", omitPadding: true });
   const key = `saving/${id}`;
   const full = `${artifact}/${key}`;
-  const chromeApp = await deployDo(env, (d) => d.app("chrome"));
+  const chromeApp = await cachedDeployedApp(env, "chrome");
   const chrome = chromeApp ? `${chromeApp.owner}/apps/chrome` : "network/apps/chrome";
   const vaultCaller: NonNullable<Caller> = { ...caller, app: "vault" };
   await appsCall(env, "permissions", "share", { artifact, relation: "editor", who: chrome }, { ...who, subject, caller: vaultCaller }, "vault");
@@ -438,7 +470,10 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
   const call: ActorCall = {
     app: app.name,
     owner: app.owner,
+    own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
     code: app.code,
+    ui: app.ui,
+    trusted: app.trusted,
     name: actorName,
     prefix: who.prefix ?? "",
     export: exportName,
@@ -472,7 +507,7 @@ export async function appsCall(
     if (reading && isCoreMutation(app, tool)) throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
     return callCoreService(env, app, tool, args, withApp);
   }
-  const { apps } = await deployDo(env, (d) => d.apps());
+  const { apps } = await cachedDeployedApps(env);
   const built = apps.find((a) => a.name === app);
   if (reading && built && toolOf(built, tool)?.kind === "mutation") {
     throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
@@ -512,7 +547,7 @@ export async function appsCall(
 
 /** `hooks.collect` / `hooks.validate` / `hooks.mutate`, with `unheard` list (`core/runtime/src/serve/platform.rs`). */
 export async function heard(env: Env, kind: "collect" | "validate" | "mutate", hook: string, about: Json, who: Whose): Promise<{ answer: Json; unheard: [string, string][] }> {
-  const { apps } = await deployDo(env, (d) => d.apps());
+  const { apps } = await cachedDeployedApps(env);
   const viewer = new Viewer(env, who.subject);
   const visible = (
     await Promise.all(
@@ -591,7 +626,7 @@ export async function hooksRun(env: Env, kind: "collect" | "validate" | "mutate"
 
 /** Delivers an `onEvent` hook directly to the subscribing app's `AppActor` (replaces `one/invoke`). */
 export async function invokeEventHook(env: Env, hook: { app: string; export: string; event: string; args: unknown; subject: string | null; caller: unknown }): Promise<boolean> {
-  const { apps } = await deployDo(env, (d) => d.apps());
+  const { apps } = await cachedDeployedApps(env);
   const app = apps.find((a) => a.name === hook.app);
   if (!app?.described) return false;
   const stillHooks = (app.described.triggers ?? []).some((t) => t.kind === "event" && t.event === hook.event && t.export === hook.export);
@@ -603,7 +638,11 @@ export async function invokeEventHook(env: Env, hook: { app: string; export: str
     (a) =>
       a.run({
         app: app.name,
+        owner: app.owner,
+        own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
         code: app.code,
+        ui: app.ui,
+        trusted: app.trusted,
         name: actorName,
         prefix: "",
         export: hook.export,
@@ -665,8 +704,8 @@ const answeredHooks = (app: Built) =>
   (app.described?.triggers ?? []).filter((t) => t.kind === "hook" && typeof t.hook === "string").map((t) => t.hook as string);
 
 /** `env.APPS.list()` (`core/runtime/src/serve/platform.rs`). */
-async function appsList(env: Env, subject: string | null): Promise<Json[]> {
-  const { apps } = await deployDo(env, (d) => d.apps());
+export async function appsList(env: Env, subject: string | null): Promise<Json[]> {
+  const { apps } = await cachedDeployedApps(env);
   const viewer = new Viewer(env, subject);
   const owner = subject ? (ownerOfSubject(subject) ?? "network") : "network";
   const added = await readLibrary(env, owner);
@@ -707,8 +746,8 @@ async function appsList(env: Env, subject: string | null): Promise<Json[]> {
 }
 
 /** `env.APPS.deployed()` (`core/runtime/src/serve/platform.rs`). */
-async function appsDeployed(env: Env): Promise<Json[]> {
-  const { apps } = await deployDo(env, (d) => d.apps());
+export async function appsDeployed(env: Env): Promise<Json[]> {
+  const { apps } = await cachedDeployedApps(env);
   return apps
     .filter((app) => app.described)
     .map((app) => {
@@ -735,7 +774,7 @@ async function appsDeployed(env: Env): Promise<Json[]> {
 /** `vault.apps` (`core/runtime/src/serve/vault.rs`). */
 export async function vaultApps(env: Env, who: Whose): Promise<Json> {
   const [{ apps }, parts] = await Promise.all([
-    deployDo(env, (d) => d.apps()),
+    cachedDeployedApps(env),
     hooksRun(env, "collect", "vault.types", {}, who),
   ]);
   const viewer = new Viewer(env, who.subject);
@@ -878,7 +917,7 @@ function streamOnce(bytes: Uint8Array): ReadableStream<Uint8Array> {
 }
 
 /** `vault.contents`: one-off re-seal of a legacy pre-core-Vault blob via an online trusted device (`keys.open`/`keys.seal`). */
-async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Promise<Json> {
+export async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Promise<Json> {
   const subject = whose.subject;
   if (!subject) throw refused("Whose Vault is it?");
   const [id, name, key] = [String(a.item ?? ""), String(a.name ?? ""), String(a.key ?? "")];
@@ -928,7 +967,7 @@ async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Pr
 }
 
 /** `vault.recipients`: lists a user's devices (with verified X-Wing keys and online state) plus their optional recovery X-Wing key. */
-async function vaultRecipients(env: Env, whose: Whose): Promise<Json> {
+export async function vaultRecipients(env: Env, whose: Whose): Promise<Json> {
   const subject = whose.subject;
   if (!subject || !subject.startsWith("users/")) return { devices: [], recovery: null };
   const [devices, ownerKey] = await Promise.all([
@@ -965,7 +1004,7 @@ async function pickVaultDevice(env: Env, whose: Whose, preferred?: string | null
 }
 
 /** Dispatches a device-tier Vault op (`vault.device_fetch`, `vault.seal_device`, `vault.reseal_cloud`, `vault.reseal_handle`) to an online device over `DeviceLink`. */
-async function vaultDeviceOp(env: Env, whose: Whose, what: string, a: Record<string, any>): Promise<Json> {
+export async function vaultDeviceOp(env: Env, whose: Whose, what: string, a: Record<string, any>): Promise<Json> {
   const preferred = typeof a.device === "string" ? a.device : null;
   const slots = Array.isArray(a.slots) ? a.slots.filter((s): s is string => typeof s === "string") : undefined;
   const picked = await pickVaultDevice(env, whose, preferred, slots);
@@ -975,78 +1014,85 @@ async function vaultDeviceOp(env: Env, whose: Whose, what: string, a: Record<str
   return { ...(typeof res.value === "object" && res.value !== null ? (res.value as Record<string, unknown>) : { value: res.value }), device: picked.id };
 }
 
-/** `env.DEVICES.call(device, tool, args)`: runs pure-device functions on the device, mixed functions in `AppActor` with `device` bound, else built-in device tools. */
-async function devicesCall(env: Env, whose: Whose, device: string, named: string, args: Json, direct = false): Promise<unknown> {
-  const built = await deployDo(env, (d) => d.app(whose.app));
-  const def = built?.described?.tools.find((t) => t.export === named);
-  const canDirect = direct && whose.caller?.client?.direct === true && Boolean(whose.caller?.device);
-  if (built && def) {
-    if (onDevice(built, def)) {
-      if (canDirect) {
-        return {
-          $handoff: {
-            kind: "function",
-            device,
-            app: built.name,
-            export: def.export,
-            code: built.ui,
-            args: args ?? {},
-            subject: whose.subject,
-            caller: whose.caller ?? null,
-          },
-        };
-      }
-      return callDeviceFunction(env, built, def.export, args ?? {}, device, whose);
+/** `env.FETCH`: plain HTTP fetch or Vault-authenticated fetch (`vault` / `account`). */
+export type FetchRequest = {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  query?: Record<string, unknown>;
+  vault?: string;
+  account?: string;
+};
+
+export type FetchResponse = {
+  status: number;
+  headers: Record<string, string>;
+  size?: number;
+  body?: Uint8Array;
+  stream?: ReadableStream<Uint8Array>;
+};
+
+function appendQuery(rawUrl: string, query?: Record<string, unknown>): string {
+  if (!query || typeof query !== "object") return rawUrl;
+  const params = new URLSearchParams();
+  for (const [k, v] of Object.entries(query)) {
+    for (const one of Array.isArray(v) ? v : [v]) {
+      if (one !== null && one !== undefined && one !== "") params.append(k, String(one));
     }
-    const actorName = ownerOfApp(built, whose.subject);
-    const call: ActorCall = {
-      app: built.name,
-      owner: built.owner,
-      code: built.code,
-      name: actorName,
-      prefix: whose.prefix ?? "",
-      export: def.export,
-      args: args ?? {},
-      subject: whose.subject,
-      caller: whose.caller ?? null,
-      device,
-    };
-    const answer = (await durable(env.ACTORS, `${built.name}/${actorName}`, (a) => a.run(call), { repeat: false })) as Answer;
-    if ("error" in answer) throw new Error(answer.error);
-    return answer.value;
   }
-  if (canDirect) {
-    return { $handoff: { kind: "tool", device, app: whose.app, tool: named, args: args ?? {} } };
-  }
-  return callDeviceTool(env, named, args ?? {}, device, whose);
+  const extra = params.toString();
+  return !extra ? rawUrl : rawUrl.includes("?") ? `${rawUrl}&${extra}` : `${rawUrl}?${extra}`;
 }
 
-/** `env.FETCH(url, { vault, account })` through the Vault DO (`core/runtime/src/serve/platform.rs`). */
-async function vaultFetch(env: Env, whose: Whose, a: Record<string, any>, body?: Uint8Array, stream?: ReadableStream<Uint8Array>): Promise<PlatformResult> {
-  const rawUrl = String(a.url ?? "");
+export async function platformFetch(
+  env: Env,
+  whose: Whose,
+  req: FetchRequest,
+  body?: Uint8Array,
+  stream?: ReadableStream<Uint8Array>,
+): Promise<FetchResponse> {
+  if (!req.vault && !req.account) {
+    const url = appendQuery(String(req.url ?? ""), req.query);
+    const method = String(req.method ?? "GET").toUpperCase();
+    const answer = await fetch(url, {
+      method,
+      headers: req.headers,
+      body: method === "GET" || method === "HEAD" ? undefined : (stream ?? body),
+    });
+    const headers = Object.fromEntries(answer.headers);
+    const length = Number(answer.headers.get("content-length") ?? 0);
+    if (length > STREAM_ABOVE && answer.body) {
+      return { status: answer.status, headers, size: length, stream: answer.body };
+    }
+    const bytes = new Uint8Array(await answer.arrayBuffer());
+    return { status: answer.status, headers, body: bytes };
+  }
+  return vaultFetch(env, whose, req, body, stream);
+}
+
+/** `env.FETCH(url, { vault, account })` through the Vault DO. */
+async function vaultFetch(
+  env: Env,
+  whose: Whose,
+  req: FetchRequest,
+  body?: Uint8Array,
+  stream?: ReadableStream<Uint8Array>,
+): Promise<FetchResponse> {
+  const rawUrl = String(req.url ?? "");
   try {
     new URL(rawUrl);
   } catch (e) {
     throw refused(`That isn't a web address: ${e instanceof Error ? e.message : String(e)}`);
   }
-  const params = new URLSearchParams();
-  if (a.query && typeof a.query === "object") {
-    for (const [k, v] of Object.entries(a.query as Record<string, unknown>)) {
-      for (const one of Array.isArray(v) ? v : [v]) {
-        if (one !== null && one !== undefined && one !== "") params.append(k, String(one));
-      }
-    }
-  }
-  const extra = params.toString();
   // Keep `{{field}}` placeholders intact for Vault substitution.
-  const url = !extra ? rawUrl : rawUrl.includes("?") ? `${rawUrl}&${extra}` : `${rawUrl}?${extra}`;
+  const url = appendQuery(rawUrl, req.query);
   const request: Record<string, unknown> = {
-    item: a.vault,
+    item: req.vault,
     url,
-    method: typeof a.method === "string" ? a.method : "GET",
-    headers: a.headers,
+    method: typeof req.method === "string" ? req.method : "GET",
+    headers: req.headers,
   };
-  if (typeof a.account === "string") request.account = a.account;
+  if (typeof req.account === "string") request.account = req.account;
   let bytes = body;
   if (!bytes && stream) bytes = new Uint8Array(await new Response(stream).arrayBuffer());
   if (bytes) {
@@ -1056,12 +1102,11 @@ async function vaultFetch(env: Env, whose: Whose, a: Record<string, any>, body?:
       request.body_base64 = bytes.toBase64();
     }
   }
-  const { apps } = await deployDo(env, (d) => d.apps());
-  const built = apps.find((x) => x.name === whose.app);
+  const built = whose.descriptor ? undefined : ((await cachedDeployedApp(env, whose.app)) ?? undefined);
   const caller = normalizedCaller(whose);
   const onBehalf: Whose = {
     ...whose,
-    subject: ownerOfApp(built, whose.subject),
+    subject: ownerOfAppFrom(whose, built),
     caller: { ...caller, app: whose.app },
   };
   const answer = (await callCoreService(env, "vault", "fetch", request, onBehalf)) as {
@@ -1074,7 +1119,12 @@ async function vaultFetch(env: Env, whose: Whose, a: Record<string, any>, body?:
     typeof answer.body_base64 === "string"
       ? Uint8Array.fromBase64(answer.body_base64)
       : encoder.encode(answer.body ?? "");
-  return { value: { status: answer.status, headers: answer.headers }, body: outBytes };
+  return { status: answer.status ?? 200, headers: answer.headers ?? {}, body: outBytes };
+}
+
+function keyOfBlob(key: string): string {
+  if (key.includes("..") || key.startsWith("/")) throw refused(`${key} isn't a blob's name`);
+  return key;
 }
 
 /** Verifies that `whose` (and its app) may access the named blob artifact with `relation`. */
@@ -1097,9 +1147,11 @@ async function checkBlobArtifactAccess(
   const subject = whose.subject ?? "network";
   const asking = whose.actor ?? subject;
   const kind = parts[0] === "network" ? parts.slice(1, 3) : parts.slice(2, 4);
-  const appArtifact = built ? `${built.owner}/apps/${whose.app}` : `network/apps/${whose.app}`;
+  const owner = whose.descriptor?.owner ?? built?.owner ?? "network";
+  const appArtifact = `${owner}/apps/${whose.app}`;
+  const ownOwner = ownerOfAppFrom(whose, built);
   let about: string[];
-  if (name === `${ownerOfApp(built, subject)}/own/${whose.app}`) {
+  if (name === `${ownOwner}/own/${whose.app}`) {
     about = [asking];
   } else if (kind[0] === "own") {
     throw noAccess(`${name} is an app's own artifact, which only that app reaches`);
@@ -1116,166 +1168,253 @@ async function checkBlobArtifactAccess(
   }
 }
 
-/** `env.BLOBS` (own `<subject>/own/<app>/` for normal apps; checked cross-artifact access + `env.ARTIFACTS` for system apps). */
-async function blobsCall(
+async function resolveBlobBase(
   env: Env,
   whose: Whose,
   isArtifacts: boolean,
-  op: string,
-  a: Record<string, any>,
+  artifact: string | undefined,
+  write: boolean,
+): Promise<string> {
+  const isSystem = whose.descriptor?.system ?? false;
+  if (isArtifacts) {
+    if (!isSystem) throw refused(`${whose.app} cannot access env.ARTIFACTS: requires system app approval in Settings.`);
+    return "";
+  }
+  const built = whose.descriptor ? undefined : ((await cachedDeployedApp(env, whose.app)) ?? undefined);
+  const ownArtifact = `${ownerOfAppFrom(whose, built)}/own/${whose.app}`;
+  const target = artifact || ownArtifact;
+  if (target !== ownArtifact) {
+    if (!isSystem) throw refused(`${whose.app} can only access its own blobs (${ownArtifact}).`);
+    await checkBlobArtifactAccess(env, whose, built, target, write ? "editor" : "viewer");
+  }
+  return `${target}/`;
+}
+
+export async function blobsCreate(env: Env, whose: Whose, id: string): Promise<{ name: string }> {
+  if (!whose.descriptor?.system) {
+    throw refused(`${whose.app} cannot call blobs.create: requires system app approval in Settings.`);
+  }
+  if (!id || id.includes("..") || id.includes("/")) throw refused(`${id} isn't a valid artifact id`);
+  return { name: `${whose.subject ?? "network"}/made/${whose.app}/${id}` };
+}
+
+export async function blobsOpen(env: Env, whose: Whose, name: string, relation = "viewer"): Promise<{ name: string }> {
+  if (!whose.descriptor?.system) {
+    throw refused(`${whose.app} cannot call blobs.open: requires system app approval in Settings.`);
+  }
+  const built = whose.descriptor ? undefined : ((await cachedDeployedApp(env, whose.app)) ?? undefined);
+  await checkBlobArtifactAccess(env, whose, built, name, relation);
+  return { name };
+}
+
+export async function blobsList(
+  env: Env,
+  whose: Whose,
+  options: { prefix?: string; startAfter?: string; cursor?: string; limit?: number; delimiter?: string; artifact?: string } = {},
+  isArtifacts = false,
+): Promise<Json> {
+  const base = await resolveBlobBase(env, whose, isArtifacts, options.artifact, false);
+  const fullKey = (k: string) => `${base}${keyOfBlob(k)}`;
+  const listed = await bucket.page(env, {
+    prefix: fullKey(String(options.prefix ?? "")),
+    startAfter: options.startAfter ? fullKey(String(options.startAfter)) : undefined,
+    cursor: options.cursor ? String(options.cursor) : undefined,
+    limit: typeof options.limit === "number" ? options.limit : 1000,
+    delimiter: options.delimiter ? String(options.delimiter) : undefined,
+  });
+  const skip = base.length;
+  return {
+    objects: listed.objects.map((o) => ({ ...o, key: o.key.slice(skip) })),
+    truncated: listed.truncated,
+    delimitedPrefixes: listed.delimitedPrefixes.map((p) => p.slice(skip)),
+    ...(listed.cursor ? { cursor: listed.cursor } : {}),
+  };
+}
+
+export async function blobsHead(
+  env: Env,
+  whose: Whose,
+  rawKey: string,
+  artifact?: string,
+  isArtifacts = false,
+): Promise<Json> {
+  const base = await resolveBlobBase(env, whose, isArtifacts, artifact, false);
+  const key = keyOfBlob(rawKey);
+  const got = await bucket.head(env, `${base}${key}`);
+  return got ? { ...got, key } : null;
+}
+
+export type BlobReadResult = {
+  key: string;
+  size: number;
+  etag: string;
+  body?: Uint8Array;
+  stream?: ReadableStream<Uint8Array>;
+} | null;
+
+export async function blobsGet(
+  env: Env,
+  whose: Whose,
+  rawKey: string,
+  artifact?: string,
+  isArtifacts = false,
+): Promise<BlobReadResult> {
+  const base = await resolveBlobBase(env, whose, isArtifacts, artifact, false);
+  const key = keyOfBlob(rawKey);
+  const got = await bucket.open(env, `${base}${key}`);
+  if (!got) return null;
+  if (got.size > STREAM_ABOVE && got.response.body) {
+    return { key, size: got.size, etag: got.etag, stream: got.response.body };
+  }
+  const bytes = new Uint8Array(await got.response.arrayBuffer());
+  return { key, size: bytes.byteLength, etag: got.etag, body: bytes };
+}
+
+export async function blobsPut(
+  env: Env,
+  whose: Whose,
+  rawKey: string,
   body?: Uint8Array,
   stream?: ReadableStream<Uint8Array>,
-  system = true,
+  options: { artifact?: string; size?: number; onlyIf?: Record<string, unknown>; httpMetadata?: Record<string, unknown> } = {},
+  isArtifacts = false,
+): Promise<Json> {
+  const base = await resolveBlobBase(env, whose, isArtifacts, options.artifact, true);
+  const key = keyOfBlob(rawKey);
+  const full = `${base}${key}`;
+  const size = typeof options.size === "number" ? options.size : undefined;
+  const payload = stream && size === undefined ? new Uint8Array(await new Response(stream).arrayBuffer()) : (stream ?? body ?? new Uint8Array());
+  const wrote = await bucket.putIf(env, full, payload, {
+    onlyIf: options.onlyIf as NonNullable<Parameters<typeof bucket.putIf>[3]>["onlyIf"],
+    httpMetadata: options.httpMetadata as NonNullable<Parameters<typeof bucket.putIf>[3]>["httpMetadata"],
+    size: payload instanceof Uint8Array ? payload.byteLength : size,
+  });
+  if (wrote && isArtifacts && full.startsWith("network/deployed/")) {
+    await deployChanged(env);
+  }
+  return wrote ? { ...wrote, key } : null;
+}
+
+export async function blobsDelete(
+  env: Env,
+  whose: Whose,
+  rawKeys: string[],
+  artifact?: string,
+  isArtifacts = false,
+): Promise<null> {
+  const base = await resolveBlobBase(env, whose, isArtifacts, artifact, true);
+  const keys = rawKeys.map((k) => `${base}${keyOfBlob(String(k))}`);
+  for (const k of keys) await bucket.remove(env, k);
+  if (isArtifacts && keys.some((k) => k.startsWith("network/deployed/"))) {
+    await deployChanged(env);
+  }
+  return null;
+}
+
+export async function blobsLink(
+  env: Env,
+  whose: Whose,
+  rawKey: string,
+  options: { artifact?: string; filename?: string; expiresIn?: number } = {},
+): Promise<{ url: string }> {
+  const base = await resolveBlobBase(env, whose, false, options.artifact, false);
+  const key = keyOfBlob(rawKey);
+  const full = `${base}${key}`;
+  const url = new URL(blobUrl(env, full));
+  const filename = (typeof options.filename === "string" && options.filename) || key.split("/").pop() || "";
+  url.searchParams.set("response-content-disposition", `attachment; filename="${filename.replaceAll('"', "")}"`);
+  url.searchParams.set("X-Amz-Expires", String(typeof options.expiresIn === "number" ? options.expiresIn : 3600));
+  const signed = await presigner(env).sign(url, { aws: { signQuery: true } });
+  return { url: signed.url };
+}
+
+export async function artifactsMove(env: Env, whose: Whose, rawFrom: string, rawTo: string): Promise<null> {
+  await resolveBlobBase(env, whose, true, undefined, true);
+  const toPath = (p: string) => `${keyOfBlob(p).replace(/\/+$/, "")}/`;
+  const [from, to] = [toPath(rawFrom), toPath(rawTo)];
+  await bucket.moved(env, from, to);
+  if (from.startsWith("network/deployed/") || to.startsWith("network/deployed/")) {
+    await deployChanged(env);
+  }
+  return null;
+}
+
+/** Handles `one/platform` blob requests sent by devices (`core/runtime/src/device/blobs.rs`). */
+export async function blobsPlatformOp(
+  env: Env,
+  whose: Whose,
+  what: string,
+  args: Record<string, any>,
+  body?: Uint8Array,
 ): Promise<PlatformResult> {
-  if (isArtifacts && !system) {
-    throw refused(`${whose.app} cannot access env.ARTIFACTS: requires system app approval in Settings.`);
+  const isArtifacts = what.startsWith("artifacts.");
+  if (!isArtifacts && !what.startsWith("blobs.")) {
+    throw refused(`Device platform endpoint only handles blobs/artifacts, not ${what}.`);
   }
-  const keyOf = (key: string) => {
-    if (key.includes("..") || key.startsWith("/")) throw refused(`${key} isn't a blob's name`);
-    return key;
-  };
-  const subject = whose.subject ?? "network";
-  const artifactArg = typeof a.artifact === "string" ? a.artifact : "";
-  const { apps } = await deployDo(env, (d) => d.apps());
-  const built = apps.find((x) => x.name === whose.app);
-  const ownArtifact = `${ownerOfApp(built, whose.subject)}/own/${whose.app}`;
-
-  if (op === "create") {
-    if (!system) throw refused(`${whose.app} cannot call blobs.create: requires system app approval in Settings.`);
-    const id = String(a.id ?? "");
-    if (!id || id.includes("..") || id.includes("/")) throw refused(`${id} isn't a valid artifact id`);
-    return { value: { name: `${subject}/made/${whose.app}/${id}` } };
-  }
-
-  if (op === "open") {
-    if (!system) throw refused(`${whose.app} cannot call blobs.open: requires system app approval in Settings.`);
-    const name = String(a.name ?? "");
-    const relation = String(a.relation ?? "viewer");
-    await checkBlobArtifactAccess(env, whose, built, name, relation);
-    return { value: { name } };
-  }
-
-  let base: string;
-  if (isArtifacts) {
-    base = "";
-  } else {
-    const target = artifactArg || ownArtifact;
-    if (target !== ownArtifact) {
-      if (!system) {
-        throw refused(`${whose.app} can only access its own blobs (${ownArtifact}).`);
-      }
-      const relation = op === "put" || op === "delete" ? "editor" : "viewer";
-      await checkBlobArtifactAccess(env, whose, built, target, relation);
-    }
-    base = `${target}/`;
-  }
-  const fullKey = (k: string) => `${base}${keyOf(k)}`;
-
+  const op = what.slice(what.indexOf(".") + 1);
+  const artifact = typeof args.artifact === "string" ? args.artifact : undefined;
   switch (op) {
-    case "list": {
-      const prefix = fullKey(String(a.prefix ?? ""));
-      const listed = await bucket.page(env, {
-        prefix,
-        startAfter: a.startAfter ? fullKey(String(a.startAfter)) : undefined,
-        cursor: a.cursor ? String(a.cursor) : undefined,
-        limit: typeof a.limit === "number" ? a.limit : 1000,
-        delimiter: a.delimiter ? String(a.delimiter) : undefined,
-      });
-      const skip = base.length;
-      return {
-        value: {
-          objects: listed.objects.map((o) => ({ ...o, key: o.key.slice(skip) })),
-          truncated: listed.truncated,
-          delimitedPrefixes: listed.delimitedPrefixes.map((p) => p.slice(skip)),
-          ...(listed.cursor ? { cursor: listed.cursor } : {}),
-        },
-      };
-    }
-    case "head": {
-      const key = keyOf(String(a.key ?? ""));
-      const got = await bucket.head(env, `${base}${key}`);
-      return { value: got ? { ...got, key } : null };
-    }
+    case "head":
+      return { value: await blobsHead(env, whose, String(args.key ?? ""), artifact, isArtifacts) };
     case "get": {
-      const key = keyOf(String(a.key ?? ""));
-      const got = await bucket.open(env, `${base}${key}`);
+      const got = await blobsGet(env, whose, String(args.key ?? ""), artifact, isArtifacts);
       if (!got) return { value: null };
-      if (got.size > STREAM_ABOVE && got.response.body) {
-        return { value: { key, size: got.size, etag: got.etag }, stream: got.response.body };
-      }
-      const bytes = new Uint8Array(await got.response.arrayBuffer());
-      return { value: { key, size: bytes.byteLength, etag: got.etag }, body: bytes };
+      const { body: outBody, stream: outStream, ...meta } = got;
+      return { value: meta, body: outBody, stream: outStream };
     }
-    case "put": {
-      const key = keyOf(String(a.key ?? ""));
-      const full = `${base}${key}`;
-      const size = typeof a.size === "number" ? a.size : undefined;
-      const payload = stream && size === undefined ? new Uint8Array(await new Response(stream).arrayBuffer()) : (stream ?? body ?? new Uint8Array());
-      const wrote = await bucket.putIf(env, full, payload, {
-        onlyIf: a.onlyIf,
-        httpMetadata: a.httpMetadata,
-        size: payload instanceof Uint8Array ? payload.byteLength : size,
-      });
-      if (wrote && isArtifacts && full.startsWith("network/deployed/")) {
-        await deployDo(env, (d) => d.changed()).catch(() => {});
-      }
-      return { value: wrote ? { ...wrote, key } : null };
-    }
-    case "delete": {
-      const keys = (Array.isArray(a.keys) ? a.keys : []).map((k: unknown) => fullKey(String(k)));
-      for (const k of keys) await bucket.remove(env, k);
-      if (isArtifacts && keys.some((k) => k.startsWith("network/deployed/"))) {
-        await deployDo(env, (d) => d.changed()).catch(() => {});
-      }
-      return { value: null };
-    }
-    case "move": {
-      const toPath = (p: string) => `${keyOf(p).replace(/\/+$/, "")}/`;
-      const [from, to] = [toPath(String(a.from ?? "")), toPath(String(a.to ?? ""))];
-      await bucket.moved(env, from, to);
-      if (isArtifacts && (from.startsWith("network/deployed/") || to.startsWith("network/deployed/"))) {
-        await deployDo(env, (d) => d.changed()).catch(() => {});
-      }
-      return { value: null };
-    }
-    case "link": {
-      const key = keyOf(String(a.key ?? ""));
-      const full = `${base}${key}`;
-      const url = new URL(blobUrl(env, full));
-      const filename = (typeof a.filename === "string" && a.filename) || key.split("/").pop() || "";
-      url.searchParams.set("response-content-disposition", `attachment; filename="${filename.replaceAll('"', "")}"`);
-      url.searchParams.set("X-Amz-Expires", String(typeof a.expiresIn === "number" ? a.expiresIn : 3600));
-      const signed = await presigner(env).sign(url, { aws: { signQuery: true } });
-      return { value: { url: signed.url } };
-    }
+    case "put":
+      return { value: await blobsPut(env, whose, String(args.key ?? ""), body, undefined, args, isArtifacts) };
+    case "delete":
+      return { value: await blobsDelete(env, whose, Array.isArray(args.keys) ? args.keys : [], artifact, isArtifacts) };
+    case "list":
+      return { value: await blobsList(env, whose, args, isArtifacts) };
+    case "link":
+      return { value: await blobsLink(env, whose, String(args.key ?? ""), args) };
+    case "create":
+      return { value: await blobsCreate(env, whose, String(args.id ?? "")) };
+    case "open":
+      return { value: await blobsOpen(env, whose, String(args.name ?? ""), String(args.relation ?? "viewer")) };
+    case "move":
+      if (!isArtifacts) throw new Error("blobs has no move");
+      return { value: await artifactsMove(env, whose, String(args.from ?? ""), String(args.to ?? "")) };
     default:
       throw new Error(`${isArtifacts ? "artifacts" : "blobs"} has no ${op}`);
   }
 }
 
-/** `env.ASSETS.fetch`: reads a file from the app's kept `source.zip` (`core/runtime/src/serve/platform.rs`). */
-async function assetFetch(env: Env, appName: string, rawPath: string): Promise<PlatformResult> {
+/** `env.ASSETS.fetch`: reads a file from the app's kept `source.zip`. */
+export async function assetFetch(
+  env: Env,
+  whose: Whose,
+  rawPath: string,
+): Promise<{ status: number; headers: Record<string, string>; body?: Uint8Array }> {
   const path = rawPath.replace(/^\/+/, "");
   if (!path || path.split("/").some((p) => p === ".." || p === "")) {
-    return { value: { status: 404, headers: {} } };
+    return { status: 404, headers: {} };
   }
-  const app = await deployDo(env, (d) => d.app(appName));
-  if (!app) return { value: { status: 404, headers: {} } };
-  const zip = await bucket.read(env, `${kept(app.owner, app.name, app.code)}source.zip`);
+  let owner = whose.descriptor?.owner;
+  let code = whose.descriptor?.code;
+  if (!owner || !code) {
+    const app = await cachedDeployedApp(env, whose.app);
+    if (!app) return { status: 404, headers: {} };
+    owner = app.owner;
+    code = app.code;
+  }
+  const zip = await bucket.read(env, `${kept(owner, whose.app, code)}source.zip`);
   const found = zip ? unzipSync(zip, { filter: (f) => f.name === path })[path] : undefined;
-  if (!found) return { value: { status: 404, headers: {} } };
+  if (!found) return { status: 404, headers: {} };
   const contentType = mime.getType(path) ?? "application/octet-stream";
-  return { value: { status: 200, headers: { "content-type": contentType } }, body: found };
+  return { status: 200, headers: { "content-type": contentType }, body: found };
 }
 
-/** `env.EVENTS.emit` for any app on Workers (`core/runtime/src/serve/events.rs`). */
+/** `env.EVENTS.emit` for any app on Workers. */
 export async function eventsEmit(env: Env, whose: Whose, a: Record<string, any>): Promise<null> {
   const target = await forSubject(env, whose, typeof a.subject === "string" ? a.subject : undefined);
   const appName = whose.app;
   const event = String(a.event ?? "");
   const subject = target.subject ?? "network";
   const fullName = `${appName}.${event}`;
-  const { apps } = await deployDo(env, (d) => d.apps());
+  const { apps } = await cachedDeployedApps(env);
   let declared: unknown;
   if (appName === "device") {
     declared = DEVICE_EVENTS.find((e) => e.name === event);
@@ -1315,8 +1454,305 @@ export async function eventsEmit(env: Env, whose: Whose, a: Record<string, any>)
   return null;
 }
 
+/** `env.APPS.call` with optional subject switch (`forSubject`). */
+export async function appsCallForSubject(
+  env: Env,
+  whose: Whose,
+  app: string,
+  tool: string,
+  args: Json,
+  options: { subject?: string; reading?: boolean } = {},
+): Promise<unknown> {
+  const target = await forSubject(env, whose, typeof options.subject === "string" ? options.subject : undefined);
+  return appsCall(env, app, tool, args, target, whose.app, options.reading === true, whose.descriptor?.system ?? false);
+}
+
+/** `env.APPS.deploy`: deploys a new app from `from`. */
+export async function appsDeploy(env: Env, whose: Whose, name: string, from: unknown): Promise<null> {
+  await deployTool(env, name, { from, new: true }, whose);
+  clearDeployCache();
+  return null;
+}
+
+/** `env.APPS.skills`: lists `skill://` URIs visible to `whose.subject`. */
+export async function appsSkills(env: Env, whose: Whose): Promise<{ uri: string; resources: { uri: string }[] }[]> {
+  const { apps } = await cachedDeployedApps(env);
+  const viewer = new Viewer(env, whose.subject);
+  const seen: string[] = [];
+  for (const app of apps) if ((await viewer.sees(app)) !== null) seen.push(app.name);
+  const have = await deployDo(env, (d) => d.skillApps(seen));
+  return have.map((name) => ({ uri: `skill://${name}/SKILL.md`, resources: [{ uri: `skill://${name}/SKILL.md` }] }));
+}
+
+/** `env.APPS.readSkill`: reads one skill file visible to `whose.subject`. */
+export async function appsReadSkill(env: Env, whose: Whose, uri: string): Promise<string | null> {
+  if (!uri.startsWith("skill://")) return null;
+  const rest = uri.slice("skill://".length);
+  const slash = rest.indexOf("/");
+  if (slash <= 0) return null;
+  const [appName, path] = [rest.slice(0, slash), rest.slice(slash + 1)];
+  if (!path.includes("..")) {
+    const { apps } = await cachedDeployedApps(env);
+    const found = apps.find((x) => x.name === appName);
+    if (found && (await new Viewer(env, whose.subject).sees(found)) !== null) {
+      const text = await deployDo(env, (d) => d.readSkill(appName, path));
+      if (text !== null) return text;
+    }
+  }
+  if (path === "SKILL.md" && appName in CORE_SKILLS) return CORE_SKILLS[appName];
+  return null;
+}
+
+/** `env.HOOKS.{collect,validate,mutate}`: prefixes hooks declared by the calling app and runs subscribers. */
+export async function hooksCall(
+  env: Env,
+  whose: Whose,
+  kind: "collect" | "validate" | "mutate",
+  named: string,
+  about: Json,
+  subject?: string,
+): Promise<Json> {
+  const { apps } = await cachedDeployedApps(env);
+  const callerBuilt = apps.find((x) => x.name === whose.app);
+  const offers = ((callerBuilt?.described?.app.hooks as Json[] | undefined) ?? []).some((h) => h?.name === named);
+  const hook = offers ? `${whose.app}.${named}` : named;
+  const target = await forSubject(env, whose, typeof subject === "string" ? subject : undefined);
+  return hooksRun(env, kind, hook, about ?? {}, target);
+}
+
+/** `env.NOTIFY.send`: forwards to `notifications_send` enforcing caller permissions. */
+export async function notifySend(
+  env: Env,
+  whose: Whose,
+  n: { title?: unknown; body?: unknown; subject?: unknown },
+): Promise<null> {
+  const asked: Record<string, unknown> = {};
+  if (n.title !== null && n.title !== undefined) asked.title = n.title;
+  if (n.body !== null && n.body !== undefined) asked.text = n.body;
+  if (n.subject !== null && n.subject !== undefined) asked.to = n.subject;
+  await appsCall(env, "notifications", "send", asked, whose, whose.app, false, whose.descriptor?.system ?? false);
+  return null;
+}
+
+/** `env.WEBHOOKS.create`: returns a stable webhook URL for `(owner, app, name)`. */
+export async function webhooksCreate(env: Env, whose: Whose, name: string): Promise<{ url: string }> {
+  const address = env.ADDRESS ?? (await durable(env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null));
+  if (!address) throw refused("This network has no address for a webhook to be at");
+  const built = whose.descriptor ? undefined : ((await cachedDeployedApp(env, whose.app)) ?? undefined);
+  const owner = ownerOfAppFrom(whose, built);
+  const prefix = whose.prefix ?? "";
+  const namedKey = `${prefix}webhooks/named/${owner}/${whose.app}/${name}`;
+  const existing = await readBlob(env, namedKey).catch(() => null);
+  let token = existing?.text;
+  if (!token) {
+    token = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    await bucket.put(env, `${prefix}webhooks/tokens/${token}`, encoder.encode(JSON.stringify({ owner, app: whose.app, name })));
+    await bucket.put(env, namedKey, encoder.encode(token));
+  }
+  return { url: `${address}/webhooks/${owner}/${whose.app}/${token}` };
+}
+
+/** `env.WEBHOOKS.delete`: deletes a named webhook token. */
+export async function webhooksDelete(env: Env, whose: Whose, name: string): Promise<null> {
+  const built = whose.descriptor ? undefined : ((await cachedDeployedApp(env, whose.app)) ?? undefined);
+  const owner = ownerOfAppFrom(whose, built);
+  const prefix = whose.prefix ?? "";
+  const namedKey = `${prefix}webhooks/named/${owner}/${whose.app}/${name}`;
+  const existing = await readBlob(env, namedKey).catch(() => null);
+  if (existing) {
+    await bucket.remove(env, `${prefix}webhooks/tokens/${existing.text}`);
+    await bucket.remove(env, namedKey);
+  }
+  return null;
+}
+
+/** Core-only helper (`permissions`): updates network owners via Sign-In's internal edge endpoint. */
+export async function setNetworkOwner(
+  env: Env,
+  whose: Whose,
+  change: string,
+  owner: string,
+  signed?: unknown,
+): Promise<null> {
+  if (change !== "add" && change !== "remove") throw refused(`${change} isn't add or remove`);
+  const asker = whose.actor ?? whose.subject;
+  const proof = signed && typeof signed === "object" ? signed : whose.caller?.client?.signed;
+  const payload: Record<string, unknown> = { ask: `${change}_owner`, who: asker, owner };
+  if (proof && typeof proof === "object") {
+    payload.signed = proof;
+    payload.asker = asker;
+  }
+  const { status, body: answered } = await callEdgePart(env, "/sign-in/ask", JSON.stringify(payload));
+  const err = (answered as { error?: string } | null)?.error;
+  if (typeof err === "string") throw refused(err);
+  if (status !== 200) throw new Error(`sign-in edge answered ${status}`);
+  return null;
+}
+
+/** `env.NETWORK.program`: returns the CLI program name from `software-update`. */
+export async function networkProgram(env: Env, whose: Whose): Promise<string> {
+  try {
+    const answer = (await appsCall(
+      env,
+      "software-update",
+      "installers",
+      {},
+      { app: whose.app, subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } },
+      whose.app,
+    )) as { installers?: { platform?: string; name?: string }[] };
+    for (const installer of answer?.installers ?? []) {
+      if (installer.platform === "windows-program" && installer.name) {
+        const dot = installer.name.lastIndexOf(".");
+        return dot > 0 ? installer.name.slice(0, dot) : installer.name;
+      }
+      if (installer.platform === "linux" && installer.name) {
+        return installer.name.replace(/-linux\.run$/, "");
+      }
+    }
+  } catch {}
+  return "one";
+}
+
+/** Core-only helper (`permissions`): checks whether `appName` hooks `permissions.transferred`. */
+export async function permissionsTransferHooked(env: Env, appName: string, owner: string): Promise<boolean> {
+  return ensureAccessScope(async () => {
+    const built = await cachedDeployedApp(env, appName);
+    if (!built?.described) return false;
+    if ((await new Viewer(env, owner).sees(built)) === null) return false;
+    return (built.described.triggers ?? []).some((t) => t.kind === "hook" && t.hook === "permissions.transferred");
+  });
+}
+
+/** The telemetry edge Worker (`network-telemetry`), bound via `PARTS.telemetry`. */
+function telemetryService(env: Env): Fetcher | null {
+  const part = env.PARTS?.["telemetry"];
+  if (!part) return null;
+  const service_ = env[part as keyof Env] as unknown as Fetcher | undefined;
+  return typeof service_?.fetch === "function" ? service_ : null;
+}
+
+/** `env.TELEMETRY.record`: converts records into Basin Pipelines rows and sends them to `network-telemetry`. */
+export async function telemetryRecord(
+  env: Env,
+  whose: Whose,
+  records: Record<string, unknown>[],
+  over: Record<string, unknown> = {},
+): Promise<null> {
+  const service_ = telemetryService(env);
+  if (!service_ || !records.length) return null;
+  const owner = whose.actor ?? whose.subject ?? "network";
+  const nowUs = Date.now() * 1000;
+  const traces: Record<string, unknown>[] = [];
+  const logs: Record<string, unknown>[] = [];
+  const metrics: Record<string, unknown>[] = [];
+  for (const r of records) {
+    if (typeof r?.name !== "string") continue;
+    const attrs: Record<string, unknown> = {
+      ...over,
+      ...(typeof r.attributes === "object" && r.attributes !== null ? (r.attributes as Record<string, unknown>) : {}),
+      "one.for": owner,
+    };
+    const timeUs = typeof r.time === "number" ? Math.round(r.time * 1000) : nowUs;
+    const error = typeof r.error === "string" ? r.error.slice(0, 1000) : null;
+    const serviceName = typeof attrs["service.name"] === "string" ? (attrs["service.name"] as string) : "one-edge";
+    const device = typeof attrs["one.device"] === "string" ? (attrs["one.device"] as string) : null;
+    if (typeof r.value === "number") {
+      metrics.push({
+        timestamp: timeUs,
+        metric_name: r.name.replaceAll(/[^a-zA-Z0-9_]/g, "_").slice(0, 1000),
+        value: r.value,
+        le: null,
+        service_name: serviceName,
+        host_name: "edge",
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_tool: typeof attrs["one.tool"] === "string" ? attrs["one.tool"] : null,
+        one_outcome: typeof attrs["one.outcome"] === "string" ? attrs["one.outcome"] : null,
+        one_for: owner,
+        one_device: device,
+        attributes: attrs,
+      });
+    } else if (typeof r.took === "number") {
+      traces.push({
+        timestamp: Math.max(0, timeUs - Math.round(r.took * 1000)),
+        timestamp_end: timeUs,
+        duration_nano: Math.round(r.took * 1e6),
+        trace_id: typeof r.traceId === "string" ? r.traceId : "",
+        span_id: "",
+        parent_span_id: typeof r.spanId === "string" ? r.spanId : "",
+        span_kind: r.kind === "client" ? "SPAN_KIND_CLIENT" : r.kind === "server" ? "SPAN_KIND_SERVER" : "SPAN_KIND_INTERNAL",
+        span_name: r.name.slice(0, 1000),
+        span_status_code: error ? "STATUS_CODE_ERROR" : "STATUS_CODE_UNSET",
+        span_status_message: error ?? "",
+        service_name: serviceName,
+        host_name: "edge",
+        service_version: null,
+        os_type: null,
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_tool: typeof attrs["one.tool"] === "string" ? attrs["one.tool"] : null,
+        one_outcome: typeof attrs["one.outcome"] === "string" ? attrs["one.outcome"] : null,
+        one_for: owner,
+        one_device: device,
+        one_server: null,
+        http_status_code: typeof attrs["http.response.status_code"] === "number" ? Math.trunc(attrs["http.response.status_code"] as number) : null,
+        span_attributes: attrs,
+        resource_attributes: { "service.name": serviceName, "host.name": "edge", "one.for": owner, ...(device && { "one.device": device }) },
+        span_events: [],
+      });
+    } else {
+      logs.push({
+        timestamp: timeUs,
+        observed_timestamp: nowUs,
+        trace_id: typeof r.traceId === "string" ? r.traceId : "",
+        span_id: typeof r.spanId === "string" ? r.spanId : "",
+        severity_number: error ? 17 : 9,
+        severity_text: error ? "ERROR" : "INFO",
+        body: error ?? r.name.slice(0, 1000),
+        event_name: r.name.slice(0, 1000),
+        service_name: serviceName,
+        host_name: "edge",
+        one_app: typeof attrs["one.app"] === "string" ? attrs["one.app"] : null,
+        one_for: owner,
+        one_device: device,
+        log_attributes: { ...attrs, "event.name": r.name.slice(0, 1000) },
+        resource_attributes: { "service.name": serviceName, "host.name": "edge", "one.for": owner, ...(device && { "one.device": device }) },
+      });
+    }
+  }
+  if (!traces.length && !logs.length && !metrics.length) return null;
+  await service_.fetch("https://internal/telemetry/client", {
+    method: "POST",
+    headers: { "content-type": "application/json", "one-internal-telemetry": "1" },
+    body: JSON.stringify({ traces, logs, metrics }),
+  });
+  return null;
+}
+
+/** `env.TELEMETRY.query`: runs read-only Basin SQL against the telemetry edge Worker. */
+export async function telemetryQuery(env: Env, sql: string): Promise<Record<string, unknown>> {
+  const service_ = telemetryService(env);
+  if (!service_) throw refused("Telemetry SQL isn't bound on this network's edge");
+  let account: string | undefined;
+  let bucketName: string | undefined;
+  try {
+    const u = new URL(env.BUCKET);
+    account = u.hostname.split(".")[0];
+    bucketName = u.pathname.slice(1);
+  } catch {}
+  const response = await service_.fetch("https://internal/telemetry/query", {
+    method: "POST",
+    headers: { "content-type": "application/json", "one-internal-telemetry": "1" },
+    body: JSON.stringify({ sql, account, bucket: bucketName }),
+  });
+  const said = (await response.json().catch(() => ({ error: `Telemetry SQL answered ${response.status}` }))) as Record<string, unknown>;
+  if (!response.ok) {
+    const name = response.status === 400 ? "RefusedError" : "Error";
+    throw new Error(JSON.stringify({ name, message: typeof said.error === "string" ? said.error : `Telemetry SQL answered ${response.status}` }));
+  }
+  return said;
+}
+
 /** `env.PUSH.xWing` (`core/runtime/src/bindings/push.rs` / `mcp/front.ts`). */
-async function pushXWing(key: string, signed: string): Promise<string | null> {
+export async function pushXWing(key: string, signed: string): Promise<string | null> {
   if (!/^[0-9a-f]{64}$/i.test(key) || !signed) return null;
   try {
     const bytes = Uint8Array.from(atob(signed), (c) => c.charCodeAt(0));
@@ -1331,7 +1767,7 @@ async function pushXWing(key: string, signed: string): Promise<string | null> {
 }
 
 /** `env.PUSH.send` (`core/runtime/src/bindings/push.rs`). */
-async function pushSend(env: Env, devices: Json[], notification: unknown): Promise<Json> {
+export async function pushSend(env: Env, devices: Json[], notification: unknown): Promise<Json> {
   const shown = notification !== null && notification !== undefined ? JSON.stringify(notification) : null;
   const sent = [];
   for (const d of devices) {
@@ -1351,7 +1787,7 @@ async function pushSend(env: Env, devices: Json[], notification: unknown): Promi
 }
 
 /** `env.USERS.rename` (`core/runtime/src/serve/renames.rs`). */
-async function usersRename(env: Env, from: string, to: string): Promise<{ unheard: { app: string; why: string }[] }> {
+export async function usersRename(env: Env, from: string, to: string): Promise<{ unheard: { app: string; why: string }[] }> {
   const validUser = (who: string) => {
     if (!who.startsWith("users/")) return false;
     const name = who.slice("users/".length);
@@ -1397,7 +1833,7 @@ async function usersRename(env: Env, from: string, to: string): Promise<{ unhear
     await bucket.put(env, then, encoder.encode(replaceText(got.text)));
     await bucket.remove(env, at);
   }
-  await deployDo(env, (d) => d.changed()).catch(() => {});
+  await deployChanged(env);
   const unheard: { app: string; why: string }[] = [];
   const hk: Whose = { app: "sign-in", subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } };
   const record = (app: string, error: unknown) => {
@@ -1412,220 +1848,4 @@ async function usersRename(env: Env, from: string, to: string): Promise<{ unhear
     for (const [app, why] of failed) record(app, why);
   }
   return { unheard };
-}
-
-/** Answers any platform call (`what`, `args`) directly on the edge, for an app's Actor or one of One Core's services. */
-export function platformCall(
-  env: Env,
-  what: string,
-  args: unknown,
-  whose: Whose,
-  body?: Uint8Array,
-  stream?: ReadableStream<Uint8Array>,
-  options?: { system?: boolean },
-): Promise<PlatformResult> {
-  return ensureAccessScope(() => runPlatformCall(env, what, args, whose, body, stream, options?.system ?? true));
-}
-
-async function runPlatformCall(
-  env: Env,
-  what: string,
-  args: unknown,
-  whose: Whose,
-  body?: Uint8Array,
-  stream?: ReadableStream<Uint8Array>,
-  system = true,
-): Promise<PlatformResult> {
-  const a = (args ?? {}) as Record<string, any>;
-  if (what === "fetch") return vaultFetch(env, whose, a, body, stream);
-  if (what.startsWith("blobs.")) return blobsCall(env, whose, false, what.slice("blobs.".length), a, body, stream, system);
-  if (what.startsWith("artifacts.")) return blobsCall(env, whose, true, what.slice("artifacts.".length), a, body, stream, system);
-  if (isDeviceOp(what)) return callDeviceOp(env, what, a, body, stream, whose);
-
-  switch (what) {
-    case "apps.call": {
-      const target = await forSubject(env, whose, typeof a.subject === "string" ? a.subject : undefined);
-      const value = await appsCall(env, String(a.app ?? ""), String(a.tool ?? ""), a.args, target, whose.app, a.reading === true, system);
-      return { value };
-    }
-    case "apps.list": {
-      const subject = typeof a.subject === "string" ? a.subject : whose.subject;
-      return { value: await appsList(env, subject) };
-    }
-    case "apps.deployed":
-      return { value: await appsDeployed(env) };
-    case "apps.deploy": {
-      await deployTool(env, String(a.name ?? ""), { from: a.from, new: true }, whose);
-      return { value: null };
-    }
-    case "apps.skills": {
-      const { apps } = await deployDo(env, (d) => d.apps());
-      const viewer = new Viewer(env, whose.subject);
-      const seen: string[] = [];
-      for (const app of apps) if ((await viewer.sees(app)) !== null) seen.push(app.name);
-      const have = await deployDo(env, (d) => d.skillApps(seen));
-      return { value: have.map((name) => ({ uri: `skill://${name}/SKILL.md`, resources: [{ uri: `skill://${name}/SKILL.md` }] })) };
-    }
-    case "apps.readSkill": {
-      const uri = String(a.uri ?? "");
-      if (!uri.startsWith("skill://")) return { value: null };
-      const rest = uri.slice("skill://".length);
-      const slash = rest.indexOf("/");
-      if (slash <= 0) return { value: null };
-      const [appName, path] = [rest.slice(0, slash), rest.slice(slash + 1)];
-      if (!path.includes("..")) {
-        const { apps } = await deployDo(env, (d) => d.apps());
-        const found = apps.find((x) => x.name === appName);
-        if (found && (await new Viewer(env, whose.subject).sees(found)) !== null) {
-          const text = await deployDo(env, (d) => d.readSkill(appName, path));
-          if (text !== null) return { value: text };
-        }
-      }
-      if (path === "SKILL.md" && appName in CORE_SKILLS) return { value: CORE_SKILLS[appName] };
-      return { value: null };
-    }
-    case "vault.apps":
-      return { value: await vaultApps(env, whose) };
-    case "vault.contents":
-      return { value: await vaultContents(env, whose, a) };
-    case "vault.recipients":
-      return { value: await vaultRecipients(env, whose) };
-    case "vault.device_fetch":
-    case "vault.seal_device":
-    case "vault.reseal_cloud":
-    case "vault.reseal_handle":
-      return { value: await vaultDeviceOp(env, whose, what, a) };
-    case "hooks.collect":
-    case "hooks.validate":
-    case "hooks.mutate": {
-      const named = String(a.hook ?? "");
-      const { apps } = await deployDo(env, (d) => d.apps());
-      const callerBuilt = apps.find((x) => x.name === whose.app);
-      const offers = ((callerBuilt?.described?.app.hooks as Json[] | undefined) ?? []).some((h) => h?.name === named);
-      const hook = offers ? `${whose.app}.${named}` : named;
-      const target = await forSubject(env, whose, typeof a.subject === "string" ? a.subject : undefined);
-      const kind = what.slice("hooks.".length) as "collect" | "validate" | "mutate";
-      return { value: await hooksRun(env, kind, hook, a.about ?? {}, target) };
-    }
-    case "assets.fetch":
-      return assetFetch(env, whose.app, String(a.path ?? ""));
-    case "owns":
-      return { value: await owns(env, whose, String(a.subject ?? "")) };
-    case "devices.list":
-      return { value: await devicesList(env, whose, typeof a.user === "string" ? a.user : undefined) };
-    case "devices.owner":
-      return { value: await deviceOwner(env, String(a.device ?? "")) };
-    case "devices.call":
-      return { value: await devicesCall(env, whose, String(a.device ?? ""), String(a.tool ?? ""), a.args, a.direct === true) };
-    case "events.emit":
-      return { value: await eventsEmit(env, whose, a) };
-    case "notify.send": {
-      const asked: Record<string, unknown> = {};
-      if (a.title !== null && a.title !== undefined) asked.title = a.title;
-      if (a.body !== null && a.body !== undefined) asked.text = a.body;
-      if (a.subject !== null && a.subject !== undefined) asked.to = a.subject;
-      await appsCall(env, "notifications", "send", asked, whose, whose.app);
-      return { value: null };
-    }
-    case "webhooks.create": {
-      const address = env.ADDRESS ?? (await durable(env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null));
-      if (!address) throw refused("This network has no address for a webhook to be at");
-      const { apps } = await deployDo(env, (d) => d.apps());
-      const built = apps.find((x) => x.name === whose.app);
-      const owner = ownerOfApp(built, whose.subject);
-      const name = String(a.name ?? "");
-      const prefix = whose.prefix ?? "";
-      const namedKey = `${prefix}webhooks/named/${owner}/${whose.app}/${name}`;
-      const existing = await readBlob(env, namedKey).catch(() => null);
-      let token = existing?.text;
-      if (!token) {
-        token = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
-        await bucket.put(env, `${prefix}webhooks/tokens/${token}`, encoder.encode(JSON.stringify({ owner, app: whose.app, name })));
-        await bucket.put(env, namedKey, encoder.encode(token));
-      }
-      return { value: { url: `${address}/webhooks/${owner}/${whose.app}/${token}` } };
-    }
-    case "webhooks.delete": {
-      const { apps } = await deployDo(env, (d) => d.apps());
-      const built = apps.find((x) => x.name === whose.app);
-      const owner = ownerOfApp(built, whose.subject);
-      const prefix = whose.prefix ?? "";
-      const namedKey = `${prefix}webhooks/named/${owner}/${whose.app}/${String(a.name ?? "")}`;
-      const existing = await readBlob(env, namedKey).catch(() => null);
-      if (existing) {
-        await bucket.remove(env, `${prefix}webhooks/tokens/${existing.text}`);
-        await bucket.remove(env, namedKey);
-      }
-      return { value: null };
-    }
-    case "network.active":
-      return { value: null };
-    case "network.firstOwner":
-    case "users.firstOwner":
-      return { value: await firstOwner(env) };
-    case "network.setOwner": {
-      const change = String(a.change ?? "");
-      if (change !== "add" && change !== "remove") throw refused(`${change} isn't add or remove`);
-      const asker = whose.actor ?? whose.subject;
-      const signed = a.signed && typeof a.signed === "object" ? a.signed : whose.caller?.client?.signed;
-      const payload: Record<string, unknown> = { ask: `${change}_owner`, who: asker, owner: String(a.owner ?? "") };
-      if (signed && typeof signed === "object") {
-        payload.signed = signed;
-        payload.asker = asker;
-      }
-      const { status, body: answered } = await callEdgePart(env, "/sign-in/ask", JSON.stringify(payload));
-      const err = (answered as { error?: string } | null)?.error;
-      if (typeof err === "string") throw refused(err);
-      if (status !== 200) throw new Error(`sign-in edge answered ${status}`);
-      return { value: null };
-    }
-    case "network.servers": {
-      return { value: [] };
-    }
-    case "network.program": {
-      try {
-        const answer = (await appsCall(
-          env,
-          "software-update",
-          "installers",
-          {},
-          { app: whose.app, subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } },
-          whose.app,
-        )) as { installers?: { platform?: string; name?: string }[] };
-        for (const installer of answer?.installers ?? []) {
-          if (installer.platform === "windows-program" && installer.name) {
-            const dot = installer.name.lastIndexOf(".");
-            return { value: dot > 0 ? installer.name.slice(0, dot) : installer.name };
-          }
-          if (installer.platform === "linux" && installer.name) {
-            return { value: installer.name.replace(/-linux\.run$/, "") };
-          }
-        }
-      } catch {}
-      return { value: "one" };
-    }
-    case "core.ownsNamespace":
-      return { value: ownsNamespace(String(a.name ?? "")) };
-    case "permissions.transferHooked": {
-      const appName = String(a.app ?? "");
-      const owner = String(a.owner ?? "");
-      const { apps } = await deployDo(env, (d) => d.apps());
-      const built = apps.find((x) => x.name === appName);
-      if (!built?.described) return { value: false };
-      if ((await new Viewer(env, owner).sees(built)) === null) return { value: false };
-      return { value: (built.described.triggers ?? []).some((t) => t.kind === "hook" && t.hook === "permissions.transferred") };
-    }
-    case "edge.fetch": {
-      const { status, body: answered } = await callEdgePart(env, String(a.path ?? ""), String(a.body ?? ""));
-      return { value: { status, body: answered } };
-    }
-    case "push.xWing":
-      return { value: await pushXWing(String(a.key ?? ""), String(a.signed ?? "")) };
-    case "push.send":
-      return { value: await pushSend(env, Array.isArray(a.devices) ? a.devices : [], a.notification ?? null) };
-    case "users.rename":
-      return { value: await usersRename(env, String(a.from ?? ""), String(a.to ?? "")) };
-    default:
-      throw new Error(`the edge has no platform call ${what}`);
-  }
 }

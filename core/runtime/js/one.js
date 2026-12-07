@@ -1,141 +1,49 @@
-// The `one` package: what an app imports from "one", and the bindings it's handed in `env`, built here once for every
-// host (this runtime's V8, a Worker, QuickJS on a device) over the few primitives each host gives (`install`): its
-// Actor's SQLite, fetch, one call of a service, an actor's method, a timer, the time, randomness and bytes it keeps.
-// Only Web APIs are used beyond them. Each primitive a call asks goes through `ask` or `wait`, which record what it got
-// where the call is recorded, and hand it back where it's replayed (`recording`).
+// The `one` package: app definitions (`defineApp`, `query`, `mutation`, `fn`, `Actor`, ...)
+// and device-side bindings built over QuickJS host primitives (`install`).
+// Workers Dynamic Workers (`core/edge/actor/facet.dynamic.js`) bind directly to typed RPC stubs.
 
 /** The host's primitives (`install`). */
 let host = null;
-/** The running call's recording, or null where it isn't recorded. */
-let current = () => null;
 
 /**
- * Hands this package the host's primitives, and how to find the running call's recording:
- * - `sql(query, params, reading)`, giving `{ rows, written }` at once, and `alarm(op, at)`, a promise, in the call's
- *   database;
- * - `fetch(request)`, giving `{ status, headers, blob }`, `call(what, args)` (a service: another app, the network's platform,
- *   a device), `actor(to, method, args)` and `sleep(ms)`, each a promise;
- * - `time()` (ms since the Unix epoch), `random()`, `randomBytes(n)` (an array of numbers), `environment(name)`;
- * - `blob(parts)`, giving an id, `read(id, at, len)`, `size(id)`: bytes kept in the host for the call, read in parts.
- * A primitive fails with an Error, or a `RefusedError` or `StatusError` for what another part refused.
+ * Installs host primitives for device-side execution (`core/runtime/js/device.js`):
+ * - `sql(query, params, reading)` -> `{ rows, written }` and `alarm(op, at)`
+ * - `fetch(request)` -> `{ status, headers, blob }`, `call(what, args)`, `actor(to, method, args)`, `sleep(ms)`
+ * - `time()`, `random()`, `randomBytes(n)`, `environment(name)`
+ * - `blob(parts)` -> id, `read(id, at, len)`, `size(id)`, `release(id)`
  */
-export function install(primitives, running) {
+export function install(primitives) {
   host = primitives;
-  current = running;
 }
 
-/**
- * A call's recording: what each primitive it asks got, kept in `log` (`{ call, order, name, args, got | failed }`,
- * `call` the n-th primitive it asked, `order` the n-th answer that waited to come back, `null` for one answered at
- * once). Given the `log` of a run of it, it replays that run instead: each primitive is handed what it got then, and
- * each that waited in the order it came back, one per turn.
- */
-export function recording(log = null) {
-  return { log: [], replay: log, calls: 0, returned: 0, next: 0, waiting: new Map(), turning: false };
-}
-
-/** Why a primitive failed, as text to keep: what `errorFrom` makes the same error from. */
-function why(e) {
-  return e instanceof Error ? JSON.stringify({ name: e.name, message: e.message, code: e.code, reason: e.reason }) : String(e);
-}
-
-function asked(r, call, name, args) {
-  const e = r.replay[call];
-  if (e?.name === name && JSON.stringify(e.args) === JSON.stringify(args ?? null)) return e;
-  throw new Error(`replay: the call asked for ${name} ${JSON.stringify(args)} where it asked for ${e ? `${e.name} ${JSON.stringify(e.args)}` : "nothing"}`);
-}
-
-/** Throws where this host hasn't the primitive: the function reaches what's elsewhere, so its placement is wrong. */
+/** Throws when this host lacks a primitive, indicating the function is placed on the wrong runtime. */
 function reachable(name) {
   if (typeof host[name] !== "function") throw elsewhere(`This ${here()} has no ${name}: a function that reaches it is placed where it is (its placement).`);
 }
 
-/** A primitive that answers at once. */
-function ask(name, args, primitive) {
+function ask(name, primitive) {
   reachable(name);
-  const r = current();
-  if (r === null) return primitive();
-  const call = r.calls++;
-  if (r.replay) {
-    const e = asked(r, call, name, args);
-    r.log.push(e);
-    if ("failed" in e) throw errorFrom(e.failed);
-    return e.got;
-  }
-  const entry = { call, order: null, name, args: args ?? null };
-  r.log.push(entry);
-  try {
-    return (entry.got = primitive());
-  } catch (e) {
-    entry.failed = why(e);
-    throw e;
-  }
+  return primitive();
 }
 
-/** A primitive that waits. */
-function wait(name, args, primitive) {
+function wait(name, primitive) {
   try {
     reachable(name);
   } catch (e) {
     return Promise.reject(e);
   }
-  const r = current();
-  if (r === null) return primitive();
-  const call = r.calls++;
-  if (r.replay) {
-    let e;
-    try {
-      e = asked(r, call, name, args);
-    } catch (failed) {
-      return Promise.reject(failed);
-    }
-    r.log.push(e);
-    return new Promise((resolve, reject) => {
-      r.waiting.set(e.order, () => ("failed" in e ? reject(errorFrom(e.failed)) : resolve(e.got)));
-      turn(r);
-    });
-  }
-  const entry = { call, order: null, name, args: args ?? null };
-  r.log.push(entry);
-  let answer;
-  try {
-    answer = primitive();
-  } catch (e) {
-    answer = Promise.reject(e);
-  }
-  return answer.then(
-    (got) => ((entry.order = r.returned++), (entry.got = got)),
-    (e) => {
-      entry.order = r.returned++;
-      entry.failed = why(e);
-      throw e;
-    },
-  );
-}
-
-/** Replaying, hands the next answer that came back, in a turn of its own once it's asked for. */
-function turn(r) {
-  if (r.turning || !r.waiting.has(r.next)) return;
-  r.turning = true;
-  host.sleep(0).then(() => {
-    const hand = r.waiting.get(r.next);
-    r.waiting.delete(r.next);
-    r.next++;
-    r.turning = false;
-    hand();
-    turn(r);
-  });
+  return primitive();
 }
 
 // Time and randomness, as the Web's globals read them.
-export const time = () => ask("time", null, () => host.time());
-export const random = () => ask("random", null, () => host.random());
-export const randomBytes = (n) => ask("randomBytes", n, () => host.randomBytes(n));
-export const sleep = (ms) => wait("sleep", ms, () => host.sleep(ms));
+export const time = () => ask("time", () => host.time());
+export const random = () => ask("random", () => host.random());
+export const randomBytes = (n) => ask("randomBytes", () => host.randomBytes(n));
+export const sleep = (ms) => wait("sleep", () => host.sleep(ms));
 
-/** What a service the host reaches answers (`env.APPS`, `env.BLOBS` and the rest): the network's platform, a device, an app. */
+/** Calls a device or platform service through the QuickJS host bridge. */
 function call(what, args = {}) {
-  return wait("call", { what, ...args }, () => host.call(what, args));
+  return wait("call", () => host.call(what, args));
 }
 
 /** Bytes kept in the host: read in parts, streamed, or handed to a binding, never all in the heap unless asked. */
@@ -221,7 +129,7 @@ function database(app, cls, subject) {
     get: (_, method) =>
       method === "then" || typeof method !== "string"
         ? undefined
-        : (...args) => wait("actor", { to, method, args }, () => host.actor(to, method, args)),
+        : (...args) => wait("actor", () => host.actor(to, method, args)),
   });
 }
 
@@ -252,10 +160,10 @@ function cursor(rows, written) {
  * query's only reads (`reading`), so what it answers is what's written, and can be kept and asked again. */
 export function storage(reading = false) {
   const exec = (query, ...bindings) => {
-    const { rows, written } = ask("sql", { sql: query, params: bindings }, () => host.sql(query, bindings, reading));
+    const { rows, written } = ask("sql", () => host.sql(query, bindings, reading));
     return cursor(rows, written);
   };
-  const alarm = (op, at) => wait("alarm", { op, at }, () => host.alarm(op, at));
+  const alarm = (op, at) => wait("alarm", () => host.alarm(op, at));
   const writes = () => {
     if (reading) throw new Error("A query only reads, so its answers can be kept and asked again: set an alarm in a mutation.");
   };
@@ -622,7 +530,7 @@ export async function fetch(input, init = {}) {
   if (init.query != null) args.query = init.query;
   if (typeof init.body === "string") args.body = init.body;
   else if (init.body != null) args.blob = (await blob(init.body)).id;
-  const r = await wait("fetch", args, () => host.fetch(args));
+  const r = await wait("fetch", () => host.fetch(args));
   return new Response(new HostBlob(r.blob).stream(), { status: r.status, headers: r.headers });
 }
 
@@ -740,7 +648,7 @@ function serverBindings(app) {
     ENVIRONMENT: Object.freeze({
       get(name) {
         if (!Object.hasOwn(declared, name)) throw new RefusedError(`${name} isn't in the app's environment: its manifest lists what it reads`);
-        return ask("environment", name, () => host.environment(name));
+        return ask("environment", () => host.environment(name));
       },
     }),
     CONTAINER: Object.freeze({

@@ -10,7 +10,7 @@ import { moved, Snapshots, type Folder } from "../snapshots.ts";
 import * as bucket from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { durable } from "../durable.ts";
-import { platformCall } from "../platform.ts";
+import { appsDeployed, clearDeployCache, hooksRun, owns, ownsNamespace } from "../platform.ts";
 import { Refused, type Principal, type Row } from "../permissions/graph.ts";
 import type { Answer, ServiceCall } from "../permissions/permissions.ts";
 import { SCHEMA } from "./items.ts";
@@ -44,7 +44,11 @@ export class SoftDelete extends DurableObject<Env> {
   #host(prefix: string): Host {
     const { storage } = this.ctx;
     const sql = { exec: this.#snapshots.sql() as (query: string, ...params: unknown[]) => Row[] };
-    const deployChanged = (keys: string[]) => (keys.some((key) => key.startsWith("network/deployed/")) ? durable(this.env.DEPLOY, "network", (d) => d.changed()).catch(() => {}) : undefined);
+    const deployChanged = (keys: string[]) => {
+      if (!keys.some((key) => key.startsWith("network/deployed/"))) return undefined;
+      clearDeployCache();
+      return durable(this.env.DEPLOY, "network", (d) => d.changed()).catch(() => {});
+    };
     return {
       transaction: (work) => storage.transactionSync(() => work(sql)),
       bucket: {
@@ -67,7 +71,11 @@ export class SoftDelete extends DurableObject<Env> {
         );
         if ("error" in answer) throw new Error(answer.error);
       },
-      platform: async (what, args, who) => (await platformCall(this.env, what, args, { app: "soft-delete", subject: who.subject, actor: who.actor, caller: who.caller })).value,
+      owns: (subject, who) => owns(this.env, { app: "soft-delete", subject: who.subject, actor: who.actor, caller: who.caller }, subject),
+      hooksCollect: (hook, about, subject, who) =>
+        hooksRun(this.env, "collect", hook, about, { app: "soft-delete", subject, actor: who.actor, caller: who.caller }),
+      ownsNamespace: (name) => ownsNamespace(name),
+      appsDeployed: () => appsDeployed(this.env),
     };
   }
 

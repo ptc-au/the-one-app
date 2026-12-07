@@ -4,7 +4,7 @@
 // listed in `network/workers` under `encryption` is read here.
 // Its rows come from the bucket by `apps_move_data`, as an app's Actor's do (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { platformCall } from "../platform.ts";
+import { owns } from "../platform.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { dumpMove } from "../actor/move.js";
 import { moved, Snapshots } from "../snapshots.ts";
@@ -43,8 +43,7 @@ export class Encryption extends DurableObject<Env> {
   /** What the tools ask of the world, for a call by `actor` for `subject`. */
   #deps(subject: string | null, actor: string | null, caller: ServiceCall["caller"]): Deps {
     const { env } = this;
-    const platform = async (what: string, args: Record<string, unknown>) =>
-      (await platformCall(env, what, args, { app: "encryption", subject, actor, caller })).value;
+    const whose = { app: "encryption", subject, actor, caller };
     return {
       transaction: (work) => this.ctx.storage.transactionSync(() => work({ exec: this.#snapshots.sql() })),
       edge: async () => {
@@ -56,7 +55,7 @@ export class Encryption extends DurableObject<Env> {
         return read ? { chosen: JSON.parse(read.text) as Chosen, tag: read.tag } : null;
       },
       keep: (artifact, tag, choice) => writeBlob(env, `${artifact}/keys/chosen`, JSON.stringify(choice), tag),
-      owns: async (of) => (await platform("owns", { subject: of })) === true,
+      owns: (of) => owns(env, whose, of),
       said: (name, attributes) => console.log(JSON.stringify({ telemetry: { name, attributes } })),
       backupEdgeSecret: async (xWing, signer, check) => {
         if (!env.WHO?.wrapEdgeSecret) throw new Error("Sign-In Worker does not support wrapEdgeSecret yet.");

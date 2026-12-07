@@ -13,7 +13,8 @@ import { randomBytes } from "@noble/hashes/utils.js";
 import { cachedDevice, keepDevice, networkApp, readBlob } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { front, METHODS as FRONTED, NOBODY } from "./front.ts";
-import { ownerOfApp, platformCall } from "../platform.ts";
+import { blobsPlatformOp, cachedDeployedApp, ownerOfApp } from "../platform.ts";
+import { systemGrantFor } from "../system.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import * as shape from "./shape.ts";
@@ -400,7 +401,7 @@ async function webhook(request: Request, env: Env, url: URL, _ctx: ExecutionCont
     return new Response("There's no webhook at this address", { status: 404 });
   }
 
-  const built = await durable(env.DEPLOY, "network", (d) => (d as unknown as { app(name: string): Promise<Built | null> }).app(app));
+  const built = await cachedDeployedApp(env, app);
   const trigger = built?.described?.triggers.find((t) => t.kind === "webhook" && t.name === hooked!.name);
   const exportName = typeof trigger?.export === "string" ? trigger.export : null;
   if (!built || !exportName) return new Response(`${app} has no webhook ${hooked.name}`, { status: 404 });
@@ -414,7 +415,21 @@ async function webhook(request: Request, env: Env, url: URL, _ctx: ExecutionCont
   const answer = (await durable(
     env.ACTORS,
     `${app}/${actorName}`,
-    (a) => a.run({ app, code: built.code, name: actorName, prefix: "", export: exportName, args: payload, subject: owner, caller }) as unknown as Promise<Answer>,
+    (a) =>
+      a.run({
+        app,
+        owner: built.owner,
+        own: typeof built.described?.app.own === "string" ? built.described.app.own : undefined,
+        code: built.code,
+        ui: built.ui,
+        trusted: built.trusted,
+        name: actorName,
+        prefix: "",
+        export: exportName,
+        args: payload,
+        subject: owner,
+        caller,
+      }) as unknown as Promise<Answer>,
     { repeat: false },
   ).catch((error: Error): Answer => ({ error: error.message }))) as Answer;
 
@@ -575,15 +590,33 @@ async function platformed(env: Env, call: Call, device: string, client?: { user?
   const params = (call.params ?? {}) as Record<string, unknown>;
   const app = String(params.app ?? "");
   const what = String(params.what ?? "");
-  if (!CORE_SERVICES.includes(app)) {
-    const built = await durable(env.DEPLOY, "network", (d) => (d as unknown as { app(name: string): Promise<unknown> }).app(app));
+  let descriptor;
+  if (CORE_SERVICES.includes(app)) {
+    descriptor = { owner: "network", code: "", ui: "", trusted: true, system: true };
+  } else {
+    const built = await cachedDeployedApp(env, app);
     if (!built) return Response.json(shape.error(call.id, -32000, `There's no app ${app} on this network`));
+    const grant = await systemGrantFor(env, built);
+    descriptor = {
+      owner: built.owner,
+      ...(typeof built.described?.app.own === "string" && { own: built.described.app.own }),
+      code: built.code,
+      ui: built.ui,
+      trusted: built.trusted,
+      system: grant.system,
+    };
   }
   const meta = (params._meta ?? {}) as Record<string, unknown>;
   const subject = typeof meta.subject === "string" ? meta.subject : user;
   const body = typeof params.body === "string" ? Uint8Array.fromBase64(params.body) : undefined;
   try {
-    const res = await platformCall(env, what, params.args ?? {}, { app, subject, actor: user, caller: { kind: "person", user, device }, device }, body);
+    const res = await blobsPlatformOp(
+      env,
+      { app, subject, actor: user, caller: { kind: "person", user, device }, device, descriptor },
+      what,
+      (params.args ?? {}) as Record<string, any>,
+      body,
+    );
     const bytes = res.body ?? (res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : undefined);
     return Response.json(shape.reply(call.id, { value: res.value, ...(bytes !== undefined && { body: bytes.toBase64() }) }));
   } catch (error) {

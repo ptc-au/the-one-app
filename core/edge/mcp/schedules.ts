@@ -67,7 +67,20 @@ export class Schedules extends DurableObject<Env> {
   async #call(app: Built, trigger: Record<string, any>) {
     const [subject, caller] = trigger.permissions == null ? [app.owner, { kind: "housekeeping", permissions: [] }] : [null, { kind: "housekeeping", permissions: trigger.permissions }];
     const name = app.described!.app.own === "network" ? "network" : (subject ?? "network");
-    const call = { app: app.name, code: app.code, name, prefix: "", export: trigger.export, args: {}, subject, caller };
+    const call = {
+      app: app.name,
+      owner: app.owner,
+      own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
+      code: app.code,
+      ui: app.ui,
+      trusted: app.trusted,
+      name,
+      prefix: "",
+      export: trigger.export,
+      args: {},
+      subject,
+      caller,
+    };
     const began = Date.now();
     const trace = `00-${hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
     let error: string | undefined;

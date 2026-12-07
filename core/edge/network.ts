@@ -5,6 +5,7 @@ import { AwsClient } from "aws4fetch";
 import * as bucket from "./bucket.ts";
 import { bumpAccessStamp, currentAccessStamp, onAccessChange, syncAccessStamp, withAccessScope } from "./access.ts";
 import { durable } from "./durable.ts";
+import { LruCache } from "./lru.ts";
 import { front } from "./mcp/front.ts";
 import { originOf } from "./platform.ts";
 import { presence } from "./relay/common.ts";
@@ -170,22 +171,16 @@ const DEVICE_TTL = 5 * 60_000;
 const LIST_TTL = 5 * 60_000;
 const CACHE_CAP = 500;
 
-const deviceCache = new Map<string, { value: CachedWho; until: number }>();
+const deviceCache = new LruCache<string, CachedWho>(CACHE_CAP);
 let ownersCache: { value: string[]; until: number } | undefined;
-const devicesCache = new Map<string, { value: ListedWhoDevice[]; until: number }>();
-const deviceBlobCache = new Map<string, { value: Record<string, unknown>; until: number }>();
+const devicesCache = new LruCache<string, ListedWhoDevice[]>(CACHE_CAP);
+const deviceBlobCache = new LruCache<string, Record<string, unknown>>(CACHE_CAP);
 
 onAccessChange(() => {
   deviceCache.clear();
   ownersCache = undefined;
   devicesCache.clear();
 });
-
-function prune<V>(map: Map<string, { value: V; until: number }>, now: number) {
-  if (map.size <= CACHE_CAP) return;
-  for (const [k, v] of map) if (v.until <= now) map.delete(k);
-  if (map.size > CACHE_CAP) map.clear();
-}
 
 /** Looks up which user owns `device` via `WHO.device`, cached per isolate while the global access stamp matches. */
 export async function cachedDevice(env: Env, origin: string, device: string): Promise<CachedWho | null> {
@@ -194,13 +189,12 @@ export async function cachedDevice(env: Env, origin: string, device: string): Pr
   const now = Date.now();
   const key = `${origin}\0${device}`;
   if (stamp !== null) {
-    const hit = deviceCache.get(key);
-    if (hit && hit.until > now) return hit.value;
+    const hit = deviceCache.get(key, now);
+    if (hit !== undefined) return hit;
   }
   const found = await env.WHO.device(origin, device);
   if (found && stamp !== null && currentAccessStamp() === stamp) {
-    prune(deviceCache, now);
-    deviceCache.set(key, { value: found, until: now + DEVICE_TTL });
+    deviceCache.set(key, found, now + DEVICE_TTL);
   }
   return found;
 }
@@ -225,13 +219,12 @@ export async function cachedDevices(env: Env, user?: string): Promise<ListedWhoD
   const now = Date.now();
   const key = user ?? "";
   if (stamp !== null) {
-    const hit = devicesCache.get(key);
-    if (hit && hit.until > now) return hit.value;
+    const hit = devicesCache.get(key, now);
+    if (hit !== undefined) return hit;
   }
   const found = (await env.WHO.devices(user)) ?? [];
   if (stamp !== null && currentAccessStamp() === stamp) {
-    prune(devicesCache, now);
-    devicesCache.set(key, { value: found, until: now + LIST_TTL });
+    devicesCache.set(key, found, now + LIST_TTL);
   }
   return found;
 }
@@ -239,15 +232,14 @@ export async function cachedDevices(env: Env, user?: string): Promise<ListedWhoD
 /** Reads `<user>/devices/<device>` metadata blob, cached per isolate for 5 minutes. */
 export async function cachedDeviceBlob(env: Env, key: string): Promise<Record<string, unknown>> {
   const now = Date.now();
-  const hit = deviceBlobCache.get(key);
-  if (hit && hit.until > now) return hit.value;
+  const hit = deviceBlobCache.get(key, now);
+  if (hit !== undefined) return hit;
   let value: Record<string, unknown> = {};
   try {
     const raw = await readBlob(env, key);
     if (raw) value = JSON.parse(raw.text) as Record<string, unknown>;
   } catch {}
-  prune(deviceBlobCache, now);
-  deviceBlobCache.set(key, { value, until: now + DEVICE_TTL });
+  deviceBlobCache.set(key, value, now + DEVICE_TTL);
   return value;
 }
 
@@ -267,15 +259,15 @@ export async function keepDevice(env: Env, user: string, device: string, build: 
   deviceBlobCache.delete(key);
 }
 
-const recordedXWing = new Map<string, string>();
+const recordedXWing = new LruCache<string, string>(CACHE_CAP);
 
 /** Persists a device's verified X-Wing public key in `<user>/devices/<device>`, at most once per isolate per key. */
 export async function keepDeviceXWing(env: Env, user: string, device: string, xWing: string) {
   const key = `${user}/devices/${device}`;
-  if (recordedXWing.get(key) === xWing) return;
+  if (recordedXWing.get(key, 0) === xWing) return;
   const cached = await cachedDeviceBlob(env, key);
   if (cached.x_wing === xWing) {
-    recordedXWing.set(key, xWing);
+    recordedXWing.set(key, xWing, Infinity);
     return;
   }
   const was = await readBlob(env, key);
@@ -285,7 +277,7 @@ export async function keepDeviceXWing(env: Env, user: string, device: string, xW
     await writeBlob(env, key, JSON.stringify(kept), was?.tag ?? null);
     deviceBlobCache.delete(key);
   }
-  recordedXWing.set(key, xWing);
+  recordedXWing.set(key, xWing, Infinity);
 }
 
 export async function networkApp(env: Env, app: string, name: string): Promise<string | null> {
