@@ -76,17 +76,9 @@ pub(super) fn launcher_closed(id: WindowId) {
     }
 }
 
-/// A phone's launcher that didn't open is its page's, which says why, with Try Again, or Reload where it `crashed`.
-#[cfg(mobile)]
-pub(super) async fn unopened_launcher(_: &str, why: String, crashed: bool) -> Option<WindowId> {
-    computer::unopened(why, crashed);
-    None
-}
-
-/// The launcher's panel in place of one whose page didn't open, or `crashed` once it had: its problem box, with Try
+/// The launcher's window in place of one whose page didn't open, or `crashed` once it had: its problem box, with Try
 /// Again, or Reload where it crashed, on the client's own page (`UNOPENED`), or where that can't be drawn either, why
-/// in words alone; where this computer's native windows can't start, none.
-#[cfg(not(mobile))]
+/// in words alone; where this device's native windows can't start, none.
 pub(super) async fn unopened_launcher(entrypoint: &str, why: String, crashed: bool) -> Option<WindowId> {
     let name = named(entrypoint, None).await;
     let said = if crashed { format!("{name} stopped working: {why}") } else { format!("{name} didn't open: {why}") };
@@ -102,10 +94,13 @@ pub(super) async fn unopened_launcher(entrypoint: &str, why: String, crashed: bo
                 app_id: ::client::identifier().to_owned(),
                 size: Size { width: Pixels(computer::SIZE.width as f32), height: Pixels(computer::SIZE.height as f32) },
                 tag: json!({}),
-                panel: Some(computer::CORNER as f32),
+                panel: (!Native::phone()).then_some(computer::CORNER as f32),
+                #[cfg(not(mobile))]
                 places: Some(computer::places()),
+                #[cfg(mobile)]
+                places: None,
                 frame: None,
-                root: false,
+                root: Native::phone(),
                 icon: None,
                 owner: None,
                 snapshot: None,
@@ -121,38 +116,46 @@ pub(super) async fn unopened_launcher(entrypoint: &str, why: String, crashed: bo
     id
 }
 
-/// The launcher's panel `old`, whose page failed as it started, or `crashed` once it had, replaced by one with its
-/// problem box (`unopened_launcher`), which shows if it was showing. The old one goes first.
-#[cfg(not(mobile))]
+/// The launcher's window `old`, whose page failed as it started, or `crashed` once it had, replaced by one with its
+/// problem box (`unopened_launcher`). On desktop, `old` closes first and the replacement shows if it was showing; on
+/// mobile, the replacement opens before `old` closes (via `phone::native`) so iOS's scene always keeps a window.
 pub(super) fn replace_launcher(entrypoint: String, why: String, crashed: bool, old: Option<WindowId>) {
-    let (showing_to, showing) = tokio::sync::oneshot::channel();
-    if let (Some(old), Ok(native)) = (old, Native::get()) {
-        native.run(move |windows| {
-            let _ = showing_to.send(windows.showing(old));
-            close_window(windows, old);
+    #[cfg(mobile)]
+    {
+        let _ = old;
+        crate::spawn(async move {
+            computer::native(unopened_launcher(&entrypoint, why, crashed).await);
         });
     }
-    crate::spawn(async move {
-        let showing = showing.await.unwrap_or(false);
-        computer::native(unopened_launcher(&entrypoint, why, crashed).await);
-        if showing {
-            computer::summon();
+    #[cfg(not(mobile))]
+    {
+        let (showing_to, showing) = tokio::sync::oneshot::channel();
+        if let (Some(old), Ok(native)) = (old, Native::get()) {
+            native.run(move |windows| {
+                let _ = showing_to.send(windows.showing(old));
+                close_window(windows, old);
+            });
         }
-    });
+        crate::spawn(async move {
+            let showing = showing.await.unwrap_or(false);
+            computer::native(unopened_launcher(&entrypoint, why, crashed).await);
+            if showing {
+                computer::summon();
+            }
+        });
+    }
 }
 
-/// What a computer's launcher shows in place of the Home Screen, on a page of the client's own: why the Home Screen's
-/// page didn't open, with Try Again; where the device signs in, while it isn't in its network; or Update Required,
-/// while its servers say this program is behind them.
+/// What the launcher shows in place of the Home Screen, on a page of the client's own: why the Home Screen's page
+/// didn't open, with Try Again; where the device signs in, while it isn't in its network; or Update Required, while
+/// its servers say this program is behind them.
 pub(crate) enum Instead {
     Unopened(Unopened),
     SignIn,
     Behind,
 }
 
-/// Opens the launcher, put away until it's summoned, with `instead` in place of the Home Screen. → its window, once
-/// it's open.
-#[cfg(not(mobile))]
+/// Opens the launcher with `instead` in place of the Home Screen. → its window, once it's open.
 pub(crate) async fn launcher_instead(instead: Instead) -> Option<WindowId> {
     let entrypoint = match &instead {
         Instead::Unopened(unopened) => unopened.entrypoint.clone(),

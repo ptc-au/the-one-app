@@ -15,5 +15,4 @@ Android needs an Android SDK and its NDK (`ANDROID_HOME`, `NDK_HOME`), and iPhon
 Rust's iOS targets, signed by an Apple team (`APPLE_DEVELOPMENT_TEAM`). Their projects are `gen/android` and
 `gen/apple`. The iPhone's is `gen/apple/project.yml`: `./generate` there makes `app.xcodeproj` from it with
 `xcodegen`, which the build uses as it's committed. GitHub's macOS runner builds it (`.github/workflows/iphone.yml`).
-`xcrun devicectl device install app` puts what's built in `gen/apple/build/arm64` on a paired iPhone, and `--target
-aarch64-sim --debug` builds it for the simulator.
+`xcrun devicectl device install app` puts what's built in `gen/apple/build/app_iOS.xcarchive/Products/Applications/` on a paired iPhone, and `xcodebuild -sdk iphonesimulator` builds it for the simulator.

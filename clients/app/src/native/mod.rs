@@ -32,6 +32,8 @@ use url::Url;
 
 #[cfg(not(mobile))]
 use crate::computer;
+#[cfg(mobile)]
+use crate::phone as computer;
 
 mod channel;
 mod inspector;
@@ -65,6 +67,7 @@ enum Asked {
 /// Opens `entrypoint`'s window here if its page is of a version this program speaks, at `link`, for
 /// `subject`. → whether it did; if not, it opens in a web view, as it needs a newer host. One that should have and
 /// didn't is an error, which Telemetry hears too, for whoever opened it to show.
+#[cfg(not(mobile))]
 pub(crate) async fn open(entrypoint: &str, subject: Option<&str>, link: &str, icon: Option<Bounds<f32>>) -> Result<bool, String> {
     open_at(Instant::now(), entrypoint, subject, link, icon).await
 }
@@ -339,6 +342,7 @@ enum Kind {
     Unopened(Unopened),
     /// An app's menu bar extra's page, in a panel under its icon (`computer::menu_bar`), which tells whoever opens it
     /// its window.
+    #[cfg_attr(mobile, allow(dead_code))]
     MenuBarExtra(Option<tokio::sync::oneshot::Sender<Option<WindowId>>>),
 }
 
@@ -563,8 +567,7 @@ fn options(kind: &Kind, entrypoint: &str, subject: Option<&str>, name: &str) -> 
 /// What a window of `kind` does as things happen to it (`Event`), over its page's channel `to`.
 fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: Option<&str>, link: &str, window: &Arc<OnceLock<WindowId>>, started: Instant) -> impl FnMut(Event) + 'static {
     let launcher = matches!(kind, Kind::Launcher(..));
-    // A launcher whose page fails as it starts has its problem box in its place, in a panel of its own.
-    #[cfg(not(mobile))]
+    // A launcher whose page fails as it starts has its problem box in its place.
     let launcher_page = matches!(kind, Kind::Launcher(_, None));
     // An app's own window, which says why in a window of the client's own if its page doesn't start (`unopened`).
     let app_window = matches!(kind, Kind::App(_));
@@ -604,9 +607,8 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 // first summoned and put away, as after every reload of the Home Screen (PTC's Mac, 26 Nov). A menu
                 // bar extra's panel is never put away: its page keeps its item, so its views keep asking again.
                 visible(&shown, &to, !launcher || Native::phone());
-                // The device hears its person's notifications once their home is on screen, as the web
-                // launcher's page has it (`listen`).
-                if launcher {
+                // The device hears its person's notifications once their home is on screen.
+                if launcher_page {
                     let _ = to.send(json!({"id": "listen", "command": "listen", "args": {}}));
                 }
                 crate::memory::changed();
@@ -662,6 +664,8 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             Event::Background(now) => {
                 crate::memory::background(now);
                 crate::memory::changed();
+                #[cfg(mobile)]
+                crate::phone::background(now);
             }
             // A frozen page's views ask nothing as servers say what changed, and ask again as it's resumed, as a window
             // put away's do.
@@ -680,6 +684,8 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             Event::Calling(calling) => {
                 #[cfg(not(mobile))]
                 crate::updater::calling(&opening_view, calling);
+                #[cfg(mobile)]
+                let _ = calling;
             }
             Event::Focused => {
                 #[cfg(not(mobile))]
@@ -720,17 +726,11 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
             Event::Crashed(why) => {
                 eprintln!("{entrypoint} crashed: {why}");
                 crate::report(json!({"name": "one.client.native.crash", "error": why, "attributes": {"one.view": app}}));
-                #[cfg(not(mobile))]
                 if launcher_page {
                     return replace_launcher(entrypoint.clone(), why, true, shown.get().copied());
                 }
-                #[cfg(not(mobile))]
                 if launcher {
                     return computer::reload_native();
-                }
-                #[cfg(mobile)]
-                if launcher {
-                    return computer::unopened(why, true);
                 }
                 close(&shown);
                 if menu_bar {
@@ -740,16 +740,15 @@ fn events(kind: &Kind, to: &UnboundedSender<Value>, entrypoint: &str, subject: O
                 self::unopened(entrypoint.clone(), subject.clone(), link.clone(), why, true);
             }
             // A window whose page didn't start says so, and Telemetry hears why: an app's in the client's own
-            // window with its problem box in its place (`unopened`), and a phone's launcher is then its page's.
+            // window with its problem box in its place (`unopened`).
             Event::Failed(why) => {
                 reported(&entrypoint, started, &why);
-                #[cfg(mobile)]
-                if launcher {
-                    computer::unopened(why.clone(), false);
-                }
-                #[cfg(not(mobile))]
                 if launcher_page {
                     replace_launcher(entrypoint.clone(), why, false, shown.get().copied());
+                    return;
+                }
+                if launcher {
+                    computer::reload_native();
                     return;
                 }
                 if app_window {
@@ -955,86 +954,90 @@ const BAR: (f64, f64) = (52.0, 12.0);
 #[cfg(mobile)]
 const BAR: (f64, f64) = (0.0, 0.0);
 
-/// What a native window asks of a computer's launcher (`crate::computer`), as a phone has it: its Home Screen is under
-/// every app's window, so Home closes them; a `one:` link opens in its page; and it has no launcher panel to size or
-/// put away. Its launcher is its root window, where it's drawn natively (`launcher`), or else its page's.
 #[cfg(mobile)]
-pub(crate) mod computer {
-    pub struct Size {
-        pub width: f64,
-        pub height: f64,
+fn percent_decode(segment: &str) -> String {
+    let bytes = segment.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
     }
-    pub const SIZE: Size = Size { width: 0.0, height: 0.0 };
-    pub const MENU_BAR_EXTRA: Size = Size { width: 0.0, height: 0.0 };
-    pub const CORNER: f64 = 0.0;
+    String::from_utf8_lossy(&out).into_owned()
+}
 
-    /// Opens the launcher's page `entrypoint` as the root window, under every app's (`super::launcher_window`). → why
-    /// not, if it didn't: its page says so, with Try Again.
-    pub async fn open(entrypoint: String) -> Result<(), String> {
-        match super::opening(&entrypoint).await? {
-            Some(_) => Ok(()),
-            None => Err("its window closed as it opened".to_owned()),
+/// Resolves a network Universal/App Link path (`/<app>/...` with optional `?query` and `#hash`) into a `one:` link
+/// (`<app>#<tool>&...`), matching `linkOf` in `clients/web/page/path.js` against `tools/list`.
+#[cfg(mobile)]
+async fn resolve_path(raw: &str, subject: Option<&str>) -> Option<String> {
+    let (path_and_query, _hash) = raw.split_once('#').map_or((raw, ""), |(a, b)| (a, b));
+    let (pathname, search) = path_and_query.split_once('?').map_or((path_and_query, ""), |(a, b)| (a, b));
+    let decoded: Vec<String> = pathname.split('/').filter(|part| !part.is_empty()).map(percent_decode).collect();
+    let app = decoded.first()?.as_str();
+    let place = &decoded[1..];
+    let mut query: Vec<(String, String)> = url::form_urlencoded::parse(search.as_bytes()).map(|(k, v)| (k.into_owned(), v.into_owned())).collect();
+
+    let params = match subject {
+        Some(subject) => json!({"_meta": {"subject": subject}}),
+        None => json!({}),
+    };
+    let tools = crate::request("main".to_owned(), "tools/list".to_owned(), params)
+        .await
+        .ok()
+        .and_then(|res| res["tools"].as_array().cloned())
+        .unwrap_or_default();
+
+    fn arg_name(part: &str) -> Option<&str> {
+        let inner = part.strip_prefix('{')?.strip_suffix('}')?;
+        (!inner.is_empty() && inner.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')).then_some(inner)
+    }
+
+    let mut best: Option<(String, Vec<String>, usize)> = None;
+    for tool in &tools {
+        let Some(name) = tool["name"].as_str() else { continue };
+        let Some(short) = name.strip_prefix(&format!("{app}_")) else { continue };
+        let Some(path) = tool["_meta"]["path"].as_str() else { continue };
+        let parts: Vec<String> = path.split('/').filter(|p| !p.is_empty()).map(str::to_owned).collect();
+        if parts.len() != place.len() {
+            continue;
+        }
+        if !parts.iter().enumerate().all(|(i, part)| arg_name(part).is_some() || part == &place[i]) {
+            continue;
+        }
+        let exact = parts.iter().filter(|part| arg_name(part).is_none()).count();
+        if best.as_ref().is_none_or(|(_, _, prev)| exact > *prev) {
+            best = Some((short.to_owned(), parts, exact));
         }
     }
 
-    /// Hides the launcher's root window while the page shows an app over it, which it draws itself, or shows it.
-    pub fn shown(shown: bool) {
-        let Some((id, _)) = super::launcher_window() else { return };
-        if let Ok(native) = renderer::platform::Native::get() {
-            native.run(move |windows| windows.hide(id, !shown));
+    if let Some((tool_name, parts, _)) = best {
+        for (i, part) in parts.iter().enumerate() {
+            if let Some(arg) = arg_name(part) {
+                query.retain(|(k, _)| k != arg);
+                query.push((arg.to_owned(), place[i].clone()));
+            }
         }
+        let qs: String = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&query).finish();
+        return Some(if qs.is_empty() { format!("{app}#{tool_name}") } else { format!("{app}#{tool_name}&{qs}") });
     }
-
-    /// Home: every app's window closes, and the launcher's stays.
-    pub fn summon() {
-        let launcher = super::launcher_window().map(|(_, entrypoint)| format!("|{entrypoint}"));
-        crate::hosts::close_all_but(launcher.as_deref());
-    }
-
-    pub fn again(link: Option<String>) {
-        if let Some(opens) = link.and_then(|link| crate::link(&link)) {
-            crate::app().shell.emit("open", serde_json::json!(opens));
-        }
-    }
-
-    pub fn hide(_: bool) {}
-    pub fn resize(_: Option<f64>, _: Option<f64>) {}
-
-    /// Behind its servers, its window closes, and the page says Update Required.
-    pub fn behind() {
-        close();
-        crate::app().shell.emit("launcher", serde_json::json!({"native": false, "behind": true}));
-    }
-
-    /// The launcher's page didn't open after all, as `why` says, or `crashed` once it had: its window closes, and the
-    /// page says so in its place, with Try Again, or Reload where it crashed.
-    pub fn unopened(why: String, crashed: bool) {
-        close();
-        eprintln!("the launcher's window is gone, and its page says why: {why}");
-        crate::app().shell.emit("launcher", serde_json::json!({"native": false, "why": why, "crashed": crashed}));
-    }
-
-    /// Its page was updated, or its window closed: it opens again, or its page says why it didn't (`unopened`).
-    pub fn reload_native() {
-        let Some(entrypoint) = close() else { return };
-        crate::spawn(async move {
-            super::launcher(&entrypoint).await;
-        });
-    }
-
-    /// Closes the launcher's window. → its page.
-    fn close() -> Option<String> {
-        let (id, entrypoint) = super::launcher_window()?;
-        if let Ok(native) = renderer::platform::Native::get() {
-            native.run(move |windows| super::close_window(windows, id));
-        }
-        Some(entrypoint)
+    let qs: String = url::form_urlencoded::Serializer::new(String::new()).extend_pairs(&query).finish();
+    if place.is_empty() && qs.is_empty() {
+        Some(app.to_owned())
+    } else if qs.is_empty() {
+        Some(format!("{app}#{}", place.join("/")))
+    } else {
+        Some(format!("{app}#{}&{qs}", place.join("/")))
     }
 }
 
-/// Opens what a `one:` link from the launcher says, `<app>[/<page>][#<fragment>]`, for `subject`, in its own window,
-/// and puts the launcher away, as the web launcher's page does (`go` in client.js): an app by its name opens its first
-/// page, as its app lists it last; the launcher's own app brings it forward.
+/// Opens what a `one:` link says (`<app>[/<page>][#<fragment>]`), for `subject`, in its own window.
 #[cfg(not(mobile))]
 pub(crate) async fn go(link: String, subject: Option<String>) {
     let began = Instant::now();
@@ -1059,21 +1062,46 @@ pub(crate) async fn go(link: String, subject: Option<String>) {
     }
 }
 
-/// Opens an app directly in Rust on mobile when tapped from the native launcher, bypassing the hidden WebView.
-/// Falls back to emitting `"go"` to `client.js` only if the page needs an iframe or a newer runtime version.
+/// Opens an app or `/path` Universal/App Link directly in Rust on mobile.
 #[cfg(mobile)]
-pub(crate) async fn go_mobile(started: Instant, link: String, subject: Option<String>, icon: Option<Bounds<f32>>, raw_from: Value) {
-    let (entrypoint, fragment) = link.split_once('#').map_or((link.as_str(), None), |(page, fragment)| (page, Some(fragment)));
-    let page = match entrypoint.contains('/') {
-        true => Some(entrypoint.to_owned()),
-        false => first(entrypoint, subject.as_deref()).await,
+pub(crate) async fn go(link: String, subject: Option<String>, icon: Option<Bounds<f32>>) {
+    go_at(Instant::now(), link, subject, icon).await;
+}
+
+/// Same as `go`, measuring open latency from `started` (the tap timestamp).
+#[cfg(mobile)]
+pub(crate) async fn go_at(started: Instant, link: String, subject: Option<String>, icon: Option<Bounds<f32>>) {
+    let resolved = if link.starts_with('/') {
+        let Some(link) = resolve_path(&link, subject.as_deref()).await else {
+            return computer::summon();
+        };
+        link
+    } else {
+        link
+    };
+    let (entrypoint, fragment) = resolved.split_once('#').map_or((resolved.as_str(), None), |(page, fragment)| (page, Some(fragment)));
+    let (page, fragment) = match entrypoint.contains('/') {
+        true => (Some(entrypoint.to_owned()), fragment.map(str::to_owned)),
+        false => match first(entrypoint, subject.as_deref()).await {
+            Some(page) => (Some(page), fragment.map(str::to_owned)),
+            None => match settings_page(subject.as_deref()).await {
+                Some(settings) => {
+                    let app = entrypoint.split('/').next().unwrap_or_default();
+                    let frag = match fragment {
+                        Some(f) if !f.is_empty() => format!("section&app={app}&{f}"),
+                        _ => format!("section&app={app}"),
+                    };
+                    (Some(settings), Some(frag))
+                }
+                None => (None, None),
+            },
+        },
     };
     let Some(page) = page else {
-        let go = json!({"link": link, "subject": subject, "behind": false, "from": raw_from});
-        crate::app().shell.emit("go", go);
-        return;
+        return eprintln!("there's no {entrypoint} to open");
     };
-    if launcher_window().is_some_and(|(_, launcher)| launcher == page) {
+    if computer::is_launcher(&page) {
+        computer::summon();
         if let Some(fragment) = fragment {
             let _ = crate::hosts::open_window(page.clone(), subject, format!("{page}#{fragment}"), None).await;
         }
@@ -1083,13 +1111,19 @@ pub(crate) async fn go_mobile(started: Instant, link: String, subject: Option<St
     match crate::hosts::open_window_at(started, page.clone(), subject.clone(), full_link.clone(), icon).await {
         Ok(true) => {}
         Ok(false) => {
-            let go = json!({"link": link, "subject": subject, "behind": false, "from": raw_from});
-            crate::app().shell.emit("go", go);
+            self::unopened(page, subject, full_link, "this One App doesn't draw its page: it needs a newer One App".to_owned(), false);
         }
         Err(why) => {
             self::unopened(page, subject, full_link, why, false);
         }
     }
+}
+
+/// The Settings app's page (`category == "settings"`), for apps that have no screen of their own.
+#[cfg(mobile)]
+async fn settings_page(subject: Option<&str>) -> Option<String> {
+    let listed = crate::apps(subject.map(str::to_owned)).await.ok()?;
+    pages(&listed).find(|(_, meta)| meta["category"] == "settings").map(|(page, _)| page)
 }
 
 /// Pre-warms the app's resource listing and prefetches any uncached code/assets on pointer-down (`behind: true`).
@@ -1123,41 +1157,4 @@ pub(crate) fn pages(listed: &Value) -> impl Iterator<Item = (String, &Value)> {
         parts.next()?;
         Some((format!("{app}/{}", parts.collect::<Vec<_>>().join("/")), &resource["_meta"]))
     })
-}
-
-/// An iPhone's native windows are tao's, in the event loop Tauri runs: every one of its events goes to them first
-/// (`renderer::platform::ios::event`), and one of theirs goes no further; a job for them wakes the loop.
-#[cfg(target_os = "ios")]
-pub(crate) struct Ios;
-
-#[cfg(target_os = "ios")]
-mod ios {
-    use tauri::EventLoopMessage;
-    use tauri_runtime_wry::tao::event::Event;
-    use tauri_runtime_wry::tao::event_loop::{ControlFlow, EventLoopProxy, EventLoopWindowTarget};
-    use tauri_runtime_wry::{Context, EventLoopIterationContext, Message, Plugin, PluginBuilder, WebContextStore};
-
-    impl PluginBuilder<EventLoopMessage> for super::Ios {
-        type Plugin = super::Ios;
-
-        fn build(self, context: Context<EventLoopMessage>) -> super::Ios {
-            let proxy = context.proxy.clone();
-            renderer::platform::ios::attach(move || drop(proxy.send_event(Message::Task(Box::new(|| {})))));
-            self
-        }
-    }
-
-    impl Plugin<EventLoopMessage> for super::Ios {
-        fn on_event(
-            &mut self,
-            event: &Event<Message<EventLoopMessage>>,
-            event_loop: &EventLoopWindowTarget<Message<EventLoopMessage>>,
-            _: &EventLoopProxy<Message<EventLoopMessage>>,
-            _: &mut ControlFlow,
-            _: EventLoopIterationContext<'_, EventLoopMessage>,
-            _: &WebContextStore,
-        ) -> bool {
-            renderer::platform::ios::event(event, event_loop)
-        }
-    }
 }

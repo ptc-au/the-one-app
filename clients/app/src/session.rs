@@ -18,16 +18,15 @@ use crate::*;
 /// a few ms apart.
 const AGAIN: Duration = Duration::from_secs(2);
 
-/// Once the device is signed in to its network, which it's told only once its views are open (`follows`).
-#[cfg(not(mobile))]
 /// Waits until this device's session is settled: in its network, or signing in, which it is once its client has opened
 /// and asked.
-#[cfg(not(mobile))]
 pub(crate) async fn settled() {
     let mut session = app().start.subscribe();
     let _ = session.wait_for(|now| matches!(now, Some((_, State::SignedIn { .. } | State::SignIn { .. })))).await;
 }
 
+/// Once the device is signed in to its network, which it's told only once its views are open (`follows`).
+#[cfg(not(mobile))]
 pub(crate) async fn signed_in() {
     let mut session = app().start.subscribe();
     let _ = session.wait_for(|now| matches!(now, Some((_, State::SignedIn { .. })))).await;
@@ -328,7 +327,7 @@ pub extern "system" fn Java_app_theone_client_Notifications_wake<'local>(
         Err(error) => return eprintln!("the app's client couldn't start without its window: {error:#}"),
     };
     // Android gives a high-priority message about 10 seconds before it may stop the process.
-    let woken = tauri::async_runtime::block_on(async {
+    let woken = crate::phone::runtime().block_on(async {
         let watching = async {
             let client = open(home).await?;
             let mut state = client.state();
@@ -346,9 +345,9 @@ pub extern "system" fn Java_app_theone_client_Notifications_wake<'local>(
 }
 
 /// The app's folder Android gave as `home`, once the app's Java VM and its application's context, from `context`, are
-/// kept for its native code, as its window would keep them: where its client starts without its window.
+/// kept for its native code (`::client::android_context`).
 #[cfg(target_os = "android")]
-fn without_window(env: &mut jni::JNIEnv, context: &jni::objects::JObject, home: &jni::objects::JString) -> anyhow::Result<std::path::PathBuf> {
+pub(crate) fn attach_android(env: &mut jni::JNIEnv, context: &jni::objects::JObject, home: &jni::objects::JString) -> anyhow::Result<std::path::PathBuf> {
     let application = env.call_method(context, "getApplicationContext", "()Landroid/content/Context;", &[])?.l()?;
     // Kept until the process ends, as what it gives native code has to be.
     let application = env.new_global_ref(application)?;
@@ -356,6 +355,11 @@ fn without_window(env: &mut jni::JNIEnv, context: &jni::objects::JObject, home: 
     unsafe { ::client::started_without_window(vm.cast(), application.as_obj().as_raw().cast()) };
     std::mem::forget(application);
     Ok(String::from(env.get_string(home)?).into())
+}
+
+#[cfg(target_os = "android")]
+fn without_window(env: &mut jni::JNIEnv, context: &jni::objects::JObject, home: &jni::objects::JString) -> anyhow::Result<std::path::PathBuf> {
+    attach_android(env, context, home)
 }
 
 /// What a home-screen widget asks the network (`Widgets.kt`): `method` with `params` (JSON), through the app's client
@@ -374,7 +378,7 @@ pub extern "system" fn Java_app_theone_client_Widgets_request<'local>(
         Ok((without_window(&mut env, &context, &home)?, env.get_string(&method)?.into(), env.get_string(&params)?.into()))
     };
     let answer = match given() {
-        Ok((home, method, params)) => tauri::async_runtime::block_on(widgets::answer(open(home), &method, &params)),
+        Ok((home, method, params)) => crate::phone::runtime().block_on(widgets::answer(open(home), &method, &params)),
         Err(error) => json!({"error": format!("{error:#}")}),
     };
     env.new_string(answer.to_string()).map_or(std::ptr::null_mut(), |answer| answer.into_raw())

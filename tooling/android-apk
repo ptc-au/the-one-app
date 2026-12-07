@@ -107,11 +107,9 @@ with open(f"{decoded}/res/values/strings.xml", "w") as file:
     file.write(strings)
 EOF
 if [[ -f $icon ]]; then
-  (cd "$root/clients/app" && cargo tauri icon "$icon" -o "$work/icons" >/dev/null)
-  # apktool names a density's folder as Android first had it (`mipmap-hdpi-v4`).
   for file in "$work"/decoded/res/mipmap-*/ic_launcher*.png; do
-    folder=$(basename "$(dirname "$file")")
-    cp "$work/icons/android/${folder%-v4}/$(basename "$file")" "$file"
+    size=$(identify -format '%wx%h' "$file")
+    convert "$icon" -resize "${size}!" "$file"
   done
   # The adaptive icon's background is the icon's own colour, at its corner, so its edge doesn't show.
   colour=$(convert "$icon" -format '%[hex:p{0,0}]' info: | cut -c1-6)

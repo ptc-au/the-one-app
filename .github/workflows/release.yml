@@ -33,7 +33,6 @@ permissions:
 env:
   RUST_VERSION: "1.99.1"
   BUN_VERSION: "1.4.4"
-  TAURI_CLI_VERSION: "2.12.4"
   RCODESIGN_VERSION: "0.29.0"
   JSIGN_VERSION: "7.6"
   APKTOOL_VERSION: "2.12.1"
@@ -88,7 +87,7 @@ jobs:
             local target=$1 crate=$2 triple=$3
             {
               echo "$KEY_PUB"
-              INPUT_HASH_EXCLUDE="clients/app/page clients/app/renderer/tests clients/app/renderer/examples core/client/tests core/client/checks core/runtime/tests" \
+              INPUT_HASH_EXCLUDE="clients/app/renderer/tests clients/app/renderer/examples core/client/tests core/client/checks core/runtime/tests" \
                 tooling/input-hash "$crate" "$triple"
               sha256sum core/protocol.json
               if [[ $target == macos-* ]]; then
@@ -101,7 +100,7 @@ jobs:
 
           edge_inputs=$({
             echo "$KEY_PUB"
-            git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web clients/app/page clients/app/tauri.conf.json \
+            git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web \
               ':(glob)apps/*/edge/**' ':(exclude,glob)**/checks/**' ':(exclude,glob)**/*.test.ts' ':(exclude,glob)**/*.md'
             tooling/input-hash clients/web/renderer wasm32-unknown-unknown
           } | sha256sum | cut -d' ' -f1)
@@ -111,7 +110,7 @@ jobs:
           windows_inputs=$(client_inputs windows-x86_64 clients/one x86_64-pc-windows-msvc)
           android_inputs=$(client_inputs android-aarch64 clients/app aarch64-linux-android)
           ios_native_inputs=$({
-            INPUT_HASH_EXCLUDE=clients/app/page tooling/input-hash clients/app aarch64-apple-ios
+            tooling/input-hash clients/app aarch64-apple-ios
             git ls-files -s clients/app/gen/apple core/protocol.json
           } | sha256sum | cut -d' ' -f1)
 
@@ -508,9 +507,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
       - uses: Swatinem/rust-cache@v2
         with:
           key: android-client
@@ -524,7 +520,7 @@ jobs:
         run: |
           set -euo pipefail
           export NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -1)}
-          (cd clients/app && cargo tauri android build --apk --target aarch64)
+          (cd clients/app/gen/android && ./gradlew assembleUniversalRelease -PabiList=arm64-v8a -ParchList=arm64 -PtargetList=aarch64)
           mkdir -p out
           gzip -9 -c clients/app/gen/android/app/build/outputs/apk/universal/release/app-universal-release-unsigned.apk > out/one-android-aarch64.gz
           echo "$INPUTS" > out/one-android-aarch64.inputs
@@ -548,13 +544,9 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-apple-ios
-          components: llvm-tools
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
       - run: brew install xcodegen
       - uses: Swatinem/rust-cache@v2
         with:
@@ -567,7 +559,7 @@ jobs:
         run: |
           set -euo pipefail
           gen/apple/generate
-          cargo tauri ios build --archive-only --no-sign
+          xcodebuild -project gen/apple/app.xcodeproj -scheme app_iOS -configuration release -sdk iphoneos -destination 'generic/platform=iOS' -archivePath gen/apple/build/app_iOS.xcarchive CODE_SIGNING_ALLOWED=NO archive
           mkdir -p "$RUNNER_TEMP/Payload"
           cp -R gen/apple/build/app_iOS.xcarchive/Products/Applications/*.app "$RUNNER_TEMP/Payload/"
           (cd "$RUNNER_TEMP" && zip -qry iphone.zip Payload)
@@ -858,9 +850,6 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: tauri-cli@${{ env.TAURI_CLI_VERSION }}
       - name: Install makeself, ImageMagick, and apktool
         run: |
           sudo apt-get update -qq && sudo apt-get install -y -qq makeself imagemagick
@@ -882,7 +871,7 @@ jobs:
 
           config=$(cat _network/app/tauri.conf.json)
           name=$(jq -r '.productName // "The One App"' <<<"$config")
-          default_id=$(jq -r .identifier clients/app/tauri.conf.json)
+          default_id=$(jq -r .identifier clients/app/app.json)
           apple_id=$(jq -r '.identifier // empty' <<<"$config")
           android_pkg=$(jq -s '.[0] * (.[1] // {}) | .identifier // "app.theone.client"' -r _network/app/tauri.conf.json $([[ -f _network/app/tauri.android.conf.json ]] && echo _network/app/tauri.android.conf.json))
 

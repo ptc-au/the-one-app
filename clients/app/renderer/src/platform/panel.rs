@@ -102,6 +102,16 @@ impl Windows {
         self.release_text();
     }
 
+    /// Shows or hides the system status bar for window `id` (iOS Home Screen editing).
+    pub fn set_status_bar(&mut self, id: WindowId, shown: bool) {
+        #[cfg(target_os = "ios")]
+        if let Some(window) = self.windows.get(&id) {
+            window.parts[0].native.set_status_bar(shown);
+        }
+        #[cfg(not(target_os = "ios"))]
+        let _ = (id, shown);
+    }
+
     /// Whether panel `id` is showing, or was until something else took the keyboard just now: a click on Windows'
     /// notification-area icon, which toggles it, first gives the keyboard to the taskbar, so the click that would put
     /// it away would show it again.

@@ -13,7 +13,7 @@ import { XWing } from "@hpke/hybridkem-x-wing"
 import { ed25519 } from "@noble/curves/ed25519.js"
 import { bytesToHex as hex } from "@noble/curves/utils.js"
 import { get, set } from "idb-keyval"
-import { pathOf } from "../app/page/path.js"
+import { pathOf } from "./page/path.js"
 
 const worker = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self))
 

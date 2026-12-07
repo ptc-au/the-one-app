@@ -66,9 +66,6 @@ pub(crate) enum Told {
     Resize(Option<f64>, Option<f64>),
     /// Opens it again, as the device's session starts again, or its page was updated.
     Reload,
-    /// The network's newer page was loaded in place (`page`): the launcher opens again on it where it shows a page of
-    /// the client's own, which draws with its UI library.
-    Page,
     /// Takes the launcher's shortcut, as this app comes to have it among the computer's (`shortcut`); with how many
     /// times it was asked before.
     Shortcut(u32),
@@ -163,13 +160,6 @@ pub(crate) fn talks() {
 /// The native launcher's page was updated: it opens again, on its new version.
 pub(crate) fn reload_native() {
     tell(Told::Reload)
-}
-
-/// The network's newer page was loaded in place (`page::load`), whose UI library the client's own pages draw with:
-/// each opened from now on is on it, and the launcher opens again where it shows one. An app's page draws with its
-/// own server's UI library, so its window has nothing to reload.
-pub(crate) fn page() {
-    tell(Told::Page)
 }
 
 /// The Home Screen's page, as this user's apps list it (`<app>/<page>`), once the native launcher has looked.
@@ -354,8 +344,6 @@ pub fn run() {
         Err(error) => return eprintln!("{error:#}"),
     };
     keep_log(&home);
-    // The network's page it keeps, whose UI library its own pages draw with (`page`).
-    crate::page::load(&home);
     // Started again by itself as it updates (`restart`), it's the app once the program before has ended (`handed`).
     // What it starts isn't started again.
     let restarted = std::env::var_os("ONE_RESTARTED").is_some();
@@ -720,7 +708,6 @@ fn launcher(home: std::path::PathBuf, restarted: bool, link: Option<String>, sta
                     _ => crate::spawn(prepare()),
                 }
             }
-            Event::UserEvent(Told::Page) if shows != Shows::Home => tell(Told::Reload),
             // The Home Screen opens a link to an app in that app's window; until it's open, the link waits for it.
             Event::UserEvent(Told::Open(link)) if native.is_some() && shows == Shows::Home => crate::spawn(crate::native::go(link, None)),
             Event::UserEvent(Told::Open(link)) => *OPENED.lock().expect("nothing panics holding it") = Some(link),

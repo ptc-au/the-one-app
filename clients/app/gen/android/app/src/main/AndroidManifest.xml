@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools">
-    <!-- The browsers, which Links.kt hands a link to. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- The browsers, which Links.kt and MainActivity.openUrl hand web links to. -->
     <queries>
         <intent>
             <action android:name="android.intent.action.VIEW" />
@@ -9,6 +9,7 @@
         </intent>
     </queries>
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- The app installs its network's newer APK of itself, from Android 12 without asking (Updates.kt). -->
@@ -39,21 +40,13 @@
                 <!-- On Android TV's home, as its banner. -->
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
-            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
-            <intent-filter >
+            <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
-                <!-- ChromeOS ARC++ uses a different action for deep links -->
                 <action android:name="org.chromium.arc.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="one" />
-                
-                
-                
-                
-                
             </intent-filter>
-            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
         <!-- The network's links, which `tooling/android-apk` puts its filters on: the app opens those that open in it, and
@@ -65,9 +58,7 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
 
-        <!-- FCM's messages go to the app's own service, which opens each before it shows, in place of the push
-             plugin's, which shows only what arrives in the clear. -->
-        <service android:name="app.tauri.notification.TauriFirebaseMessagingService" tools:node="remove" />
+        <!-- FCM's messages go to the app's own service, which decrypts each notification before showing it. -->
         <service android:name=".Notifications" android:exported="false">
             <intent-filter>
                 <action android:name="com.google.firebase.MESSAGING_EVENT" />
@@ -102,21 +93,6 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
             </intent-filter>
-            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
-            <intent-filter >
-                <action android:name="android.intent.action.VIEW" />
-                <!-- ChromeOS ARC++ uses a different action for deep links -->
-                <action android:name="org.chromium.arc.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="one" />
-                
-                
-                
-                
-                
-            </intent-filter>
-            <!-- DEEP LINK PLUGIN. AUTO-GENERATED. DO NOT REMOVE. -->
         </activity>
 
         <!-- Fetches the text recognizer's model (`detectText`) as the app installs, through Google Play services. -->

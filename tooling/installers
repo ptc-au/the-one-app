@@ -98,7 +98,7 @@ linux() {
       <<<"$linux" >"$work/linux/network"
     cp "$root/clients/app/install.sh" "$work/linux/install"
     makeself --quiet --nox11 --noprogress "$work/linux" "$work/$file" "$name" ./install "$command" \
-      "$(jq -r --arg one "$(jq -r .identifier "$root/clients/app/tauri.conf.json")" '.identifier // $one' <<<"$linux")"
+      "$(jq -r --arg one "$(jq -r .identifier "$root/clients/app/app.json")" '.identifier // $one' <<<"$linux")"
     one software-update publish_installer --platform linux --name "$file" --build "$build" --file-from "$work/$file" >/dev/null
     echo "linux: published $file, $build"
   fi
@@ -121,7 +121,7 @@ mac() {
 # it is, its team's and its bundle identifier as Tauri's config says it, which trusts it with the network's passkeys and
 # links (`/.well-known/apple-app-site-association`).
 identifier=$(jq -r '.identifier // empty' <<<"$config")
-one sign-in set_network --apple_app "X96JC3HCV7.${identifier:-$(jq -r .identifier "$root/clients/app/tauri.conf.json")}" >/dev/null
+one sign-in set_network --apple_app "X96JC3HCV7.${identifier:-$(jq -r .identifier "$root/clients/app/app.json")}" >/dev/null
 
 # Android: the network's own APK (`tooling/android-apk`), signed with the platform's Android release key. The app takes
 # each one published after it by itself (`apk` in clients/app/src/updater.rs). Its application ID is named to the

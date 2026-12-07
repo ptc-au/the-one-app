@@ -4,12 +4,12 @@
 // commands by the same names, less what a browser can't do, which each says.
 
 import { originalPositionFor, TraceMap } from "@jridgewell/trace-mapping"
-import * as path from "../app/page/path.js"
+import * as path from "./page/path.js"
 import { OFFLINE, UNANSWERED } from "./offline.js"
 import { hasCamera, scanCode } from "./scan-code.js"
 import { setVoiceReporter, voice } from "./voice.js"
 
-/** @import { Commands } from "../app/page/host.js" */
+/** @import { Commands } from "./page/host.d.ts" */
 
 /// Where a person signs in: the authorization endpoint of the authorization server the network's metadata names (RFC
 /// 9728, RFC 8414), kept in this browser's storage once it's looked, so going to sign in asks nothing more.
@@ -27,7 +27,7 @@ async function signIn() {
 /// What hears each event, by its name.
 /** @type {Map<string, Set<(event: { payload: unknown }) => void>>} */
 const hearing = new Map()
-/** @type {typeof import("../app/page/host.js").listen} */
+/** @type {typeof import("./page/host.d.ts").listen} */
 export const listen = (event, handler) => {
   if (!hearing.has(event)) hearing.set(event, new Set())
   hearing.get(event)?.add(/** @type {(event: { payload: unknown }) => void} */ (handler))
@@ -112,7 +112,7 @@ async function keepFiles(result) {
 
 /// Whether its network answers, as the app's client says it (`Connection` in core/client), how soon it's asked
 /// again while it doesn't, and that ask.
-/** @type {import("../app/page/host.js").Connection} */
+/** @type {import("./page/host.d.ts").Connection} */
 let connection = "connecting"
 /// How long it waits before asking again, doubling from `FIRST` to `MOST`, each wait a random time from half of it
 /// to all of it (jitter, so browsers that lost the network together don't all ask together once it's back).
@@ -308,7 +308,7 @@ let unanswered = 0
 
 /// Moves its connection to `next`, which the page hears: what was answered says it (`answered`), and asking again
 /// while it doesn't answer is `reconnecting` (`tryAgain`).
-/** @param {import("../app/page/host.js").Connection} next */
+/** @param {import("./page/host.d.ts").Connection} next */
 function connected(next) {
   if (next === connection) return
   connection = next
@@ -679,15 +679,15 @@ function outdated(subject, resources) {
 
 /// Where this browser is with its network, as the page hears it (`State` in core/client): its session, as its network's
 /// address last said it, with how many moves of it the page has been told of, and whether its network answers.
-/** @type {Omit<import("../app/page/host.js").Told, "seq">} */
+/** @type {Omit<import("./page/host.d.ts").Told, "seq">} */
 let session = { session: { state: "opening" } }
 let told = 0
 /// What the window says over its page while this browser's network doesn't answer, none while it does.
 const banner = () => (connection === "offline" ? OFFLINE : connection === "reconnecting" ? "Reconnecting…" : connection === "waking" ? "Waking up the server…" : undefined)
-/** @returns {import("../app/page/host.js").State} */
+/** @returns {import("./page/host.d.ts").State} */
 const state = () => ({ seq: told, ...session, connection, banner: banner() })
 /// Moves its session to `now`, which the page hears.
-/** @param {Omit<import("../app/page/host.js").Told, "seq">} now */
+/** @param {Omit<import("./page/host.d.ts").Told, "seq">} now */
 function moved(now) {
   session = now
   told += 1
@@ -733,7 +733,7 @@ async function opened() {
 /// apps/notifications/client/native): nothing where a browser has no push, and on an iPhone or iPad until the web
 /// client is on its Home Screen, where Safari gives one push (webkit.org/blog/13878), `homeScreen`. Unlike a phone's
 /// app, a browser asks its person only as they turn notifications on (`push`), as browsers ask that a site does.
-/** @type {import("../app/page/host.js").Push | undefined} */
+/** @type {import("./page/host.d.ts").Push | undefined} */
 let push =
   "PushManager" in window && "serviceWorker" in navigator
     ? { state: Notification.permission === "denied" ? "denied" : "notAsked" }
@@ -741,7 +741,7 @@ let push =
       ? { state: "homeScreen" }
       : undefined
 /// Moves its push on to `next`, and has every open app ask again, as Notifications shows it.
-/** @param {import("../app/page/host.js").Push} next */
+/** @param {import("./page/host.d.ts").Push} next */
 function pushed(next) {
   push = next
   for (const view of views.keys()) tell(view)
@@ -965,12 +965,12 @@ const commands = {
 /// Light or dark for the browser's own bars, as its `theme-color` (index.html) names the page's background in each:
 /// the chosen one's, or with `null` each as the device is.
 const themeColors = [.../** @type {NodeListOf<HTMLMetaElement>} */ (document.querySelectorAll('meta[name="theme-color"]'))].map((meta) => /** @type {const} */ ([meta, meta.media]))
-/** @type {typeof import("../app/page/host.js").setTheme} */
+/** @type {typeof import("./page/host.d.ts").setTheme} */
 export const setTheme = (theme) => {
   for (const [meta, media] of themeColors) meta.media = theme ? (media.includes(theme) ? "all" : "not all") : media
 }
 
-/** @type {typeof import("../app/page/host.js").invoke} */
+/** @type {typeof import("./page/host.d.ts").invoke} */
 export const invoke = (command, ...args) => {
   if (!commands[command]) return Promise.reject(new Error(`A browser has no ${command}`))
   return Promise.resolve(commands[command](...args))
@@ -979,7 +979,7 @@ export const invoke = (command, ...args) => {
 /// Where an app's page is: the edge's, under where this browser's apps' files are, by what names its address
 /// (`<app>[.<subject, last part first>]`), as the app has its own address for each. It's at the version a server
 /// last listed, which the edge keeps (`core/edge/mcp/mcp.ts`), or before its subject is listed, the latest.
-/** @type {typeof import("../app/page/host.js").address} */
+/** @type {typeof import("./page/host.d.ts").address} */
 export const address = (view) => {
   const [app, ...page] = view.entrypoint.split("/")
   const version = versions.get(view.subject)?.get(app)
@@ -1015,7 +1015,7 @@ export const sandbox = "allow-scripts allow-forms"
 /// The window's address says where it is, as a web app's does, so going back and forward moves through it, loading it
 /// again opens the same place, and a copied address opens it for whoever may see it: at the path its screen's tool
 /// says, among the tools kept (path.js's `pathOf`).
-/** @type {typeof import("../app/page/host.js").pathOf} */
+/** @type {typeof import("./page/host.d.ts").pathOf} */
 export const pathOf = (link) => path.pathOf(link, kept.tools[""] ?? [])
 
 /// An app's page updated under it asks its person to reload it while it's on screen ("Updated · Reload"), as a web
@@ -1034,12 +1034,12 @@ function allowed() {
 }
 
 /// A web address an app opens, in a tab of its own.
-/** @type {typeof import("../app/page/host.js").openLink} */
+/** @type {typeof import("./page/host.d.ts").openLink} */
 export const openLink = (url) => (allowed(), void open(url, "_blank", "noopener"))
 
 /// A haptic, as a short vibration where the browser has one and lets this page vibrate (Chrome on Android, after a
 /// tap), and nothing elsewhere: iOS's Safari and a computer's browsers have none.
-/** @type {Record<import("../app/page/host.js").Haptic, number | number[]>} */
+/** @type {Record<import("./page/host.d.ts").Haptic, number | number[]>} */
 const VIBRATIONS = { light: 10, soft: 8, medium: 15, rigid: 15, heavy: 25, selection: 5, success: [10, 60, 10], warning: [20, 80, 20], error: [20, 40, 20, 40, 20] }
-/** @type {typeof import("../app/page/host.js").haptic} */
+/** @type {typeof import("./page/host.d.ts").haptic} */
 export const haptic = (kind) => void navigator.vibrate?.(VIBRATIONS[kind])

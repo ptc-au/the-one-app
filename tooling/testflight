@@ -76,7 +76,7 @@ git -C "$network" fetch -q origin main
 git -C "$network" archive origin/main app | tar -x -C "$work"
 config=$work/app/tauri.conf.json
 identifier=$(jq -r '.identifier // empty' "$config")
-identifier=${identifier:-$(jq -r .identifier clients/app/tauri.conf.json)}
+identifier=${identifier:-$(jq -r .identifier clients/app/app.json)}
 record=${XDG_STATE_HOME:-$HOME/.local/state}/one/testflight/$identifier
 app=$(asc "/v1/apps?filter%5BbundleId%5D=$identifier" | jq -r '.data[0].id // empty')
 [[ -n $app ]] || { echo "App Store Connect has no app $identifier: its owner makes it on the website." >&2 && exit 1; }
@@ -119,7 +119,7 @@ native() {
   local at
   at=$(mktemp -d)
   git worktree add -q --detach "$at" "$1"
-  (cd "$at" && INPUT_HASH_EXCLUDE=clients/app/page tooling/input-hash clients/app aarch64-apple-ios && git ls-files -s clients/app/gen/apple core/protocol.json) | sha256sum | cut -d' ' -f1
+  (cd "$at" && tooling/input-hash clients/app aarch64-apple-ios && git ls-files -s clients/app/gen/apple core/protocol.json) | sha256sum | cut -d' ' -f1
   git worktree remove --force "$at"
 }
 
@@ -182,7 +182,8 @@ find "$plain" -mindepth 1 -maxdepth 1 -mmin +1440 -exec rm -rf {} +
     echo "Building $build for iPhone, plain"
     tooling/on-mac iphone.yml iphone.zip "$plain/$commit" \
       'cd clients/app && export ONE_BUILD=$(../../tooling/version) APPLE_DEVELOPMENT_TEAM='"$team"' && gen/apple/generate &&
-        cargo tauri ios build --archive-only --no-sign && at=$(mktemp -d) && mkdir "$at/Payload" &&
+        xcodebuild -project gen/apple/app.xcodeproj -scheme app_iOS -configuration release -sdk iphoneos -destination "generic/platform=iOS" -archivePath gen/apple/build/app_iOS.xcarchive CODE_SIGNING_ALLOWED=NO archive &&
+        at=$(mktemp -d) && mkdir "$at/Payload" &&
         cp -R gen/apple/build/app_iOS.xcarchive/Products/Applications/*.app "$at/Payload/" &&
         (cd "$at" && zip -qry - Payload) >../../iphone.zip && rm -rf "$at"' \
       -f rust="$(rustc -V | cut -d' ' -f2)"

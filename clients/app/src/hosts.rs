@@ -384,9 +384,8 @@ pub(crate) async fn file_raw(address: &str) -> Result<(String, Vec<u8>), String>
     if let Some(path) = address.strip_prefix(crate::native::CLIENT) {
         let kind = if path.ends_with(".json") { "application/json" } else { "text/javascript" }.to_owned();
         let page = crate::native::PAGES.iter().find(|(page, _)| *page == path).map(|(_, file)| file.to_vec());
-        let ui = || path.starts_with("/ui/").then(|| crate::page::kept(path)).flatten();
         let built_in = || UI.iter().find(|(file, _)| *file == path).map(|(_, body)| body.to_vec());
-        let bytes = page.or_else(ui).or_else(built_in).ok_or_else(|| format!("the client has no {path}"))?;
+        let bytes = page.or_else(built_in).ok_or_else(|| format!("the client has no {path}"))?;
         return Ok((kind, bytes));
     }
     crate::views()?.file(address).await.map_err(|error| format!("{error:#}"))
@@ -416,7 +415,7 @@ async fn open_file(address: &str) -> Result<(), String> {
 /// another as a phone's window reloads on a newer one (`page::load`).
 pub(crate) async fn resource(address: &str) -> Result<String, String> {
     if address.starts_with(crate::native::CLIENT) {
-        return Ok(crate::page::version().map_or_else(|| address.to_owned(), |version| format!("{address}#{version}")));
+        return Ok(address.to_owned());
     }
     let address = url::Url::parse(address).map_err(|error| error.to_string())?;
     let (resource, _) = crate::views()?.resource(&address).await.map_err(|error| format!("{error:#}"))?;
@@ -438,9 +437,9 @@ async fn change(args: &Value) -> Result<Value, String> {
         return push().await;
     }
     if let Some(which) = args.get("settings") {
-        #[cfg(target_os = "ios")]
-        if which == "app" {
-            return settings().map(|()| json!({"message": ""}));
+        #[cfg(mobile)]
+        if let Some(which) = which.as_str() {
+            return crate::phone::open_settings(which).map(|()| json!({"message": ""}));
         }
         let _ = which;
         return Err("This device has no Settings to open here.".into());
@@ -494,6 +493,7 @@ pub(crate) async fn command(label: &str, command: &str, args: Value) -> Result<V
 async fn answered(label: &str, command: &str, args: Value) -> Result<Value, String> {
     use crate::*;
     let text = |name: &str| args[name].as_str().map(str::to_owned);
+    #[cfg(not(mobile))]
     let launcher = label == "main";
     let done = |()| Value::Null;
     match command {
@@ -511,8 +511,7 @@ async fn answered(label: &str, command: &str, args: Value) -> Result<Value, Stri
         // On a phone, another app an app opens opens as a link the page follows.
         #[cfg(mobile)]
         "open_window" => Ok(done(app().shell.emit("open", json!(text("link").unwrap_or_default())))),
-        "theme" if launcher => Ok(done(theme(serde_json::from_value(args["theme"].clone()).unwrap_or_default()))),
-        "theme" => Ok(done(chose(serde_json::from_value(args["theme"].clone()).unwrap_or_default()))),
+        "theme" => Ok(done(theme(serde_json::from_value(args["theme"].clone()).unwrap_or_default()))),
         "open_url" => {
             let url = text("url").filter(|url| url.starts_with("https://") || url.starts_with("http://")).ok_or("that isn't a web address")?;
             app().shell.open_url(&url).map(done)

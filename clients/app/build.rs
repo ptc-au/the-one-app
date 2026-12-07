@@ -2,16 +2,12 @@ include!("../../core/client/build_name.rs");
 
 fn main() {
     let target = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
-    // A phone's app is Tauri's.
     let phone = target == "android" || target == "ios";
     println!("cargo::rustc-check-cfg=cfg(desktop)");
     println!("cargo::rustc-check-cfg=cfg(mobile)");
-    // Tauri's build makes it ready, and says it's a phone's (`mobile`) or a computer's (`desktop`) by its target.
-    #[cfg(feature = "window")]
     if phone {
-        tauri_build::build();
-    }
-    if !phone {
+        println!("cargo::rustc-cfg=mobile");
+    } else {
         println!("cargo::rustc-cfg=desktop");
     }
     // A phone's program is this library, which its system starts; a computer's is `one` (`clients/one`), which names its

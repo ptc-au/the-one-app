@@ -119,9 +119,11 @@ async function scenesOf(target, built) {
   })
 }
 
-/// The real window's page's files, at `/window/`, as the app's window and the web client have them in one folder
-/// (`frontendDist`): its stylesheets, which the fake client lays its frame out and paints it with.
-const windowFiles = new Map(JSON.parse(readFileSync(join(root, "clients/app/tauri.conf.json"), "utf8")).build.frontendDist.map((file) => [basename(file), join(root, "clients/app", file)]))
+/// The web client's page files, at `/window/`, which the fake client lays its frame out and paints it with.
+const windowFiles = new Map([
+  ...readdirSync(join(root, "clients/web/page")).map((file) => [file, join(root, "clients/web/page", file)]),
+  ...["icons/Logo.png", "core/ui/src/tokens.css", "core/ui/src/Allo-Variable.woff2", "core/ui/src/Allo-LICENSE.txt"].map((file) => [basename(file), join(root, file)]),
+])
 
 /// A window file as a deploy serves it (core/edge/edge.js): its stylesheets minified, by the same bundler (`.3s` for `300ms`).
 const windowFile = async (name) => {

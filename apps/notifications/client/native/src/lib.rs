@@ -16,15 +16,13 @@ use client::Client;
 use encryption::cipher;
 use serde::Serialize;
 use serde_json::{Value, json};
-#[cfg(any(target_os = "android", target_os = "ios"))]
-use tauri::{AppHandle, Runtime};
 use tokio::sync::{Notify, watch};
 
 /// Where a phone is with being woken by its notifications, which Notifications says on it (`push`). It's the child of
 /// its client's session: it registers each time the device is signed in, each time it connects to its network and
 /// is back in front, and again whenever what it registered changes, its push token or whether its person allows
-/// notifications. It moves only as `moves_to` says, by
-/// `listen`. A computer isn't woken: it shows them while the app runs, and has none of this.
+/// notifications. It moves only as `moves_to` says, by `listen`. A computer isn't woken: it shows them while the app
+/// runs, and has none of this.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Push {
@@ -134,11 +132,6 @@ async fn inbox(client: &Client, after: i64) -> anyhow::Result<Vec<Value>> {
     }
     let inbox: Value = serde_json::from_str(text)?;
     Ok(inbox["notifications"].as_array().cloned().unwrap_or_default())
-}
-
-#[cfg(any(target_os = "android", target_os = "ios"))]
-pub fn plugin<R: Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri_plugin_notifications::init()
 }
 
 /// Shows each notification that reaches the inbox after the app started, as a server says something changed. One
@@ -253,41 +246,32 @@ fn show(identifier: &str, title: &str, body: &str, opens: Option<String>, tapped
     }
 }
 
-/// The app a notification tapped on a phone opens, by its app's name, as its push plugin says of the tap
-/// (`notificationClicked`): its `data` is what the notification carried, which the app's notification extension or
-/// messaging service put there as it opened it, `{"app": "claims"}`.
-pub fn opens(tapped: &Value) -> Option<&str> {
-    tapped["data"]["app"].as_str().filter(|app| !app.is_empty())
-}
-
 /// Asks its person whether this phone may show notifications, and gives the network the token its push service
 /// reaches it by: Apple's on an iPhone and Google's on Android (`Push`). It follows the device's session for as long
 /// as the app runs: each time the device is signed in, each time it connects to its network and each time the app is
 /// back in front, it registers again, and as its token changes, and once its person allows notifications after all.
 /// Push services rotate tokens, and a network that lost what it held of this phone gets it back the next time the
-/// phone reaches it: registering again is an upsert. What fails, as on a first open with no server answering yet, is tried again
-/// once a server answers again, or its person tries again. An app built without push (no Firebase config, or no Push
-/// Notifications capability) says why it isn't woken, and still shows the inbox.
+/// phone reaches it: registering again is an upsert. What fails, as on a first open with no server answering yet, is
+/// tried again once a server answers again, or its person tries again. An app built without push (no Firebase config,
+/// or no Push Notifications capability) says why it isn't woken, and still shows the inbox.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-pub async fn listen(app: AppHandle, client: Arc<Client>) {
+pub async fn listen(client: Arc<Client>) {
     use client::State;
-    use tauri_plugin_notifications::NotificationsExt;
 
-    let notifications = app.notifications();
     let (mut state, mut heard) = (client.state(), TOKEN.subscribe());
     // The token the network was last given, and whether it's to be given again whatever it's at.
     let (mut given, mut again) = (None, true);
     loop {
         let mut now = state.borrow_and_update().clone();
         if matches!(now, State::SignedIn { .. }) {
-            match allowed(&notifications).await {
+            match allowed().await {
                 Err(why) => moved(Push::Failed { why }),
                 Ok(false) => moved(Push::Denied),
                 Ok(true) if again || *PUSH.borrow() != Push::Registered => {
                     if *PUSH.borrow() != Push::Registered {
                         moved(Push::Registering);
                     }
-                    match register(&notifications, &client).await {
+                    match register(&client).await {
                         Ok(token) => {
                             given = Some(token);
                             moved(Push::Registered)
@@ -324,15 +308,22 @@ pub async fn listen(app: AppHandle, client: Arc<Client>) {
     }
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Permission {
+    Prompt,
+    Denied,
+    Granted,
+}
+
 /// Whether this phone may show notifications, asking its person if they haven't said.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-async fn allowed<R: Runtime>(notifications: &tauri_plugin_notifications::Notifications<R>) -> Result<bool, String> {
-    use tauri_plugin_notifications::PermissionState::*;
-    let asked = |error| format!("This phone wasn't asked to show notifications: {error}");
-    match notifications.permission_state().await.map_err(asked)? {
-        Granted => Ok(true),
-        Denied => Ok(false),
-        Prompt | PromptWithRationale => Ok(notifications.request_permission().await.map_err(asked)? == Granted),
+async fn allowed() -> Result<bool, String> {
+    let asked = |error: String| format!("This phone wasn't asked to show notifications: {error}");
+    match platform::permission_state().await.map_err(&asked)? {
+        Permission::Granted => Ok(true),
+        Permission::Denied => Ok(false),
+        Permission::Prompt => Ok(platform::request_permission().await.map_err(&asked)? == Permission::Granted),
     }
 }
 
@@ -340,13 +331,13 @@ async fn allowed<R: Runtime>(notifications: &tauri_plugin_notifications::Notific
 /// and its X-Wing key where what shows a notification opens X-Wing (an iPhone's notification extension does with
 /// CryptoKit's, from iOS 26), and says which token that was.
 #[cfg(any(target_os = "android", target_os = "ios"))]
-async fn register<R: Runtime>(notifications: &tauri_plugin_notifications::Notifications<R>, client: &Client) -> Result<String, String> {
+async fn register(client: &Client) -> Result<String, String> {
     let via = if cfg!(target_os = "ios") { "apns" } else { "fcm" };
     #[cfg(target_os = "ios")]
     let opens_x_wing = objc2::available!(ios = 26.0);
     #[cfg(target_os = "android")]
     let opens_x_wing = true;
-    let token = notifications.register_for_push_notifications().await.map_err(|error| error.to_string())?;
+    let token = platform::push_token().await?;
     let key = cipher::notifications(client.device_key());
     let mut arguments = json!({"via": via, "token": token, "key": key.public().to_string()});
     if opens_x_wing {
@@ -358,6 +349,292 @@ async fn register<R: Runtime>(notifications: &tauri_plugin_notifications::Notifi
         return Err(response["content"][0]["text"].as_str().unwrap_or("The network didn't take it.").to_owned());
     }
     Ok(token)
+}
+
+/// Registers what runs when a notification is tapped on a phone, called with its `app` payload (`<app>[/<page>]`).
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub fn on_tap(handler: impl Fn(String) + Send + Sync + 'static) {
+    platform::on_tap(handler);
+}
+
+#[cfg(target_os = "ios")]
+mod platform {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{LazyLock, Mutex, OnceLock};
+
+    use objc2::runtime::{AnyClass, NSObjectProtocol};
+    use objc2::{ClassType, define_class, msg_send};
+    use objc2_foundation::{NSObject, NSString};
+    use tokio::sync::oneshot;
+
+    use super::Permission;
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static PERMISSIONS: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Result<Permission, String>>>>> = LazyLock::new(Default::default);
+    static TOKENS: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>> = LazyLock::new(Default::default);
+    static ON_TAP: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
+    static PENDING_TAP: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+
+    define_class!(
+        // SAFETY: NSObject has no subclassing requirements and OneNotificationsBridge has no Drop.
+        #[unsafe(super(NSObject))]
+        #[name = "OneNotificationsBridge"]
+        struct OneNotificationsBridge;
+
+        unsafe impl NSObjectProtocol for OneNotificationsBridge {}
+
+        impl OneNotificationsBridge {
+            #[unsafe(method(permissionResult:state:))]
+            fn permission_result(id: u64, state: i32) {
+                let result = match state {
+                    0 => Ok(Permission::Prompt),
+                    1 => Ok(Permission::Denied),
+                    2 => Ok(Permission::Granted),
+                    _ => Err("iOS refused to say whether notifications are allowed".to_owned()),
+                };
+                if let Some(tx) = PERMISSIONS.lock().expect("nothing panics holding it").remove(&id) {
+                    let _ = tx.send(result);
+                }
+            }
+
+            #[unsafe(method(tokenResult:token:error:))]
+            fn token_result(id: u64, token: *const NSString, error: *const NSString) {
+                let result = if !token.is_null() {
+                    Ok(unsafe { &*token }.to_string())
+                } else if !error.is_null() {
+                    Err(unsafe { &*error }.to_string())
+                } else {
+                    Err("APNs gave no device token".to_owned())
+                };
+                if let Some(tx) = TOKENS.lock().expect("nothing panics holding it").remove(&id) {
+                    let _ = tx.send(result);
+                }
+            }
+
+            #[unsafe(method(token:))]
+            fn heard_token(token: &NSString) {
+                super::token(token.to_string());
+            }
+
+            #[unsafe(method(tapped:))]
+            fn heard_tap(app: &NSString) {
+                let app = app.to_string();
+                if app.is_empty() {
+                    return;
+                }
+                if let Some(handler) = ON_TAP.get() {
+                    handler(app);
+                } else {
+                    *PENDING_TAP.lock().expect("nothing panics holding it") = Some(app);
+                }
+            }
+        }
+    );
+
+    fn ensure_registered() {
+        let _ = OneNotificationsBridge::class();
+    }
+
+    pub(super) fn on_tap(handler: impl Fn(String) + Send + Sync + 'static) {
+        ensure_registered();
+        let _ = ON_TAP.set(Box::new(handler));
+        if let Some(app) = PENDING_TAP.lock().expect("nothing panics holding it").take()
+            && let Some(handler) = ON_TAP.get()
+        {
+            handler(app);
+        }
+    }
+
+    fn host() -> Result<&'static AnyClass, String> {
+        ensure_registered();
+        AnyClass::get(c"OneNotifications").ok_or_else(|| "OneNotifications isn't in this app".to_owned())
+    }
+
+    pub(super) async fn permission_state() -> Result<Permission, String> {
+        let host = host()?;
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        PERMISSIONS.lock().expect("nothing panics holding it").insert(id, tx);
+        unsafe { let _: () = msg_send![host, permissionState: id]; }
+        rx.await.map_err(|_| "iOS didn't answer permissionState".to_owned())?
+    }
+
+    pub(super) async fn request_permission() -> Result<Permission, String> {
+        let host = host()?;
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        PERMISSIONS.lock().expect("nothing panics holding it").insert(id, tx);
+        unsafe { let _: () = msg_send![host, requestPermission: id]; }
+        rx.await.map_err(|_| "iOS didn't answer requestPermission".to_owned())?
+    }
+
+    pub(super) async fn push_token() -> Result<String, String> {
+        let host = host()?;
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        TOKENS.lock().expect("nothing panics holding it").insert(id, tx);
+        unsafe { let _: () = msg_send![host, registerForPush: id]; }
+        rx.await.map_err(|_| "iOS didn't answer registerForPush".to_owned())?
+    }
+}
+
+#[cfg(target_os = "android")]
+mod platform {
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::sync::{LazyLock, Mutex, OnceLock};
+
+    use jni::JNIEnv;
+    use jni::objects::{JClass, JObject, JString, JValue};
+    use tokio::sync::oneshot;
+
+    use super::Permission;
+
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    static PERMISSIONS: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Permission>>>> = LazyLock::new(Default::default);
+    static TOKENS: LazyLock<Mutex<HashMap<u64, oneshot::Sender<Result<String, String>>>>> = LazyLock::new(Default::default);
+    static ON_TAP: OnceLock<Box<dyn Fn(String) + Send + Sync>> = OnceLock::new();
+    static PENDING_TAP: LazyLock<Mutex<Option<String>>> = LazyLock::new(Default::default);
+
+    pub(super) fn on_tap(handler: impl Fn(String) + Send + Sync + 'static) {
+        let _ = ON_TAP.set(Box::new(handler));
+        if let Some(app) = PENDING_TAP.lock().expect("nothing panics holding it").take()
+            && let Some(handler) = ON_TAP.get()
+        {
+            handler(app);
+        }
+    }
+
+    fn class<'a>(env: &mut JNIEnv<'a>, context: &JObject<'a>) -> Result<JClass<'a>, String> {
+        let loader = env.call_method(context, "getClassLoader", "()Ljava/lang/ClassLoader;", &[])
+            .and_then(|value| value.l())
+            .map_err(|error| error.to_string())?;
+        let name = env.new_string("app.theone.client.Notifications").map_err(|error| error.to_string())?;
+        let loaded = env.call_method(loader, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", &[JValue::Object(&name)])
+            .and_then(|value| value.l())
+            .map_err(|error| error.to_string())?;
+        Ok(JClass::from(loaded))
+    }
+
+    pub(super) async fn permission_state() -> Result<Permission, String> {
+        let (vm, context) = client::android_context();
+        let vm = unsafe { jni::JavaVM::from_raw(vm.cast()) }.map_err(|error| error.to_string())?;
+        let mut env = vm.attach_current_thread().map_err(|error| error.to_string())?;
+        let context = unsafe { JObject::from_raw(context.cast()) };
+        let notifications = class(&mut env, &context)?;
+        let state = env
+            .call_static_method(notifications, "permissionState", "(Landroid/content/Context;)I", &[JValue::Object(&context)])
+            .and_then(|value| value.i())
+            .map_err(|error| error.to_string())?;
+        std::mem::forget(context);
+        Ok(match state {
+            2 => Permission::Granted,
+            1 => Permission::Denied,
+            _ => Permission::Prompt,
+        })
+    }
+
+    pub(super) async fn request_permission() -> Result<Permission, String> {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        PERMISSIONS.lock().expect("nothing panics holding it").insert(id, tx);
+        {
+            let (vm, context) = client::android_context();
+            let vm = unsafe { jni::JavaVM::from_raw(vm.cast()) }.map_err(|error| error.to_string())?;
+            let mut env = vm.attach_current_thread().map_err(|error| error.to_string())?;
+            let context = unsafe { JObject::from_raw(context.cast()) };
+            let notifications = class(&mut env, &context)?;
+            let called = env.call_static_method(notifications, "requestPermission", "(J)V", &[JValue::Long(id as i64)]);
+            std::mem::forget(context);
+            if let Err(error) = called {
+                PERMISSIONS.lock().expect("nothing panics holding it").remove(&id);
+                return Err(error.to_string());
+            }
+        }
+        rx.await.map_err(|_| "Android didn't answer requestPermission".to_owned())
+    }
+
+    pub(super) async fn push_token() -> Result<String, String> {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        TOKENS.lock().expect("nothing panics holding it").insert(id, tx);
+        {
+            let (vm, context) = client::android_context();
+            let vm = unsafe { jni::JavaVM::from_raw(vm.cast()) }.map_err(|error| error.to_string())?;
+            let mut env = vm.attach_current_thread().map_err(|error| error.to_string())?;
+            let context = unsafe { JObject::from_raw(context.cast()) };
+            let notifications = class(&mut env, &context)?;
+            let called = env.call_static_method(notifications, "getToken", "(J)V", &[JValue::Long(id as i64)]);
+            std::mem::forget(context);
+            if let Err(error) = called {
+                TOKENS.lock().expect("nothing panics holding it").remove(&id);
+                return Err(error.to_string());
+            }
+        }
+        rx.await.map_err(|_| "Android didn't answer getToken".to_owned())?
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_theone_client_Notifications_permissionResult(
+        _env: JNIEnv<'_>,
+        _class: JClass<'_>,
+        id: jni::sys::jlong,
+        granted: jni::sys::jboolean,
+    ) {
+        let state = if granted != 0 { Permission::Granted } else { Permission::Denied };
+        if let Some(tx) = PERMISSIONS.lock().expect("nothing panics holding it").remove(&(id as u64)) {
+            let _ = tx.send(state);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_theone_client_Notifications_tokenResult<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        id: jni::sys::jlong,
+        token: JString<'local>,
+        error: JString<'local>,
+    ) {
+        let result = if !token.is_null() {
+            env.get_string(&token).map(String::from).map_err(|error| error.to_string())
+        } else if !error.is_null() {
+            Err(env.get_string(&error).map(String::from).unwrap_or_else(|_| "FCM gave no token".to_owned()))
+        } else {
+            Err("FCM gave no token".to_owned())
+        };
+        if let Some(tx) = TOKENS.lock().expect("nothing panics holding it").remove(&(id as u64)) {
+            let _ = tx.send(result);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_theone_client_Notifications_token<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        token: JString<'local>,
+    ) {
+        if let Ok(token) = env.get_string(&token).map(String::from) {
+            super::token(token);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "system" fn Java_app_theone_client_Notifications_tapped<'local>(
+        mut env: JNIEnv<'local>,
+        _class: JClass<'local>,
+        app: JString<'local>,
+    ) {
+        let Ok(app) = env.get_string(&app).map(String::from) else { return };
+        if app.is_empty() {
+            return;
+        }
+        if let Some(handler) = ON_TAP.get() {
+            handler(app);
+        } else {
+            *PENDING_TAP.lock().expect("nothing panics holding it") = Some(app);
+        }
+    }
 }
 
 /// A notification sent to the device whose home is `home`, opened with its key there: `{title, text, app}`. It's

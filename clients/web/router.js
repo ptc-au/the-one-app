@@ -8,7 +8,7 @@
 // page does (`ask`). It's greeted by the assistant once, and answers the page with what it was answered, and tells the
 // tool's page what the tool was given and answered, as an MCP App's page is told. A `one:` link to the place in the page
 // shown takes it there; one to any other page opens it at the network's address, as the page's JS is the view's own.
-import { named, opens, pagesOf, pathOf } from "../app/page/path.js"
+import { named, opens, pagesOf, pathOf } from "./page/path.js"
 import { UNANSWERED } from "./offline.js"
 
 /** What the edge says of where it is, read for whoever let the assistant in: the network's address, where their apps'

@@ -10,7 +10,11 @@ impl Windows {
     /// enough, or a renderer has drawn nothing for a while (`Renderer::idle`).
     pub fn due(&self) -> Option<std::time::Duration> {
         let screens = self.windows.values().filter_map(|window| window.screen.as_ref().ok()?.due());
-        let showing = self.windows.values().filter(|window| !window.shown || matches!(window.cover, Cover::Over(_))).map(|window| (if window.picture.is_some() { SHOWN_WITHIN } else { QUIET }).saturating_sub(since(window.opened)));
+        let showing = self
+            .windows
+            .values()
+            .filter(|window| (!window.shown && !(window.parts[0].native.has_surface() && window.renderer.is_none() && !self.background)) || matches!(window.cover, Cover::Over(_)))
+            .map(|window| (if window.picture.is_some() { SHOWN_WITHIN } else { QUIET }).saturating_sub(since(window.opened)));
         let incoming = self.windows.values().filter_map(|window| window.incoming.as_ref()).map(|(_, since_asked)| SHOWN_WITHIN.saturating_sub(since(*since_asked)));
         let splash = self.windows.values().filter(|window| window.screen.as_ref().is_ok_and(|screen| screen.splash.is_some() && !screen.splashed)).map(|window| SPLASH.saturating_sub(since(window.opened)));
         let blank = self.windows.values().filter(|window| !window.looked && (!window.panel || window.visible)).map(|window| BLANK.saturating_sub(since(window.looking)));

@@ -8,8 +8,8 @@ use serde_json::Value;
 
 use crate::Views;
 
-/// What's the window's own, which differs by device: Tauri's on a phone (`Phone`), and on a computer the launcher's
-/// (`computer`). What's here tells it and asks it only this.
+/// What's the window's own, which differs by device: `phone` on iOS/Android, and `computer` on macOS/Windows/Linux.
+/// What's here tells it and asks it only this.
 pub(crate) trait Shell: Send + Sync + 'static {
     /// The folder the client is kept in.
     fn home(&self) -> anyhow::Result<std::path::PathBuf>;
@@ -23,6 +23,7 @@ pub(crate) trait Shell: Send + Sync + 'static {
     /// Opens the file at `path` in the app the device has for its kind of file.
     fn open_file(&self, path: &std::path::Path) -> Result<(), String>;
     /// Starts the app again, on the build it was just updated to.
+    #[cfg_attr(mobile, allow(dead_code))]
     fn restart(&self);
     /// The `one:` link the window opens once its page asks where it is (`start`): what the app was started with.
     fn opened_at(&self) -> Option<String>;
@@ -80,10 +81,10 @@ pub(crate) fn views() -> Result<&'static Views, String> {
     app().views.get().ok_or_else(|| "the app hasn't opened".to_owned())
 }
 
-/// Runs `future` on the app's runtime: Tauri's on a phone, and on a computer its own (`computer`).
+/// Runs `future` on the app's Tokio runtime (`phone::runtime` on mobile, `computer::runtime` on desktop).
 pub(crate) fn spawn(future: impl std::future::Future<Output = ()> + Send + 'static) {
     #[cfg(mobile)]
-    tauri::async_runtime::spawn(future);
+    crate::phone::runtime().spawn(future);
     #[cfg(not(mobile))]
     crate::computer::runtime().spawn(future);
 }

@@ -42,12 +42,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ios-sim
-      # Built here, for this Mac: a prebuilt one for Intel, run by Rosetta, takes the simulator for an Intel one
-      # (`ARCHS=x86_64`). The cache keeps it.
-      - run: command -v cargo-tauri || cargo install tauri-cli --version 2.12.4 --locked
       - uses: mozilla-actions/sccache-action@v0.0.9
       - working-directory: clients/app
-        run: gen/apple/generate && cargo tauri ios build --target aarch64-sim --debug --ci
+        run: |
+          gen/apple/generate
+          xcodebuild -project gen/apple/app.xcodeproj -scheme app_iOS -configuration debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath gen/apple/build/sim CODE_SIGNING_ALLOWED=NO build
         env:
           RUSTC_WRAPPER: sccache
           SCCACHE_GHA_ENABLED: "true"
@@ -57,7 +56,7 @@ jobs:
           device=$(xcrun simctl list devices available -j | jq -r '[.devices | to_entries[] | select(.key | test("iOS")) | .value[] | select(.name | test("^iPhone .*Pro$"))] | last | .udid')
           xcrun simctl boot "$device"
           xcrun simctl bootstatus "$device"
-          xcrun simctl install "$device" "clients/app/gen/apple/build/arm64-sim/the One App.app"
+          xcrun simctl install "$device" "clients/app/gen/apple/build/sim/Build/Products/debug-iphonesimulator/the One App.app"
           echo "$device" >~/device
       - name: Let the key in over ssh
         env:

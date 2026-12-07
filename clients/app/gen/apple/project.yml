@@ -42,10 +42,6 @@ targets:
         optional: true
         excludes: ["**/*.a"]
       - path: app_iOS
-      - path: assets
-        optional: true
-        buildPhase: resources
-        type: folder
       - path: LaunchScreen.storyboard
     info:
       path: app_iOS/Info.plist
@@ -103,6 +99,7 @@ targets:
         LIBRARY_SEARCH_PATHS[arch=x86_64]: $(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
         LIBRARY_SEARCH_PATHS[arch=arm64]: $(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)
         ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES: true
+        DEVELOPMENT_TEAM: $(APPLE_DEVELOPMENT_TEAM)
         EXCLUDED_ARCHS[sdk=iphoneos*]: x86_64
       groups: [app]
     dependencies:
@@ -111,6 +108,7 @@ targets:
       - framework: libapp.a
         embed: false
       - sdk: AudioToolbox.framework
+      - sdk: AuthenticationServices.framework
       - sdk: AVFoundation.framework
       - sdk: AVFAudio.framework
       - sdk: CoreGraphics.framework
@@ -123,18 +121,25 @@ targets:
       - sdk: SystemConfiguration.framework
       - sdk: UIKit.framework
       - sdk: UniformTypeIdentifiers.framework
+      - sdk: UserNotifications.framework
       - sdk: Vision.framework
       - sdk: VisionKit.framework
-      - sdk: WebKit.framework
       # The system's ICU, which Flutter's text input plugin asks whether a character is an emoji (renderer/build.rs).
       - sdk: libicucore.tbd
     preBuildScripts:
       - script: |
-          cargo tauri ios xcode-script -v --platform "${PLATFORM_DISPLAY_NAME:?}" --sdk-root "${SDKROOT:?}" --framework-search-paths "${FRAMEWORK_SEARCH_PATHS:?}" --header-search-paths "${HEADER_SEARCH_PATHS:?}" --gcc-preprocessor-definitions "${GCC_PREPROCESSOR_DEFINITIONS:-}" --configuration "${CONFIGURATION:?}" ${FORCE_COLOR} ${ARCHS:?}
+          set -e
+          target=aarch64-apple-ios && [ "$PLATFORM_NAME" = iphonesimulator ] && target=aarch64-apple-ios-sim
+          profile=debug && [ "$CONFIGURATION" = release ] && profile=release
+          export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
+          export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${SRCROOT:?}/../../../../target}"
+          cd "${SRCROOT:?}/../.."
+          cargo build --lib --target "$target" $([ "$profile" = release ] && echo --release)
+          mkdir -p "${SRCROOT:?}/Externals/arm64/${CONFIGURATION:?}"
+          cp "$CARGO_TARGET_DIR/$target/$profile/libapp.a" "${SRCROOT:?}/Externals/arm64/${CONFIGURATION:?}/libapp.a"
         name: Build Rust Code
         basedOnDependencyAnalysis: false
         outputFiles:
-          - $(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a
           - $(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a
     postBuildScripts:
       # The build's number, its count of commits in what `tooling/version` says, which the App Store takes as its version

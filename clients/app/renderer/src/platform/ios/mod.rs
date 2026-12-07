@@ -432,8 +432,8 @@ impl Display {
         } {
             unsafe { center.addObserver_selector_name_object(ui_view.as_ref(), sel!(changed:), Some(name), None) };
         }
-        // The root window, the Home Screen, is over the app's own (its page), under every app's window, as Android's is.
-        let level = unsafe { UIWindowLevelNormal } + if options.root { 1.0 } else { 2.0 };
+        // The root window (Home Screen / Sign In / Update) sits at normal level; app windows open above it.
+        let level = unsafe { UIWindowLevelNormal } + if options.root { 0.0 } else { 1.0 };
         unsafe { &*(window.ui_window() as *const UIWindow) }.setWindowLevel(level);
         Ok(NativeWindow { a11y, text_input, card, behind, layer, window })
     }
@@ -662,6 +662,10 @@ impl NativeWindow {
     /// How far across it's slid (`slide`).
     pub fn slid(&self) -> f32 {
         self.card.transform().tx as f32
+    }
+
+    pub fn set_status_bar(&self, shown: bool) {
+        self.window.set_prefers_status_bar_hidden(!shown);
     }
 
     pub fn has_surface(&self) -> bool {
@@ -894,13 +898,6 @@ unsafe extern "C" {
     fn device_text_size() -> f64;
     fn device_status_bar(view: *mut c_void, context: *mut c_void, tapped: extern "C" fn(*mut c_void));
     fn device_passkey(view: *mut c_void, request: *const c_char, create: bool, context: *mut c_void, done: extern "C" fn(*mut c_void, *const c_char, *const c_char)) -> bool;
-    fn device_passkeys_in(web: *mut c_void);
-}
-
-/// Lets the network's sign-in page in the app's web view, the WKWebView `web`, ask for passkeys from AuthenticationServices'
-/// sheet, as a native window's page does (`Device::passkey`), on the main thread.
-pub fn passkeys_in(web: *mut c_void) {
-    unsafe { device_passkeys_in(web) }
 }
 
 impl crate::view::Device for Device {

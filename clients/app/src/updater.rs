@@ -44,11 +44,9 @@ static FOCUSED: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static CALLING: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 /// A newer build or page is in place, to start again on, or reload, once nothing typed is in the way.
 static DUE: AtomicBool = AtomicBool::new(false);
-/// What's due is a newer build of this program, which it starts again on, not only a page.
+/// What's due is a newer build of this program, which it starts again on.
 #[cfg(not(mobile))]
 static PROGRAM: AtomicBool = AtomicBool::new(false);
-/// The edge's build the network last said, whose page has been asked for.
-static EDGE: Mutex<Option<String>> = Mutex::new(None);
 /// One build taken at a time.
 #[cfg(not(mobile))]
 static TAKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -140,15 +138,9 @@ pub async fn heard(update: Value) {
     caught_up().await;
     #[cfg(target_os = "android")]
     apk().await;
-    if let Some(edge) = update["edge"].as_str() {
-        let before = EDGE.lock().expect("nothing panics holding it").replace(edge.to_owned());
-        if before.as_deref() != Some(edge) {
-            page().await
-        }
-    }
 }
 
-/// Asks the network for what the app missed while it didn't reach it: its latest build, and its page.
+/// Asks the network for what the app missed while it didn't reach it: its latest build.
 pub async fn caught_up() {
     #[cfg(not(mobile))]
     if let Ok(views) = crate::views() {
@@ -160,7 +152,6 @@ pub async fn caught_up() {
     }
     #[cfg(target_os = "android")]
     apk().await;
-    page().await
 }
 
 /// Downloads the network's APK of the app into its home, if it's a newer build than this one, which is then due. It's
@@ -213,6 +204,22 @@ async fn downloaded() -> anyhow::Result<Option<(String, std::path::PathBuf)>> {
     }
     std::fs::write(&file, &bytes)?;
     Ok(Some((build, file)))
+}
+
+/// Downloads and installs a newer Android APK immediately when the user taps Update.
+#[cfg(target_os = "android")]
+pub async fn update_now() -> Result<String, String> {
+    if let Some(apk) = APK.lock().expect("nothing panics holding it").take() {
+        install(&apk).map_err(|error| format!("Android didn't install it: {error}"))?;
+        return Ok(String::new());
+    }
+    match downloaded().await.map_err(|error| format!("{error:#}"))? {
+        Some((_build, apk)) => {
+            install(&apk).map_err(|error| format!("Android didn't install it: {error}"))?;
+            Ok(String::new())
+        }
+        None => Ok("This app is already on the latest build.".to_owned()),
+    }
 }
 
 /// Installs `apk` in place of this app with Android's PackageInstaller (`Updates.kt`), which ends this process.
@@ -272,24 +279,6 @@ async fn in_place() {
     if cli::serving::count(&there) > cli::serving::count(::client::build()) && !PROGRAM.swap(true, Ordering::Relaxed) {
         report("one.client.update.due", json!({"one.build.next": there}));
         due().await
-    }
-}
-
-/// Asks the network for its page, which is due once a newer one is kept: one ask at a time, as each keeps what it
-/// downloads in the same folder (`page::update`). A computer's windows are native, with no page, but it keeps the page
-/// for the UI library its own pages draw with, which comes with it.
-pub async fn page() {
-    static ASKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let _one = ASKING.lock().await;
-    let Ok(views) = crate::views() else { return };
-    let kept = async { crate::page::update(&views.client, &crate::app().shell.home()?).await }.await;
-    match kept {
-        Ok(true) => {
-            report("one.client.update.due", json!({"one.page": true}));
-            due().await
-        }
-        Ok(false) => {}
-        Err(error) => eprintln!("couldn't ask the network for its page: {error:#}"),
     }
 }
 
@@ -399,16 +388,7 @@ pub async fn ready() {
         if let Err(error) = install(&apk) {
             report("one.client.update.failed", json!({"error": format!("Android didn't install it: {error}")}));
         }
-        return;
     }
-    report("one.client.update.reload", json!({}));
-    if let Ok(home) = crate::app().shell.home() {
-        crate::page::load(&home);
-    }
-    #[cfg(mobile)]
-    crate::app().shell.reload();
-    #[cfg(not(mobile))]
-    crate::computer::page();
 }
 
 /// Which window on screen holds something its person typed and hasn't sent, if one does: its label, or `native`.

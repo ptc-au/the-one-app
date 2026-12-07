@@ -119,12 +119,15 @@ mkdirSync(built, { recursive: true });
 // library, which a local network links to where its code reloader builds it, so it serves it as it last built it,
 // through a rebase and a deploy alike.
 const web = `${built}/web`;
-const app = `${root}/clients/app`;
-const pageFiles = (await Bun.file(`${app}/tauri.conf.json`).json()).build.frontendDist;
 const place = (/** @type {string} */ from, /** @type {string} */ to) => cpSync(from, to, { recursive: true });
 if (what !== "pages") mkdirSync(`${web}/ui`, { recursive: true });
-for (const file of pageFiles) place(`${app}/${file}`, `${web}/${basename(file)}`);
-for (const file of readdirSync(`${root}/clients/web`).filter((file) => !["dist", "node_modules", "renderer"].includes(file))) {
+for (const file of readdirSync(`${root}/clients/web/page`).filter((file) => !["tsconfig.json", "host.d.ts"].includes(file))) {
+  place(`${root}/clients/web/page/${file}`, `${web}/${file}`);
+}
+for (const file of ["icons/Logo.png", "core/ui/src/tokens.css", "core/ui/src/Allo-Variable.woff2", "core/ui/src/Allo-LICENSE.txt"]) {
+  place(`${root}/${file}`, `${web}/${basename(file)}`);
+}
+for (const file of readdirSync(`${root}/clients/web`).filter((file) => !["dist", "node_modules", "renderer", "page"].includes(file))) {
   rmSync(`${web}/${file}`, { force: true });
   place(`${root}/clients/web/${file}`, `${web}/${file}`);
 }
@@ -225,11 +228,6 @@ if (what !== "pages") {
 // takes its page.
 const version = (await $`sh ${root}/tooling/version`.text()).trim();
 {
-  const files = {};
-  for (const file of pageFiles) {
-    cpSync(`${app}/${file}`, `${web}/page/${basename(file)}`);
-    files[basename(file)] = new Bun.CryptoHasher("sha256").update(await Bun.file(`${app}/${file}`).bytes()).digest("hex");
-  }
   const ui = {};
   // Not the copies the renderer's frame loads, named by what's in them (`library.json`, clients/web/renderer/build.js).
   const copies = new Set((await Bun.file(`${web}/renderer/library.json`).json()).map((file) => file.slice("/ui/".length)));
@@ -238,14 +236,12 @@ const version = (await $`sh ${root}/tooling/version`.text()).trim();
     ui[file] = new Bun.CryptoHasher("sha256").update(await Bun.file(`${web}/ui/${file}`).bytes()).digest("hex");
   }
   const runtime = Math.max(...(await Promise.all(["tokens", "styles"].map((table) => Bun.file(`${web}/ui/client/${table}.json`).json()))).map((table) => table.v));
-  const update = { version, ...(await Bun.file(`${app}/page/update.json`).json()), runtime, files, ui };
+  const update = { version, runtime, ui };
   const said = Buffer.from(JSON.stringify(update));
   const key = dev && !process.env.PAGE_SIGNING_KEY
     ? generateKeyPairSync("ed25519").privateKey
     : createPrivateKey({ key: Buffer.from(process.env.PAGE_SIGNING_KEY || (await $`varlock printenv --path ${root} PAGE_SIGNING_KEY`.text()).trim(), "base64"), format: "der", type: "pkcs8" });
   const signature = sign(null, said, key).toString("base64");
-  // Both in one file, as one request gets one build's file whole (Workers static assets: https://developers.cloudflare.com/workers/static-assets/): the app
-  // asking for the two as two files (`update.json` of the new build, its signature of the old) refused it.
   await Bun.write(`${web}/page/update.signed.json`, JSON.stringify({ update: said.toString(), signature }));
 }
 

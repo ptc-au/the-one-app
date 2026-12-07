@@ -110,13 +110,6 @@ pub(super) fn respond(
         }
         return None;
     }
-    // A phone's launcher with something open over its page (a menu, a category): the page has Android's Back come to
-    // it, which shuts that (`notifications/one/back`), rather than leave the app.
-    #[cfg(mobile)]
-    if method == "notifications/one/over" && launcher {
-        crate::app().shell.emit("launcher", json!({"over": message["params"]["over"] == true}));
-        return None;
-    }
     // Its page logs its errors as an MCP App logs to its host, and Telemetry hears them as its app's, as a web view's
     // (`exception` in clients/app/page/util.js), with where it threw and its stack in the app's source, by its bundles'
     // sourcemaps, which are read by name as only this asks for them (`Views::file`).
@@ -201,17 +194,13 @@ pub(super) fn respond(
                 }
                 Some(Ok(json!({})))
             }
-            // A phone's launcher opens native apps directly in Rust without bouncing through the hidden WebView.
-            // Network-path links (`/foo`) and non-native fallback pages still route through `client.js`.
+            // A phone's launcher opens apps and `/path` links directly in Rust.
             #[cfg(mobile)]
             url if url.starts_with("one:") && state.launcher => {
                 let link = url["one:".len()..].to_owned();
                 let subject = params["subject"].as_str().map(str::to_owned);
                 let behind = params["behind"] == true;
-                if link.starts_with('/') {
-                    let go = json!({"link": link, "subject": subject, "behind": behind, "from": params["from"]});
-                    crate::app().shell.emit("go", go);
-                } else if behind {
+                if behind {
                     crate::spawn(warm(link, subject));
                 } else {
                     let started = Instant::now();
@@ -225,7 +214,7 @@ pub(super) fn respond(
                         (x.is_finite() && y.is_finite() && width > 0.0 && height > 0.0)
                             .then_some(Bounds { origin: renderer::geometry::point(x, y), size: Size { width, height } })
                     });
-                    crate::spawn(go_mobile(started, link, subject, icon, params["from"].clone()));
+                    crate::spawn(go_at(started, link, subject, icon));
                 }
                 Some(Ok(json!({})))
             }
@@ -249,6 +238,16 @@ pub(super) fn respond(
             url => Some(Err(json!({"code": -32602, "message": format!("{url} isn't a link this window opens")}))),
         },
         "one/client" => {
+            if let Some(shown) = params.get("statusBar").and_then(Value::as_bool) {
+                let window = state.window.clone();
+                if let Ok(native) = Native::get() {
+                    native.run(move |windows| {
+                        if let Some(id) = window.get().copied() {
+                            windows.set_status_bar(id, shown);
+                        }
+                    });
+                }
+            }
             let changes: Vec<&String> = params.as_object().into_iter().flat_map(|params| params.keys()).filter(|change| *change != "statusBar").collect();
             if !changes.is_empty() && !state.trusted {
                 Some(Err(json!({"code": -32000, "message": format!("{} is installed untrusted, so it doesn't change this device.", state.entrypoint)})))
@@ -258,16 +257,17 @@ pub(super) fn respond(
                 let _ = to.send(json!({"id": "theme", "command": "theme", "args": {"theme": theme}}));
                 Some(Ok(json!({"theme": theme})))
             } else if changes.is_empty() {
-                // What the client says of itself, as the window page answers (`respond` in bridge.js); a computer's
-                // launcher's page lays itself out as one (`client().launcher` in home.tsx), and a phone's is its Home
-                // Screen. Only Android's page pins shortcuts, and no native window does yet.
-                let mut client = crate::client().unwrap_or_else(|_| json!({}));
-                client["theme"] = json!(state.chosen);
-                client["launcher"] = json!(state.launcher && !Native::phone());
-                client["menuBarExtra"] = json!(state.menu_bar);
-                client["mac"] = json!(cfg!(target_os = "macos"));
-                client["pinsShortcuts"] = json!(false);
-                Some(Ok(client))
+                if params.get("statusBar").is_some() {
+                    Some(Ok(json!({})))
+                } else {
+                    let mut client = crate::client().unwrap_or_else(|_| json!({}));
+                    client["theme"] = json!(state.chosen);
+                    client["launcher"] = json!(state.launcher && !Native::phone());
+                    client["menuBarExtra"] = json!(state.menu_bar);
+                    client["mac"] = json!(cfg!(target_os = "macos"));
+                    client["pinsShortcuts"] = json!(false);
+                    Some(Ok(client))
+                }
             } else {
                 // The rest change the device, which the client does (`change` in hosts.rs), answered as it's heard.
                 state.next += 1;
@@ -350,8 +350,7 @@ pub(super) fn respond(
         method if method == "one/unopened" || method == "one/unopened/retry" => match &state.unopened {
             None => Some(Err(json!({"code": -32601, "message": format!("Only the client's own page asks {method}")}))),
             Some(unopened) if method == "one/unopened" => Some(Ok(json!({"name": unopened.name, "why": unopened.why, "crashed": unopened.crashed}))),
-            // The launcher opens again in its panel's place, as it does once its page is updated.
-            #[cfg(not(mobile))]
+            // The launcher opens again in its window's place, as it does once its page is updated.
             Some(_) if state.launcher => {
                 computer::reload_native();
                 Some(Ok(json!({})))

@@ -23,10 +23,7 @@ behind. `tooling/testflight` is how a build is finished; this is what it and the
 
 ## What exists
 
-- No Apple account is signed in to Xcode, so its automatic signing fails: `cargo tauri ios build`'s own signing and
-  export (`errSecInternalComponent`), and an export with `signingStyle` `automatic` even with the API key, which signs
-  only with Apple's cloud-managed certificates, which App Store Connect refuses this key (403). An export with
-  `signingStyle` `manual`, the certificate and each target's profile by name, works (`tooling/testflight`).
+- No Apple account is signed in to Xcode, so its automatic signing fails (`errSecInternalComponent`), and an export with `signingStyle` `automatic` even with the API key signs only with Apple's cloud-managed certificates, which App Store Connect refuses this key (403). An export with `signingStyle` `manual`, the certificate and each target's profile by name, works (`tooling/testflight`).
 - The team is X96JC3HCV7, the owner's own (Individual), which signs the One App (`app.theone.client`) and The PTC
   App. Its Apple Development identity, for a development build on the owner's phone, is in a keychain of its own on
   the Mac, `ptc-build`, not the login keychain, whose password is `MAC_BUILD_KEYCHAIN_PASSWORD` in `.env.schema`
@@ -59,13 +56,7 @@ behind. `tooling/testflight` is how a build is finished; this is what it and the
 
 ## Building and signing
 
-1. Turn signing off in your checkout: `CODE_SIGNING_ALLOWED: NO` in `gen/apple/project.yml`'s settings for both
-   targets, `app_iOS` and `Notifications`, then `gen/apple/generate`.
-   An `.xcconfig` doesn't do it: `cargo tauri ios build` takes none. Then `cargo tauri ios build --archive-only
-   --no-sign`, and the app is `gen/apple/build/app_iOS.xcarchive/Products/Applications/<name>.app`. Or build for the
-   simulator with `--target aarch64-sim --debug`, which needs no signing. Finish it for the network as
-   `tooling/testflight` does: its identifier and link schemes in each target's `Info.plist` (`AppGroup` too), and its
-   address in the app's `network` file.
+1. Build with `xcodebuild -project clients/app/gen/apple/app.xcodeproj -scheme app_iOS -configuration release -sdk iphoneos -archivePath clients/app/gen/apple/build/app_iOS.xcarchive CODE_SIGNING_ALLOWED=NO archive`, and the app is `clients/app/gen/apple/build/app_iOS.xcarchive/Products/Applications/<name>.app`. Or build for the simulator with `-configuration Debug -sdk iphonesimulator CODE_SIGNING_ALLOWED=NO build`, which needs no signing. Finish it for the network as `tooling/testflight` does: its identifier and link schemes in each target's `Info.plist` (`AppGroup` too), and its address in the app's `network` file.
 2. Put each target's profile in it as `embedded.mobileprovision`, and sign it with that profile's own entitlements
    less `keychain-access-groups` (a wildcard, which a signature can't hold), which keeps its
    `com.apple.security.application-groups`, `group.app.theone.client`: `security cms -D -i <profile> > p.plist`,
@@ -123,9 +114,7 @@ through `ssh -R <port>:localhost:<port>` to the runner, and `axe` drives it (the
 
 - Signing through anything running in the owner's logged-in session (Xcode, a GUI `osascript`, a Terminal tab):
   each signature put a password dialog on his screen. Only ssh, and only a keychain unlocked in that connection.
-- Leaving signing to `cargo tauri ios build` or Xcode's automatic signing, which fail with no account signed in.
-  `cargo tauri ios build` with the API key (`APPLE_API_KEY`) signs only the app's entitlements before its export, so
-  the notification extension would lose its App Group.
+- Leaving signing to Xcode's automatic signing, which fails with no account signed in.
 - Signing with the wildcard profile: the phone got no APNs token and said it isn't woken by notifications.
 - Signing a simulator build ad hoc with entitlements that name the team, such as associated domains
   (`codesign -s - --entitlements`): the simulator killed it as it opened (`Code Signature Invalid`). Built for the

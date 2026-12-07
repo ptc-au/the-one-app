@@ -522,7 +522,7 @@ async function cmdTestflight(args: string[]) {
 
   const configPath = join(appDir, "tauri.conf.json");
   const config = JSON.parse(readFileSync(configPath, "utf8")) as Record<string, any>;
-  const defaultId = (JSON.parse(readFileSync(join(root, "clients/app/tauri.conf.json"), "utf8")) as { identifier: string }).identifier;
+  const defaultId = (JSON.parse(readFileSync(join(root, "clients/app/app.json"), "utf8")) as { identifier: string }).identifier;
   const identifier: string = config.identifier || defaultId;
   const address = readFileSync(join(appDir, "address"), "utf8").trim();
 

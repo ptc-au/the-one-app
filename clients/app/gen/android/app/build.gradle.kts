@@ -67,7 +67,6 @@ rust {
 }
 
 dependencies {
-    implementation("androidx.webkit:webkit:1.14.0")
     // Passkeys the app uses and makes itself (`NativeHost.passkey`): Credential Manager, and Google Play services' provider
     // for Android before 14.
     implementation("androidx.credentials:credentials:1.6.0")
@@ -93,5 +92,3 @@ dependencies {
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")
 }
-
-apply(from = file("tauri.build.gradle.kts"))

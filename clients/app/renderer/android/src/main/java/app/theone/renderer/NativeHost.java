@@ -75,6 +75,11 @@ public final class NativeHost {
         return !open.isEmpty();
     }
 
+    /** Whether the root window has something open over its page (a sheet, menu, or dialog) that Back closes. */
+    public static boolean isRootCovered() {
+        return root != null && !root.closes();
+    }
+
     /** Remove animations, in Accessibility: animators run at no length, as Chrome reads `prefers-reduced-motion`. */
     private static boolean reduced() {
         return !android.animation.ValueAnimator.areAnimatorsEnabled();

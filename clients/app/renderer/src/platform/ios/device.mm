@@ -10,7 +10,6 @@
 #import <UIKit/UIKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <VisionKit/VisionKit.h>
-#import <WebKit/WebKit.h>
 
 typedef void (*DevicePicked)(void* context, int64_t node, const char* value);
 
@@ -667,33 +666,4 @@ extern "C" bool device_passkey(UIView* view, const char* request, bool create, v
   return [OnePasskey ask:asked create:create window:view.window answer:^(NSString* error, NSDictionary* credential) {
     done(context, error.UTF8String, json(credential));
   }];
-}
-
-// What answers the network's sign-in page in the app's web view as it asks for a passkey (`native` in
-// apps/sign-in/edge/page/bridge.ts), with the passkey sheet, which gives its PRF output where the web view's WebAuthn
-// doesn't. Only a page of the network whose passkey it is asks, at its own address: an app's page is never at an
-// https one, and WebAuthn takes http only at localhost.
-@interface OnePasskeys : NSObject <WKScriptMessageHandlerWithReply>
-@end
-
-@implementation OnePasskeys
-- (void)userContentController:(WKUserContentController*)controller didReceiveScriptMessage:(WKScriptMessage*)message replyHandler:(void (^)(id, NSString*))reply {
-  NSDictionary* asked = [message.body isKindOfClass:[NSDictionary class]] ? message.body : nil;
-  BOOL create = [asked[@"create"] boolValue];
-  NSDictionary* request = [asked[@"request"] isKindOfClass:[NSDictionary class]] ? asked[@"request"] : nil;
-  WKSecurityOrigin* origin = message.frameInfo.securityOrigin;
-  NSString* rp = create ? ([request[@"rp"] isKindOfClass:[NSDictionary class]] ? request[@"rp"][@"id"] : nil) : request[@"rpId"];
-  BOOL secure = [origin.protocol isEqualToString:@"https"] || ([origin.protocol isEqualToString:@"http"] && [origin.host isEqualToString:@"localhost"]);
-  BOOL theirs = [rp isKindOfClass:[NSString class]] && rp.length && ([origin.host isEqualToString:rp] || [origin.host hasSuffix:[@"." stringByAppendingString:rp]]);
-  if (!message.frameInfo.isMainFrame || !secure || !theirs) return reply(@{@"error" : @"Only the network's own page asks for its passkeys"}, nil);
-  BOOL asking = [OnePasskey ask:request create:create window:message.webView.window answer:^(NSString* error, NSDictionary* credential) {
-    reply(@{@"error" : error ?: [NSNull null], @"credential" : credential ?: [NSNull null]}, nil);
-  }];
-  if (!asking) reply(@{@"error" : @"The passkey sheet didn't open"}, nil);
-}
-@end
-
-// Lets the network's sign-in page in `web` ask for passkeys (`OnePasskeys`), as `window.webkit.messageHandlers.onePasskey`.
-extern "C" void device_passkeys_in(WKWebView* web) {
-  [web.configuration.userContentController addScriptMessageHandlerWithReply:[[OnePasskeys alloc] init] contentWorld:WKContentWorld.pageWorld name:@"onePasskey"];
 }

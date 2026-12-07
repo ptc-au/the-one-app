@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes app.xcodeproj from project.yml for the One App, as `clients/app/tauri.conf.json` names it:
+# Makes app.xcodeproj from project.yml for the One App, as `clients/app/app.json` names it:
 #
 #     ./generate
 #
@@ -7,7 +7,7 @@
 # own app is this one, finished for it once it's built (`tooling/testflight`).
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
-config=$here/../../tauri.conf.json
+config=$here/../../app.json
 ONE_IDENTIFIER=$(plutil -extract identifier raw -o - "$config")
 ONE_NAME=$(plutil -extract productName raw -o - "$config")
 export ONE_IDENTIFIER ONE_NAME
