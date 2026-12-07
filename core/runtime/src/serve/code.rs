@@ -1,8 +1,8 @@
 //! The server's code, `server-code` in `tooling/release`: the UI library (`ui/`), the bundler (`v8/bundle`), the
-//! route lister (`v8/check`) and code mode's interpreter (`v8/codemode.js`), which a server build ships beside the
+//! route lister (`v8/check`), which a server build ships beside the
 //! runtime, with the network's edge (`edge/`), which only the deployer reads, from the core's release. None of it runs
 //! in an isolate: a deploy runs the bundler, the route lister and the page builder (`ui/build`) with Bun, a page is
-//! sent the UI library's files (`ui/client`), and `execute` loads code mode's interpreter.
+//! sent the UI library's files (`ui/client`).
 //!
 //! So a build that changes only this is taken with no restart, as an app's deploy is: where the network's update
 //! names a build whose runtime is the one running, the server downloads its code (`take`) into `<work>/code/<build>`,
@@ -25,7 +25,6 @@ pub struct Code {
     pub build: String,
     pub tools: Tools,
     library: OnceLock<Library>,
-    codemode: OnceLock<String>,
     /// Its folder in `<work>/code`, where it was taken in place: none for the build the server was started on.
     _held: Option<Held>,
 }
@@ -33,21 +32,12 @@ pub struct Code {
 impl Code {
     /// The code of the build the server was started as.
     pub fn booted(build: String, tools: Tools) -> Code {
-        Code { build, tools, library: OnceLock::new(), codemode: OnceLock::new(), _held: None }
+        Code { build, tools, library: OnceLock::new(), _held: None }
     }
 
     /// The UI library's build, read once for this code.
     pub fn library(&self) -> &Library {
         self.library.get_or_init(|| Library::read(&self.tools.ui))
-    }
-
-    /// Code mode's interpreter, read once for this code.
-    pub fn codemode(&self) -> Result<&str> {
-        if let Some(bundle) = self.codemode.get() {
-            return Ok(bundle);
-        }
-        let bundle = crate::codemode::bundle(&self.tools)?;
-        Ok(self.codemode.get_or_init(|| bundle))
     }
 }
 
@@ -151,10 +141,10 @@ pub fn started(work: &Path, build: String, booted: Tools) -> Code {
 /// the runtime it's for, `booted`'s.
 fn in_place(folder: &Path, build: String, booted: &Tools) -> Result<Code> {
     let tools = Tools { bun: booted.bun.clone(), runtime: folder.join("v8"), ui: folder.join("ui") };
-    for needed in [tools.runtime.join("bundle"), tools.runtime.join("check"), tools.runtime.join("codemode.js"), tools.ui.join("client")] {
+    for needed in [tools.runtime.join("bundle"), tools.runtime.join("check"), tools.ui.join("client")] {
         ensure!(needed.exists(), "it has no {}", needed.display());
     }
-    Ok(Code { build, tools, library: OnceLock::new(), codemode: OnceLock::new(), _held: Some(Held::new(folder.to_path_buf())?) })
+    Ok(Code { build, tools, library: OnceLock::new(), _held: Some(Held::new(folder.to_path_buf())?) })
 }
 
 /// Downloads `build`, a `server-code` the core's release lists (its link, SHA-256 and signature), checked it's the

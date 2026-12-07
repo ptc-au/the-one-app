@@ -62,13 +62,6 @@ impl Server {
         out
     }
 
-    /// An app's own skill: its path's text and description, if it has one.
-    pub(super) fn app_skill(&self, app: &super::Served) -> Option<(String, String)> {
-        let text = std::fs::read_to_string(app.folder.join("SKILL.md")).ok()?;
-        let frontmatter = super::skills::read(&app.name, &text).ok()?;
-        Some((text, frontmatter["description"].as_str()?.to_string()))
-    }
-
     /// The answer to `query`: at most `limit` of the tools, their calls written for `mode`, which the edge ranks and writes.
     pub(super) async fn search_run(&self, query: &str, limit: usize, who: &super::Principal, mode: &str, seen: &super::visible::Seen) -> Result<String, String> {
         let tools = self.scripted(who, seen);

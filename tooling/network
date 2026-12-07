@@ -258,7 +258,6 @@ parallel() {
   step "$@" &
   installing+=($!)
 }
-parallel "builds the code mode's bundle" "$root/core/runtime/codemode" bash -c 'bun install --frozen-lockfile && bun run build'
 # The UI library's packages, which the edge builds it with as it starts (`core/edge/edge.js`).
 parallel "installs the UI library's packages" "$root/core/ui" bun install --frozen-lockfile
 # What changed of `one`, and of the runtime's server and the programs beside it.

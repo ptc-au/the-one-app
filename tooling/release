@@ -37,7 +37,7 @@
 #
 # A server is the runtime (`core/runtime`), which needs nothing else on its machine: its binary `serve`
 # in `v8/`, built for glibc 2.35 (Ubuntu 22.04) or newer, with the Bun it builds apps with (`v8/bun`),
-# its bundler (`v8/bundle`), route lister (`v8/check`), code mode's interpreter, bundled (`v8/codemode.js`), the UI
+# its bundler (`v8/bundle`), route lister (`v8/check`), the UI
 # library (`ui/`). `runtime` is the file naming
 # the build's runtime part. What only a deploy runs (the bundler, the route lister, the UI library's builder) is
 # installed with its production dependencies alone.
@@ -46,7 +46,7 @@
 #
 # A server for a kind of machine, `server/<kind>`, is published in two parts, which a machine puts together (`one
 # serve run`): `server-code`, what's the same for every kind of machine (the UI library, the edge, the bundler, the
-# route lister and code mode), and `server-runtime/<kind>`, the rest. A runtime is told by the SHA-256 of what it's built from, which the
+# route lister), and `server-runtime/<kind>`, the rest. A runtime is told by the SHA-256 of what it's built from, which the
 # network keeps with it as its `inputs`, and published only when that changed, under the build that first had it,
 # which its file `runtime` names. It's what it's built from, not its files, since those name the folders they were
 # built in.
@@ -807,7 +807,6 @@ assemble() {
   # What it ships with: the UI library's build, which it builds apps against and serves.
   cp -R core/ui/dist "$release/ui"
   (cd core/runtime && tar -c --exclude=node_modules bundle check) | tar -x -C "$release/v8"
-  cp core/runtime/codemode/dist/codemode.js "$release/v8/codemode.js"
 
   if [[ -z ${runtime_of[$kind]} ]]; then
     # The runtime's binaries for that machine, for glibc 2.35 or newer.
@@ -833,7 +832,7 @@ assemble() {
   fi
   if [[ $kind == "$code_kind" ]]; then
     echo "$code_inputs" >"$out/server-code.inputs"
-    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude=node_modules ./ui ./v8/bundle ./v8/check ./v8/codemode.js &
+    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude=node_modules ./ui ./v8/bundle ./v8/check &
     packs+=($!)
   fi
   for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done
@@ -851,11 +850,9 @@ if [[ " ${mine[*]} " == *" edge "* ]]; then
 fi
 
 if ((${#servers[@]})); then
-  # The UI library, which a server ships with and builds apps against, and code mode's interpreter, bundled.
+  # The UI library, which a server ships with and builds apps against.
   (cd core/ui && bun install --frozen-lockfile >/dev/null && bun build.js >/dev/null) &
   ui=$!
-  (cd core/runtime/codemode && bun install --frozen-lockfile >/dev/null && bun run build >/dev/null) &
-  codemode=$!
 
   # A kind's runtime is the one published where it's built from the same (`server_inputs`, which `survey` worked out),
   # which is then left as it is, and otherwise a new one, this build's.
@@ -869,7 +866,6 @@ if ((${#servers[@]})); then
   : "${code_kind:=${servers[0]}}"
   wait "$ui" || { echo "The UI library wasn't built." >&2 && exit 1; }
   echo "The UI library is built"
-  wait "$codemode" || { echo "Code mode's interpreter wasn't bundled." >&2 && exit 1; }
 
   # Each kind is put together at once with the others; one whose runtime is the one published only for the code.
   assembling=()

@@ -133,13 +133,6 @@ path = "checks/encryption_open.rs"
 name = "image_sweep"
 path = "checks/image_sweep.rs"
 
-# A code mode script's run, checked in every order what it hears may come in (`checks/code_mode.rs`):
-# `cargo test -p runtime --test code_mode`.
 [[test]]
 name = "code_swap"
 path = "checks/code_swap.rs"
-
-[[test]]
-name = "code_mode"
-path = "checks/code_mode.rs"
-

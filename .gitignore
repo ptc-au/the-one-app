@@ -2,8 +2,7 @@ target/
 node_modules/
 __pycache__/
 .DS_Store
-# Code mode's interpreter, bundled (`core/runtime/codemode`)
-/core/runtime/codemode/dist/
+# Code mode's interpreter, bundled (`core/edge/codemode`)
 /core/edge/codemode/dist/
 # An app's programs as they're built beside their source
 /apps/*/server/bin/*/linux-*

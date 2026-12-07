@@ -113,10 +113,6 @@ impl Server {
                 Ok(answer) => answer,
                 Err(why) => refused(why),
             },
-            "execute" => match self.execute(args["code"].as_str().unwrap_or_default(), who).await {
-                Ok(text) => mcp::answered(json!({ "text": text })),
-                Err(why) => refused(why),
-            },
             "call" => self.code_calls(&args["calls"], who).await,
             "skills" => {
                 let seen = self.seen(who.subject.as_deref()).await;

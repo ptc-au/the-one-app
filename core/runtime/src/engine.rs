@@ -297,7 +297,6 @@ pub struct Engine {
 /// The runtime's own JavaScript, included where this crate is compiled.
 const RUNTIME_JS: &str = include_str!("../js/runtime.js");
 const ONE_JS: &str = include_str!("../js/one.js");
-const CODEMODE_JS: &str = include_str!("../js/codemode.js");
 
 mod sources {
     include!(concat!(env!("OUT_DIR"), "/sources.rs"));
@@ -313,7 +312,7 @@ pub fn embedded(mut ext: deno_core::Extension) -> deno_core::Extension {
                 deno_core::ExtensionFileSourceCode::LoadedFromFsDuringSnapshot(path) => {
                     let ours = |file: &str, code| (path.strip_prefix(concat!(env!("CARGO_MANIFEST_DIR"), "/js/")) == Some(file)).then_some(code);
                     let found = sources::SOURCES.iter().find(|(p, _)| p == path).map(|(_, code)| *code);
-                    match found.or(ours("runtime.js", RUNTIME_JS)).or(ours("one.js", ONE_JS)).or(ours("codemode.js", CODEMODE_JS)) {
+                    match found.or(ours("runtime.js", RUNTIME_JS)).or(ours("one.js", ONE_JS)) {
                         Some(code) => deno_core::ExtensionFileSource::new_computed(f.specifier, Arc::from(code)),
                         None => panic!("{path} isn't in the binary (build.rs)"),
                     }

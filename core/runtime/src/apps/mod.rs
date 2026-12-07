@@ -14,7 +14,7 @@ use std::process::Command;
 
 /// The runtime's own files, which a server build ships beside its binaries: `bun` is the Bun a deploy builds an app
 /// with (`v8/bun`, or the one on a checkout's PATH), `runtime` holds the bundler (`bundle/`), the route lister
-/// (`check/`) and code mode's interpreter (`codemode.js`, bundled from `codemode/`), and `ui` the UI library's build
+/// (`check/`), and `ui` the UI library's build
 /// (`client/`, which a page imports, and `build/`, which builds a page: `app.js`).
 #[derive(Clone, Debug)]
 pub struct Tools {
