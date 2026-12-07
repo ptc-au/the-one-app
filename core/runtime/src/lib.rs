@@ -14,6 +14,7 @@ pub mod mcp;
 pub mod modules;
 pub mod node;
 pub mod pool;
+pub mod quick;
 pub mod scheduler;
 pub mod serve;
 pub mod untrusted;

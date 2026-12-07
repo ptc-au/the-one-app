@@ -69,7 +69,7 @@ fn main() -> Result<()> {
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build()?;
         rt.block_on(async {
             let home: std::path::PathBuf = needed("home")?.into();
-            let device = runtime::serve::device::OnDevice::new(&home, threads, None)?;
+            let device = runtime::serve::device::OnDevice::new(&home, None)?;
             let client = client::Client::open(home, "runtime", vec![], vec![device.tools()]).await?;
             device.opened(client.clone());
             client.watch(true).await;

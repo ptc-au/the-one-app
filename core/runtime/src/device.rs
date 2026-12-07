@@ -175,6 +175,9 @@ async fn run(args: &Value) -> Result<Value, String> {
         child.env(name, value.as_str().unwrap_or_default());
     }
     let mut child = child.spawn().map_err(|e| refused(format!("Couldn't start the shell: {e}")))?;
+    // Where the call is dropped before the command ends (its caller cancelled it), the command is stopped with what it
+    // started, and what it printed is removed.
+    let mut stopping = Stopping { pid: child.id(), files: vec![out.clone(), err.clone()] };
     let exit = match tokio::time::timeout(Duration::from_secs(timeout), child.wait()).await {
         Ok(status) => status.map_err(|e| e.to_string())?.code().map_or(-1, i64::from),
         Err(_) => {
@@ -183,6 +186,7 @@ async fn run(args: &Value) -> Result<Value, String> {
             -1
         }
     };
+    stopping.pid = None;
     let (stdout, mut stderr) = (tail(&out), tail(&err));
     let _ = (std::fs::remove_file(&out), std::fs::remove_file(&err));
     if exit == -1 {
@@ -211,6 +215,36 @@ fn program(command: &str) -> tokio::process::Command {
     let mut program = tokio::process::Command::new("cmd.exe");
     program.raw_arg(format!("/d /s /c \"({command})\"")).creation_flags(CREATE_NO_WINDOW);
     program
+}
+
+/// A command a call dropped before it ended: stopped, as its timeout stops it, and its output files removed.
+struct Stopping {
+    /// The command's process, none once it ended.
+    pid: Option<u32>,
+    files: Vec<PathBuf>,
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        if let Some(pid) = self.pid {
+            kill(pid);
+        }
+        for file in &self.files {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill(pid: u32) {
+    // SAFETY: a signal to a process group this program made, by its number.
+    unsafe { libc::killpg(pid as i32, libc::SIGKILL) };
+}
+
+#[cfg(windows)]
+fn kill(pid: u32) {
+    use std::os::windows::process::CommandExt;
+    let _ = std::process::Command::new("taskkill").args(["/T", "/F", "/PID", &pid.to_string()]).creation_flags(0x0800_0000).status();
 }
 
 #[cfg(unix)]

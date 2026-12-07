@@ -701,29 +701,6 @@ impl Client {
         }
     }
 
-    /// Hands this device's runtime the runtime it runs a tool in (`Local`).
-    pub fn set_local(&self, local: Arc<dyn crate::Local>) {
-        let _ = self.local.set(local);
-    }
-
-    /// The result of a call of a tool this device's runtime runs (`Local`), run here, none where it's a server's.
-    async fn run_here(&self, method: &str, params: &Value) -> Option<Result<Value>> {
-        let local = self.local.get()?;
-        if method != "tools/call" {
-            return None;
-        }
-        let (app, code, export) = self.local(params["name"].as_str()?).await?;
-        let user = self.who()?;
-        // One that acts as someone else, for a link or at one server isn't this device's own person's.
-        let said = |key: &str| self.says.iter().find(|(says, _)| *says == key).map(|(_, value)| value.clone());
-        if ["as", "link", "server"].iter().any(|key| said(key).is_some()) {
-            return None;
-        }
-        let subject = said("subject");
-        let caller = json!({ "kind": "person", "user": user, "device": self.key.public().to_string() });
-        Some(local.call(&app, &export, &code, params["arguments"].clone(), subject.or(Some(user)), caller).await)
-    }
-
     /// Asks the server for `method`, and gives its result.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value> {
         self.request_notified(request_id(), method, params, |_| {}).await
@@ -738,9 +715,6 @@ impl Client {
         params: Value,
         notified: impl Fn(&[u8]),
     ) -> Result<Value> {
-        if let Some(ran) = self.run_here(method, &params).await {
-            return ran;
-        }
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let response = self.ask_notified(message.to_string().as_bytes(), notified).await?;
         let mut response: Value = serde_json::from_slice(&response).context("the server's answer isn't JSON")?;

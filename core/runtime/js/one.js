@@ -362,8 +362,8 @@ export function fn({ run, readOnly = false, placement = "smart", ...def }) {
 /** Whether this host is a device's or the network's server. */
 export const here = () => (HERE.device === null ? "server" : "device");
 
-/** Whether a host (`here`) runs a function written with `fn`: one placed on a device runs on a device, and any other on the server. */
-export const serves = (def, at) => (def.placement === "device") === (at === "device");
+/** Whether a host (`here`) runs a function written with `fn`: one placed on a device runs on a device, one placed on the server on the server, and a `smart` one on either, where it fails at the first primitive its host lacks. */
+export const serves = (def, at) => def.placement === "smart" || (def.placement === "device") === (at === "device");
 
 /** Why a host doesn't run what it was given: it's placed where this host isn't, and is handed on. */
 export const elsewhere = (message) => new StatusError({ code: "failed_precondition", reason: "ELSEWHERE", message });
@@ -738,6 +738,39 @@ function serverBindings(app) {
       delete: async (name) => void (await call("webhooks.delete", { name })),
     }),
   };
+}
+
+/** What the server lists of an app's version: its manifest, tools and triggers, as JSON. */
+export function describe(ns) {
+  const exportOf = (v) => Object.entries(ns).find(([, x]) => x === v)?.[0];
+  const tools = [];
+  const triggers = [];
+  for (const [name, v] of Object.entries(ns)) {
+    if (v === null || typeof v !== "object" || typeof v.handler !== "function") continue;
+    const { handler: _h, ...rest } = v;
+    if (v.kind === "query" || v.kind === "mutation") tools.push({ ...rest, export: name });
+    else triggers.push({ ...rest, export: name });
+  }
+  const { database: _d, widgets, badge, ...app } = ns.app ?? {};
+  return JSON.stringify({
+    app: {
+      ...app,
+      database: databaseClass(ns),
+      widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })),
+      badge: badge === undefined ? undefined : exportOf(badge),
+    },
+    tools: tools.sort((a, b) => a.written - b.written),
+    triggers,
+  });
+}
+
+
+/** A task's answer as plain data: a `Response` (a file) as its type and bytes, in base64. */
+export async function plain(value) {
+  if (value instanceof ToolResult) return { $result: { structuredContent: value.structuredContent, images: value.images } };
+  if (!(value instanceof Response)) return value;
+  const bytes = new Uint8Array(await value.arrayBuffer());
+  return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytes.toBase64() } };
 }
 
 /** A call's context: who it's for and who asked, and the work it hands `waitUntil` (`waiting`). */

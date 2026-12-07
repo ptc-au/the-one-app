@@ -139,21 +139,12 @@ impl Served {
         self.tools().filter(|t| t["internal"] != true)
     }
 
-    /// Whether a function runs on a device: it uses a device's own binding and none that only a server gives.
+    /// Whether a function runs on a device: it's placed there (`placement: "device"`), or it uses a device's own binding
+    /// and nothing but what a device has itself (`env.FETCH`, `env.IMAGES`). One that also uses what only a server gives
+    /// (`env.BLOBS`, `env.APPS`, `env.ASSETS`, its database) runs where that is, and asks a device for each binding of its.
     pub fn on_device(&self, def: &Value) -> bool {
-        self.uses(def).any(|b| DEVICE_BINDINGS.contains(&b)) && self.uses(def).all(|b| DEVICE_BINDINGS.contains(&b) || PORTABLE_BINDINGS.contains(&b) || b == "BLOBS")
-    }
-
-    /// Whether a device runs a function as well as a server does: it uses only what both give (`PORTABLE_BINDINGS`), so
-    /// it runs on its caller's device where that has a runtime, and on the active server where it hasn't (a browser, a
-    /// schedule).
-    pub fn portable(&self, def: &Value) -> bool {
-        self.uses(def).all(|b| PORTABLE_BINDINGS.contains(&b))
-    }
-
-    /// Whether a device runs a function: `on_device` or `portable`.
-    pub fn on_a_device(&self, def: &Value) -> bool {
-        self.on_device(def) || self.portable(def)
+        def["placement"] == "device"
+            || (self.uses(def).any(|b| DEVICE_BINDINGS.contains(&b)) && self.uses(def).all(|b| DEVICE_BINDINGS.contains(&b) || b == "FETCH" || b == "IMAGES"))
     }
 
     fn uses(&self, def: &Value) -> impl Iterator<Item = &str> {
@@ -173,10 +164,6 @@ pub const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCES
 
 /// The platform calls only a device answers (`crate::device::Device::given`): the bindings in `DEVICE_BINDINGS`.
 pub const DEVICE_OPS: [&str; 8] = ["inspector.", "chrome.", "desktop.", "accessibility.", "shell.", "files.", "mcp.", "device."];
-
-/// The bindings a device's runtime gives as well as a server's (`one.d.ts`'s `PortableBinding`). A function that also
-/// uses a device's, with `BLOBS` its device asks its server for (`one/platform`), runs on that device.
-pub const PORTABLE_BINDINGS: [&str; 4] = ["FETCH", "IMAGES", "APPS", "ASSETS"];
 
 /// Refuses a version whose schedule's cron isn't one.
 pub fn crons(app: &str, described: &Value) -> Result<()> {
@@ -554,7 +541,7 @@ impl Server {
     }
 
     /// The device a function runs on, or none where it runs on this server: one that uses a device's bindings, on one of
-    /// the person's. (A `portable` one stays here until every client attaches its runtime to its client.)
+    /// the person's.
     async fn runs_on(&self, app: &Served, def: &Value, who: &Principal, name: &str, args: &Value) -> Result<Option<String>, String> {
         if app.on_device(def) {
             return self.device_for(who, name, args).await.map(Some);

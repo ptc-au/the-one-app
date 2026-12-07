@@ -125,7 +125,7 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     let servers = Arc::new(encryption::Servers::default());
     // And the apps' functions that run on this device: where its server asks them, and the ones its own calls run (`runtime::serve::device`).
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let device = runtime::serve::device::OnDevice::new(&client::home()?, 2, None)?;
+    let device = runtime::serve::device::OnDevice::new(&client::home()?, None)?;
     let tools = if service == "server" {
         #[allow(unused_mut)]
         let mut tools = remote_shell_client::tools();

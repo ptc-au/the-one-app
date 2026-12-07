@@ -317,7 +317,7 @@ pub fn check_permission(permissions: &[String], name: &str, args: &Value) -> Res
 
 /// A request, its body from a blob in the host or a string; the response's body is kept in the host as a blob, and
 /// the task reads it in parts. Dropping the future closes the request.
-async fn fetch(
+pub(crate) async fn fetch(
     client: reqwest::Client,
     _app: &str,
     args: &Value,

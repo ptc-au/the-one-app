@@ -8,10 +8,12 @@ import {
   actorClass,
   blob,
   context,
+  describe,
   errorFrom,
   fetch,
   HostBlob,
   install,
+  plain,
   random,
   randomBytes,
   recording,
@@ -426,14 +428,6 @@ globalThis[Symbol.for("one.app")] = Object.freeze({
   CATEGORIES: one.CATEGORIES,
 });
 
-/** A task's answer as plain data: a `Response` (a file) as its type and bytes, in base64. */
-async function plain(value) {
-  if (value instanceof ToolResult) return { $result: { structuredContent: value.structuredContent, images: value.images } };
-  if (!(value instanceof Response)) return value;
-  const bytes = new Uint8Array(await value.arrayBuffer());
-  return { $file: { mimeType: value.headers.get("content-type") ?? "application/octet-stream", size: bytes.length, base64: bytes.toBase64() } };
-}
-
 function settle(t, ok, value, op = op_settled) {
   let bytes;
   try {
@@ -460,30 +454,6 @@ async function done(t, ok, value, waiting) {
   settle(t, ok, value, op_replied);
   while (waiting.length) await Promise.allSettled(waiting.splice(0));
   settle(t, true, undefined);
-}
-
-/** What the server lists of an app's version: its manifest, tools and triggers, as JSON. */
-function describe(ns) {
-  const exportOf = (v) => Object.entries(ns).find(([, x]) => x === v)?.[0];
-  const tools = [];
-  const triggers = [];
-  for (const [name, v] of Object.entries(ns)) {
-    if (v === null || typeof v !== "object" || typeof v.handler !== "function") continue;
-    const { handler: _h, ...rest } = v;
-    if (v.kind === "query" || v.kind === "mutation") tools.push({ ...rest, export: name });
-    else triggers.push({ ...rest, export: name });
-  }
-  const { database: _d, widgets, badge, ...app } = ns.app ?? {};
-  return JSON.stringify({
-    app: {
-      ...app,
-      database: one.databaseClass(ns),
-      widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })),
-      badge: badge === undefined ? undefined : exportOf(badge),
-    },
-    tools: tools.sort((a, b) => a.written - b.written),
-    triggers,
-  });
 }
 
 /**

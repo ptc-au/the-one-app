@@ -66,6 +66,16 @@ prost = "0.14"
 hmac = "0.12"
 md5 = { package = "md-5", version = "0.11" }
 mime_guess = "2"
+# An app's functions on a device run in QuickJS, the engine the renderer runs an app's screens in (`src/quick.rs`), with the
+# Web APIs AWS's LLRT implements on it, from its repo at the release the renderer uses.
+rquickjs = { version = "0.14", features = ["loader", "futures"] }
+futures-lite = "2"
+llrt_buffer = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
+llrt_crypto = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
+llrt_exceptions = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
+llrt_stream_web = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
+llrt_url = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
+llrt_util = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
 # Image and PDF rasterizer for `env.IMAGES`, the crate a Worker's wasm is built from too.
 images = { path = "../images" }
 # ICANN Public Suffix List for Vault OAuth host validation (`src/serve/vault/sign_in.rs`).
