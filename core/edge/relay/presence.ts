@@ -25,49 +25,90 @@ function told(name: string, attributes: Record<string, string | number | boolean
 }
 
 export class Presence extends DurableObject<Env> {
-  /** Devices connected to the edge Relay DO (`forward.ts`), keyed by device ID. */
-  via = new Map<string, string[]>();
-  /** Devices holding an active `DeviceLink` WebSocket (`link.ts`). */
-  linkedDevices = new Set<string>();
   /** Decrypted app environment values cached by `${name}\0${sealed}` so `Who/environmentOpened` runs once per ciphertext. */
   #opened = new Map<string, string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => {
-      this.via = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("via")) ?? {}));
-      this.linkedDevices = new Set((await ctx.storage.get<string[]>("linked")) ?? []);
+      // One row per device. `runs` is the JSON list of runs a relay reports for it (null when none does), `here` is
+      // what `moved` last recorded, and `seen` is when it was last recorded gone.
+      ctx.storage.sql.exec("create table if not exists devices (id text primary key, linked integer not null default 0, runs text, here integer, seen integer)");
+      await this.#moveKeyValues();
     });
   }
 
+  /** Moves what earlier builds kept as key-value blobs (`via`, `linked`, `here <id>`, `seen <id>`) into `devices`, then deletes them. */
+  async #moveKeyValues() {
+    const { storage } = this.ctx;
+    const [via, linked, here, seen] = await Promise.all([
+      storage.get<Record<string, string[]>>("via"),
+      storage.get<string[]>("linked"),
+      storage.list<boolean>({ prefix: "here " }),
+      storage.list<number>({ prefix: "seen " }),
+    ]);
+    if (!via && !linked && !here.size && !seen.size) return;
+    storage.transactionSync(() => {
+      const row = (id: string) => storage.sql.exec("insert or ignore into devices (id) values (?)", id);
+      for (const [id, runs] of Object.entries(via ?? {})) {
+        row(id);
+        storage.sql.exec("update devices set runs = ? where id = ?", JSON.stringify(runs), id);
+      }
+      for (const id of linked ?? []) {
+        row(id);
+        storage.sql.exec("update devices set linked = 1 where id = ?", id);
+      }
+      for (const [key, value] of here) {
+        const id = key.slice("here ".length);
+        row(id);
+        storage.sql.exec("update devices set here = ? where id = ?", value ? 1 : 0, id);
+      }
+      for (const [key, value] of seen) {
+        const id = key.slice("seen ".length);
+        row(id);
+        storage.sql.exec("update devices set seen = ? where id = ?", value, id);
+      }
+    });
+    await storage.delete(["via", "linked", ...here.keys(), ...seen.keys()]);
+  }
+
   connectedCount() {
-    return new Set([...this.via.keys(), ...this.linkedDevices]).size;
+    return this.ctx.storage.sql.exec<{ n: number }>("select count(*) as n from devices where linked = 1 or runs is not null").one().n;
   }
 
   /** Device IDs holding an active `DeviceLink` WebSocket, avoiding N per-device DO wakeups in `devicesList()`. */
   linkedIds(): string[] {
-    return [...this.linkedDevices];
+    return this.ctx.storage.sql.exec<{ id: string }>("select id from devices where linked = 1").toArray().map((row) => row.id);
+  }
+
+  /** The rows of the given devices. One JSON parameter instead of one per ID, since SQLite limits a query's parameters. */
+  #rows(keys: string[]) {
+    return this.ctx.storage.sql
+      .exec<{ id: string; linked: number; relayed: number; seen: number | null }>(
+        "select id, linked, runs is not null as relayed, seen from devices where id in (select value from json_each(?))",
+        JSON.stringify(keys),
+      )
+      .toArray();
   }
 
   /** Online (DeviceLink connected) and lastSeen (ms since epoch) from the same presence keys sign-in reads. */
-  async deviceStatus(keys: string[]): Promise<Record<string, { online: boolean; lastSeen: number | null }>> {
-    if (!keys.length) return {};
-    const left = await this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`));
+  deviceStatus(keys: string[]): Record<string, { online: boolean; lastSeen: number | null }> {
+    const rows = new Map(this.#rows(keys).map((row) => [row.id, row]));
     return Object.fromEntries(
       keys.map((key) => {
-        const online = this.linkedDevices.has(key);
-        return [key, { online, lastSeen: online ? null : (left.get(`seen ${key}`) ?? null) }];
+        const row = rows.get(key);
+        const online = row?.linked === 1;
+        return [key, { online, lastSeen: online ? null : (row?.seen ?? null) }];
       }),
     );
   }
 
   async linked(device: string, on: boolean) {
-    const had = this.linkedDevices.has(device);
+    const sql = this.ctx.storage.sql;
+    const had = sql.exec<{ linked: number }>("select linked from devices where id = ?", device).toArray()[0]?.linked === 1;
     if (on === had) return;
-    if (on) this.linkedDevices.add(device);
-    else this.linkedDevices.delete(device);
-    await this.ctx.storage.put("linked", [...this.linkedDevices]);
-    await this.moved(device);
+    sql.exec("insert into devices (id, linked) values (?, ?) on conflict (id) do update set linked = excluded.linked", device, on ? 1 : 0);
+    this.#moved(device);
     await this.ensureMetricAlarm();
   }
 
@@ -135,13 +176,17 @@ export class Presence extends DurableObject<Env> {
   }
 
   async relayed(devices: Record<string, string[]>) {
-    const now = new Map(Object.entries(devices));
-    const moved = [...new Set([...this.via.keys(), ...now.keys()])].filter((device) => this.via.has(device) !== now.has(device));
-    const same = !moved.length && [...now].every(([device, runs]) => JSON.stringify(runs) === JSON.stringify(this.via.get(device)));
-    if (same) return;
-    this.via = now;
-    await this.ctx.storage.put("via", devices);
-    for (const device of moved) await this.moved(device);
+    const sql = this.ctx.storage.sql;
+    const was = new Map(sql.exec<{ id: string; runs: string }>("select id, runs from devices where runs is not null").toArray().map((row) => [row.id, row.runs]));
+    const now = new Map(Object.entries(devices).map(([device, runs]) => [device, JSON.stringify(runs)]));
+    const changed = [...now].filter(([device, runs]) => was.get(device) !== runs);
+    const gone = [...was.keys()].filter((device) => !now.has(device));
+    if (!changed.length && !gone.length) return;
+    this.ctx.storage.transactionSync(() => {
+      for (const device of gone) sql.exec("update devices set runs = null where id = ?", device);
+      for (const [device, runs] of changed) sql.exec("insert into devices (id, runs) values (?, ?) on conflict (id) do update set runs = excluded.runs", device, runs);
+      for (const device of [...gone, ...changed.filter(([device]) => !was.has(device)).map(([device]) => device)]) this.#moved(device);
+    });
     await this.ensureMetricAlarm();
   }
 
@@ -233,25 +278,27 @@ export class Presence extends DurableObject<Env> {
     if (waiting.length) await this.wake(Math.min(...waiting));
   }
 
-  async presence(keys: string[]): Promise<Record<string, Here | null>> {
-    const left = await this.ctx.storage.get<number>(keys.map((key) => `seen ${key}`));
-    const of = (key: string): Here | null => {
-      const [connected, last_seen] = [this.on(key), left.get(`seen ${key}`)];
-      if (!connected && last_seen === undefined) return null;
-      return { connected, ...(!connected && last_seen !== undefined && { last_seen }) };
-    };
-    return Object.fromEntries(keys.map((key) => [key, of(key)]));
+  presence(keys: string[]): Record<string, Here | null> {
+    const rows = new Map(this.#rows(keys).map((row) => [row.id, row]));
+    return Object.fromEntries(
+      keys.map((key) => {
+        const row = rows.get(key);
+        const connected = row?.linked === 1 || row?.relayed === 1;
+        if (!connected && (row?.seen ?? null) === null) return [key, null];
+        return [key, { connected, ...(!connected && { last_seen: row!.seen! }) }];
+      }),
+    );
   }
 
-  on(device: string) {
-    return this.linkedDevices.has(device) || this.via.has(device);
-  }
-
-  async moved(device: string, at = Date.now()) {
-    const here = this.on(device);
-    const was = (await this.ctx.storage.get<boolean>(`here ${device}`)) ?? !here;
-    if (here === was) return;
-    await this.ctx.storage.put({ [`here ${device}`]: here, ...(!here && { [`seen ${device}`]: at }) });
+  /** Records a device coming or going, and when it went. */
+  #moved(device: string, at = Date.now()) {
+    const sql = this.ctx.storage.sql;
+    const row = sql.exec<{ on: number; here: number | null }>("select (linked = 1 or runs is not null) as \"on\", here from devices where id = ?", device).toArray()[0];
+    if (!row) return;
+    const here = row.on === 1;
+    if (row.here !== null && (row.here === 1) === here) return;
+    // A first record of a device that isn't here counts as a departure, as it did when the flag was a key.
+    sql.exec("update devices set here = ?, seen = case when ? then seen else ? end where id = ?", here ? 1 : 0, here ? 1 : 0, at, device);
   }
 
   async alarm() {
