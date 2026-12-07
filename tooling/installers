@@ -142,7 +142,6 @@ for platform in windows linux mac android; do
 done
 failed=
 for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
-[[ -z $failed ]] || exit 1
 
 # The update feed (`publish_update`, <address>/download/latest.json), which an app reads with a plain GET to take its next
 # build, once the installers it names are published, signed by the platform as every build is (BUILD_SIGNING_KEY, resolved
@@ -180,3 +179,5 @@ installed mac darwin-aarch64 one/macos-aarch64
 installed windows-program windows-x86_64 one/windows-x86_64
 released macos-aarch64 darwin-aarch64-program
 released linux-x86_64 linux-x86_64
+# What failed above (Apple's notary now and then does) leaves the feed what the others made, and fails this once it has it.
+[[ -z $failed ]] || exit 1
