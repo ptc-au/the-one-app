@@ -15,6 +15,8 @@ import { forward as relayed, listen as listened, type Forwarded } from "../origi
 import { networkApp } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
+import { front } from "./front.ts";
+import * as shape from "./shape.ts";
 import { Code, http, is, nobody, problem, status, type RpcError } from "../status.ts";
 import rules from "./rules.md";
 
@@ -185,7 +187,8 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
     const page = asked && env.WHO && (await env.WHO.device(new URL(request.url).origin, device));
     if (asked && page) return router(env, asked, new URL(request.url).origin, page);
     const by = caller(request, body, { device });
-    const answer = await forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by });
+    const user = async () => (await env.WHO?.device(new URL(request.url).origin, device))?.who;
+    const answer = await forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by, user });
     return (await alerts(env, new URL(request.url).origin, body, device, answer)) ?? answer;
   }
   // A browser or an assistant someone let in. One that's since become nobody's signs in, or is let in, again.
@@ -197,7 +200,7 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
   // What an assistant has seen is kept here, as it says none itself; a browser's page keeps its own.
   const keeps = !who.session;
   const said = await attested(env, who, keeps ? withSeen(body, await durable(env.SEEN, who.device, (seen) => seen.seen())) : body);
-  const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by: caller(request, body, { device: who.device, user: who.who }) });
+  const answer = await forward(env, said, { device: who.device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by: caller(request, body, { device: who.device, user: who.who }), user: async () => who.who });
   if (keeps) await sawIn(env, who.device, answer);
   if (!(await nobodys(answer))) return withCookies(answer, who.cookies);
   if (who.challenge) return new Response(null, { status: 401, headers: { "www-authenticate": who.challenge } });
@@ -544,7 +547,7 @@ async function forward(
   from: { device: string } | { link: string } | { webhook: string },
   headers?: Headers,
   mode?: string,
-  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked; by?: Record<string, string> },
+  client?: { signal: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked; by?: Record<string, string>; user?: () => Promise<string | undefined> },
 ) {
   let call: Call;
   try {
@@ -596,11 +599,14 @@ async function forward(
   const background = "device" in from && meta.background === true;
   // Whether the call is held for a server, which its progress says (`streamed`).
   const held = { waiting: false };
-  const forwarded = notification
-    ? relayed(env, message, 0, client?.signal, "notification", client?.by)
-    : background
-      ? relayed(env, message, 0, client?.signal, "background", client?.by)
-      : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by, () => (held.waiting = true));
+  const server = () =>
+    notification
+      ? relayed(env, message, 0, client?.signal, "notification", client?.by)
+      : background
+        ? relayed(env, message, 0, client?.signal, "background", client?.by)
+        : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by, () => (held.waiting = true));
+  // What the edge answers itself (`front.ts`) is answered here, for a person it knows; anything else is a server's.
+  const forwarded: Promise<Forwarded> = notification || background || "webhook" in from ? server() : fronted(env, call, from, meta, traceparent, client).then((answer) => (answer === null ? server() : { answer }));
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
@@ -622,6 +628,24 @@ async function forward(
   const at = is(error, Code.FAILED_PRECONDITION, "UNSUPPORTED_PROTOCOL_VERSION") ? 400 : error?.code === -32601 ? 404 : 200;
   return new Response(reached.answer, { status: at, headers: { "content-type": "application/json" } });
 }
+
+/**
+ * The answer the edge gives to `call` itself, where `front.ts` has one, or `null` where a server is to answer: who it's from is a device its person is
+ * known by here (`client.user`), or a sharing link's holder. What fails is the call's failure, as a server's would be.
+ */
+async function fronted(env: Env, call: Call, from: { device: string } | { link: string }, meta: Record<string, unknown>, traceparent: string | undefined, client?: { signal: AbortSignal; ctx?: ExecutionContext; user?: () => Promise<string | undefined> }): Promise<string | null> {
+  if (typeof call.method !== "string" || !FRONTED.includes(call.method)) return null;
+  const user = "device" in from ? ((await client?.user?.()) ?? null) : null;
+  if ("device" in from && user === null) return null;
+  const source = "device" in from ? { device: from.device, user } : { link: from.link };
+  return front(env, { call: { id: call.id, method: call.method, params: call.params }, from: source, meta, traceparent, signal: client?.signal, ctx: client?.ctx }).catch((error: Error) => {
+    console.log(JSON.stringify({ front: "the edge couldn't answer", method: call.method, error: String(error?.stack ?? error) }));
+    return JSON.stringify(shape.error(call.id, -32603, `The network's edge couldn't answer: ${error?.message ?? error}`));
+  });
+}
+
+/** What the edge may answer itself (`front.ts`). */
+const FRONTED = ["tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel"];
 
 /** Why none of the network's servers answered, as a client is told (`NETWORK_ASLEEP`, `NETWORK_WAKING`, `NO_SERVER_ANSWERED`). */
 async function unanswered(env: Env, background: boolean) {

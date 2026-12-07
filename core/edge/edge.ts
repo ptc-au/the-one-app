@@ -26,6 +26,8 @@ export { Encryption } from "./encryption/keeper.ts";
 export { Permissions } from "./permissions/permissions.ts";
 export { SoftDelete } from "./soft-delete/soft-delete.ts";
 export { Deploy } from "./deploy/deploy.ts";
+export { Writes } from "./mcp/writes.ts";
+export { Tasks } from "./mcp/tasks.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {
@@ -54,6 +56,9 @@ declare global {
     DEPLOY: DurableObjectNamespace<import("./deploy/deploy.ts").Deploy>;
     /** The sandboxes, which an app is built in (`deploy/build.ts`); only a network with Cloudflare Containers has them. */
     SANDBOXES: import("./deploy/build.ts").Sandboxes;
+    /** The idempotency keys of each person's writes (`mcp/writes.ts`), and each person's tasks (`mcp/tasks.ts`). */
+    WRITES: DurableObjectNamespace<import("./mcp/writes.ts").Writes>;
+    TASKS: DurableObjectNamespace<import("./mcp/tasks.ts").Tasks>;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
     /** The network's relay tunnel's token, which the server running the relay runs its connector with

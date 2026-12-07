@@ -202,24 +202,10 @@ export class App extends DurableObject {
   }
 }
 
-/** What a deploy asks of the app's code before it lists it: its manifest, tools and triggers, as JSON, as `describe` in
- * `core/runtime/js/runtime.js` says them, which is what a server lists of an app's version. A code that doesn't load fails here. */
+/** What a deploy asks of the app's code before it lists it: its manifest, tools and triggers (`describe` in `core/runtime/js/one.js`), which is what a
+ * server lists of an app's version. A code that doesn't load fails here. */
 export class Describer extends WorkerEntrypoint {
   describe() {
-    const exportOf = (v) => Object.entries(ns).find(([, x]) => x === v)?.[0];
-    const tools = [];
-    const triggers = [];
-    for (const [name, v] of Object.entries(ns)) {
-      if (v === null || typeof v !== "object" || typeof v.handler !== "function") continue;
-      const { handler: _h, ...rest } = v;
-      if (v.kind === "query" || v.kind === "mutation") tools.push({ ...rest, export: name });
-      else triggers.push({ ...rest, export: name });
-    }
-    const { database: _d, widgets, badge, ...app } = ns.app ?? {};
-    return {
-      app: { ...app, database: one.databaseClass(ns), widgets: widgets?.map((w) => ({ ...w, query: exportOf(w.query) })), badge: badge === undefined ? undefined : exportOf(badge) },
-      tools,
-      triggers,
-    };
+    return one.describe(ns);
   }
 }

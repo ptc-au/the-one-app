@@ -6,27 +6,62 @@
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
 import { list, read } from "../bucket.ts";
-import { kept, listing, type Listing } from "./code.ts";
+import { readBlob } from "../network.ts";
+import { build, kept, listing, type Listing } from "./code.ts";
+import { describe } from "../actor/actor.ts";
+import type { Route } from "../mcp/shape.ts";
 import { CORE } from "../skills/core.ts";
 import * as skills from "../skills/skills.ts";
 import { Refused } from "./build.ts";
 import { core, deploy, repoOf, type CoreListed, type Deploy as Ask } from "./ship.ts";
 
 const PREFIX = "network/deployed/";
+/** How long what the bucket lists is believed, in milliseconds, where nothing says it changed. */
+const FRESH = 30_000;
 const RANK: Record<string, number> = { network: 0, groups: 1, users: 2 };
 const encoder = new TextEncoder();
 
 /** The repo the core's apps are deployed from. */
 const CORE_REPO = "https://github.com/ptc-au/the-one-app";
 
+/** The skill files of the source `owner`'s app `name` was deployed from at `code`. */
+async function sourceSkills(env: Env, owner: string, name: string, code: string) {
+  const zip = await read(env, `${kept(owner, name, code)}source.zip`);
+  return zip ? unzipSync(zip, { filter: (f) => skillFile(f.name) }) : {};
+}
+
+/** What an app says of itself: its manifest, tools and triggers (`describe` in `core/runtime/js/one.js`). */
+export type Described = { app: Record<string, any>; tools: import("../mcp/shape.ts").Tool[]; triggers: Record<string, any>[] };
+
 /** What the index holds of an app. */
 export type Indexed = { name: string; owner: string; code: string };
+
+/**
+ * What an app's build says of it, as the front door needs it (`mcp/front.ts`): its tools as its code lists them, its screens and the
+ * bindings each function names (`build.json`), `ui`, what a client keeps its files by (`ui://<app>/<ui>/…`), and where it came from.
+ * `error` is why the code couldn't say, in which case a server does (`described` is `null`).
+ */
+export type Built = {
+  name: string;
+  owner: string;
+  /** The build `network/deployed/` names: `<commit>.<generation>`. */
+  code: string;
+  ui: string;
+  described: Described | null;
+  routes: Route[];
+  bindings: Record<string, string[]>;
+  trusted: boolean;
+  from: Record<string, unknown> | null;
+  error: string | null;
+};
 
 /** The files of `skills` the source of an app has: its root's `SKILL.md`, and each folder of `skills/`. */
 const skillFile = (path: string) => path === "SKILL.md" || path.startsWith("skills/");
 
 export class Deploy extends DurableObject<Env> {
   #refreshing?: Promise<Indexed[]>;
+  #fresh?: { at: number; rows: Indexed[] };
+  #onWorkers?: { at: number; names: string[] };
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -38,6 +73,7 @@ export class Deploy extends DurableObject<Env> {
       const all = [
         "create table app (name text primary key, owner text not null, code text not null)",
         "create table skill_file (app text not null, path text not null, bytes blob not null, primary key (app, path))",
+        "create table built (name text primary key, built text not null, version text not null)",
       ];
       if (ran >= all.length) return;
       ctx.storage.transactionSync(() => {
@@ -48,10 +84,20 @@ export class Deploy extends DurableObject<Env> {
     });
   }
 
-  /** The apps the network lists, with their source's skills read again for those whose listing names another build than the
-   * one held, and those no listing names any more gone. */
+  /**
+   * The apps the network lists, with their source's skills read again for those whose listing names another build than the
+   * one held, and those no listing names any more gone. What was read within `FRESH` is believed, where a deploy hasn't said it
+   * changed (`changed`): each read is a list of the bucket and a read of each listing.
+   */
   refresh(): Promise<Indexed[]> {
-    return (this.#refreshing ??= this.#follow().finally(() => (this.#refreshing = undefined)));
+    if (this.#fresh && Date.now() - this.#fresh.at < FRESH) return Promise.resolve(this.#fresh.rows);
+    return (this.#refreshing ??= this.#follow().then((rows) => ((this.#fresh = { at: Date.now(), rows }), rows)).finally(() => (this.#refreshing = undefined)));
+  }
+
+  /** A deploy, or a move to Workers, changed what the bucket lists: it's read again at the next ask. */
+  changed() {
+    this.#fresh = undefined;
+    this.#onWorkers = undefined;
   }
 
   async #follow(): Promise<Indexed[]> {
@@ -74,12 +120,18 @@ export class Deploy extends DurableObject<Env> {
     }
     const { sql } = this.ctx.storage;
     const held = new Map(sql.exec("select name, owner, code from app").toArray().map((r) => [r.name as string, r as unknown as Indexed]));
+    const described = new Map(sql.exec("select name, built, version from built").toArray().map((r) => [r.name as string, { built: JSON.parse(r.built as string) as Built, version: r.version as string }]));
     for (const name of held.keys()) if (!chosen.has(name)) this.#forget(name);
-    for (const [name, { owner, listing: read }] of chosen) {
-      const was = held.get(name);
-      if (was?.owner === owner && was.code === read.code) continue;
-      await this.#index(name, owner, read.code);
-    }
+    await Promise.all(
+      [...chosen].map(async ([name, { owner, listing: read }]) => {
+        const was = held.get(name);
+        const said = described.get(name);
+        // Its code is read again where it couldn't say what it is and this edge is another build (which may), or where it was never asked.
+        const stale = !said || said.built.code !== read.code || said.built.owner !== owner || (said.built.error !== null && said.version !== this.env.VERSION);
+        if (was?.owner === owner && was.code === read.code && !stale) return;
+        await this.#index(name, owner, read, was?.owner === owner && was.code === read.code);
+      }),
+    );
     return sql.exec("select name, owner, code from app order by name").toArray() as unknown as Indexed[];
   }
 
@@ -94,6 +146,7 @@ export class Deploy extends DurableObject<Env> {
   async ship(call: Ask): Promise<{ value: unknown } | { refused: string }> {
     try {
       const value = await deploy(this.env, await this.refresh(), await this.#tools(), call);
+      this.changed();
       await this.refresh();
       return { value };
     } catch (error) {
@@ -132,6 +185,7 @@ export class Deploy extends DurableObject<Env> {
         const { deployed, failed } = await core(this.env, listed, await this.#tools(), short, known);
         for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
         for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
+        this.changed();
         await this.refresh();
       } catch (error) {
         // What's wrong with the repo, as a commit it hasn't, is tried again when the edge is on another build.
@@ -145,20 +199,70 @@ export class Deploy extends DurableObject<Env> {
   #forget(name: string) {
     this.ctx.storage.transactionSync(() => {
       this.ctx.storage.sql.exec("delete from skill_file where app = ?", name);
+      this.ctx.storage.sql.exec("delete from built where name = ?", name);
       this.ctx.storage.sql.exec("delete from app where name = ?", name);
     });
   }
 
-  /** Reads the source `owner`'s app `name` was deployed from at `code`, and holds its skills. */
-  async #index(name: string, owner: string, code: string) {
-    const zip = await read(this.env, `${kept(owner, name, code)}source.zip`);
-    const files = zip ? unzipSync(zip, { filter: (f) => skillFile(f.name) }) : {};
+  /** Reads the source `owner`'s app `name` was deployed from at `read.code`, and holds its skills, and what its build says of it. */
+  async #index(name: string, owner: string, read: Listing, skillsHeld: boolean) {
+    const code = read.code;
+    const files = skillsHeld ? null : await sourceSkills(this.env, owner, name, code);
+    const said = await this.#built(name, owner, read);
     this.ctx.storage.transactionSync(() => {
       const { sql } = this.ctx.storage;
-      sql.exec("delete from skill_file where app = ?", name);
-      for (const [path, bytes] of Object.entries(files)) sql.exec("insert into skill_file values (?, ?, ?)", name, path, bytes);
+      if (files) {
+        sql.exec("delete from skill_file where app = ?", name);
+        for (const [path, bytes] of Object.entries(files)) sql.exec("insert into skill_file values (?, ?, ?)", name, path, bytes);
+      }
+      sql.exec("insert or replace into built values (?, ?, ?)", name, JSON.stringify(said), this.env.VERSION);
       sql.exec("insert or replace into app values (?, ?, ?)", name, owner, code);
     });
+  }
+
+  /** What its build says of the app: its code run once to list what it has, which a build never changes. */
+  async #built(name: string, owner: string, read: Listing): Promise<Built> {
+    const code = read.code;
+    const base = { name, owner, code, ui: "", described: null, routes: [] as Route[], bindings: {} as Record<string, string[]>, trusted: read.trusted !== false, from: (read.from as Record<string, unknown> | null) ?? null };
+    try {
+      const files = await build(this.env, owner, name, code);
+      if (!files) return { ...base, error: "its build isn't kept" };
+      const { entry, routes, bindings } = JSON.parse(new TextDecoder().decode(files["build.json"])) as { entry: string; routes: Route[]; bindings: Record<string, string[]> };
+      // What a client keeps its files by: a hash of its server's entry and its page's files (`Server::load`).
+      const parts: Uint8Array[] = [files[entry] ?? new Uint8Array()];
+      for (const path of Object.keys(files).filter((p) => p.startsWith("client/")).sort()) parts.push(encoder.encode(path.slice("client/".length)), files[path]!);
+      const bytes = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+      parts.reduce((at, p) => (bytes.set(p, at), at + p.length), 0);
+      const ui = [...new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+      const described = (await describe(this.env, name, code, files)) as Described;
+      return { ...base, ui, described, routes, bindings, error: null };
+    } catch (e) {
+      return { ...base, error: String((e as Error)?.message ?? e) };
+    }
+  }
+
+  /** What the app's build says of it, for each app the network has deployed, as `refresh` has them, and which of them run on Workers. */
+  async apps(): Promise<{ apps: Built[]; workers: string[] }> {
+    await this.refresh();
+    const apps = this.ctx.storage.sql.exec("select built from built order by name").toArray().map((r) => JSON.parse(r.built as string) as Built);
+    return { apps, workers: await this.#workers() };
+  }
+
+  /** The app a tool's name is of, and the rest of its name: the longest app name it starts with. */
+  async of(name: string): Promise<{ app: Built; tool: string; workers: boolean } | null> {
+    const { apps, workers } = await this.apps();
+    const app = apps.filter((a) => name.length > a.name.length + 1 && name.startsWith(a.name) && name[a.name.length] === "_").sort((a, b) => b.name.length - a.name.length)[0];
+    return app ? { app, tool: name.slice(app.name.length + 1), workers: workers.includes(app.name) } : null;
+  }
+
+  /** The apps whose Actors run on Workers (`network/workers`, which a server's `apps_move_data` writes), as read lately. */
+  async #workers(): Promise<string[]> {
+    if (this.#onWorkers && Date.now() - this.#onWorkers.at < FRESH) return this.#onWorkers.names;
+    const kept = await readBlob(this.env, "network/workers");
+    const listed = kept ? (JSON.parse(kept.text) as string[] | Record<string, unknown>) : [];
+    const names = Array.isArray(listed) ? listed : Object.keys(listed);
+    this.#onWorkers = { at: Date.now(), names };
+    return names;
   }
 
   /** An app's source's skill files, as its source has them. */

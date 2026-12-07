@@ -48,26 +48,34 @@ impl Server {
         if def["kind"] != "mutation" {
             return;
         }
-        let mut params = json!({ "library": self.code().library().code, "apps": {}, "app": app });
-        if let Some(changes) = def["changes"].as_array() {
+        let served = self.served(app);
+        let agent_files = served.as_ref().is_some_and(|served| {
+            served.described["triggers"].as_array().into_iter().flatten().any(|t| t["kind"] == "hook" && t["hook"] == "agent_files")
+        });
+        let own_network = served.as_ref().is_some_and(|served| served.described["app"]["own"] == "network");
+        self.told_changed(&json!({ "app": app, "changes": def["changes"], "subject": who.subject, "agent_files": agent_files, "own_network": own_network }));
+    }
+
+    /// Tells the clients a call concerns that something changed, as the network's edge says after a call of an app on
+    /// Workers that it answered itself (`notifications/one/changed`, `core/edge/mcp/front.ts`) and `changed_by` says after
+    /// a call this server answered: `params` say the `app`, the tools it `changes` or none, whose it was (`subject`), and
+    /// whether the app lists agent files (`agent_files`) and keeps the network's data apart from each person's (`own_network`).
+    pub fn told_changed(&self, params: &Value) {
+        let Some(app) = params["app"].as_str() else { return };
+        let mut told = json!({ "library": self.code().library().code, "apps": {}, "app": app });
+        if let Some(changes) = params["changes"].as_array() {
             if changes.is_empty() {
                 return;
             }
-            params["tools"] = changes.iter().filter_map(|c| c.as_str()).map(|c| format!("{app}_{c}")).collect();
+            told["tools"] = changes.iter().filter_map(|c| c.as_str()).map(|c| format!("{app}_{c}")).collect();
         }
-        let whose = who.subject.as_deref().and_then(|s| match led(s) {
+        let whose = params["subject"].as_str().and_then(|s| match led(s) {
             Some(owner) => Some(owner),
             None => (!is_link(s) && s.starts_with("users/")).then_some(s),
         });
-        self.tell("changed", params, whose);
-        if let Some(served) = self.served(app)
-            && served.described["triggers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|t| t["kind"] == "hook" && t["hook"] == "agent_files")
-        {
-            let target = (served.described["app"]["own"] == "network").then_some(()).map_or(whose, |()| None);
+        self.tell("changed", told, whose);
+        if params["agent_files"] == true {
+            let target = if params["own_network"] == true { None } else { whose };
             self.tell("changed", json!({ "library": self.code().library().code, "apps": {}, "tools": ["agent_files"] }), target);
         }
     }

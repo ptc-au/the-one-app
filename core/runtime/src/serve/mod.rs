@@ -597,6 +597,11 @@ impl Server {
             }
             return None;
         }
+        // What the edge says a call it answered itself changed, which the clients watching this server are told.
+        if method == "notifications/one/changed" && trusted {
+            self.told_changed(&message["params"]);
+            return None;
+        }
         let id = message.get("id")?.clone();
         let params = &message["params"];
         let meta = &params["_meta"];
