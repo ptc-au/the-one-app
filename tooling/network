@@ -42,8 +42,9 @@
 #
 # It builds what isn't built (`one` and the runtime's `serve`), then starts the network's server in the folder, which is
 # where everything the network keeps goes but its bucket: each server's home, its edge's, a client's home and the logs.
-# A new network is set up by its first server, the runtime's (`serve --owner`), with every app of this checkout deployed
-# for it, running for everyone in it; after that, deploy an app you change into it (`one deploy --files-from`). Starting again in the same folder carries on with what's there, on the same
+# A new network is set up by its first server, the runtime's (`serve --owner`). Apps are built in the edge's sandbox
+# (Cloudflare Containers, `core/edge/deploy/`), which a local network's edge doesn't have, so it runs none: check an app
+# on the live network. Starting again in the same folder carries on with what's there, on the same
 # ports. Without `start`, it runs in the foreground, as `docker compose up` does, and says `READY <address>` once it
 # answers; Ctrl-C stops it. Its PID is in the folder's `pid`, and each server's is in `<folder>/<server>.pid`.
 #
@@ -430,7 +431,7 @@ start() {
     2>/dev/null >"$device/server/state.next" && mv "$device/server/state.next" "$device/server/state.json"
   # It's called what its folder is, as two machines would be, and the client `only-<server>` asks it alone, where it
   # writes it's reached (`--servers`). The first owner's, a network being built's `owner`, the network is set up for.
-  local serving=(--name "$1" --owner "${owner:-owner}" --owners "users/${owner:-owner}" --apps "$from/apps" --servers "$folder/only-$1/servers")
+  local serving=(--name "$1" --owner "${owner:-owner}" --owners "users/${owner:-owner}" --servers "$folder/only-$1/servers")
   [[ -z $owner ]] && serving+=(--development)
   {
     echo '#!/usr/bin/env bash'
