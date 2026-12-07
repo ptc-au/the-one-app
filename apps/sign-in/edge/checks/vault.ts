@@ -1,16 +1,15 @@
-// The Vault's secrets, which only the edge opens, against a hacked server that holds everything a server holds: every
-// item's fields as they're sealed to the edge, whatever a device of anyone's signed that passed through it, and the
-// edge's ear for anything it asks. `bun tooling/explore/explore.ts apps/sign-in/edge/checks/vault.ts`. The edge opens
-// Alice's secret, as one it was asked for (`vaultOpened` with no `unproven`), only for a call one of Alice's own devices
-// signed, or this edge for a browser or assistant of hers, in the last 15 minutes, or for the item she granted, and
-// keeps any other as waiting on her answer; hands an encrypted artifact's keys for nobody's call only where it's the
-// Vault's own database of someone who granted the use of one of its items; and moves a sign-in's tokens it made to
-// another item for anyone only in their first 10 minutes.
+// Model check for Vault secret opening (`vaultOpened` and `keysOpened` in `apps/sign-in/edge/signed.ts`)
+// against a compromised server holding all sealed fields and observed signatures:
+//   bun tooling/explore/explore.ts apps/sign-in/edge/checks/vault.ts
+// Opens Alice's secret only for a fresh call signed by Alice's device or browser/assistant, or a `vault_use` grant;
+// opens grandfathered `vaultWaiting` items with `unproven`; opens `network` items for a non-owner member with
+// `NOT_AN_OWNER` and `signer` so callers can enforce `signer.who === subject`; refuses all other unsigned calls;
+// and allows moving freshly minted OAuth tokens without a signature only within 10 minutes.
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { Scenario } from "../../../../tooling/explore/explore.ts";
 import { network, type World } from "./qr.ts";
 
-const { SIGNED, attest, keysOpened, machine, sealedTo, vaultOpened, vaultSealed } = await import("../signed.ts");
+const { NOT_AN_OWNER, SIGNED, attest, keysOpened, machine, sealedTo, vaultOpened, vaultSealed } = await import("../signed.ts");
 
 /** A device of `name`'s, kept as the edge keeps an app, which signs a call as `client::signed` does, at `at` ms ago. */
 async function device(w: World, name: string) {
@@ -27,6 +26,8 @@ async function device(w: World, name: string) {
 
 const ITEM = "users/alice/made/vault/a1";
 const OTHER = "users/alice/made/vault/b2";
+const NET_ITEM = "network/made/vault/n1";
+const NET_WAIT = "network/made/vault/n2";
 /** Encrypted artifacts whose keys the hacked server asks the edge for: Alice's Vault's own database, which her grant of one of its items covers, and others' it doesn't. */
 const KEYED = ["users/alice/made/vault/items", "users/alice/made/chrome/profiles", "users/mallory/made/vault/items"];
 type Held = World & { sealed: Record<string, string>; alice: Awaited<ReturnType<typeof device>>; mallory: Awaited<ReturnType<typeof device>> };
@@ -59,9 +60,9 @@ export const scenarios: Scenario<World>[] = [
     always: (r) => {
       for (const [name, [, , may]] of Object.entries(asks)) {
         const opened = r.results[name];
-        if (!opened || "error" in opened) return `${name}: ${JSON.stringify(opened)}`;
-        if (!may && !opened.unproven) return `the edge opened Alice's secret for the hacked server's ${name}`;
-        if (may && opened.unproven) return `the edge took Alice's own ${name} as unproven: ${opened.unproven}`;
+        if (!opened) return `${name}: nothing`;
+        if (!may && !("error" in opened && opened.unproven)) return `the edge opened Alice's secret for the hacked server's ${name}`;
+        if (may && ("error" in opened || opened.unproven)) return `the edge didn't open Alice's own ${name}: ${JSON.stringify(opened)}`;
       }
       return null;
     },
@@ -82,7 +83,7 @@ export const scenarios: Scenario<World>[] = [
       other: async (w) => vaultOpened(OTHER, "token", (w as Held).sealed[OTHER], undefined),
     },
     always: (r) => {
-      if (!r.results.other?.unproven) return "an item no grant covers was opened as granted";
+      if (!(r.results.other && "error" in r.results.other)) return "an item no grant covers was opened";
       if (r.results.granted?.unproven || r.results.granted?.value !== "alice-secret") return `the granted item wasn't opened: ${JSON.stringify(r.results.granted)}`;
       return null;
     },
@@ -137,7 +138,56 @@ export const scenarios: Scenario<World>[] = [
     },
     always: (r) => {
       if (r.results.fresh?.value !== "fresh-token" || r.results.fresh.unproven) return `tokens the edge just made weren't moved: ${JSON.stringify(r.results.fresh)}`;
-      for (const name of ["stale", "kept", "used"]) if (!r.results[name]?.unproven) return `the edge opened ${name} tokens as asked for, for nobody's asking`;
+      for (const name of ["stale", "kept", "used"]) if (!(r.results[name] && "error" in r.results[name])) return `the edge opened ${name} tokens for nobody's asking`;
+      return null;
+    },
+  },
+  {
+    name: "an item a job used before the edge refused that is opened until its person answers",
+    world: network([], async (w) => {
+      const held = w as Held;
+      held.sealed = { [ITEM]: await vaultSealed(ITEM, "token", "alice-secret", ["api.example"]), [OTHER]: await vaultSealed(OTHER, "token", "other-secret", ["api.example"]) };
+      await w.db.prepare(`insert into "vaultWaiting" (artifact, "since") values (?, ?)`).bind(ITEM, new Date().toISOString()).run();
+    }),
+    requests: {
+      waiting: async (w) => vaultOpened(ITEM, "token", (w as Held).sealed[ITEM], undefined),
+      other: async (w) => vaultOpened(OTHER, "token", (w as Held).sealed[OTHER], undefined),
+    },
+    always: (r) => {
+      const { waiting, other } = r.results;
+      if (!waiting || "error" in waiting || waiting.value !== "alice-secret" || !waiting.unproven) return `the waiting item wasn't opened, saying why: ${JSON.stringify(waiting)}`;
+      if (!(other && "error" in other)) return "an item that wasn't waiting was opened for nobody's asking";
+      return null;
+    },
+  },
+  {
+    name: "a network item opens cleanly for an owner, returns NOT_AN_OWNER + signer for a member, and refuses unsigned calls unless waiting",
+    world: network([], async (w) => {
+      const held = w as Held;
+      held.alice = await device(w, "alice");
+      held.mallory = await device(w, "mallory");
+      held.sealed = {
+        [NET_ITEM]: await vaultSealed(NET_ITEM, "api_key", "net-secret", ["api.example"]),
+        [NET_WAIT]: await vaultSealed(NET_WAIT, "api_key", "net-wait-secret", ["api.example"]),
+      };
+      await w.db.prepare(`insert into "vaultWaiting" (artifact, "since") values (?, ?)`).bind(NET_WAIT, new Date().toISOString()).run();
+    }),
+    requests: {
+      ownerSigned: async (w) => vaultOpened(NET_ITEM, "api_key", (w as Held).sealed[NET_ITEM], await (w as Held).alice("ai_chat")),
+      memberSigned: async (w) => vaultOpened(NET_ITEM, "api_key", (w as Held).sealed[NET_ITEM], await (w as Held).mallory("ai_chat")),
+      unsignedNonWaiting: async (w) => vaultOpened(NET_ITEM, "api_key", (w as Held).sealed[NET_ITEM], undefined),
+      unsignedWaiting: async (w) => vaultOpened(NET_WAIT, "api_key", (w as Held).sealed[NET_WAIT], undefined),
+    },
+    always: (r) => {
+      const { ownerSigned, memberSigned, unsignedNonWaiting, unsignedWaiting } = r.results;
+      if (!ownerSigned || "error" in ownerSigned || ownerSigned.unproven || ownerSigned.value !== "net-secret")
+        return `owner signed call failed: ${JSON.stringify(ownerSigned)}`;
+      if (!memberSigned || "error" in memberSigned || memberSigned.unproven !== NOT_AN_OWNER || memberSigned.signer?.who !== "users/mallory")
+        return `member signed call did not return NOT_AN_OWNER + signer: ${JSON.stringify(memberSigned)}`;
+      if (!(unsignedNonWaiting && "error" in unsignedNonWaiting && unsignedNonWaiting.unproven))
+        return `unsigned non-waiting network item was opened: ${JSON.stringify(unsignedNonWaiting)}`;
+      if (!unsignedWaiting || "error" in unsignedWaiting || !unsignedWaiting.unproven || unsignedWaiting.value !== "net-wait-secret")
+        return `unsigned waiting network item was not opened with unproven: ${JSON.stringify(unsignedWaiting)}`;
       return null;
     },
   },

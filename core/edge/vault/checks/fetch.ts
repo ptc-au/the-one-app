@@ -138,7 +138,10 @@ function makeWorld(opts?: { granted?: boolean; apiRejectsFirstToken?: boolean; o
         if (!why || world.grants.has(artifact)) {
           return { value: rec.value, hosts: rec.hosts, ...said };
         }
-        return { value: rec.value, hosts: rec.hosts, unproven: why, ...said };
+        if (why === "it was signed by someone who isn't an owner") {
+          return { value: rec.value, hosts: rec.hosts, unproven: why, ...said };
+        }
+        return { error: "Its person hasn't allowed it to be used while they're away.", unproven: why };
       },
       vaultSealed: async (artifact, field, value, hosts) => {
         const key = `seal:new:${artifact}:${field}:${world.sealed.size}`;

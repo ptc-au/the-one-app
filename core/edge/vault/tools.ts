@@ -489,7 +489,7 @@ async function redeem(host: Host, args: Record<string, any>, who: Who) {
   const kept = name !== null ? field(there, name)?.sealed : null;
   if (!kept) throw refused(`${there.name} has no field named ${name ?? ""}.`);
   const artifact = artifactOf(subject, there.id);
-  const opened = await away(host, subject, who, there, () => host.secrets("open", { artifact, field: name, sealed: kept, to: { device, x_wing: xWing, about: handleAbout(handle_) } }, signed(who)));
+  const opened = await away(host, subject, who, there, () => host.secrets("open", { artifact, field: name, sealed: kept, to: { device, x_wing: xWing, about: handleAbout(handle_) } }, signed(who)), (r) => r.unproven);
   return { sealed: opened.sealed ?? "" };
 }
 
@@ -769,7 +769,7 @@ async function jwt(host: Host, args: Record<string, any>, who: Who) {
   const [there, kept] = keptField(host, who, "jwt", text(args.item), text(args.field));
   if (!kept.sealed) throw refused(`${kept.name} of ${there.name} isn't a secret key.`);
   const artifact = artifactOf(subject, there.id);
-  const made = await away(host, subject, who, there, () => host.secrets("jwt", { artifact, field: kept.name, sealed: kept.sealed, claims: args.claims ?? null }, signed(who)));
+  const made = await away(host, subject, who, there, () => host.secrets("jwt", { artifact, field: kept.name, sealed: kept.sealed, claims: args.claims ?? null }, signed(who)), (m) => m.unproven);
   return { jwt: made.jwt ?? "" };
 }
 
@@ -778,7 +778,7 @@ const crypt = (op: "encrypt" | "decrypt"): Tool => async (host, args, who) => {
   const [there, kept] = keptField(host, who, op, text(args.item), text(args.field));
   if (!kept.sealed) throw refused(`${kept.name} of ${there.name} isn't a secret key.`);
   const artifact = artifactOf(subject, there.id);
-  const done = await away(host, subject, who, there, () => host.secrets(op, { artifact, field: kept.name, key: { sealed: kept.sealed }, data: text(args.data), aad: text(args.aad) }, signed(who)));
+  const done = await away(host, subject, who, there, () => host.secrets(op, { artifact, field: kept.name, key: { sealed: kept.sealed }, data: text(args.data), aad: text(args.aad) }, signed(who)), (d) => d.unproven);
   return { data: done.data ?? "" };
 };
 

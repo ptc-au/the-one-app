@@ -54,8 +54,9 @@ export class Vault extends DurableObject<Env> {
     return {
       transaction: (work) => this.ctx.storage.transactionSync(() => work(this.#sql())),
       secrets: async (what, asked_, signed) => {
+        const actor = call.caller?.kind === "person" ? (call.caller.user ?? null) : null;
         try {
-          return await ask(env, what, { ...asked_, signed, outside: call.outside }, "vault");
+          return await ask(env, what, { ...asked_, signed, actor, outside: call.outside }, "vault");
         } catch (error) {
           if (!(error instanceof Refused)) throw error;
           throw error.unproven ? statusError("permission_denied", "VAULT_AWAY", error.unproven) : refused(error.message);

@@ -385,23 +385,19 @@ export async function environmentOpened(name: string, sealed: string) {
   return bytes ? new TextDecoder().decode(bytes) : null;
 }
 
-/**
- * Keeps the Vault item `artifact` as one used while nobody asks before its owner said whether it may be
- * (`vaultWaiting`), which is opened for that until they answer once this edge refuses every other (contract, by
- * `core/protocol.json`): what a job that runs once a day uses, too, is kept before then.
- */
+/** Returns whether `artifact` is grandfathered in `vaultWaiting` (used unsigned before the edge began refusing unsigned calls). */
 async function waiting(artifact: string) {
-  await DB.prepare(`insert into "vaultWaiting" (artifact, "since") values (?, ?) on conflict do nothing`).bind(artifact, new Date().toISOString()).run();
+  return (await DB.prepare(`select 1 from "vaultWaiting" where artifact = ?`).bind(artifact).first()) !== null;
 }
 
-/** How long a sign-in's tokens this edge made are moved to their item for nobody's asking: its link's holder comes back with no device. */
+/** How long freshly issued OAuth tokens can be moved to their target item without a device signature (browser callback has no device). */
 const MOVED = 10 * 60_000;
 
 /**
- * A Vault item's field as `vaultSealed` sealed it, opened for a call of its owner's (`signed`, `asking`) or what one of
- * them granted (`granted`): its value and the websites it's for. Opened for neither, it says why in `unproven`, so
- * the Vault asks its owner to allow it, and is kept as waiting on their answer (`waiting`).
- * `moving` opens one only to seal it again, which a sign-in's tokens this edge made in the last `MOVED` are for anyone.
+ * Unseals a Vault item field for a signed owner call or a `vault_use` grant.
+ * Unproven calls are refused unless the item is in `vaultWaiting` (opened with `unproven` until the owner answers)
+ * or it is a `network` item signed by a non-owner member (`NOT_AN_OWNER`, where callers verify the signer matches the subject/actor).
+ * When `moving` is true, tokens minted by this edge within `MOVED` can be re-sealed to their item without a signature.
  */
 export async function vaultOpened(
   artifact: string,
@@ -418,8 +414,8 @@ export async function vaultOpened(
   if (moving && typeof made === "number" && Date.now() - made <= MOVED) return { value, hosts };
   const { why, ...said } = signed === undefined || signed === null ? { why: "nothing a device signed says it was asked" } : await asking(signed, owner);
   if (!why || (await granted(owner, artifact))) return { value, hosts, ...said };
-  await waiting(artifact);
-  return { value, hosts, unproven: why, ...said };
+  if (why === NOT_AN_OWNER || (await waiting(artifact))) return { value, hosts, unproven: why, ...said };
+  return { error: "Its person hasn't allowed it to be used while they're away.", unproven: why };
 }
 
 /**

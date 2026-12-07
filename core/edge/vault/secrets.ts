@@ -29,13 +29,20 @@ export class Refused extends Error {
 const owner = (artifact: string) => artifact.match(/^((?:users|groups)\/[^/]+|network)\/made\/vault\/[^/]+$/)?.[1] ?? null;
 
 /**
- * Each of `fields`, opened: a secret one, `{sealed}`, by the edge, for what `signed` shows its owner asked; one that
- * isn't, `{value}`, as it is. With the websites each secret is for. A secret that wasn't asked for by its owner is
- * still opened while it's kept as waiting on its owner's answer (expand), and said (`one.vault.unproven`), or refused
- * and said (`one.vault.refused`); either way why is in what's answered (`unproven`), so the Vault asks its owner to
- * allow it.
+ * Unseals each `{sealed}` field via `WHO.vaultOpened` and passes through plain `{value}` fields.
+ * Unsigned/ungranted calls are refused (`one.vault.refused`) unless the item is in `vaultWaiting`
+ * (opened and logged as `one.vault.unproven`). Network items signed by a non-owner member are allowed
+ * when `allowMember` is true and the signer matches `actor`.
  */
-async function opened(deps: SecretsEnv, server: string, artifact: string, fields: Record<string, Given>, signed: unknown, moving = false) {
+async function opened(
+  deps: SecretsEnv,
+  server: string,
+  artifact: string,
+  fields: Record<string, Given>,
+  signed: unknown,
+  options: { moving?: boolean; allowMember?: boolean; actor?: string | null } = {},
+) {
+  const { moving = false, allowMember = false, actor = null } = options;
   const values: Record<string, string> = {};
   const secret: Record<string, string[]> = {};
   let unproven: string | undefined;
@@ -54,15 +61,23 @@ async function opened(deps: SecretsEnv, server: string, artifact: string, fields
         throw new Refused(found.error, found.unproven);
       }
       // A group's item: only someone in the group now (`member`), whatever they kept of it once they left.
-      const group = owner(from);
-      if (group?.startsWith("groups/") && !found.unproven && found.signer && !(await member(deps, group, found.signer))) {
-        const why = `${found.signer.who} isn't in ${group}`;
+      const whose = owner(from);
+      if (whose?.startsWith("groups/") && !found.unproven && found.signer && !(await member(deps, whose, found.signer))) {
+        const why = `${found.signer.who} isn't in ${whose}`;
         said("one.vault.refused", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": why });
         throw new Refused(why);
       }
       if (found.unproven) {
-        said("one.vault.unproven", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
-        unproven = found.unproven;
+        if (whose === "network" && found.signer) {
+          // A non-owner member signed a call for a network item: allow only when acting as themselves on a permitted operation.
+          if (!(allowMember && typeof actor === "string" && actor.startsWith("users/") && found.signer.who === actor)) {
+            said("one.vault.refused", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
+            throw new Refused(found.unproven);
+          }
+        } else {
+          said("one.vault.unproven", { "one.artifact": from, "one.field": given.field ?? field, "one.server": server, "one.problem": found.unproven });
+          unproven = found.unproven;
+        }
       }
       values[field] = found.value;
       secret[field] = found.hosts;
@@ -146,9 +161,9 @@ const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
  * checked once it's filled in. What the site answers has every secret blotted out. A redirect is answered as it is,
  * not followed: it may lead to another site.
  */
-async function fetched(deps: SecretsEnv, server: string, asked: { artifact: string; fields: Record<string, Given>; request: Request_; signed?: unknown; outside?: unknown }) {
+async function fetched(deps: SecretsEnv, server: string, asked: { artifact: string; fields: Record<string, Given>; request: Request_; signed?: unknown; actor?: string | null; outside?: unknown }) {
   const { artifact, request } = asked;
-  const { values, secret, unproven } = await opened(deps, server, artifact, asked.fields, asked.signed);
+  const { values, secret, unproven } = await opened(deps, server, artifact, asked.fields, asked.signed, { allowMember: true, actor: asked.actor });
   const headers = Object.entries(request.headers ?? {});
   const used = [...new Set([request.url, request.body ?? "", ...headers.flat()].flatMap(named))];
   const url = new URL(fill(request.url, values, (value) => encodeURIComponent(value).replace(/[!'()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`)));
@@ -213,9 +228,9 @@ function claims(token: unknown) {
  * a client secret), opened here: the tokens it gives are sealed here for the item's websites, `hosts`, or where it's a
  * refresh, for the websites its refresh token was. Gives what isn't secret of what the service said, and the tokens sealed.
  */
-async function token(deps: SecretsEnv, server: string, asked: { artifact: string; url: string; form: Record<string, string>; secret?: Record<string, Given>; hosts: string[]; signed?: unknown; outside?: unknown }) {
+async function token(deps: SecretsEnv, server: string, asked: { artifact: string; url: string; form: Record<string, string>; secret?: Record<string, Given>; hosts: string[]; signed?: unknown; actor?: string | null; outside?: unknown }) {
   const { artifact } = asked;
-  const { values, secret, unproven } = await opened(deps, server, artifact, asked.secret ?? {}, asked.signed);
+  const { values, secret, unproven } = await opened(deps, server, artifact, asked.secret ?? {}, asked.signed, { allowMember: true, actor: asked.actor });
   const url = new URL(asked.url);
   allowed(url, secret, Object.keys(secret));
   const form = new URLSearchParams({ ...asked.form, ...values });
@@ -256,8 +271,8 @@ async function rsa(pem: string) {
 const base64url = (bytes: Uint8Array) => base64(bytes).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 
 /** A JSON Web Token (RFC 7519) with `claims`, signed with RS256 by the item's private key, as a GitHub App's are. */
-async function jwt(deps: SecretsEnv, server: string, asked: { artifact: string; field: string; sealed: string; claims: Record<string, unknown>; signed?: unknown }) {
-  const { values, unproven } = await opened(deps, server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed);
+async function jwt(deps: SecretsEnv, server: string, asked: { artifact: string; field: string; sealed: string; claims: Record<string, unknown>; signed?: unknown; actor?: string | null }) {
+  const { values, unproven } = await opened(deps, server, asked.artifact, { [asked.field]: { sealed: asked.sealed } }, asked.signed, { allowMember: true, actor: asked.actor });
   const body = `${base64url(new TextEncoder().encode(JSON.stringify({ alg: "RS256", typ: "JWT" })))}.${base64url(new TextEncoder().encode(JSON.stringify(asked.claims)))}`;
   const key = await rsa(values[asked.field]).catch(() => {
     throw new Refused(`${asked.field} isn't an RSA private key.`);
@@ -294,19 +309,22 @@ async function seal(deps: SecretsEnv, server: string, asked: { artifact: string;
     else if (typeof given?.typed === "string") {
       const typed = await deps.WHO.typedOpened!(given.typed, asked.signed, whose);
       if (!typed) throw new Refused(NOT_TYPED);
-      if (typed.unproven) said("one.vault.unproven", { "one.artifact": artifact, "one.field": field, "one.server": server, "one.problem": typed.unproven });
+      if (typed.unproven) {
+        said("one.vault.refused", { "one.artifact": artifact, "one.field": field, "one.server": server, "one.problem": typed.unproven });
+        throw new Refused(`${field} was typed on a device for another call.`);
+      }
       // Only for the field the call its device signed gives it as: no other field, and no other call.
       const call = signedFor(asked.signed, field, given.typed);
       if (!call) throw new Refused(`That wasn't encrypted on a device for ${field}, so it isn't kept.`);
       // A field its person said isn't secret, as their device signed it (`vault_set`'s `secret: false`), is given back
       // as it is, to keep where it's shown; never one the server alone says isn't.
       if (given.secret === false) {
-        if (typed.unproven || call.secret) throw new Refused(`${field} is a secret, so it's kept sealed.`);
+        if (call.secret) throw new Refused(`${field} is a secret, so it's kept sealed.`);
         sealed[field] = { value: typed.value };
         continue;
       }
       value = typed.value;
-    } else if (typeof given?.sealed === "string") value = (await opened(deps, server, artifact, { [field]: given }, asked.signed, true)).values[field];
+    } else if (typeof given?.sealed === "string") value = (await opened(deps, server, artifact, { [field]: given }, asked.signed, { moving: true })).values[field];
     // A key made here, which no server ever holds, as an app's `Vault.encrypt/5` is: its bytes, in base64.
     else if (given?.random === 32) value = base64(crypto.getRandomValues(new Uint8Array(32)));
     else throw new Refused(`${field} is given as {value}, {typed}, {sealed} or {random: 32}.`);
@@ -349,14 +367,14 @@ async function aes(values: Record<string, string>, field: string) {
   return crypto.subtle.importKey("raw", bytes, "AES-GCM", false, ["encrypt", "decrypt"]);
 }
 
-type Crypted = { artifact: string; field: string; key: Given; data: string; aad?: string; signed?: unknown };
+type Crypted = { artifact: string; field: string; key: Given; data: string; aad?: string; signed?: unknown; actor?: string | null };
 
 /**
  * `data` (base64) encrypted with AES-256-GCM by the item's key `field`, with `aad` as what it's bound to: its 12-byte IV,
  * its 16-byte tag, then it, in base64, as an app keeps what only its key opens, so the key goes nowhere.
  */
 async function encrypt(deps: SecretsEnv, server: string, asked: Crypted) {
-  const { values, unproven } = await opened(deps, server, asked.artifact, { [asked.field]: asked.key }, asked.signed);
+  const { values, unproven } = await opened(deps, server, asked.artifact, { [asked.field]: asked.key }, asked.signed, { allowMember: true, actor: asked.actor });
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const additionalData = new TextEncoder().encode(asked.aad ?? "");
   const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData }, await aes(values, asked.field), unbase64(asked.data)));
@@ -366,7 +384,7 @@ async function encrypt(deps: SecretsEnv, server: string, asked: Crypted) {
 
 /** What `encrypt` gave, as `data`, opened by the item's key `field` where it's bound to `aad`. */
 async function decrypt(deps: SecretsEnv, server: string, asked: Crypted) {
-  const { values, unproven } = await opened(deps, server, asked.artifact, { [asked.field]: asked.key }, asked.signed);
+  const { values, unproven } = await opened(deps, server, asked.artifact, { [asked.field]: asked.key }, asked.signed, { allowMember: true, actor: asked.actor });
   const bytes = unbase64(asked.data);
   if (bytes.length < 28) throw new Refused("That isn't what's encrypted with a key.");
   const additionalData = new TextEncoder().encode(asked.aad ?? "");
