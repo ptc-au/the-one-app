@@ -652,6 +652,12 @@ impl Renderer {
             target.reserved = None;
         }
         self.wait(HANG);
+        // Resize Windows DirectComposition swapchains to 1x1 before dropping so DXGI releases
+        // backbuffers immediately instead of waiting on DWM to garbage-collect the detached visual.
+        #[cfg(windows)]
+        for target in &mut self.targets {
+            target.put_away(&device);
+        }
         {
             let _calling = super::watchdog::calling("letting go of a surface");
             drop(self);

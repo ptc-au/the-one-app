@@ -30,9 +30,10 @@ fn budget(state: &str) -> u64 {
     }
 }
 
-/// How long after a window shows, goes or opens its memory is measured: once what it let go of is gone, and its JS,
-/// still a moment, has been collected (`renderer::js`'s `IDLE`, 250 ms).
-const SETTLED: Duration = Duration::from_secs(5);
+/// How long after a window shows, goes or opens its memory is measured: once what it let go of is gone
+/// (including Windows WDDM/D3D12's ~7 s deferred unmap of freed swapchain allocations on integrated GPUs),
+/// and its JS, still a moment, has been collected (`renderer::js`'s `IDLE`, 250 ms).
+const SETTLED: Duration = Duration::from_secs(10);
 
 /// How long after the app goes to the background its memory is measured: its renderers have gone and the GPU has freed
 /// what they held, and iOS suspends it a few seconds after.
