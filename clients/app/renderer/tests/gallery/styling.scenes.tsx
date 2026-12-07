@@ -82,7 +82,7 @@ const hit = styles({
 
 /** A pressable that does nothing but take a press, named, square and `colour`. */
 const Square = (props: { name: string; colour: `#${string}`; style?: Styles; size?: number }) => (
-  <Pressable role="button" aria-label={props.name} onPress={() => undefined} style={[hit.square(props.colour, props.size ?? 48), props.style ?? {}]} />
+  <Pressable role="button" aria-label={props.name} onPress={() => undefined} style={[hit.square(props.colour, props.size ?? 48), props.style]} />
 )
 
 const HitAreas = () => {
