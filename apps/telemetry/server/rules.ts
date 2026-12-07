@@ -1,6 +1,6 @@
 // The network's alert rules, kept in the app's database, and their evaluation each minute on Workers: each rule's query
 // runs via Basin SQL, what it gave is decided on (`alerts.ts`), each candidate is judged (`judge.ts`), and an alert that
-// fires or resolves is emitted as `greptimedb.alert_firing` or `greptimedb.alert_resolved`. Every candidate is kept with
+// fires or resolves is emitted as `telemetry.alert_firing` or `telemetry.alert_resolved`. Every candidate is kept with
 // its verdict for 30 days (`alert_candidates`).
 import { RefusedError, type ActorStorage, type Env, type JsonObject } from "one";
 import { evaluate as decide, judged as decided, type Alert, type Row } from "./alerts.ts";
@@ -173,7 +173,7 @@ export function set(
   rule: { name: string; sql: string; for?: number; keep_firing_for?: number; interval?: number; description: string },
 ) {
   if (rule.name === ARRIVING.name) {
-    throw new RefusedError(`"${rule.name}" is GreptimeDB's own rule, which no query can be: give yours another name`);
+    throw new RefusedError(`"${rule.name}" is Telemetry's own rule, which no query can be: give yours another name`);
   }
   const interval = rule.interval != null ? Math.max(MIN_INTERVAL, Math.round(rule.interval)) : null;
   all(
@@ -309,7 +309,7 @@ async function rows(sql: Sql, statement: string): Promise<{ ok: Row[] } | { erro
 
 // `telemetry not arriving`'s rows, from how the last batch went.
 const arrivingRows = ([minutes, why]: readonly [number, string]): Row[] =>
-  minutes >= BEHIND ? [{ labels: { app: "greptimedb" }, value: minutes, detail: why }] : [];
+  minutes >= BEHIND ? [{ labels: { app: "telemetry" }, value: minutes, detail: why }] : [];
 
 // When the network took a build in the last 30 minutes: none where the query fails, as nothing is known of releases
 // then, and what's found is judged as it was before them.
@@ -343,11 +343,9 @@ function payload(env: Events, rule: RuleRow, alert: Alert): JsonObject {
 }
 
 /**
- * Evaluates every rule once, with `sql`, which runs a query on GreptimeDB, or none of those where it's `null`: each
- * rule's alerts move on, and each candidate is judged. A rule whose query fails keeps its alerts as they were, and says
- * why in `alert_rules`. `arriving` is how the last batch sent to GreptimeDB went, which `telemetry not arriving` is of:
- * how long the oldest telemetry it hasn't taken has waited and why the batch failed, or `null` where a batch hasn't
- * just been sent, which leaves its alerts as they were.
+ * Evaluates due rules once via `sql` (Basin SQL), or skips SQL rules when `sql` is `null`. Updates each rule's alerts
+ * and judges candidates; a rule whose query fails keeps its alerts and records `last_error`. `arriving` is the latest
+ * Iceberg freshness check (`[minutes, why]`) for `telemetry not arriving`, or `null` when skipped.
  *
  * An event is emitted once the transaction that decided it commits, so one lost between the two is an alert unsaid:
  * the alert is kept in `alert_instances` as firing, and not said again.

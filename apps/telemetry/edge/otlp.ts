@@ -110,7 +110,7 @@ function unb64(text: string): Uint8Array {
   return out;
 }
 
-/** Prometheus-style metric name normalization matching GreptimeDB (`mcp.client.operation.duration` -> `mcp_client_operation_duration`). */
+/** Prometheus-style metric name normalization (`mcp.client.operation.duration` -> `mcp_client_operation_duration`). */
 const metricId = (name: string) => name.replaceAll(/[^a-zA-Z0-9_]/g, "_");
 
 function readPackedDoubles(bytes: Uint8Array): number[] {

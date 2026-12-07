@@ -131,7 +131,7 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
     return back(error instanceof Error ? error.message : String(error));
   }
   // What the network's Workers did is sent to the part that keeps it by Cloudflare's Logpush, a minute's worth at a time,
-  // to its path at the network's address (`apps/greptimedb/edge/worker.ts`): one job for the account.
+  // to its path at the network's address (`apps/telemetry/edge/worker.ts`): one job for the account.
   if (workers.some(({ kind }) => kind === "logpush"))
     await timed("logpush", () => logpushed(api, plan, at)).catch(unfinishedBy(unfinished, "The Logpush job isn't made (the network's Cloudflare token needs Account › Logs › Edit)"));
   for (const part of workers.filter(({ containers }) => containers)) await timed(`prune ${part.name}'s images`, () => pruned(api, plan.account.id, part.name, [part.name])).catch(unfinishedBy(unfinished, `${part.name}'s images aren't pruned`));
@@ -576,7 +576,7 @@ const TELEMETRY_SCHEMAS: Record<"traces" | "logs" | "metrics", { binding: string
 /**
  * Ensures Basin Catalog and the three telemetry pipelines (`one_traces`, `one_logs`, `one_metrics`) exist on `bucket`,
  * writes `telemetry/tables.json` into `bucket` so servers can locate each Iceberg table with S3 credentials alone, and
- * returns the Worker pipeline bindings for `network-greptimedb`.
+ * returns the Worker pipeline bindings for `network-telemetry`.
  */
 async function telemetryPipelines(api: Cloudflare, account: string, bucket: string, token: string): Promise<{ name: string; type: "pipelines"; stream: string }[]> {
   await api.ask(`/accounts/${account}/r2-catalog/${bucket}/enable`, { method: "POST" }).catch(() => {});

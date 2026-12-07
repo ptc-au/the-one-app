@@ -520,9 +520,9 @@
       "lacks": {}
     },
     "d64": {
-      "app": "greptimedb",
-      "service": "GreptimeDB.Server",
-      "called": "GreptimeDB",
+      "app": "telemetry",
+      "service": "Telemetry.Server",
+      "called": "Telemetry",
       "servers": [
         "srv1",
         "srv2"
@@ -2814,13 +2814,13 @@
             "to": "a URL at 127.0.0.1:3773"
           },
           {
-            "name": "greptimedb.alert_firing",
+            "name": "telemetry.alert_firing",
             "arguments": {},
             "for": null,
             "to": "a URL at 127.0.0.1:3773"
           },
           {
-            "name": "greptimedb.alert_resolved",
+            "name": "telemetry.alert_resolved",
             "arguments": {},
             "for": null,
             "to": "the command claude"

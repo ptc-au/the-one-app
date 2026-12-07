@@ -65,7 +65,7 @@ off switch.
 
     one events subscribe --device --name agent-board.message_posted --for network --arguments '{"channel":"feedback"}' \
       --url-from <file> [--secret-from <file>]          a local URL, sent the wake-up as JSON (Standard Webhooks-signed with a secret)
-    one events subscribe --device --name greptimedb.alert_firing --command '<command>'
+    one events subscribe --device --name telemetry.alert_firing --command '<command>'
                                                         a command, given the wake-up as JSON on its standard input
     one events subscriptions --device                   this device's, without their addresses
     one events unsubscribe --device --name … (--url-from <file> | --command '<command>')

@@ -1,6 +1,6 @@
 {
   "name": "telemetry",
-  "description": "GreptimeDB's edge function: where Logpush says what every other Worker of the network's edge did, of which it keeps a span for each request, for GreptimeDB beside what servers recorded.",
+  "description": "Telemetry edge Worker: ingests Logpush and client telemetry into Basin Pipelines and runs Basin SQL queries.",
   "private": true,
   "type": "module",
   "logpush": true,

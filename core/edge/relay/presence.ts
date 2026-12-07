@@ -192,8 +192,8 @@ export class Presence extends DurableObject<Env> {
       ? `The edge's Worker has failed most of its requests for ${minutes} min.`
       : `The edge's Worker answers its requests again, after ${minutes} min failing most of them.`;
     const data = { network: network ?? null, rule, labels: { cause }, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: cause ${cause} (${minutes}). ${description}` };
-    const event = firing ? "greptimedb.alert_firing" : "greptimedb.alert_resolved";
-    const occurrence = { eventId: `evt_greptimedb_network_${random().slice(0, 16)}`, name: event, timestamp: new Date(now).toISOString(), data, _meta: { place: rule } };
+    const event = firing ? "telemetry.alert_firing" : "telemetry.alert_resolved";
+    const occurrence = { eventId: `evt_telemetry_network_${random().slice(0, 16)}`, name: event, timestamp: new Date(now).toISOString(), data, _meta: { place: rule } };
     const body = JSON.stringify({ eventId: occurrence.eventId, name: event, timestamp: occurrence.timestamp, data });
     await this.raised(occurrence, now);
     told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule, "one.cause": cause });

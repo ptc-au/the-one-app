@@ -1,4 +1,4 @@
-// Telemetry's edge Worker (`network-greptimedb`):
+// Telemetry edge Worker (`network-telemetry`):
 // 1. Ingests Cloudflare Logpush (`POST /telemetry`) for all edge Workers, turns each request/log/exception into
 //    structured rows and sends them to Basin Pipelines (`ONE_TRACES`, `ONE_LOGS`). Tracks `network unreachable`
 //    outages in its `Batch` Durable Object and emits an outage span when servers return.

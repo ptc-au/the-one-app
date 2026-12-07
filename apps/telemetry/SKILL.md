@@ -1,5 +1,5 @@
 ---
-name: greptimedb
+name: telemetry
 description: Read when someone asks what's failing, slow or broken in their network, how long something took, what AI cost, or to read a trace; and before looking into a bug or a slow tool.
 metadata:
   title: "Telemetry"
@@ -12,11 +12,11 @@ The network's telemetry flows from the edge (Logpush), clients and servers throu
 Apache Iceberg tables in the network's R2 bucket (`telemetry.opentelemetry_traces`, `telemetry.opentelemetry_logs`,
 `telemetry.opentelemetry_metrics`), partitioned by `hour(timestamp)` with a 60-second pipeline roll (~90 s end-to-end
 visibility). Queries run via Cloudflare Basin SQL on Workers, and alert rules evaluate in a Durable Object alarm on each
-rule's window cadence — no server or GreptimeDB container is needed.
+rule's window cadence — no server or database container is needed.
 
-    one greptimedb sql --sql "SELECT count(*) FROM opentelemetry_traces WHERE timestamp > now() - INTERVAL '1 hour'"
+    one telemetry sql --sql "SELECT count(*) FROM opentelemetry_traces WHERE timestamp > now() - INTERVAL '1 hour'"
 
-`ptc greptimedb sql` for PTC's network. The answer is `results`, one per statement, each `columns` and `rows`, plus
+`ptc telemetry sql` for PTC's network. The answer is `results`, one per statement, each `columns` and `rows`, plus
 `took_ms`, `bytes_scanned`, and `files_scanned`. Queries run in Cloudflare Basin SQL (DataFusion, read-only, UTC
 timestamps):
 
@@ -33,7 +33,7 @@ timestamps):
 - Non-owners read `opentelemetry_traces`, `opentelemetry_logs` and `opentelemetry_metrics` by those names (`scope.ts`),
   only the rows of the apps they see or about them, with `users/<name>` redacted to `users/…`.
 
-## Tables (what changed from GreptimeDB)
+## Tables
 
 1. **`opentelemetry_traces`** (a span per row):
    - Top-level columns: `timestamp`, `timestamp_end`, `duration_nano`, `trace_id`, `span_id`, `parent_span_id`,
@@ -42,20 +42,16 @@ timestamps):
      `http_status_code`.
    - JSON columns: `span_attributes`, `resource_attributes`, `span_events`. Read extra attributes with
      `json_get_str(span_attributes, 'server.address')`, `json_get_str(span_attributes, 'one.hook')`, etc.
-   - Replaces GreptimeDB's dotted columns like `"span_attributes.one.app"` → `one_app`,
-     `"resource_attributes.host.name"` → `host_name`, `"resource_attributes.service.version"` → `service_version`,
-     `"span_attributes.http.response.status_code"` → `http_status_code`.
 2. **`opentelemetry_logs`**:
    - Top-level columns: `timestamp`, `observed_timestamp`, `trace_id`, `span_id`, `severity_number`, `severity_text`,
      `body`, `event_name`, `service_name`, `host_name`, `one_app`, `one_for`, `one_device`.
    - JSON columns: `log_attributes`, `resource_attributes`. Read extra keys with
      `json_get_str(log_attributes, 'one.destination')`, `json_get_int(log_attributes, 'one.backup.blobs')`.
-3. **`opentelemetry_metrics`** (one unified table instead of one table per metric):
+3. **`opentelemetry_metrics`** (unified table for all metrics):
    - Columns: `timestamp`, `metric_name`, `value`, `le` (histogram bucket upper bound, or NULL), `service_name`,
      `host_name`, `one_app`, `one_tool`, `one_outcome`, `one_for`, `one_device`, `attributes` (JSON).
    - Filter by `metric_name`, e.g. `WHERE metric_name = 'one_relay_devices'` (emitted once a minute by the edge's
      `Presence` DO) or `WHERE metric_name = 'mcp_client_operation_duration_bucket'`.
-   - Replaces `greptime_timestamp` → `timestamp` and `greptime_value` → `value`.
 
 ## Questions
 
@@ -136,7 +132,7 @@ Alert rules work as Prometheus's do: a rule (`set_alert_rule`) is one Basin SQL 
 now, the threshold in the query, each row an alert by its columns other than `value` and `detail` (keep labels to
 names, never a time or a count; `detail` is text the judge and the event carry).
 
-**For rule authors (changes from GreptimeDB):**
+**For rule authors:**
 - Rules run in a Durable Object alarm on Workers (even while PTC's server is asleep), each evaluated on its window's
   cadence (`interval`, or derived from its smallest lookback `INTERVAL`: 5m / 15m / 30m / 60m; 60s while an alert is
   pending/judging). Always bound every table scan and join on `timestamp` and avoid referencing the same table CTE
@@ -150,13 +146,13 @@ names, never a time or a count; `detail` is text the judge and the event carry).
 A row that has shown for `for` seconds is a candidate, judged once per incident by a decision model through AI Gateway's
 `decisions` (`alert_candidates` keeps every answer; `alert_judge` / `set_alert_judge` control the model). Candidates
 that began right after a release wait until the release settles and the value stops rising. One worth sending emits
-`greptimedb.alert_firing`, and once gone `keep_firing_for` seconds, `greptimedb.alert_resolved`.
+`telemetry.alert_firing`, and once gone `keep_firing_for` seconds, `telemetry.alert_resolved`.
 
-    one greptimedb alert_rules                      every rule, its alerts now, and why its query last failed
-    one greptimedb alert_candidates --hours 24      every candidate and its verdict, kept 30 days, to tune rules by
-    one events subscribe --name greptimedb.alert_firing --name greptimedb.alert_resolved \
+    one telemetry alert_rules                       every rule, its alerts now, and why its query last failed
+    one telemetry alert_candidates --hours 24       every candidate and its verdict, kept 30 days, to tune rules by
+    one events subscribe --name telemetry.alert_firing --name telemetry.alert_resolved \
       --url-from <file> --secret-from <file>        a webhook sent each one, as Standard Webhooks says
-    one events subscribe --device --name greptimedb.alert_firing --name greptimedb.alert_resolved \
+    one events subscribe --device --name telemetry.alert_firing --name telemetry.alert_resolved \
       --url-from <file>                             wakes an agent on this computer instead (Agent Board's skill says how)
 
 Where no server answers, the edge answers a device's poll for these two events itself, with both its own alerts

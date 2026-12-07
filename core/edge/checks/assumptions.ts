@@ -178,7 +178,7 @@ export const assumptions = [
     id: "container-sigterm",
     says: "`destroy()` stops a Container immediately, with no graceful shutdown period; `signal(15)` sends SIGTERM, after which `monitor()` settles once it has stopped.",
     doc: "https://developers.cloudflare.com/containers/api/durable-object-container/#destroy",
-    rulesOut: "an app's container, GreptimeDB's, stopped by its server with no time to flush its tables, losing what it held only in its write-ahead log (PTC, 5 Dec: 09:32 to 11:20Z)",
+    rulesOut: "a stateful database container stopped by its server with no time to flush its tables, losing what it held only in its write-ahead log (PTC, 5 Dec: 09:32 to 11:20Z)",
   },
   {
     id: "basin-pipelines-roll",

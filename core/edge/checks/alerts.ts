@@ -23,7 +23,7 @@ type State = {
 };
 
 const TTL = 3;
-const EVENTS = ["greptimedb.alert_firing", "greptimedb.alert_resolved"];
+const EVENTS = ["telemetry.alert_firing", "telemetry.alert_resolved"];
 
 function machine(name: string, told: "at change and each minute" | "each minute only" | "nothing", pick: typeof recipients = recipients, breaks = false): Machine<State> {
   return {

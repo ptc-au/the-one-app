@@ -2,9 +2,9 @@
 // rows are what's wrong now, each row an alert by its columns other than `value` and `detail` (its labels; `detail` is
 // what it says of itself, as a Prometheus alert's annotations do), which is pending until it has been there `for`
 // seconds, and then a candidate. Where Prometheus would fire it, a model is asked first whether it's worth waking
-// someone for (`judge.ts`): one that is fires (`greptimedb.alert_firing`), and one that isn't is kept quiet, so it's
+// someone for (`judge.ts`): one that is fires (`telemetry.alert_firing`), and one that isn't is kept quiet, so it's
 // asked once per incident, not each minute. Either is over once its row has been gone `keep_firing_for` seconds, and
-// one that fired resolves then (`greptimedb.alert_resolved`), once.
+// one that fired resolves then (`telemetry.alert_resolved`), once.
 //
 // Plain functions of the alerts a rule has (by key), what its query gave and the time, so they're checked alone. Each
 // is applied in one transaction of the app's database, so a server that stops, or two that evaluate at once as the

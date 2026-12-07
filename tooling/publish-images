@@ -51,7 +51,7 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 # Folders with the same files are one image, named by their hash: built and uploaded once, as a second build's bytes
 # differ, and its upload in the first's place left the first's published.json naming a SHA-256 nobody could download
-# (5 Dec: GreptimeDB's image and its copy beside the V8 runtime).
+# (5 Dec: an app's image and its copy beside the V8 runtime).
 declare -A built
 for folder in "${unpublished[@]}"; do
   hash=$(hash "$folder")

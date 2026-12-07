@@ -211,9 +211,9 @@
             "lacks": {}
           },
           {
-            "app": "greptimedb",
-            "service": "GreptimeDB.Server",
-            "called": "GreptimeDB",
+            "app": "telemetry",
+            "service": "Telemetry.Server",
+            "called": "Telemetry",
             "servers": [
               "srv1",
               "srv2"

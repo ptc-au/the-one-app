@@ -1,7 +1,6 @@
-// Alert rules firing and resolving, in every interleaving: `bun tooling/explore/explore.ts apps/greptimedb/checks/alerts.ts`.
+// Alert rules firing and resolving, in every interleaving: `bun tooling/explore/explore.ts apps/telemetry/checks/alerts.ts`.
 //
-// Two servers evaluate one rule at once, as each minute's job does on the server holding the app's database lease while
-// the lease moves (`rules.ts`): each reads the rule's rows from GreptimeDB, moves its alerts on in one transaction of the
+// Two evaluators run one rule concurrently (`rules.ts`): each reads the rule's rows from Basin SQL, moves its alerts on in one transaction of the
 // app's database (`evaluate`, which keeps the resolved events with them), asks the model about each candidate, and takes
 // the verdict in another transaction with the firing event (`judged`). Either server may stop at any step, and a
 // transaction's or the model's answer may be lost: one the model doesn't answer is sent unjudged (`judge.ts`). The minute
@@ -31,12 +30,12 @@ const taken: typeof judged =
         alerts[key] ? judged({ ...alerts, [key]: { ...alerts[key]!, state: "judging", claim } }, key, claim, verdict, at) : { alerts, action: null }
     : judged;
 
-/** A transaction, or GreptimeDB or the model, as one step the network may lose: what it answered, or null. */
+/** A transaction, SQL query, or judge model call that the network may lose: returns the answer, or null. */
 type Asked = <T>(label: string, reads: boolean, answer: () => T) => Promise<T | null>;
 
 /** One evaluation, as `rules.ts` makes it: the rows read, the alerts moved on, each candidate judged. */
 async function evaluation(w: World, now: () => number, asked: Asked) {
-  const read = await asked("greptimedb", true, () => rows(w));
+  const read = await asked("telemetry", true, () => rows(w));
   if (!read) return;
   const judging = await asked("transaction", false, () => {
     const at = now();

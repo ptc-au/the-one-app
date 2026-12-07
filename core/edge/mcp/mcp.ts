@@ -777,8 +777,8 @@ function mismatched(headers: Headers, call: Call) {
 
 /**
  * The `traceparent` of this request's span, as W3C's Trace Context has it: under `parent`, the client's, which it
- * sends in `_meta` as MCP has it or as a header, if any. It's said in a line GreptimeDB's edge function reads
- * (`apps/greptimedb/edge/worker.ts`), and carried to the server.
+ * sends in `_meta` as MCP has it or as a header, if any. It's emitted in a log line read by the telemetry edge Worker
+ * (`apps/telemetry/edge/worker.ts`), and carried to the server.
  */
 function traced(parent: unknown) {
   const random = (bytes: number) => hex.encode(randomBytes(bytes));

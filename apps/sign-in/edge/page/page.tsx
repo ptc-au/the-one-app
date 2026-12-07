@@ -374,9 +374,9 @@ async function created() {
   setStage({ stage: "created", by: named.find((device) => device.device === from)?.name, on: named.map((device) => device.name) })
 }
 
-/// Tells the network's telemetry what went wrong here (GreptimeDB's `record`). A report that can't be made has no other way to be told.
+/// Sends an error report to the network's telemetry (`telemetry_record`). Swallows failures since reporting is best-effort.
 const report = (name: string, error: unknown, attributes: Record<string, string> = {}) =>
-  tool("greptimedb_record", { records: [{ name, attributes, error: error instanceof Error ? error.message : String(error) }] }).catch(() => {})
+  tool("telemetry_record", { records: [{ name, attributes, error: error instanceof Error ? error.message : String(error) }] }).catch(() => {})
 
 /// What a browser said when a passkey wasn't made or used, in the page's words, with what to do. Its own words go to
 /// the network's telemetry, as they help whoever looks into it and nobody here: Safari's NotAllowedError says only that "the user

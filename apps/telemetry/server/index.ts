@@ -1,9 +1,9 @@
-// Telemetry & alerts (`greptimedb`): the network's telemetry flows through Cloudflare Basin Pipelines into Apache
+// Telemetry & alerts (`telemetry`): the network's telemetry flows through Cloudflare Basin Pipelines into Apache
 // Iceberg tables in R2 (`opentelemetry_traces`, `opentelemetry_logs`, `opentelemetry_metrics`) and is queried via
 // Cloudflare Basin SQL (`sql`): all of it by the network's owners, and by anyone else as `scope.ts` lets them.
 //
 // Alert rules and state live in this Actor's SQLite Durable Object on Workers; its alarm evaluates each rule on its
-// window's cadence against Basin SQL, judges candidates through AI Gateway, and emits `greptimedb.alert_firing` / `alert_resolved`.
+// window's cadence against Basin SQL, judges candidates through AI Gateway, and emits `telemetry.alert_firing` / `alert_resolved`.
 import { defineApp, mutation, query, type Database, type Env, type JsonObject } from "one";
 import * as Rules from "./rules.ts";
 import { ENVIRONMENT, Telemetry } from "./telemetry.ts";
@@ -25,7 +25,7 @@ const alert = {
 } as const;
 
 export const app = defineApp({
-  name: "greptimedb",
+  name: "telemetry",
   title: "Telemetry",
   subtitle: "The network's telemetry, in SQL",
   about: "Keeps what your network's servers, apps and devices did, how long it took and how it ended, in R2 Iceberg tables queried via Basin SQL. It keeps names and timings, never what anyone wrote.",

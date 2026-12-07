@@ -96,7 +96,7 @@ export async function describe(env: Env, app: string, code: string, files: Recor
 
 const actorOf = (caller: Caller) => caller?.user ?? caller?.link ?? null;
 
-/** The telemetry edge Worker (`network-greptimedb`), bound via `PARTS.telemetry`. */
+/** The telemetry edge Worker (`network-telemetry`), bound via `PARTS.telemetry`. */
 function telemetryService(env: Env): Fetcher | null {
   const part = env.PARTS?.["telemetry"];
   if (!part) return null;
@@ -104,7 +104,7 @@ function telemetryService(env: Env): Fetcher | null {
   return typeof service?.fetch === "function" ? service : null;
 }
 
-/** Converts `env.TELEMETRY.record` entries into Basin Pipelines rows and sends them to `network-greptimedb`. */
+/** Converts `env.TELEMETRY.record` entries into Basin Pipelines rows and sends them to `network-telemetry`. */
 async function recordTelemetry(env: Env, records: Record<string, unknown>[], over: Record<string, unknown>, owner: string) {
   const service = telemetryService(env);
   if (!service || !records.length) return;
@@ -600,6 +600,14 @@ export class AppActor extends DurableObject<Env> {
     console.log(JSON.stringify({ telemetry: { attributes: { "one.app": actor.app, ...(subject && { "one.for": subject }), "one.actor": actor.name } } }));
     // Leftover server timer Actors (`schedules/own/<app>/`) were copied before `actors_of` skipped them; `Schedules` DO owns Workers schedules now.
     if (actor.name === "schedules") {
+      await this.ctx.storage.delete(["alarm", "alarm fails", "snapshot", "snapshot fails"]);
+      await this.ctx.storage.deleteAlarm();
+      return;
+    }
+    // Stop alarms for apps that have been uninstalled/deleted so removed Actors don't error every 15 minutes.
+    const resolvedOwner = actor.owner ?? (await ownerOf(this.env, actor.app));
+    const listed = resolvedOwner ? await listing(this.env, resolvedOwner, actor.app) : null;
+    if (listed?.generation === undefined) {
       await this.ctx.storage.delete(["alarm", "alarm fails", "snapshot", "snapshot fails"]);
       await this.ctx.storage.deleteAlarm();
       return;

@@ -196,7 +196,7 @@ flock -s "$using"
   for named in "$store"/networks/*; do
     [[ -L $named ]] || continue
     [[ $(grep -so "name=[^ ]*" "$(readlink "$named")/edge.env") == "name=${named##*/}" ]] && continue
-    rm -rf "$store/bucket/${named##*/}" "$store/bucket/${named##*/}-greptimedb" "$store/bucket/.rustfs.sys/buckets/${named##*/}" "$store/bucket/.rustfs.sys/buckets/${named##*/}-greptimedb" "$named"
+    rm -rf "$store/bucket/${named##*/}" "$store/bucket/.rustfs.sys/buckets/${named##*/}" "$named"
   done
   ln -sfn "$folder" "$store/networks/$name"
   [[ -s $store/keys ]] || (umask 077 && echo "access=$(random 8) secret=$(random 24)" >"$store/keys")
@@ -226,7 +226,7 @@ store_scope=$(sed -n 's|.*/||p' "/proc/$store_pid/cgroup" 2>/dev/null || true)
 started+=($!) names+=(bucket)
 ln -sfn "$store/bucket.log" "$folder/bucket.log"
 
-step "creates the network's bucket" "$root/core/edge" env ACCESS="$access" SECRET="$secret" BUCKETS="http://$bucket/$name http://$bucket/$name-greptimedb" bun -e '
+step "creates the network's bucket" "$root/core/edge" env ACCESS="$access" SECRET="$secret" BUCKETS="http://$bucket/$name" bun -e '
   import { AwsClient } from "aws4fetch";
   const { ACCESS: accessKeyId, SECRET: secretAccessKey, BUCKETS } = process.env;
   const aws = new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" });
