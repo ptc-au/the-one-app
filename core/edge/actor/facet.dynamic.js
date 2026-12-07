@@ -153,7 +153,7 @@ export class App extends DurableObject {
     });
   }
 
-  /** Takes in a message of a move of the Actor's database (`move.dynamic.js`), whose alarm is the Durable Object's. */
+  /** Takes in a message of a move of the Actor's database (`move.js`), whose alarm is the Durable Object's. */
   move(message, alarm) {
     return takeMove(
       { sql: this.ctx.storage.sql, transactionSync: (f) => this.ctx.storage.transactionSync(f), setAlarm: (t) => alarm.set(t), deleteAlarm: () => alarm.delete() },
@@ -161,7 +161,7 @@ export class App extends DurableObject {
     );
   }
 
-  /** The Actor's database as the messages of a move (`move.dynamic.js`), which a snapshot keeps. */
+  /** The Actor's database as the messages of a move (`move.js`), which a snapshot keeps. */
   async dump(alarm) {
     return dumpMove({ sql: this.ctx.storage.sql }, await alarm.get());
   }

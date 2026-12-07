@@ -119,12 +119,6 @@ path = "checks/fetch_routing.rs"
 name = "encryption_open"
 path = "checks/encryption_open.rs"
 
-# Which machines open an encrypted artifact as devices choose them at once (`checks/encryption_keys.rs`):
-# `cargo test -p runtime --test encryption_keys`.
-[[test]]
-name = "encryption_keys"
-path = "checks/encryption_keys.rs"
-
 # The network's core apps taken to its active server's build (`checks/core_apps.rs`):
 # `cargo test -p runtime --test core_apps`.
 [[test]]

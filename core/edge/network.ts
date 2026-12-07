@@ -10,6 +10,7 @@ import { presence } from "./relay/common.ts";
 import { durable } from "./durable.ts";
 import { AwsClient } from "aws4fetch";
 import { verifiedKey, unsigned, isKey, signedBy, hex, NETWORK } from "./ask.ts";
+import type { ServiceCall } from "./encryption/keeper.ts";
 import type { ActorCall, Move } from "./actor/actor.ts";
 import { problem } from "./status.ts";
 
@@ -85,6 +86,17 @@ export default {
       if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers move its apps' Actors");
       const call: Move = JSON.parse(body);
       const answer = await durable(env.ACTORS, `${call.app}/${call.name}`, (actor) => actor.move(call)).catch((error: Error) => ({ failed: error.message }));
+      return Response.json(answer);
+    }
+    // A call of one of the network's own services a server runs on Workers (`encryption/keeper.ts`), or a message of a move
+    // of its owner's database there (`apps_move_data`).
+    if ((pathname === "/network/service" || pathname === "/network/service/move") && request.method === "POST") {
+      if (!(await servers(env, by)).includes(by)) return problem(403, "Only the network's servers run its services");
+      const call: ServiceCall & { service: string; message?: unknown } = JSON.parse(body);
+      if (call.service !== "encryption") return problem(404, `The network's edge has no service ${call.service}`);
+      const answer = await durable(env.ENCRYPTION, call.subject ?? "network", (service) => (pathname.endsWith("/move") ? service.move(call.message) : service.run(call)), {
+        repeat: false,
+      }).catch((error: Error) => ({ error: JSON.stringify({ name: "Error", message: `${call.service} on Workers failed: ${error.message}` }), failed: error.message }));
       return Response.json(answer);
     }
     return problem(404, "The network's active server is at /network/server");
@@ -247,6 +259,22 @@ export async function getKept(env: Env, key: string): Promise<ArrayBuffer | null
 export async function putKept(env: Env, key: string, body: ArrayBuffer): Promise<void> {
   const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body });
   if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
+}
+
+/** What the bucket keeps as `key` and the tag it's at, or `null` where it keeps none. */
+export async function readBlob(env: Env, key: string): Promise<{ text: string; tag: string } | null> {
+  const got = await bucket(env).fetch(blob(env, key));
+  if (got.status === 404) return null;
+  if (!got.ok) throw new Error(`The bucket answered ${got.status} for ${key}`);
+  return { text: await got.text(), tag: got.headers.get("etag")! };
+}
+
+/** Writes `key` only if it's still at `tag`, or if there's none (`tag` of `null`). Gives whether it did: another's write came first if not. */
+export async function writeBlob(env: Env, key: string, body: string, tag: string | null): Promise<boolean> {
+  const condition: Record<string, string> = tag === null ? { "if-none-match": "*" } : { "if-match": tag };
+  const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body, headers: condition });
+  if (!wrote.ok && wrote.status !== 412 && wrote.status !== 409) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
+  return wrote.ok;
 }
 
 /** A blob's address in the bucket, each part of its key as it is, so the bucket reads no `%2F` in one as a `/`. */

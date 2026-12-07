@@ -209,7 +209,7 @@ impl Server {
                     Err(e) => return eprintln!("{name}'s schedule {export}: {e:?}"),
                 }
                 let res = match name {
-                    "encryption" => me.rt.block_on(me.encryption_checking("network")).map(|_| ()),
+                    "encryption" => me.rt.block_on(me.encryption_checking("network", None)).map(|_| ()),
                     "soft-delete" => me.rt.block_on(me.soft_delete_expire_all()).map(|_| ()),
                     _ => Ok(()),
                 };

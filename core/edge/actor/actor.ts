@@ -6,13 +6,13 @@
 // housekeeping (`Platform`, `one/platform`), until those services are ported here.
 //
 // Its one alarm is the sooner of the app's own (what its code sets) and the next snapshot (`Timers`). A snapshot is the
-// database as the messages of a move (`move.dynamic.js`), compressed, kept in the network's bucket in the Actor's own
+// database as the messages of a move (`move.js`), compressed, kept in the network's bucket in the Actor's own
 // folder (`<subject>/own/<app>/workers/snapshot`), where Backups finds it with everything else; `restore` puts it back.
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { forward } from "../origin.ts";
 import { getKept, putKept } from "../network.ts";
 import FACET from "./facet.dynamic.js";
-import MOVE from "./move.dynamic.js";
+import MOVE from "./move.js" with { type: "text" };
 // The `one` package, the same as the server's runtime gives an app (`one.js`).
 import ONE from "../../runtime/js/one.js";
 
@@ -38,7 +38,7 @@ const SNAPSHOT_EVERY = 60 * 60 * 1000;
 type Kept = { app: string; code: string; name: string; prefix: string; subject: string | null };
 
 /** Whose call a platform call is: the person or link the server knows as the call's actor, or none for housekeeping. */
-type Whose = { app: string; subject: string | null; actor: string | null };
+export type Whose = { app: string; subject: string | null; actor: string | null };
 
 /** Where a Dynamic Worker's compatibility is: the edge's own date (`wrangler.jsonc`). */
 const COMPATIBILITY = "2026-11-01";
@@ -47,7 +47,7 @@ const COMPATIBILITY = "2026-11-01";
 const FACET_NAME = "app";
 
 /** The answer to a JSON-RPC request passed to one of the network's servers, or its error as an `Error`. */
-async function asked(env: Env, method: string, params: Record<string, unknown>, whose: Whose) {
+export async function asked(env: Env, method: string, params: Record<string, unknown>, whose: Whose) {
   const meta = { actor: whose.actor, subject: whose.subject };
   const forwarded = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, app: whose.app, _meta: meta } }));
   if ("why" in forwarded) throw new Error(JSON.stringify({ name: "StatusError", code: "UNAVAILABLE", reason: "NO_SERVER", message: forwarded.why }));
@@ -142,7 +142,7 @@ export class AppActor extends DurableObject<Env> {
   }
 
   /**
-   * A message of a move of the Actor's database from the bucket (`move.dynamic.js`), which its facet takes in; or
+   * A message of a move of the Actor's database from the bucket (`move.js`), which its facet takes in; or
    * `snapshot`, which keeps it in the bucket now; or `restore`, which puts the snapshot back in its place.
    */
   async move(call: Move): Promise<Record<string, unknown>> {

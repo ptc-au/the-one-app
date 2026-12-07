@@ -175,7 +175,7 @@ impl Server {
         use base64::Engine;
         let b64 = base64::engine::general_purpose::STANDARD;
         let app = params["app"].as_str().unwrap_or_default().to_string();
-        if self.served(&app).is_none() {
+        if self.served(&app).is_none() && !super::workers::SERVICES.contains(&app.as_str()) {
             return Err(format!("There's no app {app} on this network"));
         }
         let body =

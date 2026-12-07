@@ -1323,11 +1323,11 @@ impl Server {
         };
         let art_args = json!({ "artifact": format!("{subject}/made/vault/items") });
         let (key, opened) = tokio::join!(
-            self.encryption_key(&key_args, who),
-            self.encryption_unlocked_on(&art_args, who),
+            self.encryption_tool("key", &key_args, who),
+            self.encryption_tool("unlocked_on", &art_args, who),
         );
-        let key = key?;
-        let opened = opened?;
+        let key = key.expect("encryption has key")?;
+        let opened = opened.expect("encryption has unlocked_on")?;
         let servers_empty = opened["servers"].as_array().is_none_or(|a| a.is_empty());
         let readiness = if key["check"].is_null() {
             "not_set_up"

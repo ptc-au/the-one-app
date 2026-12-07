@@ -21,6 +21,16 @@ pub(super) const KEY: &str = "network/workers";
 /// The apps that run on Workers.
 pub type Workers = BTreeSet<String>;
 
+/// The network's own services that run on Workers, which `apps_move_data` takes by name as an app's, and lists in the same
+/// record: Encryption's bookkeeping (`core/edge/encryption/keeper.ts`), a Durable Object for each subject.
+pub(super) const SERVICES: [&str; 1] = ["encryption"];
+
+/// What `apps_move_data` and `apps_snapshot` act on: an app, with its build, or a service of the network's own (`SERVICES`).
+struct Target {
+    name: String,
+    code: Option<String>,
+}
+
 fn refused(why: impl Into<String>) -> String {
     json!({ "name": "RefusedError", "message": why.into() }).to_string()
 }
@@ -46,6 +56,34 @@ fn listed(bucket: &(impl BucketStore + ?Sized)) -> anyhow::Result<(Workers, Opti
 }
 
 impl Server {
+    /// Asks the edge's service `name` for its `tool`, for `subject`, as `caller` makes the call, or housekeeping where none
+    /// does: its answer, or the error its tools give a refusal as (`core/edge/network.ts`'s `/network/service`).
+    pub(super) async fn edge_service(
+        &self,
+        name: &str,
+        tool: &str,
+        args: &Value,
+        subject: &str,
+        caller: Option<&Value>,
+    ) -> Result<Value, String> {
+        if !self.workers.read().unwrap().contains(name) {
+            return Err(refused(format!("{name} isn't on Workers yet: an owner of the network moves it with apps_move_data.")));
+        }
+        let housekeeping = json!({ "kind": "housekeeping", "permissions": [] });
+        let caller = caller.unwrap_or(&housekeeping);
+        let body = json!({ "service": name, "tool": tool, "args": args, "subject": subject, "caller": caller }).to_string();
+        let address = self.config.address.clone().ok_or_else(|| refused("This network has no edge"))?;
+        let (status, answer) =
+            crate::bindings::edge::run(&address, "/network/service", body, &self.secret().map_err(refused)?, "network").await?;
+        if status != 200 {
+            return Err(format!("the network's edge answered {status}: {answer}"));
+        }
+        match answer["error"].as_str() {
+            Some(why) => Err(why.to_string()),
+            None => Ok(answer["value"].clone()),
+        }
+    }
+
     /// Reads which Actors run on Workers, as `listings` reads the apps.
     pub(super) async fn read_workers(&self) -> anyhow::Result<()> {
         let bucket = self.config.bucket.clone();
@@ -117,9 +155,20 @@ impl Server {
 
     /// The Actors of `app` the tools below act on, for one of the network's owners: `subject`'s, or every one the bucket
     /// has a folder of for the app (the edge makes one of its own, `workers/snapshot`, for an Actor that began on Workers).
-    async fn actors_of(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<(Arc<Served>, Vec<String>), String> {
+    async fn actors_of(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<(Target, Vec<String>), String> {
         self.owns_network(who).await?;
         let name = args["app"].as_str().unwrap_or_default();
+        let folder = format!("/own/{name}/");
+        let bucket = Arc::new(super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone()));
+        // A service has no build, and its database is kept for each subject as an app's that isn't the network's.
+        if SERVICES.contains(&name) {
+            let target = Target { name: name.to_string(), code: None };
+            if let Some(subject) = args["subject"].as_str() {
+                return Ok((target, vec![subject.to_string()]));
+            }
+            let found = tokio::task::spawn_blocking(move || export::actors(&*bucket, "")).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
+            return Ok((target, found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).map(String::from).collect()));
+        }
         let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
         if served.untrusted.is_some() {
             return Err(refused(format!("{name} is untrusted, and runs in its own sandbox on a server")));
@@ -129,25 +178,28 @@ impl Server {
             return Err(refused(format!("{name}'s database is encrypted, which Workers doesn't open yet")));
         }
         if let Some(subject) = args["subject"].as_str() {
-            return Ok((served.clone(), vec![actor(&served, Some(subject))]));
+            return Ok((Target { name: served.name.clone(), code: Some(served.code.clone()) }, vec![actor(&served, Some(subject))]));
         }
-        let bucket = Arc::new(super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone()));
-        let folder = format!("/own/{name}/");
         let found = tokio::task::spawn_blocking(move || export::actors(&*bucket, "")).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
         let names = found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).map(String::from).collect();
-        Ok((served, names))
+        Ok((Target { name: served.name.clone(), code: Some(served.code.clone()) }, names))
     }
 
     /// One message to the edge about an Actor's data (`/network/move`).
-    async fn post_move(&self, served: &Served, actor: &str, subject: Option<&str>, message: Value) -> Result<Value, String> {
+    async fn post_move(&self, target: &Target, actor: &str, subject: Option<&str>, message: Value) -> Result<Value, String> {
         let address = self.config.address.clone().ok_or_else(|| refused("This network has no edge"))?;
         let secret = self.secret().map_err(refused)?;
-        let body = json!({
-            "app": served.name, "name": actor, "prefix": self.config.prefix, "code": served.code,
-            "subject": subject.filter(|_| actor != "network"), "message": message,
-        })
-        .to_string();
-        let (status, answer) = crate::bindings::edge::run(&address, "/network/move", body, &secret, "network").await?;
+        let (path, body) = match &target.code {
+            Some(code) => (
+                "/network/move",
+                json!({
+                    "app": target.name, "name": actor, "prefix": self.config.prefix, "code": code,
+                    "subject": subject.filter(|_| actor != "network"), "message": message,
+                }),
+            ),
+            None => ("/network/service/move", json!({ "service": target.name, "subject": actor, "message": message })),
+        };
+        let (status, answer) = crate::bindings::edge::run(&address, path, body.to_string(), &secret, "network").await?;
         match (status, answer["failed"].as_str()) {
             (200, None) => Ok(answer),
             (_, why) => Err(format!("the network's edge answered {status}: {}", why.unwrap_or(""))),
@@ -158,8 +210,8 @@ impl Server {
     /// last back in the database's place, for every Actor of `app` (or `subject`'s), for one of the network's owners.
     pub(super) async fn snapshot_tool(self: &Arc<Self>, args: &Value, who: &Principal, restore: bool) -> Result<Value, String> {
         let (served, names) = self.actors_of(args, who).await?;
-        if !self.workers.read().unwrap().contains(&served.name) {
-            return Err(refused(format!("{} doesn't run on Workers, so it has no snapshot", served.name)));
+        if served.code.is_none() || !self.workers.read().unwrap().contains(&served.name) {
+            return Err(refused(format!("{} doesn't run on Workers with a snapshot", served.name)));
         }
         let mut done = Vec::new();
         for name in names {
@@ -171,7 +223,7 @@ impl Server {
     }
 
     /// `apps_move_data`: copies `app`'s databases, every Actor's, from the bucket into their Durable Objects on Workers
-    /// (`core/edge/actor/move.dynamic.js`), verifies each there row by row, then lists the app as running on Workers
+    /// (`core/edge/actor/move.js`), verifies each there row by row, then lists the app as running on Workers
     /// (`list_on_workers`), for one of the network's owners. The bucket's copy is never changed, and a Backups keeps it.
     /// A write this server's runtime logged while an Actor was copied is behind: it copies again, and says what's behind
     /// once it has switched.
@@ -187,7 +239,7 @@ impl Server {
     }
 
     /// Copies one Actor's database to its Durable Object, and gives the log's entry it's as of.
-    async fn move_actor(self: &Arc<Self>, served: &Served, actor: &str, bucket: &Arc<super::platform::Prefixed>) -> Result<u64, String> {
+    async fn move_actor(self: &Arc<Self>, served: &Target, actor: &str, bucket: &Arc<super::platform::Prefixed>) -> Result<u64, String> {
         let prefix = format!("{actor}/own/{}/", served.name);
         let post = |message: Value| self.post_move(served, actor, Some(actor), message);
         let mut copied = 0;

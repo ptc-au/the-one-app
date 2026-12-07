@@ -4,7 +4,7 @@
 pub mod chosen;
 mod tools;
 
-pub use chosen::{Choice, Chosen, keep_chosen, parse_choice, read_chosen};
+pub use chosen::{Chosen, read_chosen};
 
 use super::{Principal, Server};
 use crate::database::bucket::{BucketStore, Codec, WriteStatus};
@@ -13,16 +13,6 @@ use encryption::cipher;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::sync::Arc;
-
-/// The migrations of an `encryption` database, one per owner (`ActorId`: app `encryption`, key `users/<name>`,
-/// `groups/<name>`, or `network`). Exact 5-statement order matches existing live databases (`pragma user_version = 5`).
-pub(super) const SCHEMA: [&str; 5] = [
-    r#"create table key (id integer primary key check (id = 1), "check" text not null, name text)"#,
-    "create table devices (device text primary key, name text not null, slot text not null)",
-    "create table asking (device text primary key, name text not null, x_wing text)",
-    "create table owners (who text primary key, slot text not null)",
-    "create table encrypted (artifact text primary key)",
-];
 
 /// Whose an artifact is, by its name: `users/<name>`, `groups/<name>`, or `network`.
 pub fn owner_of(name: &str) -> Option<&str> {
@@ -236,6 +226,12 @@ impl Server {
         Ok(found)
     }
 
+    /// Which of `subject`'s artifacts are encrypted, by name.
+    pub(super) async fn encryption_listed(&self, subject: &str) -> Result<Vec<String>, String> {
+        let asked = self.encryption_service("listed", &json!({}), subject, None).await?;
+        serde_json::from_value(asked["artifacts"].clone()).map_err(|e| e.to_string())
+    }
+
     /// Reads `<artifact>/keys/chosen` raw from the bucket where `env.BLOBS` keeps it.
     pub(super) async fn read_chosen(&self, artifact: &str) -> Option<Chosen> {
         let bucket = self.config.bucket.clone();
@@ -248,18 +244,8 @@ impl Server {
 
     /// The name `owner`'s key was made under: `owner`, unless they were renamed since (the `encryption` database's).
     pub(super) async fn keyed_owner(&self, owner: &str) -> String {
-        let owner_s = owner.to_string();
-        self.encryption_db(owner, move |tx| {
-            let rows = tx.exec("select name from key where name is not null", &[], true).unwrap_or_default();
-            Ok(rows
-                .first()
-                .and_then(|r| r["name"].as_str())
-                .filter(|s| !s.is_empty())
-                .map(String::from)
-                .unwrap_or(owner_s.clone()))
-        })
-        .await
-        .unwrap_or_else(|_| owner.to_string())
+        let asked = self.encryption_service("keyed_owner", &json!({}), owner, None).await;
+        asked.ok().and_then(|a| a["owner"].as_str().filter(|s| !s.is_empty()).map(String::from)).unwrap_or_else(|| owner.to_string())
     }
 
     /// Asks the edge for `artifact`'s keys for `who` (`/encryption/keys/open`), opening them with this server's key.
@@ -308,13 +294,9 @@ impl Server {
         if online.is_empty() {
             return vec![];
         }
-        let held = self
-            .encryption_db(owner, |tx| {
-                let rows = tx.exec("select device from devices order by device", &[], true).unwrap_or_default();
-                Ok(rows.into_iter().filter_map(|r| r["device"].as_str().map(String::from)).collect::<Vec<_>>())
-            })
-            .await
-            .unwrap_or_default();
+        let asked = self.encryption_service("devices", &json!({}), owner, None).await;
+        let held: Vec<String> =
+            asked.ok().and_then(|a| serde_json::from_value(a["devices"].clone()).ok()).unwrap_or_default();
         held.into_iter().filter_map(|d| online.get(&d).cloned().map(|addr| (d, addr))).collect()
     }
 

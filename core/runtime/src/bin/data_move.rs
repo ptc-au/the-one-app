@@ -1,5 +1,5 @@
 //! Moves Actors' databases from the bucket (log and snapshots, `core/runtime/src/database`) into Durable Objects'
-//! SQLite (`core/edge/actor/move.dynamic.js` takes them in). It reads as a server opens a database and changes nothing in the
+//! SQLite (`core/edge/actor/move.js` takes them in). It reads as a server opens a database and changes nothing in the
 //! bucket.
 //!
 //!     data-move list    --bucket <url> --keys <file> [--root <prefix>]

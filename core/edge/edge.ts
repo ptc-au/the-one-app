@@ -22,6 +22,7 @@ export { Relay } from "./relay/forward.ts";
 export { DeviceLink } from "./relay/link.ts";
 export { Seen } from "./mcp/seen.ts";
 export { AppActor, Platform } from "./actor/actor.ts";
+export { Encryption } from "./encryption/keeper.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {
@@ -44,6 +45,8 @@ declare global {
     RELAY: DurableObjectNamespace<import("./relay/forward.ts").Relay>;
     /** Each device's link to the edge, by its key (`relay/link.ts`). */
     LINK: DurableObjectNamespace<import("./relay/link.ts").DeviceLink>;
+    /** Each owner's encryption bookkeeping (`encryption/keeper.ts`). */
+    ENCRYPTION: DurableObjectNamespace<import("./encryption/keeper.ts").Encryption>;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
     /** The network's relay tunnel's token, which the server running the relay runs its connector with

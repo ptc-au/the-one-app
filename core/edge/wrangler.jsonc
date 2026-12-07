@@ -23,7 +23,8 @@
       { "name": "PRESENCE", "class_name": "Presence" },
       { "name": "ACTORS", "class_name": "AppActor" },
       { "name": "RELAY", "class_name": "Relay" },
-      { "name": "LINK", "class_name": "DeviceLink" }
+      { "name": "LINK", "class_name": "DeviceLink" },
+      { "name": "ENCRYPTION", "class_name": "Encryption" }
     ],
     "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
   },
@@ -36,7 +37,8 @@
     { "tag": "v6", "deleted_classes": ["Changes"] },
     { "tag": "v7", "new_sqlite_classes": ["AppActor"] },
     { "tag": "v8", "new_sqlite_classes": ["Relay"] },
-    { "tag": "v9", "new_sqlite_classes": ["DeviceLink"] }
+    { "tag": "v9", "new_sqlite_classes": ["DeviceLink"] },
+    { "tag": "v10", "new_sqlite_classes": ["Encryption"] }
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
