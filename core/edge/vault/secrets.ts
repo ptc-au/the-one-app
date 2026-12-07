@@ -1,11 +1,11 @@
 // What the Vault does with a secret, here at the edge, so no server ever holds one. Each field of an item that's
 // secret is kept sealed to the edge's key, with the websites it's for (`Who.vaultSealed`), and only the edge opens it:
-// for a call its owner's device signed, or what one of them granted (`Who.vaultOpened`). A server asks for what it
-// needs done with one, signed with its own key (`core/runtime/src/bindings/edge.rs`): a web request with it filled in
-// (`fetch`), an OAuth token request (`token`), a GitHub App's JSON Web Token (`jwt`), it sealed to a device (`open`),
-// an app's data encrypted or opened with it as a key (`encrypt`, `decrypt`), or a value sealed (`seal`, `typed`, or a
-// key made here). What it's given back has no secret in it but where a trusted app's code asks for the value itself
-// (`open`), which is said in the network's telemetry.
+// for a call its owner's device signed, or what one of them granted (`Who.vaultOpened`). The Vault's Durable Object
+// (`vault.ts`) asks for what it needs done with one (`ask`): a web request with it filled in (`fetch`), an OAuth token
+// request (`token`), a GitHub App's JSON Web Token (`jwt`), it sealed to a device (`open`), an app's data encrypted or
+// opened with it as a key (`encrypt`, `decrypt`), or a value sealed (`seal`, `typed`, or a key made here). What it's
+// given back has no secret in it but where a trusted app's code asks for the value itself (`open`), which is said in
+// the network's telemetry.
 import { networkOf } from "../network.ts";
 import { member, said, type OpenedResult } from "./fetch.ts";
 
@@ -15,8 +15,8 @@ interface SecretsEnv {
   WHO: NonNullable<Env["WHO"]>;
 }
 
-/** Something a server asked that can't be done, said as it's answered, with why where it's that nobody asked for a secret. */
-class Refused extends Error {
+/** Something the Vault asked that can't be done, with why where it's that nobody asked for a secret. */
+export class Refused extends Error {
   constructor(
     message: string,
     readonly unproven?: string,
@@ -382,26 +382,14 @@ async function decrypt(deps: SecretsEnv, server: string, asked: Crypted) {
 
 const ASKS: Record<string, (deps: SecretsEnv, server: string, asked: never) => Promise<unknown>> = { fetch: fetched, token, jwt, open, seal, encrypt, decrypt };
 
-/** What a server of the network asks of the Vault's edge (`/vault/secrets/<what>`), signed with its key. */
-export async function secrets(request: Request, what: string, env: Env) {
-  if (!env.WHO) return Response.json({ error: "Sign-In isn't on this network's edge" }, { status: 503 });
-  const deps: SecretsEnv = { BUILDING: env.BUILDING, NETWORK: networkOf(env), WHO: env.WHO };
-  const body = await request.text();
-  const server = await deps.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
-  if (!server) return deps.NETWORK.unsigned(request.url, Object.fromEntries(request.headers));
-  if (!(await deps.NETWORK.servers()).includes(server)) return Response.json({ error: "Only a server of the network asks this" }, { status: 403 });
-  const ask = ASKS[what];
-  if (!ask) return Response.json({ error: `The Vault's edge does fetch, token, jwt, open, seal, encrypt or decrypt, not ${what}.` }, { status: 404 });
-  try {
-    const asked = JSON.parse(body);
-    if (!owner(String(asked.artifact))) throw new Refused("That isn't a Vault item.");
-    // The request's own nonce, spent once, so whoever sees it can't send it again. None from a server from before it
-    // had one, said until none are seen (expand, by `core/protocol.json`).
-    if (typeof asked.nonce !== "string" || asked.nonce.length < 16) said("one.vault.unbound", { "one.artifact": String(asked.artifact), "one.server": server, "one.form": "nonce" });
-    else if (!(await deps.WHO.spent!(`ask/${server}/${asked.nonce}`))) throw new Refused("This request was sent once already.");
-    return Response.json(await ask(deps, server, asked as never));
-  } catch (error) {
-    if (error instanceof Refused) return Response.json({ error: error.message, ...(error.unproven && { unproven: error.unproven }) }, { status: 422 });
-    throw error;
-  }
+/**
+ * What the Vault asks done with its secrets, for the item `asked.artifact`, as a call `asked.signed` shows its owner
+ * made: what it gives, or `Refused`. `by` is who asks, said in telemetry.
+ */
+export async function ask(env: Env, what: string, asked: Record<string, unknown>, by: string) {
+  if (!env.WHO) throw new Error("Sign-In isn't on this network's edge");
+  const run = ASKS[what];
+  if (!run) throw new Error(`The Vault's edge does fetch, token, jwt, open, seal, encrypt or decrypt, not ${what}.`);
+  if (!owner(String(asked.artifact))) throw new Refused("That isn't a Vault item.");
+  return run({ BUILDING: env.BUILDING, NETWORK: networkOf(env), WHO: env.WHO }, by, asked as never);
 }

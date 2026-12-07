@@ -78,6 +78,9 @@ with `request`; only as a plain tool on a device (`one mcp`, `one vault set`) ke
 - The servers that open the Vault are those that act for whose it is, and they're handed its key only by its
   person's passkey, on the network's sign-in page (the skill `encryption` says how). No tool does it: a Vault no
   server opens keeps no secret, so tell the person to open Sign In & Security, where a server waiting for it says so.
+- What's kept where: each owner's Vault is a Durable Object on the network's edge (Cloudflare), whose items' names,
+  descriptions, sites, fields' names and who may use them are in plain text, which Cloudflare can read. A secret
+  field's value is kept only as the edge sealed it.
 - What's secret of an item is sealed to the network's edge, with the websites it's for, and no server ever holds it:
   the edge makes the web request (`fetch`), the sign-in's token requests, a JSON Web Token with a key, or seals it to
   the device that runs a command, for a call its person's device signed, or what they granted in Sign In & Security

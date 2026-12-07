@@ -1,9 +1,7 @@
 // The Vault's edge piece: where an outside service sends whoever signed in to it back (`/vault/callback`), where a
-// sign-in link starts (`/vault/start`), where a server asks for secret operations (`/vault/secrets/*`), and where
-// `env.FETCH(url, { vault })` sends requests (`/vault/fetch`).
+// sign-in link starts (`/vault/start`), and where `env.FETCH(url, { vault })` sends requests (`/vault/fetch`).
 import { networkOf } from "../network.ts";
 import { vaultFetch, type VaultFetchDeps } from "./fetch.ts";
-import { secrets } from "./secrets.ts";
 import callbackPage from "./page/index.html";
 
 /** Whose something is: a user, a group or the network, as relation tuples name them. */
@@ -69,8 +67,6 @@ async function callback(env: Env, params: URLSearchParams, asked: { again?: bool
 export default {
   async fetch(request: Request, env: Env) {
     const url = new URL(request.url);
-    // What a server asks done with a secret, which only this edge opens (`secrets.ts`).
-    if (url.pathname.startsWith("/vault/secrets/") && request.method === "POST") return secrets(request, url.pathname.slice("/vault/secrets/".length), env);
     // The V8 runtime's `env.FETCH(url, { vault })` edge path (`fetch.ts`).
     if (url.pathname === "/vault/fetch" && request.method === "POST") {
       if (!env.WHO) return Response.json({ error: "Sign-In isn't on this network's edge" }, { status: 503 });

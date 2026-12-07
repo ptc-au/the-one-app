@@ -1,4 +1,4 @@
-# Environment assumptions for core/edge/vault/fetch.ts
+# Environment assumptions for core/edge/vault/ (fetch.ts, and the Vault in vault.ts, tools.ts and sign_in.ts)
 # - Cloudflare Workers Web Crypto SubtleCrypto verifies Ed25519 signatures and computes SHA-256 digests: https://developers.cloudflare.com/workers/runtime-apis/web-crypto/
 # - Fetch API `redirect: "manual"` returns 3xx responses without following Location headers: https://fetch.spec.whatwg.org/#http-redirect-fetch
 # - OAuth 2.0 refresh token flow (RFC 6749 §6) accepts `grant_type=refresh_token` and optional `scope` and returns `access_token` or `invalid_grant`: https://datatracker.ietf.org/doc/html/rfc6749#section-6
@@ -6,3 +6,6 @@
 # - `WHO.vaultOpened` says who signed a call (`signer`: their person and device, or the browser or assistant the edge signed it for) and, for a call that names its uses, those and its device and nonce (`apps/sign-in/edge/signed.ts`'s `asking`).
 # - `WHO.spent` keeps each key once in D1 (`insert ... on conflict do nothing`, run in one batch, which D1 runs as one transaction): https://developers.cloudflare.com/d1/worker-api/d1-database/#batch
 # - A server answers `permissions_members` forwarded by the edge (`NETWORK.forward`) as the device `_meta.device` names, which it believes of the edge alone (`core/runtime/src/serve/mod.rs`'s `whose_request`), listing a group's members to someone in it and refusing someone not in it (`core/runtime/src/serve/permissions.rs`). Which server answers, and whether one does, is the environment's choice.
+# - An OAuth service gives tokens for a code once (RFC 6749 §4.1.2), so a sign-in's code is claimed (`finishing`) before it's sent: https://datatracker.ietf.org/doc/html/rfc6749#section-4.1.2
+# - A Durable Object's `transactionSync` runs its callback as one SQLite transaction, rolled back where it throws: https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/#transactionsync
+# - A server answers `one/platform`'s `vault.apps` with the apps it serves and their item types (`core/runtime/src/serve/vault.rs`), and passes a Vault call on only once it has decided who makes it, with `caller.calling` from Sign-In where a person's device matters. Which server answers is the environment's choice.

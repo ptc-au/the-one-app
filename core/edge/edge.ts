@@ -25,6 +25,7 @@ export { AppActor, Platform } from "./actor/actor.ts";
 export { Encryption } from "./encryption/keeper.ts";
 export { Permissions } from "./permissions/permissions.ts";
 export { SoftDelete } from "./soft-delete/soft-delete.ts";
+export { Vault } from "./vault/vault.ts";
 export { Deploy } from "./deploy/deploy.ts";
 export { Writes } from "./mcp/writes.ts";
 export { Tasks } from "./mcp/tasks.ts";

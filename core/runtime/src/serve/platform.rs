@@ -133,6 +133,7 @@ impl Server {
                 plain(Value::Array(self.installed(&seen, &owner, &added)))
             }
             "apps.deployed" => plain(Value::Array(self.deployed())),
+            "vault.apps" => plain(self.vault_apps(&who).await?),
             "apps.skills" => plain(Value::Array(self.skills(&self.seen(who.subject.as_deref()).await))),
             "apps.readSkill" => plain(
                 self.read_skill(args["uri"].as_str().unwrap_or_default(), &self.seen(who.subject.as_deref()).await),
@@ -304,7 +305,7 @@ impl Server {
             }
         }
         if hook == "soft-delete.moved" {
-            match Box::pin(self.vault_on_moved(&about, who)).await {
+            match Box::pin(self.vault_call("moved", &about, who)).await.map(|_| ()) {
                 Ok(()) if kind == "collect" => {
                     collected.insert("vault".into(), Value::Null);
                 }
@@ -500,7 +501,7 @@ impl Server {
         let mut on_behalf = who.clone();
         on_behalf.caller["app"] = json!(call.app);
         on_behalf.subject = Some(self.owner_of(&call.app, who.subject.as_deref()));
-        let answer = self.vault_fetch_tool(&request, &on_behalf).await?;
+        let answer = self.vault_call("fetch", &request, &on_behalf).await?;
         let bytes = match (answer["body_base64"].as_str(), answer["body"].as_str()) {
             (Some(b64), _) => {
                 use base64::Engine;

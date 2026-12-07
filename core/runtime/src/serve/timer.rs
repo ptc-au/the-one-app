@@ -98,9 +98,6 @@ impl Server {
                 if id.key.starts_with("events/") {
                     return Ok(());
                 }
-                if id.app == "vault" {
-                    return me.rt.block_on(me.vault_alarm(&id.key)).map_err(|why| anyhow::anyhow!(why));
-                }
                 let Some(class) = class else { return Ok(()) };
                 let key = ActorKey { app: id.app.clone(), class, name: id.key.clone() };
                 let (_task, answer) = me.node.message(key, "alarm", &json!([]), Some(&id.key));

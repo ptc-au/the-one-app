@@ -11,6 +11,8 @@ const SERVICES = {
   // One for the network.
   permissions: { of: (env: Env) => env.PERMISSIONS, named: () => "network" },
   "soft-delete": { of: (env: Env) => env.SOFT_DELETE, named: () => "network" },
+  // One for each owner.
+  vault: { of: (env: Env) => env.VAULT, named: (call: { subject: string | null }) => call.subject ?? "network" },
 } as const;
 
 export const isService = (name: string): name is keyof typeof SERVICES => name in SERVICES;

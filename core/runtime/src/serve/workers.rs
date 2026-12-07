@@ -23,8 +23,9 @@ pub type Workers = BTreeSet<String>;
 
 /// The network's own services that run on Workers, which `apps_move_data` takes by name as an app's, and lists in the same
 /// record: Encryption's bookkeeping (`core/edge/encryption/keeper.ts`), a Durable Object for each subject, and Permissions
-/// and Soft Delete (`core/edge/permissions/`, `core/edge/soft-delete/`), one for the network.
-pub(super) const SERVICES: [&str; 3] = ["encryption", "permissions", "soft-delete"];
+/// and Soft Delete (`core/edge/permissions/`, `core/edge/soft-delete/`), one for the network, and Vault (`core/edge/vault/`),
+/// one for each owner.
+pub(super) const SERVICES: [&str; 4] = ["encryption", "permissions", "soft-delete", "vault"];
 
 /// What `apps_move_data` and `apps_snapshot` act on: an app, with its build, or a service of the network's own (`SERVICES`).
 struct Target {
@@ -72,7 +73,12 @@ impl Server {
         }
         let housekeeping = json!({ "kind": "housekeeping", "permissions": [] });
         let caller = caller.unwrap_or(&housekeeping);
-        let body = json!({ "service": name, "tool": tool, "args": args, "subject": subject, "caller": caller, "prefix": self.config.prefix }).to_string();
+        let mut body = json!({ "service": name, "tool": tool, "args": args, "subject": subject, "caller": caller, "prefix": self.config.prefix });
+        // The emulators of a network being built, which the Vault's outside requests go to.
+        if !self.config.outside.is_empty() {
+            body["outside"] = json!(self.config.outside);
+        }
+        let body = body.to_string();
         let address = self.config.address.clone().ok_or_else(|| refused("This network has no edge"))?;
         let (status, answer) =
             crate::bindings::edge::run(&address, "/network/service", body, &self.secret().map_err(refused)?, "network").await?;
@@ -168,9 +174,9 @@ impl Server {
                 return Ok((target, vec![subject.to_string()]));
             }
             let found = tokio::task::spawn_blocking(move || export::actors(&*bucket, "")).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
-            // Encryption keeps one for each owner; Permissions and Soft Delete only the network's (a `schedules` folder beside
-            // it is the timer's, which a server keeps).
-            let kept = |actor: &&str| name == "encryption" || *actor == "network";
+            // Encryption and Vault keep one for each owner; Permissions and Soft Delete only the network's (a `schedules`
+            // folder beside it is the timer's, which a server keeps).
+            let kept = |actor: &&str| matches!(name, "encryption" | "vault") || *actor == "network";
             return Ok((target, found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).filter(kept).map(String::from).collect()));
         }
         let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
@@ -282,13 +288,22 @@ impl Server {
     async fn move_actor(self: &Arc<Self>, served: &Target, actor: &str, bucket: &Arc<super::platform::Prefixed>) -> Result<u64, String> {
         let prefix = format!("{actor}/own/{}/", served.name);
         let post = |message: Value| self.post_move(served, actor, Some(actor), message);
+        // A service's database is read with the keys a server holds for it, where it's encrypted (Vault's): what the
+        // Durable Object keeps is in plain text, its secrets still sealed by the edge (Andre, 7 Dec).
+        let codec = match served.code {
+            Some(_) => Codec::Plain,
+            None => {
+                let (me, name, owner) = (self.clone(), served.name.clone(), actor.to_string());
+                tokio::task::spawn_blocking(move || me.codec_for_db(&name, &owner, None)).await.map_err(|e| e.to_string())??
+            }
+        };
         let mut copied = 0;
         for _ in 0..3 {
             // Reads the database as of the log's end, into a SQLite file of this server's scratch space.
-            let (b, p) = (bucket.clone(), prefix.clone());
+            let (b, p, c) = (bucket.clone(), prefix.clone(), codec.clone());
             let (read, manifest, file) = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
                 let file = tempfile_in_scratch();
-                let read = export::read(&*b, &p, &Codec::Plain, &file)?;
+                let read = export::read(&*b, &p, &c, &file)?;
                 let db = rusqlite::Connection::open(&file)?;
                 let manifest = export::manifest(&db)?;
                 export::check(&manifest)?;
@@ -321,10 +336,10 @@ impl Server {
             }
             let _ = std::fs::remove_file(&file);
             copied = read.number;
-            let (b, p) = (bucket.clone(), prefix.clone());
+            let (b, p, c) = (bucket.clone(), prefix.clone(), codec.clone());
             let end = tokio::task::spawn_blocking(move || -> anyhow::Result<u64> {
                 let file = tempfile_in_scratch();
-                let end = export::read(&*b, &p, &Codec::Plain, &file)?.number;
+                let end = export::read(&*b, &p, &c, &file)?.number;
                 let _ = std::fs::remove_file(&file);
                 Ok(end)
             })

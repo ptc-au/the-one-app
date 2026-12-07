@@ -16,11 +16,12 @@ interface __BaseEnv_Env {
 	ENCRYPTION: DurableObjectNamespace<import("./edge").Encryption>;
 	PERMISSIONS: DurableObjectNamespace<import("./edge").Permissions>;
 	SOFT_DELETE: DurableObjectNamespace<import("./edge").SoftDelete>;
+	VAULT: DurableObjectNamespace<import("./edge").Vault>;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {
 		mainModule: typeof import("./edge");
-		durableNamespaces: "NetworkUpdater" | "Seen" | "Presence" | "AppActor" | "Relay" | "DeviceLink" | "Encryption" | "Permissions" | "SoftDelete";
+		durableNamespaces: "NetworkUpdater" | "Seen" | "Presence" | "AppActor" | "Relay" | "DeviceLink" | "Encryption" | "Permissions" | "SoftDelete" | "Vault";
 	}
 	interface Env extends __BaseEnv_Env {}
 }
