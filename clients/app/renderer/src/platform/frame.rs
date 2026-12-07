@@ -352,7 +352,8 @@ impl Windows {
                 window.dirty = true;
             }
             let device = window.parts[0].native.device_size();
-            if window.picture.as_ref().is_some_and(|picture| picture.len() != (device.width.0 * device.height.0 * 4) as usize) {
+            let snap = snapshot::size(window.room(), window.parts[0].native.scale());
+            if window.picture.as_ref().is_some_and(|&(w, h, _)| (w, h) != snap) {
                 window.picture = None;
             }
             if matches!(window.cover, Cover::Over(_)) && (!starting || (window.picture.is_none() && since(window.opened) >= QUIET)) {
@@ -432,7 +433,6 @@ impl Windows {
             if window.hidden {
                 continue;
             }
-            let (width, height) = (device.width.0 as u32, device.height.0 as u32);
             if let Some(shows) = window.shows
                 && window.summoned.is_none()
                 && self.clock.waits(now(), refresh, shows)
@@ -513,11 +513,11 @@ impl Windows {
                 if let Cover::Over(cover @ None) = &mut window.cover {
                     let mut made = crate::render::scene::Scene::default();
                     match (&window.picture, &window.screen) {
-                        (Some(picture), _) => {
+                        (Some((pic_w, pic_h, picture)), _) => {
                             if !std::mem::replace(&mut window.pictured, true)
                                 && let Some(renderer) = &mut window.renderer
                             {
-                                renderer.picture(snapshot::RASTER, width, height, picture);
+                                renderer.picture(snapshot::RASTER, *pic_w, *pic_h, picture);
                             }
                             made.picture(snapshot::RASTER, whole(device), 1.0);
                         }

@@ -437,7 +437,7 @@ struct Window {
     /// page until its page has started and heard back, and whether its renderer has it yet; what covers its page now,
     /// and whether its page shows still starting, its own loading state.
     snapshot: Option<std::path::PathBuf>,
-    picture: Option<Vec<u8>>,
+    picture: Option<(u32, u32, Vec<u8>)>,
     pictured: bool,
     cover: Cover,
     loading: bool,

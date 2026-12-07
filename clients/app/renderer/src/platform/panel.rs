@@ -159,10 +159,12 @@ impl Windows {
         if self.background || !window.drawn || !matches!(window.cover, Cover::Gone) || window.loading || screen.starting() {
             return;
         }
-        let device = Size { width: DevicePixels((room.width.0 * scale).round() as i32), height: DevicePixels((room.height.0 * scale).round() as i32) };
+        let snap_scale = snapshot::scale(room, scale);
+        let (snap_w, snap_h) = snapshot::size(room, scale);
+        let device = Size { width: DevicePixels(snap_w as i32), height: DevicePixels(snap_h as i32) };
         let mut renderer = Renderer::offscreen(&self.context, self.atlas.clone(), device);
         let mut scene = crate::render::scene::Scene::default();
-        screen.paint_afresh(room, scale, &mut self.text, &self.atlas, &mut scene);
+        screen.paint_afresh(room, snap_scale, &mut self.text, &self.atlas, &mut scene);
         renderer.draw(&scene, &[[0.0, 0.0]]);
         if let Some((width, height, rgba)) = renderer.read(0) {
             snapshot::keep(stem, width, height, rgba);

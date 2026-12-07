@@ -111,10 +111,11 @@ impl Windows {
         // Where a window's opening went, which a page's own (`Opening` in clients/app/src/native/opening.rs) has as one step.
         eprintln!("{} opened in {} ms: the system's window {} ms, its renderer {} ms{}", options.title, asked.elapsed().as_millis(), windowed.as_millis(), rendering.elapsed().as_millis(), if renderer.is_some() { "" } else { ", none yet" });
         let opened = now();
-        let device = native.device_size();
-        let picture = options.snapshot.as_deref().filter(|_| pending || screen.is_ok()).and_then(|stem| snapshot::read(stem, (device.width.0 as u32, device.height.0 as u32)));
-        let screen_failed = screen.is_err() && !pending;
         let panel = options.panel.is_some();
+        let room = if panel { options.size } else { native.size() };
+        let snap = snapshot::size(room, native.scale());
+        let picture = options.snapshot.as_deref().filter(|_| pending || screen.is_ok()).and_then(|stem| snapshot::read(stem, snap).map(|rgba| (snap.0, snap.1, rgba)));
+        let screen_failed = screen.is_err() && !pending;
         self.windows.insert(
             id,
             Window {

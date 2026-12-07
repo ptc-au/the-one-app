@@ -7,6 +7,28 @@ use std::path::{Path, PathBuf};
 /// The raster a snapshot is drawn as (`Renderer::picture`), which no layer's is.
 pub(super) const RASTER: u64 = u64::MAX;
 
+/// Maximum pixel count for a launch snapshot (~3.6 MB RGBA), keeping the offscreen render target
+/// and readback buffer inside wgpu's 8 MiB device / 4 MiB host suballocation blocks (`context.rs`)
+/// so closing a window does not allocate dedicated D3D12 heaps that Windows drivers hold for ~7s.
+const MAX_PIXELS: f32 = 900_000.0;
+
+/// Scale factor for rendering a launch snapshot of `room` on a display with `display_scale`.
+/// Caps at 1x logical pixels and `MAX_PIXELS` total area; the GPU upscales smoothly during launch.
+pub(super) fn scale(room: crate::geometry::Size<crate::geometry::Pixels>, display_scale: f32) -> f32 {
+    let mut s = display_scale.min(1.0);
+    let area = room.width.0.max(1.0) * room.height.0.max(1.0) * s * s;
+    if area > MAX_PIXELS {
+        s *= (MAX_PIXELS / area).sqrt();
+    }
+    s
+}
+
+/// Pixel dimensions for a launch snapshot of `room` on a display with `display_scale`.
+pub(super) fn size(room: crate::geometry::Size<crate::geometry::Pixels>, display_scale: f32) -> (u32, u32) {
+    let s = scale(room, display_scale);
+    ((room.width.0 * s).round().max(1.0) as u32, (room.height.0 * s).round().max(1.0) as u32)
+}
+
 /// Its file, as light or dark as the system is, where the page's are as it follows it.
 fn file(stem: &Path) -> PathBuf {
     let appearance = match super::appearance() {
