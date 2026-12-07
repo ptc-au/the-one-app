@@ -44,7 +44,7 @@ export default {
       { part: "text", text: "H 24° L 14°", size: "xs", tone: "muted" },
     ],
   }),
-  "Widgets/A stat with a spark, 2x2": cell("2x2", "Server Load", {
+  "Widgets/A stat with a spark, 2x2": cell("2x2", "Device Load", {
     part: "column",
     parts: [
       { part: "stat", value: 42, unit: "%", label: "CPU on mac-mini" },

@@ -1026,7 +1026,7 @@ export const grant = mutation({
       device: { type: "string", description: "The device's id, as `devices` lists it. The one asking if left out" },
       tool: { type: "string", description: "The device's tool, as the network names it, like load_now, or vault_use for a Vault item" },
       arguments: { type: "object", description: 'What it\'s asked with that the grant holds it to, like {"command": "pmset -g"}, or {} for nothing' },
-      name: { type: "string", description: 'What it\'s called where you see it, like "Server Load reads my Mac"' },
+      name: { type: "string", description: 'What it\'s called where you see it, like "Device Load reads my Mac"' },
     },
     required: ["tool", "arguments"],
   },

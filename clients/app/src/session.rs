@@ -279,7 +279,7 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         // The MCP servers an app runs on a computer of its person's, as an app's helper for a Mac is.
         #[cfg(not(mobile))]
         tools.push(Arc::new(::client::stdio::Programs::default()));
-        // How busy the computer is (Device Activity).
+        // System metrics for Device Load.
         #[cfg(not(mobile))]
         tools.push(Arc::new(::client::load::Load));
         // The AI plans signed in on this computer.

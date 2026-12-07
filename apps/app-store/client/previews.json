@@ -1026,10 +1026,10 @@
             "forks": []
           },
           {
-            "name": "server-load",
-            "app": "network/apps/server-load",
+            "name": "device-load",
+            "app": "network/apps/device-load",
             "source": null,
-            "title": "Device Activity",
+            "title": "Device Load",
             "icon": {
               "$ref": "#/$defs/d17"
             },
@@ -1042,12 +1042,12 @@
                 "icon": {
                   "$ref": "#/$defs/d17"
                 },
-                "name": "Device Activity"
+                "name": "Device Load"
               }
             ],
             "widgets": [
               {
-                "name": "Device Activity",
+                "name": "Device Load",
                 "sizes": [
                   "4x4",
                   "4x2",

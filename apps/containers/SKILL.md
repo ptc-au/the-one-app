@@ -44,7 +44,7 @@ unless it was created with `keep: true`, `restart: "always"`, or by a person fro
 sees them but the network's owner.
 
 Every server that has Podman (rootless where it can be) runs containers by itself, with nothing installed. One that
-can't says what it lacks in `machines` (`lacks`), in Settings and in Device Activity, and runs them once it has it.
+can't says what it lacks in `machines` (`lacks`), in Settings and in Device Load, and runs them once it has it.
 
 `cloudflare` is a machine too, always on: it's where `create` goes when none of the user's machines is on, and when
 `machine: "cloudflare"` asks. It runs only its own image, `sandbox` (Bun, Node, Git and a C toolchain, to build apps in), and

@@ -40,7 +40,7 @@ fn file(stem: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// How old a snapshot may be and still be shown: one older is of what has likely changed (Device Activity's showed
+/// How old a snapshot may be and still be shown: one older is of what has likely changed (Device Load's showed
 /// devices removed the day before), and the window shows its canvas instead.
 const KEPT_FOR: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 

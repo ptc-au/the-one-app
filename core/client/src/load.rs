@@ -1,9 +1,6 @@
-//! How busy this computer or server is, as a tool of the device's own (`load_now`) that Device Activity (the app
-//! `server-load`) asks each of its person's devices: its processors, its load over the last 1, 5 and 15 minutes
-//! (none on Windows, which has no such thing), its memory and disk in use, how busy its CPU and GPU were every 5
-//! seconds over the last two minutes, the containers it hosts, its own name if it's a container, and when it started
-//! measuring. A thread measures in the background from the first time it's asked, so an answer is at once: CPU and
-//! GPU every 5 seconds, the rest every 30. A phone isn't measured: it says only whether it's on its charger.
+//! System metrics tool (`load_now`) used by the `device-load` (Device Load) app: CPU/GPU history every 5 seconds
+//! over the last two minutes, memory, disk, load average (Unix), containers (Linux), and uptime since measurement
+//! began. A background thread samples on first call so queries return immediately.
 
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -37,9 +34,9 @@ impl crate::DeviceTools for Load {
         })
     }
 
-    /// Device Activity's server reads each device's meter for any call of its own, which only reads.
+    /// Allows any signed `device-load` call to read this device's metrics.
     fn allows(&self, _tool: &str, _arguments: &Value, call: &crate::signed::Call) -> bool {
-        crate::signed::of(&["server-load"], call)
+        crate::signed::of(&["device-load"], call)
     }
 }
 
