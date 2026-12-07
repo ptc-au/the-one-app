@@ -24,7 +24,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response, StatusCode};
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use client::Client;
 
@@ -113,20 +113,30 @@ async fn run_direct(client: &Client, remote: &str, access: &Access) -> Result<u8
     let pushed_flag = pushed.clone();
     let mut child_stdin = child.stdin.take().context("child stdin missing")?;
     let pump = tokio::spawn(async move {
-        let mut reader = BufReader::new(tokio::io::stdin());
-        let mut line = String::new();
-        while let Ok(n) = reader.read_line(&mut line).await {
+        let mut stdin = tokio::io::stdin();
+        let mut buf = [0u8; 16384];
+        let mut head = Vec::new();
+        while let Ok(n) = stdin.read(&mut buf).await {
             if n == 0 {
                 break;
             }
-            if line.starts_with("list for-push") || line.starts_with("push ") {
-                pushed_flag.store(true, Ordering::Relaxed);
+            if !pushed_flag.load(Ordering::Relaxed) && head.len() < 4096 {
+                let take = (4096 - head.len()).min(n);
+                head.extend_from_slice(&buf[..take]);
+                let text = String::from_utf8_lossy(&head);
+                if text.lines().any(|l| {
+                    l == "list for-push"
+                        || l.starts_with("push ")
+                        || l == "connect git-receive-pack"
+                        || l == "stateless-connect git-receive-pack"
+                }) {
+                    pushed_flag.store(true, Ordering::Relaxed);
+                }
             }
-            if child_stdin.write_all(line.as_bytes()).await.is_err() {
+            if child_stdin.write_all(&buf[..n]).await.is_err() {
                 break;
             }
             let _ = child_stdin.flush().await;
-            line.clear();
         }
         let _ = child_stdin.shutdown().await;
     });
