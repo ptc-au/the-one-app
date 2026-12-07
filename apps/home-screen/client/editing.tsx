@@ -61,8 +61,8 @@ export function Gallery(props: { owner: Owner }) {
   )
 }
 
-/// What's carried and stacked on it, each as a person reads its name: an app from the App Library by its app's.
-const carriedApps = (held: Held) => [held.item, ...(held.stack ?? [])].flatMap((item) => (item && !item.widget ? [{ item: item as Entrypoint, title: item === held.item ? (held.listed?.title ?? item.name) : item.name }] : []))
+/// What's carried, as a person reads its name: an app from the App Library by its app's.
+const carriedApps = (held: Held) => (held.item && !held.item.widget ? [{ item: held.item as Entrypoint, title: held.listed?.title ?? held.item.name }] : [])
 
 /// An app dropped where it can't go, on an owner whose pages are someone else's to change, or one it doesn't open for: a
 /// sheet says so, and who can, or why, and it goes back. An app goes on an owner's pages from their App Library, which

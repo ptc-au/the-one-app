@@ -1,10 +1,10 @@
 import { createMemo, createEffect, createSignal, onSettled, untrack } from "solid-js"
-import { createVelocityTracker, type Dragged, haptic, keydown, type Pressed, reducedMotion, viewport, type Wheeled } from "ui"
+import { createVelocityTracker, type Dragged, keydown, type Pressed, reducedMotion, viewport, type Wheeled } from "ui"
 import { give, glide, jump, settle, spring, type Spring, stop } from "./pager.ts"
-import { along as alongOf, card as cardOf, cell as cellOf, lefts, PILLS } from "./layout.ts"
-import { type At, carries, type Event } from "./machine.ts"
-import { cardTop, home, setSeen, setAlong, setRolled, launcher, room, laidPage, quietFor, finger, state, at } from "./store.ts"
-import { type Owner, draft, keep } from "./owners.ts"
+import { along as alongOf, card as cardOf, lefts, PILLS } from "./layout.ts"
+import { type At, type Event } from "./machine.ts"
+import { cardTop, home, setSeen, setAlong, setRolled, launcher, room, laidPage, finger, state, at } from "./store.ts"
+import { type Owner, keep } from "./owners.ts"
 import { type Screens } from "./screens.ts"
 
 export function createPaging(props: { owners: Owner[] }, layout: Screens) {
@@ -28,7 +28,6 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
     setDownY(y)
     setRolled(y / height())
     look()
-    rested(down)
   })
   const across: Spring[] = []
   const sideways = (owner: number) =>
@@ -36,13 +35,9 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
       (x) => {
         xOf(owner)[1](x)
         look()
-        rested(across[owner])
       },
       (opacity) => opacityOf(owner)[1](opacity),
     ))
-  /// What's carried, once the pages under it come to rest.
-  const underCarry: { settled?: () => void } = {}
-  const rested = (one: Spring | undefined) => one && one.value === one.target && !one.velocity && underCarry.settled?.()
   /// How far the host holds the pages dragged along from where they are, as they're dragged (`along`), and none while
   /// they aren't: where they're drawn is where they are less it. `held` is it as it's said, which `look` reads in the
   /// same turn, where the signal, which draws, says it once that turn is done.
@@ -92,18 +87,6 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
       if (px >= 0 && py >= 0 && px < laid.width && py < laid.height) return { owner, page, x: px, y: py }
     }
   }
-  /// What's on a page of the owner Home is on at a point, if anything.
-  const cellUnder = (x: number, y: number) => {
-    const under = pageUnder(x, y)
-    if (!under) return
-    const laid = untrack(laidPage)
-    const placed = untrack(pages)[under.owner]?.[under.page]?.find((one) => {
-      const box = cellOf(laid, one)
-      return under.x >= box.x && under.x < box.x + box.width && under.y >= box.y && under.y < box.y + box.height
-    })
-    return placed && { page: under.page, index: placed.item.index, placed }
-  }
-
   /// Moves the pages to `at`, as the machine says: gliding, or at once where they're only laid out again.
   const slide = (at: At, smooth: boolean) => {
     // The launcher's owners roll by its host's springs, so they're drawn where they're going; its pages slide as a
@@ -154,59 +137,40 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
     },
   }
 
-  // A finger on the pages moves them, as a phone's: once it has moved far enough to say which way, along an owner's
-  // screenfuls or between owners, the pages follow it one to one, giving at the ends; let go, they go to the nearest,
-  // or on the way they were flicked. A mouse doesn't drag them: a trackpad or a wheel pages (`wheel`).
-  let swipe: { id: number; x: number; y: number; axis?: "x" | "y"; owner: number; from: number; base: number; moves: ReturnType<typeof createVelocityTracker> } | undefined
-  const carrying = () => home.getSnapshot().matches({ editing: "dragging" })
-  /// Whether a second finger is swiping the pages under what the first carries.
-  const swiping = () => !!swipe?.axis && swipe.id !== finger.carrier
-  /// How many screenfuls a swipe across has: Home's, while something's carried, which stays on them.
-  const reach = (owner: number) => (carrying() ? untrack(() => homes(owner).length) || 1 : stops(owner))
+  // A finger swiping up or down moves the owners, as a phone's pages move: they follow it one to one, giving at the
+  // first and last owner; let go, they go to the nearest, or on the way they were flicked. Sideways is the host's
+  // (`along`), and a mouse doesn't drag the pages: a trackpad or a wheel pages (`wheel`). Nothing swipes while
+  // something's carried, and the App Library scrolls itself.
+  let swipe: { id: number; owner: number; x: number; y: number; base: number; from: number; moves: ReturnType<typeof createVelocityTracker>; moving?: boolean } | undefined
   const swipes = {
     onPointerDown: (event: Pressed) => {
       finger.pointer = { x: event.clientX, y: event.clientY }
-      if (event.pointerType === "mouse" || event.button) return
-      // While something's carried, every finger but the one carrying it has them, one at a time.
-      const second = carrying() && event.pointerId !== finger.carrier && !swipe
-      if (!second && !home.getSnapshot().matches("nothing") && !home.getSnapshot().matches({ editing: "still" })) return
-      const { owner } = home.getSnapshot().context.at
+      if (event.pointerType === "mouse" || event.button || !(home.getSnapshot().matches("nothing") || home.getSnapshot().matches({ editing: "still" }))) return
       stop(down)
-      stop(sideways(owner))
-      swipe = { id: event.pointerId, x: event.clientX, y: event.clientY, owner, from: 0, base: 0, moves: createVelocityTracker() }
+      swipe = { id: event.pointerId, owner: home.getSnapshot().context.at.owner, x: event.clientX, y: event.clientY, base: 0, from: 0, moves: createVelocityTracker() }
     },
     onPointerMove: (event: Pressed) => follow(event, true),
     onPointerUp: (event: Pressed) => lift(event, false),
     onPointerCancel: (event: Pressed) => lift(event, true),
   }
-  /// The pages follow a finger, its moves `tracked` for how fast it goes as it lifts.
+  /// The owners follow a finger, its moves `tracked` for how fast it goes as it lifts.
   const follow = (event: Pressed, tracked: boolean) => {
     finger.pointer = { x: event.clientX, y: event.clientY }
     if (!swipe || event.pointerId !== swipe.id) return
-    if (!swipe.axis) {
+    if (!swipe.moving) {
       const [dx, dy] = [event.clientX - swipe.x, event.clientY - swipe.y]
       if (Math.hypot(dx, dy) < 10) return
-      const axis = Math.abs(dx) > Math.abs(dy) ? "x" : "y"
-      // A hold that began has the finger, and up and down is the page's own where it scrolls, and nobody's while
-      // editing, but a second finger's while something's carried: an app, which goes to another owner, not a widget.
-      const free = home.getSnapshot().matches("nothing") || home.getSnapshot().matches({ editing: "still" }) || (carrying() && swipe.id !== finger.carrier)
-      const vertical = carrying() ? !home.getSnapshot().context.held?.item?.widget : !home.getSnapshot().matches("editing")
-      // Along, a phone's pages are the host's to drag (`along`), where it drags them.
-      const refused = !free || (axis === "y" && (!vertical || kindOf(swipe.owner) !== "home")) || (axis === "x" && dragsAlong())
-      // Either way the pages go on: all of them, or the way the finger doesn't swipe, which it takes at once below.
-      slide(home.getSnapshot().context.at, true)
-      if (refused) return void (swipe = undefined)
-      const moving = axis === "x" ? sideways(swipe.owner) : down
-      const size = axis === "x" ? pitch() : height()
-      Object.assign(swipe, { axis, x: event.clientX, y: event.clientY, base: moving.value, from: Math.round(moving.value / size) })
+      // A hold that began has the finger; sideways, or up and down where nothing scrolls or while editing, isn't a swipe.
+      if (Math.abs(dx) > Math.abs(dy) || home.getSnapshot().matches("editing") || kindOf(swipe.owner) !== "home") {
+        slide(home.getSnapshot().context.at, true)
+        return void (swipe = undefined)
+      }
+      Object.assign(swipe, { moving: true, x: event.clientX, y: event.clientY, base: down.value, from: Math.round(down.value / height()) })
     }
-    const x = swipe.axis === "x"
-    const moved = x ? -(event.clientX - swipe.x) : -(event.clientY - swipe.y)
-    const end = x ? (reach(swipe.owner) - 1) * pitch() : (owned().length - 1) * height()
-    const size = x ? pitch() : height()
-    const value = swipe.base + moved
+    const end = (owned().length - 1) * height()
+    const value = swipe.base - (event.clientY - swipe.y)
     if (tracked) swipe.moves.add(event.timeStamp, value)
-    jump(x ? sideways(swipe.owner) : down, value < 0 ? give(value, size) : value > end ? end + give(value - end, size) : value)
+    jump(down, value < 0 ? give(value, height()) : value > end ? end + give(value - end, height()) : value)
   }
   const lift = (event: Pressed, cancelled: boolean) => {
     if (!swipe || event.pointerId !== swipe.id) return
@@ -214,43 +178,16 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
     // is no move of its own, as Android's VelocityTracker ignores ACTION_UP: it's at the last move's place, later, and
     // taken as one it read a quick swipe as stopping, which went back rather than on (19 Nov, on an iPhone: a lift
     // 35 ms after its last move made 670 points a second read -290).
-    if (!cancelled && swipe.axis) follow(event, false)
+    if (!cancelled && swipe.moving) follow(event, false)
     const done = swipe
     swipe = undefined
-    // A finger that didn't swipe lets go of the pages it caught, and a second finger's tap on an app stacks it on
-    // what's carried.
-    if (!done.axis) {
-      slide(home.getSnapshot().context.at, true)
-      if (carrying() && done.id !== finger.carrier && !cancelled) stack(event.clientX, event.clientY)
-      return
-    }
+    // A finger that didn't swipe lets go of the pages it caught.
+    if (!done.moving) return slide(home.getSnapshot().context.at, true)
     // In points a second, as the pages' spring takes it.
     const velocity = cancelled ? 0 : done.moves.velocity(event.timeStamp) * 1000
-    const { at } = home.getSnapshot().context
-    if (done.axis === "x") {
-      const moving = sideways(done.owner)
-      const screen = settle(done.from, moving.value / pitch(), velocity, reach(done.owner), pitch())
-      glide(moving, screen * pitch(), velocity)
-      // What's carried goes to the page swiped to, as it does held at the edge; there the finger places it.
-      if (carrying() && screen !== at.screen) home.send({ type: "flip", by: screen > at.screen ? 1 : -1 })
-      else home.send({ type: "settled", at: { owner: done.owner, screen } })
-    } else {
-      const owner = settle(done.from, down.value / height(), velocity, owned().length, height())
-      glide(down, owner * height(), velocity)
-      const by = owner > at.owner ? 1 : -1
-      if (carrying() && owner !== at.owner) home.send({ type: "flip", owner: by, editing: draft(owned()[owner], owner) })
-      else home.send({ type: "settled", at: { owner, screen: Math.round(sideways(owner).value / pitch()) } })
-    }
-  }
-  /// What a second finger tapped, while something's carried: an app on the page shown joins it, with a tick.
-  const stack = (x: number, y: number) => {
-    const under = cellUnder(x, y)
-    if (!under || carries(home.getSnapshot().context.held, under.placed.item.item)) return
-    const before = home.getSnapshot().context.held?.stack?.length ?? 0
-    // The tap opens nothing, nor takes it off with its ⊖.
-    quietFor(350)
-    home.send({ type: "stack", page: under.page, index: under.index })
-    if ((home.getSnapshot().context.held?.stack?.length ?? 0) > before) haptic("selection")
+    const owner = settle(done.from, down.value / height(), velocity, owned().length, height())
+    glide(down, owner * height(), velocity)
+    home.send({ type: "settled", at: { owner, screen: Math.round(sideways(owner).value / pitch()) } })
   }
 
   // On a computer the pages move as they do on a phone, a swipe's way: sideways between an owner's screenfuls, and up and
@@ -312,15 +249,7 @@ export function createPaging(props: { owners: Owner[] }, layout: Screens) {
       jump(down, at.owner * height())
     },
   )
-  /// A second finger still swiping lets go of the pages when the one carrying something does: they go back to where what
-  /// was carried was put down.
-  const release = (id: number) => {
-    if (swipe && swipe.id !== id) {
-      swipe = undefined
-      slide(home.getSnapshot().context.at, true)
-    }
-  }
-  return { height, pitch, downY, xOf, opacityOf, underCarry, sectionsX, dragged, settling, card, cardLeft, pageAt, pageUnder, swiping, swipes, along, wheel, release }
+  return { height, pitch, downY, xOf, opacityOf, sectionsX, dragged, settling, card, cardLeft, pageAt, pageUnder, swipes, along, wheel }
 }
 
 export type Paging = ReturnType<typeof createPaging>

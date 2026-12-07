@@ -54,7 +54,7 @@ export function HomePage(props: { owner: Owner; index: number; page: number; pla
   const editingHere = () => !props.small && editingOwner(props.index)
   // What's carried leaves its place empty, where it'll land, wherever that is as the rest make room.
   const lifted = (cell: Cell) => editingHere() && state().matches({ editing: "dragging" }) && carries(state().context.held, cell.item)
-  // Dropped where it isn't installed, what was stacked on it waits with it.
+  // Dropped where it isn't installed, it waits there.
   const waiting = (cell: Cell) => editingHere() && carries(state().context.held, cell.item) && state().matches({ editing: "refused" })
   const arranges = () => props.owner.arranges && !props.small
   const removing = async (item: Item, index: number) => {
