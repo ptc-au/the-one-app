@@ -10,6 +10,7 @@ import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, callDeviceTool, onDevice, pickOnlineDevice, prepareDirectCall, type DirectHandoffSpec } from "../actor/devices.ts";
 import { DEVICE_EVENTS, eventsEmit, originOf, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
+import { systemGrantFor } from "../system.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
 import { core } from "./core.ts";
@@ -474,12 +475,13 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     const why = await reaches(env, who.actor, def.kind === "query" ? "viewer" : "editor", `${who.subject}/made/${app.name}`);
     if (why) return { error: refused(why) };
   }
-  if (!app.trusted) {
-    return { error: refused(`${name} is untrusted, and untrusted apps run in Dynamic Worker isolates on Workers`) };
-  }
   let answer: Answer;
   const timeoutMs = typeof input.meta?.timeout === "number" ? input.meta.timeout : undefined;
   if (onDevice(app, def)) {
+    const grant = await systemGrantFor(env, app);
+    if (!grant.system && !app.trusted) {
+      return { error: refused(`${name} runs on a device, which requires system app approval in Settings.`) };
+    }
     const whose = { app: app.name, subject: who.subject, actor: who.actor, caller: who.caller };
     try {
       const device = await pickOnlineDevice(env, whose, name, args);

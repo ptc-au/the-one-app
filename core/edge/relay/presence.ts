@@ -3,6 +3,7 @@
 import { DurableObject } from "cloudflare:workers";
 import { hex } from "../ask.ts";
 import { durable } from "../durable.ts";
+import { FORBIDDEN_ENV_KEYS } from "../system.ts";
 import type { Input } from "../updater/rules.ts";
 import type { Presence as Here } from "./common.ts";
 import { FAILING, FAILING_HOLD, failing, recipients, type Hook, type Outage } from "./outage.ts";
@@ -81,23 +82,25 @@ export class Presence extends DurableObject<Env> {
 
   /**
    * Opens the network's sealed app environment variables (`BACKUPS_*`, `GOOGLE_ACCOUNT_*`, etc.)
-   * stored in this Durable Object, merged with the bucket keys from this Worker's own env.
+   * stored in this Durable Object. Never returns edge Worker secrets (`BUCKET`, `ACCESS_KEY_ID`,
+   * `SECRET_ACCESS_KEY`, etc.).
    */
   async environment(): Promise<Record<string, string>> {
     const who = this.env.WHO;
     const sealed = (await this.ctx.storage.get<Record<string, string>>("environment sealed")) ?? {};
     const opened = await Promise.all(
-      Object.entries(sealed).map(async ([name, value]) => {
-        const key = `${name}\0${value}`;
-        const hit = this.#opened.get(key);
-        if (hit !== undefined) return [name, hit] as const;
-        const plain = await who?.environmentOpened?.(name, value);
-        if (typeof plain === "string") this.#opened.set(key, plain);
-        return [name, plain] as const;
-      }),
+      Object.entries(sealed)
+        .filter(([name]) => !FORBIDDEN_ENV_KEYS.has(name))
+        .map(async ([name, value]) => {
+          const key = `${name}\0${value}`;
+          const hit = this.#opened.get(key);
+          if (hit !== undefined) return [name, hit] as const;
+          const plain = await who?.environmentOpened?.(name, value);
+          if (typeof plain === "string") this.#opened.set(key, plain);
+          return [name, plain] as const;
+        }),
     );
-    const { BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY } = this.env;
-    return { ...Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string")), BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY };
+    return Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string"));
   }
 
   /** Starts the device count's alarm, which runs only while a device is connected. */

@@ -15,6 +15,7 @@ import { kept } from "./deploy/code.ts";
 import type { Built } from "./deploy/deploy.ts";
 import { deployTool } from "./deploy/authorize.ts";
 import { CORE as CORE_SKILLS } from "./skills/core.ts";
+import { systemGrantFor } from "./system.ts";
 import * as mcp from "./mcp/shape.ts";
 import type { ActorCall, Answer, Caller, Whose } from "./actor/actor.ts";
 import {
@@ -91,7 +92,7 @@ function ownerOfSubject(who: string): string | null {
 
 export const stored = (app: Built) => app.owner === "network" && !app.trusted;
 export const ownerOfApp = (app: Built | undefined, subject: string | null) =>
-  app && app.described?.app.own === "network" && !stored(app) ? "network" : (subject ?? "network");
+  app && app.owner === "network" && app.trusted && app.described?.app.own === "network" ? "network" : (subject ?? "network");
 
 const toolOf = (app: Built, name: string): mcp.Tool | undefined => app.described?.tools.find((t) => (t.name ?? t.export) === name);
 
@@ -255,13 +256,18 @@ async function owns(env: Env, whose: Whose, subject: string): Promise<boolean> {
   return (await reaches(env, whose.actor, "owner", subject)) === null;
 }
 
-/** `Server::for_subject` (`core/runtime/src/serve/platform.rs`). */
+/** Switches the call subject, always checking that the caller is a member of the target subject. */
 async function forSubject(env: Env, whose: Whose, subject: string | undefined): Promise<Whose> {
   if (!subject || subject === whose.subject) return whose;
   const linkLed = whose.actor && whose.subject === whose.actor ? led(whose.actor) : null;
   if (linkLed && subject === "network") throw refused("A sharing link's holder never runs as the network");
-  if (whose.subject !== "network" && linkLed !== subject) {
-    const asking = whose.actor ?? whose.subject ?? "network";
+  if (whose.actor) {
+    if (linkLed !== subject && subject !== whose.actor) {
+      const why = await reaches(env, whose.actor, "member", subject);
+      if (why) throw refused(`This call can't run for ${subject}: ${why}`);
+    }
+  } else if (whose.subject !== "network") {
+    const asking = whose.subject ?? "network";
     const why = await reaches(env, asking, "member", subject);
     if (why) throw refused(`This call can't run for ${subject}: ${why}`);
   }
@@ -417,11 +423,14 @@ export async function callCoreService(env: Env, app: "permissions" | "soft-delet
   return answer?.value;
 }
 
-/** Runs an app's function directly on its `AppActor` DO, or on a device if `onDevice`. */
+/** Runs an app's function directly on its `AppActor` DO, or on a device if `onDevice` (system apps only). */
 async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json, who: Whose, checkDef?: mcp.Tool): Promise<unknown> {
   const caller = normalizedCaller(who);
-  if (!app.trusted) throw refused(`${app.name}_${exportName} is untrusted, and untrusted apps run in Dynamic Worker isolates on Workers`);
   if (checkDef && onDevice(app, checkDef)) {
+    const grant = await systemGrantFor(env, app);
+    if (!grant.system && !app.trusted) {
+      throw refused(`${app.name}_${exportName} runs on a device, which requires system app approval in Settings.`);
+    }
     const device = who.device ?? (await pickOnlineDevice(env, who, `${app.name}_${checkDef.name ?? checkDef.export}`, args ?? {}));
     return callDeviceFunction(env, app, exportName, args ?? {}, device, { ...who, caller });
   }
@@ -443,8 +452,17 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
   return answer.value;
 }
 
-/** `env.APPS.call`: calls another deployed app or one of One Core's own services (`core/runtime/src/serve/platform.rs`). */
-export async function appsCall(env: Env, app: string, tool: string, args: Json, who: Whose, callerApp: string, reading = false): Promise<unknown> {
+/** `env.APPS.call`: calls another deployed app or one of One Core's own services, enforcing the caller's permissions. */
+export async function appsCall(
+  env: Env,
+  app: string,
+  tool: string,
+  args: Json,
+  who: Whose,
+  callerApp: string,
+  reading = false,
+  callerSystem = true,
+): Promise<unknown> {
   const caller = normalizedCaller(who);
   const withApp: Whose = {
     ...who,
@@ -463,6 +481,16 @@ export async function appsCall(env: Env, app: string, tool: string, args: Json, 
     if ((await new Viewer(env, withApp.subject).sees(built)) === null) throw refused(`There's no tool ${app}_${tool}.`);
     const def = toolOf(built, tool);
     if (!def) throw refused(`There's no tool ${app}_${tool}.`);
+    if (def.internal === true && callerApp !== built.name && !callerSystem) {
+      throw refused(`There's no tool ${app}_${tool}.`);
+    }
+    if (withApp.actor && isLink(withApp.actor) && def.byLink !== true) {
+      throw refused(`${app}_${tool} isn't a tool that a sharing link's holder calls`);
+    }
+    if (withApp.actor && withApp.subject && withApp.actor !== withApp.subject) {
+      const why = await reaches(env, withApp.actor, def.kind === "query" ? "viewer" : "editor", `${withApp.subject}/made/${built.name}`);
+      if (why) throw refused(why);
+    }
     const given = args === null || args === undefined ? {} : args;
     const wrong = mcp.check(def.args, given);
     if (wrong) throw invalid(wrong);
@@ -1049,60 +1077,98 @@ async function vaultFetch(env: Env, whose: Whose, a: Record<string, any>, body?:
   return { value: { status: answer.status, headers: answer.headers }, body: outBytes };
 }
 
-/** `env.BLOBS` & `env.ARTIFACTS` (`core/runtime/src/serve/platform.rs`). */
-async function blobsCall(env: Env, whose: Whose, isArtifacts: boolean, op: string, a: Record<string, any>, body?: Uint8Array, stream?: ReadableStream<Uint8Array>): Promise<PlatformResult> {
+/** Verifies that `whose` (and its app) may access the named blob artifact with `relation`. */
+async function checkBlobArtifactAccess(
+  env: Env,
+  whose: Whose,
+  built: Built | undefined,
+  name: string,
+  relation: string,
+): Promise<void> {
+  if (!["viewer", "editor", "owner"].includes(relation)) {
+    throw refused(`An artifact's blobs are opened as its viewer, editor or owner, not ${relation}`);
+  }
+  const parts = name.split("/");
+  const madeIdx = parts.indexOf("made");
+  const ownIdx = parts.indexOf("own");
+  const made = madeIdx > 0 && parts.length > madeIdx + 2;
+  const own = ownIdx > 0 && parts.length === ownIdx + 2;
+  if (name.includes("..") || !(made || own)) throw refused(`${name} isn't an artifact's name`);
+  const subject = whose.subject ?? "network";
+  const asking = whose.actor ?? subject;
+  const kind = parts[0] === "network" ? parts.slice(1, 3) : parts.slice(2, 4);
+  const appArtifact = built ? `${built.owner}/apps/${whose.app}` : `network/apps/${whose.app}`;
+  let about: string[];
+  if (name === `${ownerOfApp(built, subject)}/own/${whose.app}`) {
+    about = [asking];
+  } else if (kind[0] === "own") {
+    throw noAccess(`${name} is an app's own artifact, which only that app reaches`);
+  } else if (kind[0] === "made" && kind[1] === whose.app && name.startsWith(`${subject}/`)) {
+    about = [];
+  } else if (kind[0] === "made" && kind[1] === whose.app) {
+    about = [asking];
+  } else {
+    about = [asking, appArtifact];
+  }
+  for (const target of about) {
+    const why = await reaches(env, target, relation, name);
+    if (why) throw noAccess(why);
+  }
+}
+
+/** `env.BLOBS` (own `<subject>/own/<app>/` for normal apps; checked cross-artifact access + `env.ARTIFACTS` for system apps). */
+async function blobsCall(
+  env: Env,
+  whose: Whose,
+  isArtifacts: boolean,
+  op: string,
+  a: Record<string, any>,
+  body?: Uint8Array,
+  stream?: ReadableStream<Uint8Array>,
+  system = true,
+): Promise<PlatformResult> {
+  if (isArtifacts && !system) {
+    throw refused(`${whose.app} cannot access env.ARTIFACTS: requires system app approval in Settings.`);
+  }
   const keyOf = (key: string) => {
     if (key.includes("..") || key.startsWith("/")) throw refused(`${key} isn't a blob's name`);
     return key;
   };
   const subject = whose.subject ?? "network";
   const artifactArg = typeof a.artifact === "string" ? a.artifact : "";
-  const artifactOf = async () => {
-    if (artifactArg) return artifactArg;
-    const { apps } = await deployDo(env, (d) => d.apps());
-    const built = apps.find((x) => x.name === whose.app);
-    return `${ownerOfApp(built, whose.subject)}/own/${whose.app}`;
-  };
+  const { apps } = await deployDo(env, (d) => d.apps());
+  const built = apps.find((x) => x.name === whose.app);
+  const ownArtifact = `${ownerOfApp(built, whose.subject)}/own/${whose.app}`;
 
-  if (op === "create") return { value: { name: `${subject}/made/${whose.app}/${String(a.id ?? "")}` } };
+  if (op === "create") {
+    if (!system) throw refused(`${whose.app} cannot call blobs.create: requires system app approval in Settings.`);
+    const id = String(a.id ?? "");
+    if (!id || id.includes("..") || id.includes("/")) throw refused(`${id} isn't a valid artifact id`);
+    return { value: { name: `${subject}/made/${whose.app}/${id}` } };
+  }
 
   if (op === "open") {
+    if (!system) throw refused(`${whose.app} cannot call blobs.open: requires system app approval in Settings.`);
     const name = String(a.name ?? "");
     const relation = String(a.relation ?? "viewer");
-    if (!["viewer", "editor", "owner"].includes(relation)) {
-      throw refused(`An artifact's blobs are opened as its viewer, editor or owner, not ${relation}`);
-    }
-    const parts = name.split("/");
-    const madeIdx = parts.indexOf("made");
-    const ownIdx = parts.indexOf("own");
-    const made = madeIdx > 0 && parts.length > madeIdx + 2;
-    const own = ownIdx > 0 && parts.length === ownIdx + 2;
-    if (name.includes("..") || !(made || own)) throw refused(`${name} isn't an artifact's name`);
-    const asking = whose.actor ?? subject;
-    const kind = parts[0] === "network" ? parts.slice(1, 3) : parts.slice(2, 4);
-    const { apps } = await deployDo(env, (d) => d.apps());
-    const built = apps.find((x) => x.name === whose.app);
-    const appArtifact = built ? `${built.owner}/apps/${whose.app}` : `network/apps/${whose.app}`;
-    let about: string[];
-    if (name === `${ownerOfApp(built, subject)}/own/${whose.app}`) {
-      about = [asking];
-    } else if (kind[0] === "own") {
-      throw noAccess(`${name} is an app's own artifact, which only that app reaches`);
-    } else if (kind[0] === "made" && kind[1] === whose.app && name.startsWith(`${subject}/`)) {
-      about = [];
-    } else if (kind[0] === "made" && kind[1] === whose.app) {
-      about = [asking];
-    } else {
-      about = [asking, appArtifact];
-    }
-    for (const target of about) {
-      const why = await reaches(env, target, relation, name);
-      if (why) throw noAccess(why);
-    }
+    await checkBlobArtifactAccess(env, whose, built, name, relation);
     return { value: { name } };
   }
 
-  const base = isArtifacts ? "" : `${await artifactOf()}/`;
+  let base: string;
+  if (isArtifacts) {
+    base = "";
+  } else {
+    const target = artifactArg || ownArtifact;
+    if (target !== ownArtifact) {
+      if (!system) {
+        throw refused(`${whose.app} can only access its own blobs (${ownArtifact}).`);
+      }
+      const relation = op === "put" || op === "delete" ? "editor" : "viewer";
+      await checkBlobArtifactAccess(env, whose, built, target, relation);
+    }
+    base = `${target}/`;
+  }
   const fullKey = (k: string) => `${base}${keyOf(k)}`;
 
   switch (op) {
@@ -1356,8 +1422,9 @@ export function platformCall(
   whose: Whose,
   body?: Uint8Array,
   stream?: ReadableStream<Uint8Array>,
+  options?: { system?: boolean },
 ): Promise<PlatformResult> {
-  return ensureAccessScope(() => runPlatformCall(env, what, args, whose, body, stream));
+  return ensureAccessScope(() => runPlatformCall(env, what, args, whose, body, stream, options?.system ?? true));
 }
 
 async function runPlatformCall(
@@ -1367,17 +1434,18 @@ async function runPlatformCall(
   whose: Whose,
   body?: Uint8Array,
   stream?: ReadableStream<Uint8Array>,
+  system = true,
 ): Promise<PlatformResult> {
   const a = (args ?? {}) as Record<string, any>;
   if (what === "fetch") return vaultFetch(env, whose, a, body, stream);
-  if (what.startsWith("blobs.")) return blobsCall(env, whose, false, what.slice("blobs.".length), a, body, stream);
-  if (what.startsWith("artifacts.")) return blobsCall(env, whose, true, what.slice("artifacts.".length), a, body, stream);
+  if (what.startsWith("blobs.")) return blobsCall(env, whose, false, what.slice("blobs.".length), a, body, stream, system);
+  if (what.startsWith("artifacts.")) return blobsCall(env, whose, true, what.slice("artifacts.".length), a, body, stream, system);
   if (isDeviceOp(what)) return callDeviceOp(env, what, a, body, stream, whose);
 
   switch (what) {
     case "apps.call": {
       const target = await forSubject(env, whose, typeof a.subject === "string" ? a.subject : undefined);
-      const value = await appsCall(env, String(a.app ?? ""), String(a.tool ?? ""), a.args, target, whose.app, a.reading === true);
+      const value = await appsCall(env, String(a.app ?? ""), String(a.tool ?? ""), a.args, target, whose.app, a.reading === true, system);
       return { value };
     }
     case "apps.list": {

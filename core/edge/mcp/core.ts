@@ -25,6 +25,7 @@ import {
   stored,
   Viewer,
 } from "../platform.ts";
+import { listSystemApps, setSystemApp, systemGrantFor } from "../system.ts";
 import { clearDeployCache, isLink, type Input, type Principal } from "./front.ts";
 import { execute, texts, value } from "./codemode.ts";
 import * as mcp from "./shape.ts";
@@ -126,7 +127,15 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
       return "ok" in done ? mcp.answered({ text: done.ok }) : refused(done.error);
     }
     case "apps":
-      return mcp.answered(await listed(ctx, typeof args.name === "string" ? args.name : undefined));
+      return mcp.answered(await listed(env, ctx, typeof args.name === "string" ? args.name : undefined));
+    case "apps_system":
+      return runRefusable(() => systemAppsList(env, typeof args.app === "string" ? args.app : undefined));
+    case "apps_system_set":
+      try {
+        return mcp.answered(await systemAppSetTool(env, args, ctx.who));
+      } catch (error) {
+        return mcp.failure(error instanceof Error ? error.message : String(error));
+      }
     case "deploy":
       try {
         const result = mcp.answered(await deployTool(env, String(args.name ?? ""), args, { ...whose, app: "deploy" }));
@@ -243,8 +252,8 @@ async function described(env: Env, tools: Json[]): Promise<Record<string, string
   return Object.fromEntries(found);
 }
 
-/** `apps`: deployed apps visible to the caller, with trust, source, and reverse dependency closure. */
-async function listed(ctx: Context, name: string | undefined): Promise<Json> {
+/** `apps`: deployed apps visible to the caller, with trust, system status, source, and reverse dependency closure. */
+async function listed(env: Env, ctx: Context, name: string | undefined): Promise<Json> {
   const apps = await ctx.seen();
   const requires = (app: Built): Record<string, string> => (app.described?.app.requires as Record<string, string> | undefined) ?? {};
   const requiredBy = (of: string): string[] => {
@@ -258,22 +267,48 @@ async function listed(ctx: Context, name: string | undefined): Promise<Json> {
     }
   };
   const mine = ctx.who.subject?.startsWith("users/") || ctx.who.subject?.startsWith("groups/") ? ctx.who.subject : ctx.who.subject === "network" ? "network" : null;
+  const filtered = apps.filter((app) => name === undefined || name === app.name);
+  const grants = await Promise.all(filtered.map((app) => systemGrantFor(env, app)));
   return {
     for: mine,
-    apps: apps
-      .filter((app) => name === undefined || name === app.name)
-      .map((app) => ({
-        name: app.name,
-        for: app.owner,
-        app: `${app.owner}/apps/${app.name}`,
-        commit: app.from?.commit ?? null,
-        trusted: app.trusted,
-        requires: requires(app),
-        platform: app.described ? { state: "runs", why: null } : { state: "broken", why: app.error },
-        from: app.from,
-        required_by: requiredBy(app.name),
-      })),
+    apps: filtered.map((app, i) => ({
+      name: app.name,
+      for: app.owner,
+      app: `${app.owner}/apps/${app.name}`,
+      commit: app.from?.commit ?? null,
+      trusted: app.trusted,
+      system: grants[i]!.system,
+      requires: requires(app),
+      platform: app.described ? { state: "runs", why: null } : { state: "broken", why: app.error },
+      from: app.from,
+      required_by: requiredBy(app.name),
+    })),
   };
+}
+
+/** `apps_system`: lists every deployed app's system approval status, granted env keys, and declared env keys. */
+async function systemAppsList(env: Env, appName: string | undefined): Promise<Json> {
+  const { apps } = await deployDo(env, (d) => d.apps());
+  const all = await listSystemApps(env, apps);
+  return { apps: appName === undefined ? all : all.filter((a) => a.name === appName) };
+}
+
+/** `apps_system_set`: network-owner-only tool to approve or revoke a system app and its exact granted env keys. */
+async function systemAppSetTool(env: Env, args: Json, who: Principal): Promise<Json> {
+  const fail = (why: string) => new Error(JSON.stringify({ name: "RefusedError", message: why }));
+  const denied = await ownsNetwork(env, who);
+  if (denied) throw fail(denied);
+  const name = String(args.app ?? "");
+  const { apps } = await deployDo(env, (d) => d.apps());
+  const built = apps.find((a) => a.name === name);
+  if (!built?.described) throw fail(`There's no app ${name} on this network.`);
+  const system = args.system === true;
+  const grantedEnv = Array.isArray(args.env)
+    ? args.env.filter((k: unknown): k is string => typeof k === "string")
+    : system
+      ? (await systemGrantFor(env, built)).env
+      : [];
+  return setSystemApp(env, name, system, grantedEnv);
 }
 
 /** `open`: records opening an app and its requirements, persists denied permissions, and collects permission prompts. */
@@ -680,7 +715,6 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
   if (!isSvc) {
     app = await deployDo(env, (d) => d.app(name));
     if (!app?.described) throw fail(`There's no app ${name} on this network`);
-    if (!app.trusted) throw fail(`${name} is untrusted, and runs in its own Dynamic Worker isolate`);
   }
 
   let actors: string[];

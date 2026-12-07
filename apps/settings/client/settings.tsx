@@ -29,7 +29,17 @@ interface AppRow {
   readonly icon: string | null;
   readonly state?: string;
   readonly trusted?: boolean | null;
+  readonly system?: boolean | null;
   readonly from?: { readonly source: string } | null;
+}
+
+interface SystemAppRow {
+  readonly name: string;
+  readonly app: string;
+  readonly system: boolean;
+  readonly default: boolean;
+  readonly env: readonly string[];
+  readonly declared_env: readonly { readonly name: string; readonly description: string }[];
 }
 
 const json = <T,>(tool: string, inputs?: object, subject?: string): Promise<T> => call(tool, inputs, { subject }).then(JSON.parse);
@@ -69,7 +79,40 @@ const [notifying, setNotifying] = createOptimisticStore(
   { apps: [] },
 );
 
-changed(() => [added, installed, me, notifying].forEach(refresh));
+const ownerCheck = createProjection(async () => {
+  try {
+    const res = await json<{ may: boolean }>("permissions_check", { artifact: "network", relation: "owner" });
+    return { may: res.may };
+  } catch {
+    return { may: false };
+  }
+});
+
+const [systemApps, setSystemApps] = createOptimisticStore(
+  () => json<{ apps: SystemAppRow[] }>("apps_system").catch(() => ({ apps: [] })),
+  { apps: [] },
+);
+
+changed(() => [added, installed, me, notifying, ownerCheck, systemApps].forEach(refresh));
+
+const updateSystem = action(async function* (appName: string, on: boolean, envKeys: readonly string[]) {
+  const nextEnv = on ? [...envKeys] : [];
+  setSystemApps((all) => {
+    const entry = all.apps.find((one) => one.name === appName);
+    if (entry) {
+      (entry as { system: boolean }).system = on;
+      (entry as { env: string[] }).env = nextEnv;
+    }
+  });
+  try {
+    await call("apps_system_set", { app: appName, system: on, env: nextEnv });
+    yield;
+    [systemApps, installed].forEach(refresh);
+  } catch (error) {
+    toast(error as Error);
+    refresh(systemApps);
+  }
+});
 
 const allow = action(async function* (app: string, on: boolean) {
   setNotifying((all) => {
@@ -158,6 +201,12 @@ function AppPage(props: { identity: string; inputs: object }) {
   const app = () => (last = found() ?? last);
   const [updating, setUpdating] = createSignal(false);
   const allowed = () => notifying.apps.find((one) => one.app === app().app);
+  const sys = () => systemApps.apps.find((one) => one.name === app().name);
+  const toggleEnv = (key: string, on: boolean) => {
+    const current = sys()?.env ?? [];
+    const next = on ? [...new Set([...current, key])].sort() : current.filter((k) => k !== key);
+    updateSystem(app().name, true, next);
+  };
   const whose = (owner: string) => (owner === "network" ? "Everyone" : owner === me.people[0]?.who ? "You" : owner.split("/").pop()!);
   const update = action(async function* () {
     setUpdating(true);
@@ -175,8 +224,28 @@ function AppPage(props: { identity: string; inputs: object }) {
     <Screen heading={app().title} back>
       <List>
         <Row heading="Owner" end={<Text>{whose(app().for)}</Text>} />
-        <Show when={app().trusted != null}>
-          <Row heading="Trusted" text={app().trusted ? "Runs on your servers, with everything you can reach." : "Runs in a sandbox, with only what it's given."} />
+        <Show
+          when={ownerCheck.may && sys()}
+          fallback={
+            <Row
+              heading="Permissions"
+              text={(sys()?.system ?? app().system) ? "System app — has platform-wide access." : "Normal app — own data and blobs only."}
+            />
+          }
+        >
+          {(s) => (
+            <Row
+              heading="System app"
+              text="Allows platform-wide bindings (artifacts, git, telemetry, edge, devices) and granted environment secrets."
+              end={
+                <Switch
+                  aria-label="System app"
+                  value={s().system}
+                  onValueChange={(on) => updateSystem(app().name, on, s().env)}
+                />
+              }
+            />
+          )}
         </Show>
         <Show when={allowed()}>
           {(a) => <Row heading="Notifications" end={<Switch aria-label="Notifications" value={a().allowed} onValueChange={(on) => allow(app().app, on)} />} />}
@@ -191,6 +260,25 @@ function AppPage(props: { identity: string; inputs: object }) {
           )}
         </Show>
       </List>
+      <Show when={ownerCheck.may && sys()?.system && sys()!.declared_env.length > 0}>
+        <Section heading="Environment keys">
+          <List each={sys()!.declared_env} keyed={(k) => k.name}>
+            {(k) => (
+              <Row
+                heading={k().name}
+                text={k().description || undefined}
+                end={
+                  <Switch
+                    aria-label={k().name}
+                    value={sys()!.env.includes(k().name)}
+                    onValueChange={(on) => toggleEnv(k().name, on)}
+                  />
+                }
+              />
+            )}
+          </List>
+        </Section>
+      </Show>
       <Groups in="app" app={app().name} inputs={props.inputs} show={(inputs?: object) => navigate(`/apps/${encodeURIComponent(app().name)}`, { for: app().for, ...inputs })} />
     </Screen>
   );

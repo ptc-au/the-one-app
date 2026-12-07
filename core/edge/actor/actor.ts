@@ -16,6 +16,7 @@ import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import { callDeviceFunction, callDeviceTool, onDevice } from "./devices.ts";
 import { invokeEventHook, platformCall } from "../platform.ts";
+import { CORE_ONLY_OPS, FORBIDDEN_ENV_KEYS, NORMAL_APP_OPS, systemGrantFor } from "../system.ts";
 import FACET from "./facet.dynamic.js";
 
 import MOVE from "./move.js" with { type: "text" };
@@ -198,12 +199,30 @@ const STREAM_ABOVE = 2_000_000;
 
 /** What an app's code asks of the platform: answered directly on the edge (`git.*`, plain fetches, telemetry, and `platformCall` in `platform.ts`). */
 export class Platform extends WorkerEntrypoint<Env, Whose> {
+  async #resolveSystem(): Promise<boolean> {
+    const built = await durable(this.env.DEPLOY, "network", (d) =>
+      (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
+    );
+    const grant = await systemGrantFor(this.env, built);
+    if (grant.system) return true;
+    // Expand step: keep existing trusted apps running while one-apps device apps are approved in `network/system-apps`;
+    // untrusted/Store apps are restricted to normal bindings immediately. Removed in the contract step.
+    return built?.trusted === true;
+  }
+
   async call(
     what: string,
     args: unknown,
     body?: Uint8Array,
     stream?: ReadableStream<Uint8Array>,
   ): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
+    if (CORE_ONLY_OPS.has(what)) {
+      throw new Error(JSON.stringify({ name: "RefusedError", message: `${what} is internal to One Core.` }));
+    }
+    const isSystem = await this.#resolveSystem();
+    if (!isSystem && !NORMAL_APP_OPS.has(what)) {
+      throw new Error(JSON.stringify({ name: "RefusedError", message: `${this.ctx.props.app} cannot call ${what}: requires system app approval in Settings.` }));
+    }
     const a = (args ?? {}) as Record<string, any>;
     if (what.startsWith("git.")) return this.#git(what.slice("git.".length), a);
     if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body, stream);
@@ -237,7 +256,7 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       return { value: null };
     }
     if (what === "devices.call") return { value: await this.#deviceCall(String(a.device ?? ""), String(a.tool ?? ""), a.args, a.direct === true) };
-    return platformCall(this.env, what, a, this.ctx.props, body, stream);
+    return platformCall(this.env, what, a, this.ctx.props, body, stream, { system: isSystem });
   }
 
   async #deviceCall(device: string, named: string, args: unknown, direct = false): Promise<unknown> {
@@ -433,14 +452,14 @@ const EVENTS_OPS = ["emit", "poll", "subscribe", "unsubscribe", "find", "subscri
 type Facet = {
   /** `wrote`: the call wasn't a query, so what the database holds may have changed. */
   call(
-    call: { name: string; args: unknown; subject: string | null; caller: Caller; env?: Record<string, string>; address?: string | null },
+    call: { name: string; args: unknown; subject: string | null; actorName?: string; caller: Caller; env?: Record<string, string>; address?: string | null },
     platform: Fetcher,
     alarm: Alarm,
   ): Promise<Answer & { wrote: boolean; pending?: boolean }>;
   move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
   dump(alarm: Alarm): Promise<ReadableStream<Uint8Array>>;
   runAlarm(
-    call: { subject: string | null; env?: Record<string, string>; address?: string | null },
+    call: { subject: string | null; actorName?: string; env?: Record<string, string>; address?: string | null },
     platform: Fetcher,
     alarm: Alarm,
   ): Promise<Answer & { pending?: boolean }>;
@@ -486,11 +505,11 @@ export class AppActor extends DurableObject<Env> {
     const invoke = async () => {
       facet = this.#facet(call.app, call.code, whose, call.owner);
       const [env, address] = await Promise.all([
-        this.#env(facet),
+        this.#env(facet, call.app),
         this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
       ]);
       return facet.call(
-        { name: call.export, args: call.args, subject: call.subject, caller: call.caller, env, address },
+        { name: call.export, args: call.args, subject: call.subject, actorName: call.name, caller: call.caller, env, address },
         this.#platform(whose),
         new Alarm(this.#timers),
       );
@@ -643,10 +662,10 @@ export class AppActor extends DurableObject<Env> {
         try {
           facet = this.#facet(actor.app, actor.code, whose, actor.owner);
           const [env, address] = await Promise.all([
-            this.#env(facet),
+            this.#env(facet, actor.app),
             this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
           ]);
-          const answer = await facet.runAlarm({ subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
+          const answer = await facet.runAlarm({ subject, actorName: actor.name, env, address }, this.#platform(whose), new Alarm(this.#timers));
           pending = answer.pending === true;
           await this.#timers.snapshots.changed();
           if ("error" in answer) failed = answer.error;
@@ -718,17 +737,26 @@ export class AppActor extends DurableObject<Env> {
     return this.ctx.facets.get(FACET_NAME, () => ({ class: worker.getDurableObjectClass("App") })) as unknown as Facet;
   }
 
-  /** The values of the environment names the app's manifest declares, read from `Presence.environment()` or the Worker's own secrets. */
-  async #env(facet: Facet): Promise<Record<string, string>> {
+  /**
+   * Returns only the network environment keys that this app declares in `defineApp({ environment })`
+   * AND is explicitly granted as an approved `system` app. Never exposes Worker secrets (`BUCKET`,
+   * `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`, etc.).
+   */
+  async #env(facet: Facet, appName: string): Promise<Record<string, string>> {
     const id = this.#running ?? "";
-    const keys = this.#envKeys?.id === id ? this.#envKeys.keys : (this.#envKeys = { id, keys: await facet.envKeys() }).keys;
-    if (keys.length === 0) return {};
+    const declared = this.#envKeys?.id === id ? this.#envKeys.keys : (this.#envKeys = { id, keys: await facet.envKeys() }).keys;
+    if (declared.length === 0) return {};
+    const built = await durable(this.env.DEPLOY, "network", (d) =>
+      (d as unknown as { app(name: string): Promise<Built | null> }).app(appName),
+    );
+    const grant = await systemGrantFor(this.env, built);
+    if (!grant.system || grant.env.length === 0) return {};
+    const allowed = declared.filter((key) => grant.env.includes(key) && !FORBIDDEN_ENV_KEYS.has(key));
+    if (allowed.length === 0) return {};
     const all = await durable(this.env.PRESENCE, "network", (presence) => presence.environment());
-    const self = this.env as unknown as Record<string, unknown>;
     const out: Record<string, string> = {};
-    for (const key of keys) {
+    for (const key of allowed) {
       if (typeof all[key] === "string") out[key] = all[key];
-      else if (typeof self[key] === "string") out[key] = self[key];
     }
     return out;
   }

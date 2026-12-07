@@ -520,8 +520,155 @@
         "items": {
          "type": "string"
         }
+       },
+       "system": {
+        "type": "boolean",
+        "description": "Whether the app is approved as a system app with platform-wide bindings"
        }
       }
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "apps_system",
+  "description": "Lists every deployed app's system approval status, its granted network environment keys, and the environment keys declared in its manifest. Core network apps start approved; network owners change approvals with `apps_system_set` or in Settings.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "Only the app by this name"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": true
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "apps"
+   ],
+   "properties": {
+    "apps": {
+     "type": "array",
+     "items": {
+      "type": "object",
+      "required": [
+       "name",
+       "app",
+       "title",
+       "owner",
+       "trusted",
+       "system",
+       "default",
+       "env",
+       "declared_env"
+      ],
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "app": {
+        "type": "string"
+       },
+       "title": {
+        "type": "string"
+       },
+       "owner": {
+        "type": "string"
+       },
+       "trusted": {
+        "type": "boolean"
+       },
+       "system": {
+        "type": "boolean"
+       },
+       "default": {
+        "type": "boolean"
+       },
+       "env": {
+        "type": "array",
+        "items": {
+         "type": "string"
+        }
+       },
+       "declared_env": {
+        "type": "array",
+        "items": {
+         "type": "object",
+         "required": [
+          "name",
+          "description"
+         ],
+         "properties": {
+          "name": {
+           "type": "string"
+          },
+          "description": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "apps_system_set",
+  "description": "Approves or revokes a deployed app as a `system` app (network owners only), and sets the exact network environment keys it may read. System apps get platform-wide bindings (`ARTIFACTS`, `USERS.rename`, `GIT`, `TELEMETRY.query`, `EDGE.fetch`, `DEVICES`, hooks, and granted env keys). Worker bucket credentials (`BUCKET`, `ACCESS_KEY_ID`, `SECRET_ACCESS_KEY`) can never be granted.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "system"
+   ],
+   "properties": {
+    "app": {
+     "type": "string",
+     "description": "The app's name"
+    },
+    "system": {
+     "type": "boolean",
+     "description": "Whether the app is approved as a system app"
+    },
+    "env": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     },
+     "description": "Exact network environment keys granted to this system app (omit to keep its current grants when approving)"
+    }
+   }
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
+  },
+  "outputSchema": {
+   "type": "object",
+   "required": [
+    "app",
+    "system",
+    "env"
+   ],
+   "properties": {
+    "app": {
+     "type": "string"
+    },
+    "system": {
+     "type": "boolean"
+    },
+    "env": {
+     "type": "array",
+     "items": {
+      "type": "string"
      }
     }
    }

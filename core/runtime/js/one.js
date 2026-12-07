@@ -313,8 +313,8 @@ function artifact(name, of = "blobs") {
       return blobObject(await call(`${of}.put`, { artifact: name, key, blob: body.id, onlyIf: options.onlyIf, httpMetadata: options.httpMetadata }));
     },
     delete: async (keys) => void (await call(`${of}.delete`, { artifact: name, keys: Array.isArray(keys) ? keys : [keys] })),
-    list: (options = {}) => call(`${of}.list`, { artifact: name, ...options }),
-    link: (key, options = {}) => call(`${of}.link`, { artifact: name, key, ...options }),
+    list: (options = {}) => call(`${of}.list`, { ...options, artifact: name }),
+    link: (key, options = {}) => call(`${of}.link`, { ...options, artifact: name, key }),
   });
 }
 
