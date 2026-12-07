@@ -1,5 +1,6 @@
 // Soft Delete's records: what an item that's deleted is, and the names an artifact and its app's listing go by.
 // Pure, so it needs no network to test.
+import { idOf } from "../deploy/code.ts";
 import { ownerOf as permissionsOwnerOf } from "../permissions/graph.ts";
 
 /** The network's `soft-delete` database: one record per deleted item. */
@@ -12,7 +13,7 @@ export const RETRY = 86_400_000;
 
 export const MADE = /^(users\/[^/]+|groups\/[^/]+|network)\/made\/([^/]+)\/([A-Za-z0-9_-]+)$/;
 export const APP = /^(users\/[^/]+|groups\/[^/]+|network)\/apps\/([a-z][a-z0-9-]*)$/;
-const OWN = /^(users\/[^/]+|groups\/[^/]+|network)\/own\/([a-z][a-z0-9-]*)$/;
+const OWN = /^(users\/[^/]+|groups\/[^/]+|network)\/own\/([a-z][a-z0-9_-]*)$/;
 
 /** A deleted item. Its blobs stay where they are: Permissions refuses the artifact while it's deleted. */
 export type Item = {
@@ -33,8 +34,11 @@ export type Item = {
   why?: string;
 };
 
-/** The name of the app an artifact belongs to: the one that made it, or the app itself. */
-export const appOf = (name: string) => (MADE.exec(name) ?? APP.exec(name) ?? OWN.exec(name))?.[2];
+/** The id (`idOf`) of the app an artifact belongs to: the one that made it, or the app itself. */
+export const appOf = (name: string) => {
+  const app = APP.exec(name);
+  return app ? idOf(app[1]!, app[2]!) : (MADE.exec(name) ?? OWN.exec(name))?.[2];
+};
 
 export const ownerOf = (name: string) => permissionsOwnerOf(name) ?? "network";
 

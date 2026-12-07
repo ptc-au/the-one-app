@@ -288,7 +288,7 @@ export async function callDeviceFunction(
     origin,
     device,
     {
-      app: app.name,
+      app: app.id,
       what: "function.call",
       args: { export: exportName, args: args ?? {}, subject: whose.subject, caller: whose.caller ?? null, code: app.ui },
       timeout: DEVICE_TIMEOUT_MS,

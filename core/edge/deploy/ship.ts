@@ -9,7 +9,7 @@ import { list, put, read, remove } from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { describe } from "../actor/actor.ts";
 import { Job, Refused } from "./build.ts";
-import { build as readBuild, kept, listing, type Files, type Listing } from "./code.ts";
+import { build as readBuild, idOf, kept, listing, nameOf, type Files, type Listing } from "./code.ts";
 
 /** What a server decided of a deploy: the app `name` for `subject`, from `from` (a repo, a commit or ref, and the app's folder),
  * `trusted` or not, with the repo's remote URL and read token where it's one of the network's. With `newer`, only where the repo has a
@@ -23,15 +23,15 @@ export type From = { source?: string; ref?: string | null; commit?: string | nul
 type Source = { zip: Uint8Array; from: From; commit: string };
 
 /** The apps the network lists, which an app imports code from beside its own (`../../google-account/server/google.ts`). */
-type Listed = { name: string; owner: string; code: string }[];
+type Listed = { id: string; owner: string; code: string }[];
 
-/** The source of an app an app imports from, by its name, or none where there's no such app. */
+/** The source of an app an app imports from, by its name (an app of the network's, as its tools are), or none where there's no such app. */
 type Resolve = (name: string) => Promise<Uint8Array | null>;
 
 /** The source of the apps `listed` names, as the bucket keeps it. */
 const kept_ = (env: Env, listed: Listed): Resolve => async (name) => {
-  const app = listed.find((app) => app.name === name);
-  return app ? read(env, `${kept(app.owner, app.name, app.code)}source.zip`) : null;
+  const app = listed.find((app) => app.id === name);
+  return app ? read(env, `${kept(app.owner, nameOf(app.owner, app.id), app.code)}source.zip`) : null;
 };
 
 const refuse = (message: string) => new Refused(message);
@@ -102,7 +102,7 @@ async function finish(env: Env, job: Job, resolve: Resolve, deploy: Deploy, sour
   const archive = (await job.read("build.zip"))!;
   const built: Files = unzipSync(archive);
   try {
-    await describe(env, name, code, built);
+    await describe(env, idOf(subject, name), code, built);
   } catch (error) {
     throw refuse(`${name} wasn't deployed: ${(error as Error).message}`);
   }

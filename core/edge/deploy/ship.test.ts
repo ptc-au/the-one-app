@@ -9,7 +9,7 @@ mock.module("cloudflare:workers", () => ({ DurableObject: class {}, RpcTarget: c
 mock.module("../bucket.ts", () => ({ list: async () => [], put: async () => {}, read: async () => null, remove: async () => {} }));
 mock.module("../network.ts", () => ({ readBlob: async () => null, writeBlob: async () => true }));
 mock.module("../actor/actor.ts", () => ({ describe: async () => {} }));
-mock.module("./code.ts", () => ({ build: async () => ({}), kept: () => "", listing: async () => null }));
+mock.module("./code.ts", () => ({ build: async () => ({}), idOf: (_: string, name: string) => name, kept: () => "", listing: async () => null, nameOf: (_: string, id: string) => id }));
 const { deploy } = await import("./ship.ts");
 
 /** The sandboxes' asks: which sandbox was asked what. Its tools never install, so a deploy fails at that step. */

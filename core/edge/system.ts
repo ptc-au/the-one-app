@@ -118,21 +118,21 @@ export async function readSystemConfig(env: Env): Promise<SystemAppsConfig> {
 /** Resolves whether `app` is an approved `system` app and which exact environment keys it may read. */
 export async function systemGrantFor(
   env: Env,
-  app: Pick<Built, "name" | "owner" | "trusted"> | null | undefined,
+  app: Pick<Built, "id" | "owner" | "trusted"> | null | undefined,
 ): Promise<ResolvedSystemGrant> {
   if (!app) return { system: false, env: [], default: false };
   const config = await readSystemConfig(env);
-  const explicit = config.apps[app.name];
+  const explicit = config.apps[app.id];
   if (explicit) {
     return { system: true, env: sanitizeEnvKeys(explicit.env), default: false };
   }
   if (
-    Object.hasOwn(DEFAULT_SYSTEM_APPS, app.name) &&
+    Object.hasOwn(DEFAULT_SYSTEM_APPS, app.id) &&
     app.owner === "network" &&
     app.trusted &&
-    !config.revoked.includes(app.name)
+    !config.revoked.includes(app.id)
   ) {
-    return { system: true, env: sanitizeEnvKeys(DEFAULT_SYSTEM_APPS[app.name]), default: true };
+    return { system: true, env: sanitizeEnvKeys(DEFAULT_SYSTEM_APPS[app.id]), default: true };
   }
   return { system: false, env: [], default: false };
 }
@@ -153,21 +153,21 @@ export async function listSystemApps(env: Env, apps: Built[]) {
   return apps
     .filter((a) => a.described)
     .map((app) => {
-      const explicit = config.apps[app.name];
+      const explicit = config.apps[app.id];
       const isDefault =
         !explicit &&
-        Object.hasOwn(DEFAULT_SYSTEM_APPS, app.name) &&
+        Object.hasOwn(DEFAULT_SYSTEM_APPS, app.id) &&
         app.owner === "network" &&
         app.trusted &&
-        !config.revoked.includes(app.name);
+        !config.revoked.includes(app.id);
       const system = Boolean(explicit || isDefault);
       const granted = explicit
         ? sanitizeEnvKeys(explicit.env)
         : isDefault
-          ? sanitizeEnvKeys(DEFAULT_SYSTEM_APPS[app.name])
+          ? sanitizeEnvKeys(DEFAULT_SYSTEM_APPS[app.id])
           : [];
       return {
-        name: app.name,
+        name: app.id,
         app: `${app.owner}/apps/${app.name}`,
         title: typeof app.described?.app.title === "string" ? app.described.app.title : app.name,
         owner: app.owner,

@@ -42,7 +42,7 @@ const TARGETS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_
 
 const PRESENCE_FIELDS = ["connected", "server_membership", "server_daemon_status", "server_ready", "server_ready_reason", "last_seen"] as const;
 const UPDATE_FIELDS = ["server_update_status", "server_update_stage", "went_back"] as const;
-const EVENT_ID = /^evt_([a-z0-9-]+)_(.+)_[A-Za-z0-9_-]{16}$/;
+const EVENT_ID = /^evt_([a-z0-9_-]+)_((?:users|groups)\/.+|network)_[A-Za-z0-9_-]{16}$/;
 
 /** Context passed to each core tool call. */
 export type Context = {
@@ -111,11 +111,11 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
       const tools = scriptable(await ctx.tools(undefined));
       const seen = await ctx.seen();
       const titles = Object.fromEntries(seen.flatMap((a) => (typeof a.described?.app.title === "string" ? [[a.name, a.described.app.title]] : [])));
-      const text = await searchOf(env, { query: String(args.query ?? ""), limit: typeof args.limit === "number" ? args.limit : 8, mode: ctx.input.meta?.mode ?? "mcp", tools, apps: seen.map((a) => a.name), titles, tasks: OWN });
+      const text = await searchOf(env, { query: String(args.query ?? ""), limit: typeof args.limit === "number" ? args.limit : 8, mode: ctx.input.meta?.mode ?? "mcp", tools, apps: seen.map((a) => a.id), titles, tasks: OWN });
       return mcp.answered({ text });
     }
     case "skills": {
-      const said = await skillsOf(env, { inputs: args, seen: (await ctx.seen()).map((a) => a.name) });
+      const said = await skillsOf(env, { inputs: args, seen: (await ctx.seen()).map((a) => a.id) });
       return "refused" in said ? refused(String(said.refused)) : mcp.answered((said as { value: Json }).value);
     }
     case "call":
@@ -259,7 +259,7 @@ async function listed(env: Env, ctx: Context, name: string | undefined): Promise
   const requiredBy = (of: string): string[] => {
     let [seen, names, found]: [string[], string[], string[]] = [[of], [of], []];
     for (;;) {
-      const more = apps.filter((other) => !seen.includes(other.name) && names.some((n) => n in requires(other))).map((other) => other.name);
+      const more = apps.filter((other) => !seen.includes(other.id) && names.some((n) => n in requires(other))).map((other) => other.id);
       if (more.length === 0) return found;
       seen = [...seen, ...more];
       found = [...found, ...more];
@@ -267,12 +267,12 @@ async function listed(env: Env, ctx: Context, name: string | undefined): Promise
     }
   };
   const mine = ctx.who.subject?.startsWith("users/") || ctx.who.subject?.startsWith("groups/") ? ctx.who.subject : ctx.who.subject === "network" ? "network" : null;
-  const filtered = apps.filter((app) => name === undefined || name === app.name);
+  const filtered = apps.filter((app) => name === undefined || name === app.id);
   const grants = await Promise.all(filtered.map((app) => systemGrantFor(env, app)));
   return {
     for: mine,
     apps: filtered.map((app, i) => ({
-      name: app.name,
+      name: app.id,
       for: app.owner,
       app: `${app.owner}/apps/${app.name}`,
       commit: app.from?.commit ?? null,
@@ -281,7 +281,7 @@ async function listed(env: Env, ctx: Context, name: string | undefined): Promise
       requires: requires(app),
       platform: app.described ? { state: "runs", why: null } : { state: "broken", why: app.error },
       from: app.from,
-      required_by: requiredBy(app.name),
+      required_by: requiredBy(app.id),
     })),
   };
 }
@@ -300,7 +300,7 @@ async function systemAppSetTool(env: Env, args: Json, who: Principal): Promise<J
   if (denied) throw fail(denied);
   const name = String(args.app ?? "");
   const { apps } = await deployDo(env, (d) => d.apps());
-  const built = apps.find((a) => a.name === name);
+  const built = apps.find((a) => a.id === name);
   if (!built?.described) throw fail(`There's no app ${name} on this network.`);
   const system = args.system === true;
   const grantedEnv = Array.isArray(args.env)
@@ -314,7 +314,7 @@ async function systemAppSetTool(env: Env, args: Json, who: Principal): Promise<J
 /** `open`: records opening an app and its requirements, persists denied permissions, and collects permission prompts. */
 async function openApp(env: Env, name: string, denied: unknown[] | undefined, who: Principal): Promise<Json> {
   const { apps } = await deployDo(env, (d) => d.apps());
-  const byName = new Map(apps.map((a) => [a.name, a]));
+  const byName = new Map(apps.map((a) => [a.id, a]));
   const app = byName.get(name);
   if (!app?.described) throw new Error(`There's no app named ${name}`);
 
@@ -545,7 +545,7 @@ async function eventsRead(env: Env, id: string, who: Principal): Promise<Json> {
 
 /** `agent_files`: collects network skill sets from Deploy DO and any `agent_files` hooks from visible apps. */
 async function agentFiles(env: Env, ctx: Context): Promise<Json> {
-  const seen = (await ctx.seen()).map((a) => a.name);
+  const seen = (await ctx.seen()).map((a) => a.id);
   const files: Json[] = [];
   const skillSets: Json[] = [];
   const errors: string[] = [];
@@ -767,6 +767,7 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
           name: actor,
           prefix,
           code: app!.code,
+          owner: app!.owner,
           subject: actor === "network" ? null : actor,
           message: { op },
         }),

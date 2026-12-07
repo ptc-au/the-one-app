@@ -106,9 +106,9 @@ async function published(device: string, said: unknown): Promise<string | null> 
 async function deployedOf(env: Env, name: string): Promise<{ app: Built; tool: string; workers: boolean } | null> {
   const { apps } = await cachedDeployedApps(env);
   const app = apps
-    .filter((a) => name.length > a.name.length + 1 && name.startsWith(a.name) && name[a.name.length] === "_")
-    .sort((a, b) => b.name.length - a.name.length)[0];
-  return app ? { app, tool: name.slice(app.name.length + 1), workers: true } : null;
+    .filter((a) => name.length > a.id.length + 1 && name.startsWith(a.id) && name[a.id.length] === "_")
+    .sort((a, b) => b.id.length - a.id.length)[0];
+  return app ? { app, tool: name.slice(app.id.length + 1), workers: true } : null;
 }
 
 /** Checks whether `who.actor` may act for `who.subject` (member of the group or network). */
@@ -230,16 +230,16 @@ async function toolList(env: Env, _input: Input, who: Principal, link: boolean, 
   const out: Json[] = [];
   for (const app of (await seeing(env, who)).filter((app) => app.described)) {
     for (const tool of app.described!.tools.filter((t) => t.internal !== true && (!link || t.byLink === true))) {
-      const listed = mcp.listedTool(app.name, tool);
+      const listed = mcp.listedTool(app.id, tool);
       const route = routeOf(app, tool.name ?? tool.export);
       if (route) {
-        const screen = mcp.listedRoute(app.name, route, buildVersion(env));
+        const screen = mcp.listedRoute(app.id, route, buildVersion(env));
         listed.inputSchema.properties.show = screen.inputSchema.properties.show;
         for (const key of ["ui", "openai/outputTemplate", "path"]) listed._meta[key] = screen._meta[key];
       }
       out.push(listed);
     }
-    if (!link) for (const route of app.routes.filter((r) => !toolOf(app, mcp.routeTool(r)))) out.push(mcp.listedRoute(app.name, route, buildVersion(env)));
+    if (!link) for (const route of app.routes.filter((r) => !toolOf(app, mcp.routeTool(r)))) out.push(mcp.listedRoute(app.id, route, buildVersion(env)));
   }
   if (link) return [...CORE.filter((t) => t._meta?.byLink === true), ...out];
   const code = mode === "code";
@@ -370,7 +370,7 @@ async function answering(env: Env, input: Input, who: Principal, link: boolean, 
   if (route && !def) return opened(app, route, name, args, show);
   const began = Date.now();
   const called = await run(env, input, who, link, app, tool, def!, args);
-  span(env, input, app.name, tool, who, called, began);
+  span(env, input, app.id, tool, who, called, began);
   const unkept = (result: Json) => {
     if (def!.noStore === true) mcp.meta(result).noStore = true;
     return result;
@@ -404,7 +404,7 @@ async function answering(env: Env, input: Input, who: Principal, link: boolean, 
     meta.widget = widget;
     if (refresh) meta.maxAge = refresh;
   } else if (route) {
-    meta.page = `${app.name}/client/index.html`;
+    meta.page = `${app.id}/client/index.html`;
     meta.path = mcp.routeLink(route, args && typeof args === "object" ? args : {});
   }
   return result;
@@ -424,7 +424,7 @@ function opened(app: Built, route: mcp.Route, name: string, args: Json, show: Js
   const link = mcp.routeLink(route, given);
   const result = mcp.answered({ path: link });
   const meta = mcp.meta(result);
-  meta.page = `${app.name}/client/index.html`;
+  meta.page = `${app.id}/client/index.html`;
   meta.path = link;
   meta.tool = name;
   meta.show = show ?? false;
@@ -435,14 +435,14 @@ const refused = (why: string) => JSON.stringify({ name: "RefusedError", message:
 
 /** Validates inputs, enforces permissions, runs the app function on a device or `AppActor`, and validates outputs. */
 async function run(env: Env, input: Input, who: Principal, link: boolean, app: Built, tool: string, def: Tool, args: Json): Promise<{ value: any } | { error: string }> {
-  const name = `${app.name}_${tool}`;
+  const name = `${app.id}_${tool}`;
   if (def.internal === true) return { error: refused(`There's no tool ${name}.`) };
   if (link && def.byLink !== true) return { error: refused(`${name} isn't a tool that a sharing link's holder calls`) };
   if (args === null || args === undefined) args = {};
   const wrong = mcp.check(def.args, args);
   if (wrong) return { error: JSON.stringify({ name: "InvalidInput", message: wrong }) };
   if (who.actor !== who.subject) {
-    const why = await reaches(env, who.actor, def.kind === "query" ? "viewer" : "editor", `${who.subject}/made/${app.name}`);
+    const why = await reaches(env, who.actor, def.kind === "query" ? "viewer" : "editor", `${who.subject}/made/${app.id}`);
     if (why) return { error: refused(why) };
   }
   let answer: Answer;
@@ -452,10 +452,10 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     if (!grant.system) {
       return { error: refused(`${name} runs on a device, which requires system app approval in Settings.`) };
     }
-    const whose = { app: app.name, subject: who.subject, actor: who.actor, caller: who.caller };
+    const whose = { app: app.id, subject: who.subject, actor: who.actor, caller: who.caller };
     try {
       const device = await pickOnlineDevice(env, whose, name, args);
-      const spec: DirectHandoffSpec = { kind: "function", device, app: app.name, export: def.export, code: app.ui, args, subject: who.subject, caller: who.caller };
+      const spec: DirectHandoffSpec = { kind: "function", device, app: app.id, export: def.export, code: app.ui, args, subject: who.subject, caller: who.caller };
       const handoff = who.caller?.client?.direct === true ? await prepareDirectCall(env, whose, spec, timeoutMs) : null;
       answer = handoff ? { value: { $direct: handoff } } : { value: await callDeviceFunction(env, app, def.export, args, device, whose, input.signal) };
     } catch (error) {
@@ -465,7 +465,7 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
   } else {
     const actor = ownerOfApp(app, who.subject);
     const call = {
-      app: app.name,
+      app: app.id,
       owner: app.owner,
       own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
       code: app.code,
@@ -478,12 +478,12 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
       subject: who.subject,
       caller: who.caller,
     };
-    answer = await durable(env.ACTORS, `${app.name}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
-      error: JSON.stringify({ name: "Error", message: `${app.name}'s Actor on Workers failed: ${error.message}` }),
+    answer = await durable(env.ACTORS, `${app.id}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
+      error: JSON.stringify({ name: "Error", message: `${app.id}'s Actor on Workers failed: ${error.message}` }),
     }));
     if ("value" in answer && answer.value && typeof answer.value === "object" && "$handoff" in (answer.value as Record<string, unknown>)) {
       const spec = (answer.value as { $handoff: DirectHandoffSpec }).$handoff;
-      const whose = { app: app.name, subject: who.subject, actor: who.actor, caller: who.caller };
+      const whose = { app: app.id, subject: who.subject, actor: who.actor, caller: who.caller };
       try {
         const handoff = await prepareDirectCall(env, whose, spec, timeoutMs);
         if (handoff) {
@@ -535,7 +535,7 @@ function changed(env: Env, input: Input, app: Built, def: Tool, who: Principal) 
   notifyChanged(
     env,
     input,
-    app.name,
+    app.id,
     def.changes,
     who,
     !!app.described?.triggers.some((t) => t.kind === "hook" && t.hook === "agent_files"),
@@ -556,7 +556,7 @@ async function eventsList(env: Env, id: unknown, params: Json, who: Principal): 
   for (const app of apps) {
     for (const event of (app.described?.app.events as Json[] | undefined) ?? []) {
       events.push({
-        name: `${app.name}.${event.name ?? ""}`,
+        name: `${app.id}.${event.name ?? ""}`,
         description: event.description,
         delivery: ["poll"],
         inputSchema: event.filter,
@@ -598,7 +598,7 @@ async function declaredEvent(env: Env, name: string, subject: string): Promise<{
   }
   const built = await cachedDeployedApp(env, app);
   const found = (built?.described?.app.events as Json[] | undefined)?.find((e) => e.name === event);
-  return found ? { app: built!.name, event, schema: found } : missing();
+  return found ? { app: built!.id, event, schema: found } : missing();
 }
 
 async function eventsCall(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {

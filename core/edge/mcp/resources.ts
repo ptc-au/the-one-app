@@ -50,7 +50,7 @@ async function listed(env: Env, app: Built, runtime: number | null): Promise<Jso
   const out: Json[] = [];
   const first = app.routes.find((r) => r.file.replace(/\.[^./]*$/, "").split("/").filter((part) => part !== "index").join("/") === "");
   for (const path of Object.keys(files).filter((p) => p.startsWith("client/") && loaded(p)).sort()) {
-    const uri = `ui://${app.name}/${app.ui}/${path}`;
+    const uri = `ui://${app.id}/${app.ui}/${path}`;
     if (path === "client/index.html") {
       const meta: Json = { trusted: app.trusted, runtimeVersion: runtime };
       if (typeof first?.category === "string") meta.category = first.category;
@@ -69,7 +69,7 @@ export async function list(env: Env, apps: Built[]): Promise<Json[]> {
   const out: Json[] = lib.files.filter(([path]) => path.startsWith("client/") && loaded(path)).map(([path]) => ({ uri: `ui://ui/${lib.code}/${path}`, name: path, mimeType: kind(path) }));
   const each = await Promise.all(
     apps.filter((app) => app.ui !== "").map(async (app) => {
-      const id = `${app.name}@${app.code}@${env.VERSION}`;
+      const id = `${app.id}@${app.code}@${env.VERSION}`;
       const known = listings.get(id);
       if (known) return known;
       const value = await listed(env, app, lib.runtime);
@@ -129,7 +129,7 @@ export async function read(env: Env, uri: string, apps: Built[]): Promise<Json |
     return got.ok ? contents(uri, new Uint8Array(await got.arrayBuffer()), path) : null;
   }
   // An App Store app's pages aren't served until it's trusted (`Server::entrypoints`), and only its pages: their build, or the files beside them (a section's icon).
-  const served = apps.find((a) => a.name === app && a.ui === ui && a.trusted);
+  const served = apps.find((a) => a.id === app && a.ui === ui && a.trusted);
   if (!served || !path.startsWith("client/")) return null;
   const files = await build(env, served.owner, served.name, served.code);
   const data = files?.[path] ?? (await sourceOf(env, served, path))?.[path];

@@ -255,7 +255,7 @@ export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
             $handoff: {
               kind: "function",
               device,
-              app: built.name,
+              app: built.id,
               export: def.export,
               code: built.ui,
               args: args ?? {},
@@ -269,8 +269,8 @@ export class DevicesBinding extends WorkerEntrypoint<Env, Whose> {
       // Mixed function (uses both device bindings and BLOBS/ASSETS, no DB): run in a stateless Dynamic Worker
       // entrypoint with `device` bound, avoiding re-entering the same AppActor DO.
       const whose: Whose = { ...this.ctx.props, device };
-      const id = `${built.name}@${built.code}@${this.env.VERSION}`;
-      const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, built.name, built.owner, built.code)));
+      const id = `${built.id}@${built.code}@${this.env.VERSION}`;
+      const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, built.id, built.owner, built.code)));
       const address = this.env.ADDRESS ?? (await durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null));
       const bindings = bindingsFor(this.ctx.exports, whose);
       const runner = worker.getEntrypoint("Runner") as unknown as {

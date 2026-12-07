@@ -370,7 +370,7 @@ async function link(request: Request, env: Env, url: URL, ctx: ExecutionContext)
 }
 
 /** An app's name, as a webhook's address says it. */
-const APP = /^[a-z0-9][a-z0-9-]*$/;
+const APP = /^[a-z0-9][a-z0-9_-]*$/;
 /** A webhook's token: the secret in its address, which is all whoever asks one has to know. */
 const TOKEN = /^[A-Za-z0-9_-]{32,128}$/;
 /** How big a webhook's body may be, in bytes: a service may send more than an app can take, and is told so. */

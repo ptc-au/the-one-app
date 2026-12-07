@@ -6,7 +6,7 @@ import mime from "mime";
 import { durable } from "../durable.ts";
 import { list, read } from "../bucket.ts";
 import { readBlob } from "../network.ts";
-import { kept, listing } from "./code.ts";
+import { idOf, kept, listing } from "./code.ts";
 import type { Built } from "./deploy.ts";
 import type { Deploy as ShipCall, From } from "./ship.ts";
 import { entrypointsOf, firstOwner, hooksRun, ownsNamespace, reaches, type Whose } from "../platform.ts";
@@ -60,13 +60,8 @@ async function networkRepo(env: Env, source: string | undefined): Promise<string
   return (await readBlob(env, `${repo}/repo.json`)) ? repo : null;
 }
 
-/** Calls `Deploy.ship` after checking no other owner serves `name` and resolving any internal `source` hook. */
+/** Calls `Deploy.ship` after resolving any internal `source` hook. */
 async function ship(env: Env, subject: string, name: string, from: From, source: string, trusted: boolean, newer: boolean, who: Whose): Promise<void> {
-  const { apps } = await deployDo(env, (d) => d.apps());
-  const other = apps.find((a) => a.name === name && a.owner !== subject);
-  if (other) {
-    throw refused(`${name} wasn't deployed: this network already serves a ${name} of ${other.owner}'s, and doesn't serve two of a name yet.`);
-  }
   let remote: string | null = null;
   let token: string | null = null;
   if (source.includes("::") && !source.startsWith("::")) {
@@ -105,9 +100,9 @@ async function iconData(env: Env, app: Built, path: unknown): Promise<string | n
 }
 
 /** What `deploy` answers: the app as it's indexed now (`Server::deployed_answer`). */
-async function deployedAnswer(env: Env, name: string, trusted: boolean): Promise<Json> {
+async function deployedAnswer(env: Env, subject: string, name: string, trusted: boolean): Promise<Json> {
   const { apps } = await deployDo(env, (d) => d.apps());
-  const app = apps.find((a) => a.name === name);
+  const app = apps.find((a) => a.id === idOf(subject, name));
   if (!app?.described) return null;
   const m = app.described.app;
   const icon = await iconData(env, app, m.icon);
@@ -163,7 +158,7 @@ export async function deployTool(env: Env, name: string, inputs: Json, who: Whos
         : ((await foundOwner(env, actor, asked, name)) ?? asked);
   const existing = await listing(env, subject, name);
   const { apps } = await deployDo(env, (d) => d.apps());
-  if (store && (existing !== null || apps.some((a) => a.name === name))) {
+  if (store && (existing !== null || apps.some((a) => a.id === name))) {
     throw refused(`There's an app named ${name} here already. Add it from the App Store, or give this one another name.`);
   }
   const trusted = store ? false : source !== undefined ? repo !== null || subject === "network" || subject.startsWith("groups/") : existing?.trusted !== false;
@@ -180,7 +175,7 @@ export async function deployTool(env: Env, name: string, inputs: Json, who: Whos
   if (why) throw refused(why);
   if (!source) throw refused(`${name} wasn't deployed: give the git repo and commit it's at (from).`);
   await ship(env, subject, name, from, source, trusted, false, who);
-  return deployedAnswer(env, name, trusted);
+  return deployedAnswer(env, subject, name, trusted);
 }
 
 /** `apps_update`: updates `name` to the latest commit of the repo it was deployed from. */
@@ -207,7 +202,7 @@ export async function updateTool(env: Env, name: string, who: Whose): Promise<Js
   from.commit = null;
   await ship(env, subject, name, from, from.source, trusted, true, who);
   const { apps } = await deployDo(env, (d) => d.apps());
-  const app = apps.find((a) => a.name === name);
+  const app = apps.find((a) => a.id === idOf(subject, name));
   if (!app?.described) throw refused(`${name} isn't running`);
   const commit = app.code.includes(".") ? app.code.slice(0, app.code.lastIndexOf(".")) : app.code;
   const requires = app.described.app.requires;

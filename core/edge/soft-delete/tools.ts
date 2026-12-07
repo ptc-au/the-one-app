@@ -156,7 +156,7 @@ export async function migrateOld(host: Host, limit: number): Promise<number> {
   return left;
 }
 
-const deployedBy = (apps: any[], name: string | undefined) => (name ? apps.find((one) => String(one.app).split("/").at(-1) === name) : undefined);
+const deployedBy = (apps: any[], id: string | undefined) => (id ? apps.find((one) => one.id === id) : undefined);
 
 function opens(apps: any[], one: Item): boolean {
   const name = one.app?.name ?? (one.artifacts[0] && MADE.test(one.artifacts[0]) ? appOf(one.artifacts[0]) : undefined);

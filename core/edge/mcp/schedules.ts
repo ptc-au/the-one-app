@@ -51,7 +51,7 @@ export class Schedules extends DurableObject<Env> {
 
     for (const app of apps.filter((a) => !stored(a) && a.trusted && a.described)) {
       for (const trigger of app.described!.triggers.filter((t) => t.kind === "schedule")) {
-        checkDue(app.name, String(trigger.export), String(trigger.cron), () => this.#call(app, trigger));
+        checkDue(app.id, String(trigger.export), String(trigger.cron), () => this.#call(app, trigger));
       }
     }
 
@@ -68,7 +68,7 @@ export class Schedules extends DurableObject<Env> {
     const [subject, caller] = trigger.permissions == null ? [app.owner, { kind: "housekeeping", permissions: [] }] : [null, { kind: "housekeeping", permissions: trigger.permissions }];
     const name = app.described!.app.own === "network" ? "network" : (subject ?? "network");
     const call = {
-      app: app.name,
+      app: app.id,
       owner: app.owner,
       own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
       code: app.code,
@@ -85,12 +85,12 @@ export class Schedules extends DurableObject<Env> {
     const trace = `00-${hex.encode(crypto.getRandomValues(new Uint8Array(16)))}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
     let error: string | undefined;
     try {
-      const answer = await durable(this.env.ACTORS, `${app.name}/${name}`, (actor) => actor.run(call) as unknown as Promise<Answer>, { repeat: false });
+      const answer = await durable(this.env.ACTORS, `${app.id}/${name}`, (actor) => actor.run(call) as unknown as Promise<Answer>, { repeat: false });
       if ("error" in answer) error = answer.error;
     } catch (caught) {
       error = String(caught);
     }
-    step(trace, `${app.name} ${trigger.export}`, began, { "one.app": app.name, "one.hook": trigger.export, "one.outcome": error ? "error" : "ok" }, error?.slice(0, 1000));
+    step(trace, `${app.id} ${trigger.export}`, began, { "one.app": app.id, "one.hook": trigger.export, "one.outcome": error ? "error" : "ok" }, error?.slice(0, 1000));
   }
 
   async #callCore(job: (typeof CORE_SCHEDULES)[number]) {

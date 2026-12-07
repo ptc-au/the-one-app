@@ -9,6 +9,14 @@ import { list, read } from "../bucket.ts";
 /** What a listing says, as `ship.ts` writes it. */
 export type Listing = { generation: number; code: string; trusted: boolean; from: { source?: string; commit?: string } | null };
 
+/** What the network keys an app by (its tools' prefix, its Actors, its data under `own/`): its name where the network owns it, else
+ * its owner's kind, name and its own name joined by `_` (`users_alice_notes`). A name has no `_`, so the network's apps keep their
+ * names and two owners' apps of a name never meet; a `.` in a user's name, which an id has none of, becomes `_` too. */
+export const idOf = (owner: string, name: string) => (owner === "network" ? name : `${owner.replace("/", "_").replaceAll(".", "_")}_${name}`);
+
+/** An app's name, from its `id` and its `owner`. */
+export const nameOf = (owner: string, id: string) => (owner === "network" ? id : id.slice(owner.length + 1));
+
 /** Where everything of `owner`'s app `name` at `code` (`<commit>.<generation>`) is kept, ending in `/` (`listed::kept`). */
 export function kept(owner: string, name: string, code: string): string {
   const at = code.lastIndexOf(".");
@@ -16,12 +24,11 @@ export function kept(owner: string, name: string, code: string): string {
   return `${owner}/apps/${name}/commits/${code.slice(0, at)}/${code.slice(at + 1)}/`;
 }
 
-/** Whose app `name` is, by the listings: `network/deployed/<owner>/<name>`, the owner of the first with a version
- * (`Server::found`'s own order is the caller's, here there's one owner per name). */
-export async function ownerOf(env: Env, name: string): Promise<string | null> {
+/** Whose app `id` is, by the listings: `network/deployed/<owner>/<name>` whose `idOf` it is, with a version. */
+export async function ownerOf(env: Env, id: string): Promise<string | null> {
   for (const key of await list(env, "network/deployed/")) {
-    const [owner, other] = [key.slice("network/deployed/".length, key.lastIndexOf("/")), key.slice(key.lastIndexOf("/") + 1)];
-    if (other !== name) continue;
+    const [owner, name] = [key.slice("network/deployed/".length, key.lastIndexOf("/")), key.slice(key.lastIndexOf("/") + 1)];
+    if (idOf(owner, name) !== id) continue;
     if ((await listing(env, owner, name))?.generation !== undefined) return owner;
   }
   return null;

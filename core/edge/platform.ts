@@ -10,7 +10,7 @@ import { blob as blobUrl, presigner, readBlob, writeBlob } from "./network.ts";
 import * as bucket from "./bucket.ts";
 import { signedBy } from "./ask.ts";
 import { service } from "./service.ts";
-import { kept } from "./deploy/code.ts";
+import { kept, nameOf } from "./deploy/code.ts";
 import type { Built } from "./deploy/deploy.ts";
 import { deployTool } from "./deploy/authorize.ts";
 import { CORE as CORE_SKILLS } from "./skills/core.ts";
@@ -139,10 +139,10 @@ export async function cachedDeployedApps(env: Env): Promise<{ apps: Built[]; wor
   return value;
 }
 
-/** Looks up one deployed app by name using the isolate-local `Deploy` cache. */
-export async function cachedDeployedApp(env: Env, name: string): Promise<Built | null> {
+/** Looks up one deployed app by its `id` using the isolate-local `Deploy` cache. */
+export async function cachedDeployedApp(env: Env, id: string): Promise<Built | null> {
   const { apps } = await cachedDeployedApps(env);
-  return apps.find((a) => a.name === name) ?? null;
+  return apps.find((a) => a.id === id) ?? null;
 }
 
 async function deployChanged(env: Env): Promise<void> {
@@ -268,7 +268,7 @@ export class Viewer {
     const source = (app.from as { source?: string } | null)?.source;
     const repo = source ? NETWORK_REPO.exec(source)?.[1] : undefined;
     if (!repo) return false;
-    const id = `${app.name}@${app.code}`;
+    const id = `${app.id}@${app.code}`;
     let there = thereRepos.get(id, 0);
     if (there !== true) {
       there = (await readBlob(this.env, `${repo}/repo.json`)) !== null;
@@ -461,14 +461,14 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
   if (checkDef && onDevice(app, checkDef)) {
     const grant = await systemGrantFor(env, app);
     if (!grant.system) {
-      throw refused(`${app.name}_${exportName} runs on a device, which requires system app approval in Settings.`);
+      throw refused(`${app.id}_${exportName} runs on a device, which requires system app approval in Settings.`);
     }
-    const device = who.device ?? (await pickOnlineDevice(env, who, `${app.name}_${checkDef.name ?? checkDef.export}`, args ?? {}));
+    const device = who.device ?? (await pickOnlineDevice(env, who, `${app.id}_${checkDef.name ?? checkDef.export}`, args ?? {}));
     return callDeviceFunction(env, app, exportName, args ?? {}, device, { ...who, caller });
   }
   const actorName = ownerOfApp(app, who.subject);
   const call: ActorCall = {
-    app: app.name,
+    app: app.id,
     owner: app.owner,
     own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
     code: app.code,
@@ -482,7 +482,7 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
     caller,
     ...(who.device && { device: who.device }),
   };
-  const answer = (await durable(env.ACTORS, `${app.name}/${actorName}`, (a) => a.run(call), { repeat: false })) as Answer;
+  const answer = (await durable(env.ACTORS, `${app.id}/${actorName}`, (a) => a.run(call), { repeat: false })) as Answer;
   if ("error" in answer) throw new Error(answer.error);
   return answer.value;
 }
@@ -508,7 +508,7 @@ export async function appsCall(
     return callCoreService(env, app, tool, args, withApp);
   }
   const { apps } = await cachedDeployedApps(env);
-  const built = apps.find((a) => a.name === app);
+  const built = apps.find((a) => a.id === app);
   if (reading && built && toolOf(built, tool)?.kind === "mutation") {
     throw refused(`A query only reads, so it calls no mutation: ${app}_${tool} is one.`);
   }
@@ -516,14 +516,14 @@ export async function appsCall(
     if ((await new Viewer(env, withApp.subject).sees(built)) === null) throw refused(`There's no tool ${app}_${tool}.`);
     const def = toolOf(built, tool);
     if (!def) throw refused(`There's no tool ${app}_${tool}.`);
-    if (def.internal === true && callerApp !== built.name && !callerSystem) {
+    if (def.internal === true && callerApp !== built.id && !callerSystem) {
       throw refused(`There's no tool ${app}_${tool}.`);
     }
     if (withApp.actor && isLink(withApp.actor) && def.byLink !== true) {
       throw refused(`${app}_${tool} isn't a tool that a sharing link's holder calls`);
     }
     if (withApp.actor && withApp.subject && withApp.actor !== withApp.subject) {
-      const why = await reaches(env, withApp.actor, def.kind === "query" ? "viewer" : "editor", `${withApp.subject}/made/${built.name}`);
+      const why = await reaches(env, withApp.actor, def.kind === "query" ? "viewer" : "editor", `${withApp.subject}/made/${built.id}`);
       if (why) throw refused(why);
     }
     const given = args === null || args === undefined ? {} : args;
@@ -576,10 +576,10 @@ export async function heard(env: Env, kind: "collect" | "validate" | "mutate", h
         tasks.push(
           invokeBuilt(env, app, exportName, current, who)
             .then((answer) => {
-              collected[app.name] = answer;
+              collected[app.id] = answer;
             })
             .catch((error) => {
-              unheard.push([app.name, parseWhy(error)]);
+              unheard.push([app.id, parseWhy(error)]);
             }),
         );
       }
@@ -627,17 +627,17 @@ export async function hooksRun(env: Env, kind: "collect" | "validate" | "mutate"
 /** Delivers an `onEvent` hook directly to the subscribing app's `AppActor` (replaces `one/invoke`). */
 export async function invokeEventHook(env: Env, hook: { app: string; export: string; event: string; args: unknown; subject: string | null; caller: unknown }): Promise<boolean> {
   const { apps } = await cachedDeployedApps(env);
-  const app = apps.find((a) => a.name === hook.app);
+  const app = apps.find((a) => a.id === hook.app);
   if (!app?.described) return false;
   const stillHooks = (app.described.triggers ?? []).some((t) => t.kind === "event" && t.event === hook.event && t.export === hook.export);
   if (!stillHooks) return false;
   const actorName = ownerOfApp(app, hook.subject);
   const answer = (await durable(
     env.ACTORS,
-    `${app.name}/${actorName}`,
+    `${app.id}/${actorName}`,
     (a) =>
       a.run({
-        app: app.name,
+        app: app.id,
         owner: app.owner,
         own: typeof app.described?.app.own === "string" ? app.described.app.own : undefined,
         code: app.code,
@@ -696,7 +696,7 @@ function widgetsOf(app: Built): Json[] {
   const widgets = (app.described?.app.widgets as Json[] | undefined) ?? [];
   return widgets.map((w) => {
     const tool = toolOf(app, String(w.query ?? ""))?.name ?? w.query ?? "";
-    return { name: w.name ?? title, tool: `${app.name}_${tool}`, sizes: w.sizes };
+    return { name: w.name ?? title, tool: `${app.id}_${tool}`, sizes: w.sizes };
   });
 }
 
@@ -725,7 +725,7 @@ export async function appsList(env: Env, subject: string | null): Promise<Json[]
     });
     const inLibrary = (app.owner === owner && !stored(app)) || added.has(`${app.owner}/apps/${app.name}`);
     out.push({
-      name: app.name,
+      name: app.id,
       app: `${app.owner}/apps/${app.name}`,
       for: whose,
       title: m.title,
@@ -753,6 +753,7 @@ export async function appsDeployed(env: Env): Promise<Json[]> {
     .map((app) => {
       const m = app.described!.app;
       return {
+        id: app.id,
         app: `${app.owner}/apps/${app.name}`,
         title: m.title,
         subtitle: m.subtitle,
@@ -782,26 +783,26 @@ export async function vaultApps(env: Env, who: Whose): Promise<Json> {
   for (const app of apps) {
     if (!app.described) continue;
     const whose = await viewer.sees(app);
-    if (whose !== null) seen.set(app.name, whose);
+    if (whose !== null) seen.set(app.id, whose);
   }
   const outApps: Record<string, Json> = {};
   for (const app of apps) {
     if (!app.described) continue;
     const m = app.described.app;
-    outApps[app.name] = {
+    outApps[app.id] = {
       title: typeof m.title === "string" && m.title ? m.title : app.name,
       icon: app.icon ?? null,
       trusted: app.trusted,
       owner: app.owner,
       vault: m.vault === true || typeof m.requires?.vault === "string",
       hooks: answeredHooks(app),
-      for: seen.get(app.name) ?? null,
+      for: seen.get(app.id) ?? null,
     };
   }
   const types: Json[] = [];
   const names = Object.keys(parts ?? {}).filter((k) => seen.has(k)).sort();
   for (const name of names) {
-    const app = apps.find((a) => a.name === name);
+    const app = apps.find((a) => a.id === name);
     if (!app?.described) continue;
     const m = app.described.app;
     const entries = Array.isArray(parts[name]) ? parts[name] : [parts[name]];
@@ -1148,7 +1149,7 @@ async function checkBlobArtifactAccess(
   const asking = whose.actor ?? subject;
   const kind = parts[0] === "network" ? parts.slice(1, 3) : parts.slice(2, 4);
   const owner = whose.descriptor?.owner ?? built?.owner ?? "network";
-  const appArtifact = `${owner}/apps/${whose.app}`;
+  const appArtifact = `${owner}/apps/${nameOf(owner, whose.app)}`;
   const ownOwner = ownerOfAppFrom(whose, built);
   let about: string[];
   if (name === `${ownOwner}/own/${whose.app}`) {
@@ -1400,7 +1401,7 @@ export async function assetFetch(
     owner = app.owner;
     code = app.code;
   }
-  const zip = await bucket.read(env, `${kept(owner, whose.app, code)}source.zip`);
+  const zip = await bucket.read(env, `${kept(owner, nameOf(owner, whose.app), code)}source.zip`);
   const found = zip ? unzipSync(zip, { filter: (f) => f.name === path })[path] : undefined;
   if (!found) return { status: 404, headers: {} };
   const contentType = mime.getType(path) ?? "application/octet-stream";
@@ -1419,7 +1420,7 @@ export async function eventsEmit(env: Env, whose: Whose, a: Record<string, any>)
   if (appName === "device") {
     declared = DEVICE_EVENTS.find((e) => e.name === event);
   } else {
-    const app = apps.find((x) => x.name === appName);
+    const app = apps.find((x) => x.id === appName);
     declared = (app?.described?.app.events as Json[] | undefined)?.find((e) => e.name === event);
   }
   if (!declared) throw new Error(`There's no event ${fullName} for ${subject}. events/list says the events there are.`);
@@ -1427,7 +1428,7 @@ export async function eventsEmit(env: Env, whose: Whose, a: Record<string, any>)
   for (const app of apps) {
     for (const t of app.described?.triggers ?? []) {
       if (t.kind === "event" && t.event === fullName && typeof t.export === "string") {
-        hooks.push([app.name, t.export]);
+        hooks.push([app.id, t.export]);
       }
     }
   }
@@ -1479,7 +1480,7 @@ export async function appsSkills(env: Env, whose: Whose): Promise<{ uri: string;
   const { apps } = await cachedDeployedApps(env);
   const viewer = new Viewer(env, whose.subject);
   const seen: string[] = [];
-  for (const app of apps) if ((await viewer.sees(app)) !== null) seen.push(app.name);
+  for (const app of apps) if ((await viewer.sees(app)) !== null) seen.push(app.id);
   const have = await deployDo(env, (d) => d.skillApps(seen));
   return have.map((name) => ({ uri: `skill://${name}/SKILL.md`, resources: [{ uri: `skill://${name}/SKILL.md` }] }));
 }
@@ -1493,7 +1494,7 @@ export async function appsReadSkill(env: Env, whose: Whose, uri: string): Promis
   const [appName, path] = [rest.slice(0, slash), rest.slice(slash + 1)];
   if (!path.includes("..")) {
     const { apps } = await cachedDeployedApps(env);
-    const found = apps.find((x) => x.name === appName);
+    const found = apps.find((x) => x.id === appName);
     if (found && (await new Viewer(env, whose.subject).sees(found)) !== null) {
       const text = await deployDo(env, (d) => d.readSkill(appName, path));
       if (text !== null) return text;
@@ -1513,7 +1514,7 @@ export async function hooksCall(
   subject?: string,
 ): Promise<Json> {
   const { apps } = await cachedDeployedApps(env);
-  const callerBuilt = apps.find((x) => x.name === whose.app);
+  const callerBuilt = apps.find((x) => x.id === whose.app);
   const offers = ((callerBuilt?.described?.app.hooks as Json[] | undefined) ?? []).some((h) => h?.name === named);
   const hook = offers ? `${whose.app}.${named}` : named;
   const target = await forSubject(env, whose, typeof subject === "string" ? subject : undefined);

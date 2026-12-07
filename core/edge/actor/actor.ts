@@ -11,7 +11,7 @@ import { currentAccessStamp, withAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
-import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
+import { build, listing, modules as moduled, nameOf, ownerOf } from "../deploy/code.ts";
 import { cachedDeployedApp, invokeEventHook } from "../platform.ts";
 import { FORBIDDEN_ENV_KEYS, systemGrantFor, type ResolvedSystemGrant } from "../system.ts";
 import { bindingsFor, type AppBindings } from "./bindings.ts";
@@ -99,11 +99,12 @@ export const dynamic = (modules: Record<string, string | { wasm: ArrayBuffer }>)
   globalOutbound: null,
 });
 
-/** Loads an app's compiled server modules from `build.zip` in R2. */
+/** Loads the compiled server modules of the app `app` (its `idOf`) from `build.zip` in R2. */
 export async function builtModules(env: Env, app: string, owner?: string, code?: string): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
   const resolvedOwner = owner ?? (await ownerOf(env, app));
-  const resolvedCode = code ?? (resolvedOwner ? (await listing(env, resolvedOwner, app))?.code : undefined);
-  const files = resolvedOwner && resolvedCode ? await build(env, resolvedOwner, app, resolvedCode) : null;
+  const name = resolvedOwner ? nameOf(resolvedOwner, app) : app;
+  const resolvedCode = code ?? (resolvedOwner ? (await listing(env, resolvedOwner, name))?.code : undefined);
+  const files = resolvedOwner && resolvedCode ? await build(env, resolvedOwner, name, resolvedCode) : null;
   if (!files) throw new Error(`${app} has no build kept in the bucket`);
   return moduled(files);
 }
@@ -329,7 +330,7 @@ export class AppActor extends DurableObject<Env> {
       return;
     }
     const resolvedOwner = actor.owner ?? (await ownerOf(this.env, actor.app));
-    const listed = resolvedOwner ? await listing(this.env, resolvedOwner, actor.app) : null;
+    const listed = resolvedOwner ? await listing(this.env, resolvedOwner, nameOf(resolvedOwner, actor.app)) : null;
     if (listed?.generation === undefined) {
       await this.ctx.storage.delete(["alarm", "alarm fails", "snapshot", "snapshot fails"]);
       await this.ctx.storage.deleteAlarm();
@@ -461,7 +462,7 @@ export class AppActor extends DurableObject<Env> {
     }
     const resolvedOwner = owner ?? "network";
     const resolvedTrusted = trusted ?? false;
-    const grant = await systemGrantFor(this.env, { name: appName, owner: resolvedOwner, trusted: resolvedTrusted });
+    const grant = await systemGrantFor(this.env, { id: appName, owner: resolvedOwner, trusted: resolvedTrusted });
     return {
       grant,
       descriptor: {
