@@ -413,12 +413,17 @@ type Facet = {
   envKeys(): Promise<string[]>;
 };
 
+/** Whether an error is Cloudflare Workers' per-invocation/facet subrequest limit. */
+const isSubrequestLimit = (error: unknown) => /too many subrequests/i.test(String(error ?? ""));
+
 /** One app's Actor: its build, run in a facet, and the alarm its code asks for. */
 export class AppActor extends DurableObject<Env> {
   /** The Dynamic Worker its facet runs now, by its id. */
   #running?: string;
   /** The environment keys the app's manifest declares, cached per `#running` build. */
   #envKeys?: string[];
+  /** Number of `run()` calls currently executing in the facet, so we never abort the facet mid-call. */
+  #inFlight = 0;
   /** The app and subject of an `events/<subject>` Actor, kept for its alarm. */
   #kept?: { app: string; subject: string };
   /** Whose Actor it is and the build it last ran, kept for its alarm. */
@@ -432,18 +437,32 @@ export class AppActor extends DurableObject<Env> {
     if (call.name.startsWith("events/")) return this.#events(call);
     await this.#remember(call);
     const whose: Whose = { app: call.app, subject: call.subject, actor: actorOf(call.caller), prefix: call.prefix };
-    const facet = this.#facet(call.app, call.code, whose);
-    const [env, address] = await Promise.all([
-      this.#env(facet),
-      this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
-    ]);
-    const { wrote, ...answer } = await facet.call(
-      { name: call.export, args: call.args, subject: call.subject, caller: call.caller, env, address },
-      this.#platform(whose),
-      new Alarm(this.#timers),
-    );
-    if (wrote) await this.#timers.snapshots.changed();
-    return answer;
+    const invoke = async () => {
+      const facet = this.#facet(call.app, call.code, whose);
+      const [env, address] = await Promise.all([
+        this.#env(facet),
+        this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
+      ]);
+      return facet.call(
+        { name: call.export, args: call.args, subject: call.subject, caller: call.caller, env, address },
+        this.#platform(whose),
+        new Alarm(this.#timers),
+      );
+    };
+    this.#inFlight++;
+    try {
+      let res = await invoke();
+      // A long-lived DO facet accumulates subrequests across calls; if it hits the cap, abort and retry once on a fresh facet.
+      if ("error" in res && isSubrequestLimit(res.error) && this.#inFlight === 1) {
+        this.#resetFacet(`${call.app} facet subrequest reset`);
+        res = await invoke();
+      }
+      const { wrote, ...answer } = res;
+      if (wrote) await this.#timers.snapshots.changed();
+      return answer;
+    } finally {
+      this.#inFlight--;
+    }
   }
 
   /**
@@ -552,6 +571,8 @@ export class AppActor extends DurableObject<Env> {
       ]);
       const answer = await facet.runAlarm({ subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
       await this.#timers.snapshots.changed();
+      // Reset an idle facet after each alarm so cumulative subrequests across repeated alarms never exhaust the facet's budget.
+      if (this.#inFlight === 0) this.#resetFacet(`${actor.app} alarm cycle reset`);
       if ("error" in answer) {
         // Its failure is tried again, as Workers tries a Durable Object's failed alarm.
         if ((await this.#timers.app()) === null) await this.#timers.setApp(at);
@@ -559,6 +580,12 @@ export class AppActor extends DurableObject<Env> {
       }
     }
     await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers)));
+  }
+
+  #resetFacet(why: string) {
+    this.#running = undefined;
+    this.#envKeys = undefined;
+    this.ctx.facets.abort(FACET_NAME, new Error(why));
   }
 
   /** Whose Actor this is and the build that last ran it, which the alarm and snapshots use. */
