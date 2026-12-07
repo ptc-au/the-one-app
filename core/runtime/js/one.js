@@ -149,7 +149,11 @@ export class HostBlob {
   get id() { return this.#id; }
   get size() { return this.#size; }
   get type() { return ""; }
-  async bytes() { return host.read(this.#id, 0, this.#size); }
+  async bytes() {
+    const out = host.read(this.#id, 0, this.#size);
+    host.release?.(this.#id);
+    return out;
+  }
   async arrayBuffer() { return (await this.bytes()).buffer; }
   async text() { return new TextDecoder().decode(await this.bytes()); }
   /** Its bytes 64 KiB at a time. A binding handed the stream unread is handed the blob, so they never enter the heap. */
@@ -158,10 +162,16 @@ export class HostBlob {
     let at = 0;
     const stream = new ReadableStream({
       pull(c) {
-        if (at >= size) return c.close();
+        if (at >= size) {
+          host.release?.(id);
+          return c.close();
+        }
         const part = host.read(id, at, 65536);
         at += part.length;
         c.enqueue(part);
+      },
+      cancel() {
+        host.release?.(id);
       },
     });
     hosted.set(stream, this);
@@ -363,7 +373,10 @@ export function fn({ run, readOnly = false, placement = "smart", ...def }) {
 export const here = () => (HERE.device === null ? "server" : "device");
 
 /** Whether a host (`here`) runs a function written with `fn`: one placed on a device runs on a device, one placed on the server on the server, and a `smart` one on either, where it fails at the first primitive its host lacks. */
-export const serves = (def, at) => def.placement === "smart" || (def.placement === "device") === (at === "device");
+export const serves = (def, at) => {
+  const placement = def.placement ?? "smart";
+  return placement === "smart" || (placement === "device") === (at === "device");
+};
 
 /** Why a host doesn't run what it was given: it's placed where this host isn't, and is handed on. */
 export const elsewhere = (message) => new StatusError({ code: "failed_precondition", reason: "ELSEWHERE", message });

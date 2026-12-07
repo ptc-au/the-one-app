@@ -36,25 +36,31 @@ const call = () => {
 
 /** Bytes a call keeps, by the id `one.js` hands about. */
 function keep(bytes) {
-  const { blobs } = call();
-  blobs.push(bytes ?? new Uint8Array());
-  return blobs.length - 1;
+  const c = call();
+  const id = c.nextBlob++;
+  c.blobs.set(id, bytes ?? new Uint8Array());
+  return id;
 }
 
-/** What the server answers for a binding, a body it's sent from the bytes the call keeps, and one it answers kept. */
-async function platform(what, args) {
+/** What the server or edge answers for a binding, a body it's sent from the bytes the call keeps, and one it answers kept. */
+async function platform(what, args, rawBody) {
   const { platform, blobs } = call();
   const { blob, ...rest } = args ?? {};
+  const body = rawBody ?? (blob === undefined ? undefined : blobs.get(blob));
   let r;
   try {
-    r = await platform.call(what, rest, blob === undefined ? undefined : blobs[blob]);
+    r = await platform.call(what, rest, body);
   } catch (e) {
     throw one.errorFrom(e?.message ?? String(e));
+  } finally {
+    if (blob !== undefined) blobs.delete(blob);
   }
   return r.body === undefined || r.value === null ? r.value : { ...r.value, blob: keep(r.body) };
 }
 
 const refused = (what) => new Error(`A query only reads, so its answers can be kept and asked again: write in a mutation. (${what})`);
+
+one.network({ key: "workers" });
 
 // The `one` package's primitives, as a Worker gives them. A query's statement that wrote is rolled back, as the server's
 // runtime refuses it before it runs (`stmt.readonly()` in `database/storage.rs`).
@@ -76,7 +82,9 @@ one.install(
       return op === 0 ? alarm.get() : op === 1 ? alarm.set(at) : alarm.delete();
     },
     fetch: async (args) => {
-      const { status, headers, blob } = await platform("fetch", args);
+      const { body, ...rest } = args;
+      const bytes = typeof body === "string" ? new TextEncoder().encode(body) : undefined;
+      const { status, headers, blob } = await platform("fetch", rest, bytes);
       return { status, headers, blob: blob ?? keep() };
     },
     call: platform,
@@ -90,6 +98,11 @@ one.install(
     time: () => Date.now(),
     random: () => Math.random(),
     randomBytes: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n))),
+    environment(name) {
+      const value = call().env?.[name];
+      if (value === undefined) throw new one.RefusedError(`${name} isn't set in the network's environment.`);
+      return value;
+    },
     blob(parts) {
       const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
       let at = 0;
@@ -99,8 +112,12 @@ one.install(
       }
       return keep(all);
     },
-    read: (id, at, len) => call().blobs[id].subarray(at, at + len),
-    size: (id) => call().blobs[id].byteLength,
+    read: (id, at, len) => {
+      const bytes = call().blobs.get(id);
+      return bytes ? bytes.subarray(at, at + len) : new Uint8Array();
+    },
+    size: (id) => call().blobs.get(id)?.byteLength ?? 0,
+    release: (id) => void call().blobs.delete(id),
   },
   () => calls.getStore()?.record ?? null,
 );
@@ -142,11 +159,16 @@ export class App extends DurableObject {
     ));
   }
 
+  /** The environment variable names the app's manifest declares (`defineApp({ environment })`). */
+  envKeys() {
+    return Object.keys(ns.app?.environment ?? {});
+  }
+
   /** Runs `run` as a call for `subject`: what its code answered, or why it failed. */
-  async #answer({ subject }, platform, alarm, run) {
+  async #answer({ subject, env }, platform, alarm, run) {
     // An app whose data is the network's (`own: "network"`) has one Actor, whoever the call is for.
     const name = ns.app?.own === "network" ? "network" : (subject ?? "network");
-    const state = { storage: this.ctx.storage, platform, alarm, name, blobs: [], record: null, instance: () => this.#database(name) };
+    const state = { storage: this.ctx.storage, platform, alarm, name, env: env ?? {}, blobs: new Map(), nextBlob: 0, record: null, instance: () => this.#database(name) };
     return calls.run(state, async () => {
       try {
         return { value: await plain(await run()) };
@@ -170,14 +192,14 @@ export class App extends DurableObject {
   }
 
   /** A call of the app's query, mutation, schedule or webhook `name`, for `subject`, by `caller`. */
-  async call({ name, args, subject, caller }, platform, alarm) {
+  async call({ name, args, subject, caller, env }, platform, alarm) {
     // A query writes nothing, so a snapshot needn't follow it.
     const wrote = ns[name]?.kind !== "query";
-    return { ...(await this.#call({ name, args, subject, caller }, platform, alarm)), wrote };
+    return { ...(await this.#call({ name, args, subject, caller, env }, platform, alarm)), wrote };
   }
 
-  #call({ name, args, subject, caller }, platform, alarm) {
-    return this.#answer({ subject }, platform, alarm, () => {
+  #call({ name, args, subject, caller, env }, platform, alarm) {
+    return this.#answer({ subject, env }, platform, alarm, () => {
       const fn = ns[name];
       if (typeof fn?.handler !== "function") throw new Error(`no query or mutation ${name}`);
       if (fn.placement !== undefined && !one.serves(fn, "server")) throw one.elsewhere(`${name} is placed on the device, not a Worker`);
@@ -199,8 +221,8 @@ export class App extends DurableObject {
   }
 
   /** The Actor's alarm, as housekeeping: its database Actor's `alarm`. (`alarm` itself isn't called over RPC.) */
-  runAlarm({ subject }, platform, alarm) {
-    return this.#answer({ subject }, platform, alarm, () => call().instance().alarm());
+  runAlarm({ subject, env }, platform, alarm) {
+    return this.#answer({ subject, env }, platform, alarm, () => call().instance().alarm());
   }
 }
 

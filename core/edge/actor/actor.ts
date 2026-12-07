@@ -9,7 +9,9 @@
 // database as the messages of a move (`move.js`), compressed, kept in the network's bucket in the Actor's own
 // folder (`<subject>/own/<app>/workers/snapshot`), where Backups finds it with everything else; `restore` puts it back.
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { durable } from "../durable.ts";
 import { forward } from "../origin.ts";
+import * as bucket from "../bucket.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
 import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
@@ -36,7 +38,7 @@ export type Move = Kept & { message: { op: string } & Record<string, unknown> };
 type Kept = { app: string; code: string; name: string; prefix: string; subject: string | null };
 
 /** Whose call a platform call is: the person or link the server knows as the call's actor, or none for housekeeping. */
-export type Whose = { app: string; subject: string | null; actor: string | null };
+export type Whose = { app: string; subject: string | null; actor: string | null; prefix?: string };
 
 /** Where a Dynamic Worker's compatibility is: the edge's own date (`wrangler.jsonc`). */
 const COMPATIBILITY = "2026-11-01";
@@ -73,8 +75,7 @@ export async function asked(env: Env, method: string, params: Record<string, unk
 
 const actorOf = (caller: Caller) => caller?.user ?? caller?.link ?? null;
 
-/** What an app's code asks of the platform, which the network's servers answer, as `one/platform` answers a device's.
- * `program.output` runs directly in the network's `cloudflare` sandbox container (`env.SANDBOXES`), needing no server. */
+/** What an app's code asks of the platform: `program.output` runs in the `cloudflare` sandbox, plain fetches and `artifacts.*` run directly on the edge, and the rest go to a server (`one/platform`) until ported. */
 export class Platform extends WorkerEntrypoint<Env, Whose> {
   async call(what: string, args: unknown, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
     if (what === "program.output") {
@@ -91,8 +92,81 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       });
       return { value: { code: out.code, stderr: out.stderr.toBase64() }, body: out.stdout };
     }
+    const a = (args ?? {}) as Record<string, any>;
+    if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body);
+    if (what.startsWith("artifacts.")) return this.#artifacts(what.slice("artifacts.".length), a, body);
     const result = await asked(this.env, "one/platform", { what, args, body: body?.toBase64() }, this.ctx.props);
     return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
+  }
+
+  async #fetch(a: Record<string, any>, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
+    let url = String(a.url ?? "");
+    if (a.query && typeof a.query === "object") {
+      const params = new URLSearchParams();
+      for (const [k, v] of Object.entries(a.query as Record<string, unknown>)) {
+        for (const one of Array.isArray(v) ? v : [v]) {
+          if (one !== null && one !== undefined && one !== "") params.append(k, String(one));
+        }
+      }
+      const extra = params.toString();
+      if (extra) url += (url.includes("?") ? "&" : "?") + extra;
+    }
+    const method = String(a.method ?? "GET").toUpperCase();
+    const answer = await fetch(url, { method, headers: a.headers as HeadersInit | undefined, body: method === "GET" || method === "HEAD" ? undefined : body });
+    const bytes = new Uint8Array(await answer.arrayBuffer());
+    return { value: { status: answer.status, headers: Object.fromEntries(answer.headers) }, body: bytes };
+  }
+
+  async #artifacts(op: string, a: Record<string, any>, body?: Uint8Array): Promise<{ value: unknown; body?: Uint8Array }> {
+    const prefix = this.ctx.props.prefix ?? "";
+    const keyOf = (key: string) => {
+      if (key.includes("..") || key.startsWith("/")) throw new Error(JSON.stringify({ name: "RefusedError", message: `${key} isn't a blob's name` }));
+      return `${prefix}${key}`;
+    };
+    const strip = (key: string) => key.slice(prefix.length);
+    switch (op) {
+      case "list": {
+        const listed = await bucket.page(this.env, {
+          prefix: keyOf(String(a.prefix ?? "")),
+          startAfter: a.startAfter ? keyOf(String(a.startAfter)) : undefined,
+          cursor: a.cursor ? String(a.cursor) : undefined,
+          limit: typeof a.limit === "number" ? a.limit : 1000,
+          delimiter: a.delimiter ? String(a.delimiter) : undefined,
+        });
+        return {
+          value: {
+            objects: listed.objects.map((o) => ({ key: strip(o.key), etag: o.etag, size: o.size })),
+            truncated: listed.truncated,
+            delimitedPrefixes: listed.delimitedPrefixes.map(strip),
+            ...(listed.cursor ? { cursor: listed.cursor } : {}),
+          },
+        };
+      }
+      case "head": {
+        const got = await bucket.head(this.env, keyOf(String(a.key ?? "")));
+        return { value: got ? { key: strip(got.key), size: got.size, etag: got.etag } : null };
+      }
+      case "get": {
+        const got = await bucket.get(this.env, keyOf(String(a.key ?? "")));
+        if (!got) return { value: null };
+        return { value: { key: strip(got.key), size: got.size, etag: got.etag }, body: got.bytes };
+      }
+      case "put": {
+        const wrote = await bucket.putIf(this.env, keyOf(String(a.key ?? "")), body ?? new Uint8Array(), { onlyIf: a.onlyIf, httpMetadata: a.httpMetadata });
+        return { value: wrote ? { key: strip(wrote.key), size: wrote.size, etag: wrote.etag, httpMetadata: wrote.httpMetadata } : null };
+      }
+      case "delete": {
+        for (const key of (Array.isArray(a.keys) ? a.keys : []) as string[]) await bucket.remove(this.env, keyOf(key));
+        return { value: null };
+      }
+      case "move": {
+        const toPath = (p: string) => `${p.replace(/\/+$/, "")}/`;
+        await bucket.moved(this.env, keyOf(toPath(String(a.from ?? ""))), keyOf(toPath(String(a.to ?? ""))));
+        return { value: null };
+      }
+      default:
+        throw new Error(`artifacts has no ${op}`);
+    }
   }
 }
 
@@ -137,16 +211,19 @@ const EVENTS_OPS = ["emit", "poll", "subscribe", "unsubscribe", "find", "subscri
 /** The facet's RPC, as `facet.dynamic.js` gives it. */
 type Facet = {
   /** `wrote`: the call wasn't a query, so what the database holds may have changed. */
-  call(call: { name: string; args: unknown; subject: string | null; caller: Caller }, platform: Fetcher, alarm: Alarm): Promise<Answer & { wrote: boolean }>;
+  call(call: { name: string; args: unknown; subject: string | null; caller: Caller; env?: Record<string, string> }, platform: Fetcher, alarm: Alarm): Promise<Answer & { wrote: boolean }>;
   move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
   dump(alarm: Alarm): Promise<{ manifest: unknown; messages: unknown[] }>;
-  runAlarm(call: { subject: string | null }, platform: Fetcher, alarm: Alarm): Promise<Answer>;
+  runAlarm(call: { subject: string | null; env?: Record<string, string> }, platform: Fetcher, alarm: Alarm): Promise<Answer>;
+  envKeys(): Promise<string[]>;
 };
 
 /** One app's Actor: its build, run in a facet, and the alarm its code asks for. */
 export class AppActor extends DurableObject<Env> {
   /** The Dynamic Worker its facet runs now, by its id. */
   #running?: string;
+  /** The environment keys the app's manifest declares, cached per `#running` build. */
+  #envKeys?: string[];
   /** The app and subject of an `events/<subject>` Actor, kept for its alarm. */
   #kept?: { app: string; subject: string };
   /** Whose Actor it is and the build it last ran, kept for its alarm. */
@@ -159,10 +236,12 @@ export class AppActor extends DurableObject<Env> {
   async run(call: ActorCall): Promise<Answer> {
     if (call.name.startsWith("events/")) return this.#events(call);
     await this.#remember(call);
-    const facet = this.#facet(call.app, call.code, { app: call.app, subject: call.subject, actor: actorOf(call.caller) });
+    const whose: Whose = { app: call.app, subject: call.subject, actor: actorOf(call.caller), prefix: call.prefix };
+    const facet = this.#facet(call.app, call.code, whose);
+    const env = await this.#env(facet);
     const { wrote, ...answer } = await facet.call(
-      { name: call.export, args: call.args, subject: call.subject, caller: call.caller },
-      this.#platform({ app: call.app, subject: call.subject, actor: actorOf(call.caller) }),
+      { name: call.export, args: call.args, subject: call.subject, caller: call.caller, env },
+      this.#platform(whose),
       new Alarm(this.#timers),
     );
     if (wrote) await this.#timers.snapshots.changed();
@@ -264,10 +343,12 @@ export class AppActor extends DurableObject<Env> {
     if (!actor) return;
     const at = await this.#timers.app();
     if (at !== null && at <= Date.now()) {
-      const whose = { app: actor.app, subject: actor.subject, actor: null };
+      const whose: Whose = { app: actor.app, subject: actor.subject, actor: null, prefix: actor.prefix };
       // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
       await this.ctx.storage.delete("alarm");
-      const answer = await this.#facet(actor.app, actor.code, whose).runAlarm({ subject: actor.subject }, this.#platform(whose), new Alarm(this.#timers));
+      const facet = this.#facet(actor.app, actor.code, whose);
+      const env = await this.#env(facet);
+      const answer = await facet.runAlarm({ subject: actor.subject, env }, this.#platform(whose), new Alarm(this.#timers));
       await this.#timers.snapshots.changed();
       if ("error" in answer) {
         // Its failure is tried again, as Workers tries a Durable Object's failed alarm.
@@ -300,8 +381,19 @@ export class AppActor extends DurableObject<Env> {
     if (this.#running !== id) {
       this.ctx.facets.abort(FACET_NAME, new Error(`${app} is now ${code}`));
       this.#running = id;
+      this.#envKeys = undefined;
     }
     return this.ctx.facets.get(FACET_NAME, () => ({ class: worker.getDurableObjectClass("App") })) as unknown as Facet;
+  }
+
+  /** The values of the environment names the app's manifest declares, read from `Presence.environment()`. */
+  async #env(facet: Facet): Promise<Record<string, string>> {
+    const keys = (this.#envKeys ??= await facet.envKeys());
+    if (keys.length === 0) return {};
+    const all = await durable(this.env.PRESENCE, "network", (presence) => presence.environment());
+    const out: Record<string, string> = {};
+    for (const key of keys) if (typeof all[key] === "string") out[key] = all[key];
+    return out;
   }
 
   /** The app's server code as its deploy kept it in the bucket (`deploy/code.ts`), else as a server built it (`one/built`, for an app

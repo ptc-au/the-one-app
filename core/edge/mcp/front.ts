@@ -174,6 +174,7 @@ class Viewer {
 const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
 const PORTABLE_BINDINGS = ["FETCH", "IMAGES", "APPS", "ASSETS"];
 const onDevice = (app: Built, tool: Tool) => {
+  if (tool.placement === "device") return true;
   const uses = app.bindings[tool.export] ?? [];
   return uses.some((b) => DEVICE_BINDINGS.includes(b)) && uses.every((b) => DEVICE_BINDINGS.includes(b) || PORTABLE_BINDINGS.includes(b) || b === "BLOBS");
 };
