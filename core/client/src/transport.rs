@@ -77,8 +77,9 @@ impl Client {
             views.iter().filter_map(std::sync::Weak::upgrade).collect()
         };
         let reads = views.iter().flat_map(|view| view.tools()).collect();
-        if let Some((round, _)) = self.watched.lock().expect("no view panics").reading(reads) {
-            self.watched.lock().expect("no view panics").answered(round);
+        let mut watched = self.watched.lock().expect("no view panics");
+        if let Some((round, _)) = watched.reading(reads) {
+            watched.answered(round);
         }
     }
 
