@@ -80,7 +80,8 @@ fn phosphor() {
     let mut table = "/// Phosphor's icons, regular and fill, by their names, sorted.\nstatic PHOSPHOR: &[(&str, &str)] = &[\n".to_owned();
     // Each by where this package is as it's compiled, as `ui`'s are.
     for (name, path) in icons {
-        let file = path.strip_prefix(&assets).expect("read from there").display();
+        // With `/` on Windows too: its `\` would start an escape in the string literal.
+        let file = path.strip_prefix(&assets).expect("read from there").components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         writeln!(table, "    ({name:?}, include_str!(concat!(env!(\"CARGO_MANIFEST_DIR\"), \"/{installed}/{file}\"))),").expect("a String takes it");
     }
     table.push_str("];\n");
