@@ -66,6 +66,16 @@ export class Deploy extends DurableObject<Env> {
   #refreshing?: Promise<Indexed[]>;
   #fresh?: { at: number; rows: Indexed[] };
   #onWorkers?: { at: number; names: string[] };
+  /** Serializes sandbox builds inside this Durable Object instead of module scope. */
+  #turn: Promise<unknown> = Promise.resolve();
+
+  #alone<T>(work: () => Promise<T>): Promise<T> {
+    const mine = this.#turn.then(work, work);
+    const done = mine.catch(() => {});
+    this.ctx.waitUntil(done);
+    this.#turn = done;
+    return mine;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -95,7 +105,16 @@ export class Deploy extends DurableObject<Env> {
    */
   refresh(): Promise<Indexed[]> {
     if (this.#fresh && Date.now() - this.#fresh.at < FRESH) return Promise.resolve(this.#fresh.rows);
-    return (this.#refreshing ??= this.#follow().then((rows) => ((this.#fresh = { at: Date.now(), rows }), rows)).finally(() => (this.#refreshing = undefined)));
+    if (!this.#refreshing) {
+      const next = this.#follow()
+        .then((rows) => ((this.#fresh = { at: Date.now(), rows }), rows))
+        .finally(() => {
+          if (this.#refreshing === next) this.#refreshing = undefined;
+        });
+      this.ctx.waitUntil(next.catch(() => {}));
+      this.#refreshing = next;
+    }
+    return this.#refreshing;
   }
 
   /** A deploy, or a move to Workers, changed what the bucket lists: it's read again at the next ask. */
@@ -150,7 +169,7 @@ export class Deploy extends DurableObject<Env> {
   /** `deploy` and `apps_update`, as a server decided them: builds the app in the sandbox and lists it, or says `refused` why not. */
   async ship(call: Ask): Promise<{ value: unknown } | { refused: string }> {
     try {
-      const value = await deploy(this.env, await this.refresh(), await this.#tools(), call);
+      const value = await this.#alone(async () => deploy(this.env, await this.refresh(), await this.#tools(), call));
       this.changed();
       await this.refresh();
       return { value };
@@ -187,7 +206,7 @@ export class Deploy extends DurableObject<Env> {
         known[name] = !repo || !from?.commit ? { kind: "nocommit" } : repo === repoOf({ source: CORE_REPO }) ? { kind: "core", commit: from.commit } : { kind: "other" };
       }
       try {
-        const { deployed, failed } = await core(this.env, listed, await this.#tools(), short, known);
+        const { deployed, failed } = await this.#alone(async () => core(this.env, listed, await this.#tools(), short, known));
         for (const name of deployed) console.log(`${name} is deployed for the network at the core's ${short}`);
         for (const [name, why] of Object.entries(failed)) console.log(`${name} wasn't deployed for the network at the core's ${short}: ${why}`);
         this.changed();

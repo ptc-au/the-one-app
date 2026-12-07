@@ -685,7 +685,7 @@ async function vaultContents(env: Env, whose: Whose, a: Record<string, any>): Pr
   const onDev: Whose = { ...whose, app: "vault", device };
   const callKey = async (what: "keys.open" | "keys.seal", art: string, blobName: string, data: Uint8Array): Promise<Uint8Array> => {
     const res = await callDeviceOp(env, what, { artifact: art, name: blobName }, data, undefined, onDev);
-    return res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : new Uint8Array();
+    return res.body ?? (res.stream ? new Uint8Array(await new Response(res.stream).arrayBuffer()) : new Uint8Array());
   };
   const candidates: string[] = [];
   const itemKey = `${artifact}/item`;

@@ -8,7 +8,7 @@ import { strFromU8, unzipSync } from "fflate";
 import { list, put, read } from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { describe } from "../actor/actor.ts";
-import { Job, Refused, alone } from "./build.ts";
+import { Job, Refused } from "./build.ts";
 import { build as readBuild, kept, listing, type Files, type Listing } from "./code.ts";
 
 /** What a server decided of a deploy: the app `name` for `subject`, from `from` (a repo, a commit or ref, and the app's folder),
@@ -115,65 +115,61 @@ async function finish(env: Env, job: Job, resolve: Resolve, deploy: Deploy, sour
 }
 
 /** `deploy` and `apps_update`: builds the app and lists it in the bucket. */
-export function deploy(env: Env, listed: Listed, tools: Uint8Array, call: Deploy): Promise<{ code: string; commit: string }> {
-  return alone(async () => {
-    const job = new Job(env, crypto.randomUUID());
-    await job.start();
-    await job.tools(tools);
-    await job.make();
-    try {
-      const source = await clone(env, job, call);
-      if (call.newer) {
-        const was = await listing(env, call.subject, call.name);
-        if (was?.from?.commit === source.commit) throw refuse(`${call.name} is up to date: ${call.from.source} has nothing newer.`);
-      }
-      return await finish(env, job, kept_(env, listed), call, source);
-    } finally {
-      await job.clear();
+export async function deploy(env: Env, listed: Listed, tools: Uint8Array, call: Deploy): Promise<{ code: string; commit: string }> {
+  const job = new Job(env, crypto.randomUUID());
+  await job.start();
+  await job.tools(tools);
+  await job.make();
+  try {
+    const source = await clone(env, job, call);
+    if (call.newer) {
+      const was = await listing(env, call.subject, call.name);
+      if (was?.from?.commit === source.commit) throw refuse(`${call.name} is up to date: ${call.from.source} has nothing newer.`);
     }
-  });
+    return await finish(env, job, kept_(env, listed), call, source);
+  } finally {
+    await job.clear();
+  }
 }
 
 /** What a listing says of where an app is from, as the core's decision reads it. */
 export type CoreListed = { kind: "absent" | "nocommit" | "other" } | { kind: "core"; commit: string };
 
 /** Deploys for the network each app of the core's repo at `short` that's behind it, as a release of the core is a release of its apps. */
-export function core(env: Env, listed: Listed, tools: Uint8Array, short: string, known: Record<string, CoreListed>): Promise<{ deployed: string[]; failed: Record<string, string> }> {
-  return alone(async () => {
-    const job = new Job(env, crypto.randomUUID());
-    await job.start();
-    await job.tools(tools);
-    await job.make();
+export async function core(env: Env, listed: Listed, tools: Uint8Array, short: string, known: Record<string, CoreListed>): Promise<{ deployed: string[]; failed: Record<string, string> }> {
+  const job = new Job(env, crypto.randomUUID());
+  await job.start();
+  await job.tools(tools);
+  await job.make();
+  try {
+    await job.write(`${job.folder}/job.json`, new TextEncoder().encode(JSON.stringify({ short, listed: known })));
     try {
-      await job.write(`${job.folder}/job.json`, new TextEncoder().encode(JSON.stringify({ short, listed: known })));
-      try {
-        await job.step("core");
-      } catch (error) {
-        throw error instanceof Refused ? error : new Error(`The core's apps weren't taken to ${short}: ${(error as Error).message}`);
-      }
-      const { behind } = JSON.parse(strFromU8((await job.read("behind.json"))!)) as { commit: string; behind: Record<string, From> };
-      const deployed: string[] = [];
-      const failed: Record<string, string> = {};
-      for (const [name, from] of Object.entries(behind)) {
-        // Each built in a folder of its own, so one that fails leaves nothing in the next's.
-        const app = new Job(env, crypto.randomUUID());
-        try {
-          await app.make();
-          const zip = await job.read(`apps/${name}.zip`);
-          if (!zip) throw new Error("its source wasn't read");
-          // An app of the core imports from another of it, whether that one is listed yet or is behind with it.
-          const resolve: Resolve = async (other) => (await job.read(`apps/${other}.zip`)) ?? (await kept_(env, listed)(other));
-          await finish(env, app, resolve, { name, subject: "network", from, trusted: true, newer: false }, { zip, from, commit: from.commit! });
-          deployed.push(name);
-        } catch (error) {
-          failed[name] = (error as Error).message;
-        } finally {
-          await app.clear();
-        }
-      }
-      return { deployed, failed };
-    } finally {
-      await job.clear();
+      await job.step("core");
+    } catch (error) {
+      throw error instanceof Refused ? error : new Error(`The core's apps weren't taken to ${short}: ${(error as Error).message}`);
     }
-  });
+    const { behind } = JSON.parse(strFromU8((await job.read("behind.json"))!)) as { commit: string; behind: Record<string, From> };
+    const deployed: string[] = [];
+    const failed: Record<string, string> = {};
+    for (const [name, from] of Object.entries(behind)) {
+      // Each built in a folder of its own, so one that fails leaves nothing in the next's.
+      const app = new Job(env, crypto.randomUUID());
+      try {
+        await app.make();
+        const zip = await job.read(`apps/${name}.zip`);
+        if (!zip) throw new Error("its source wasn't read");
+        // An app of the core imports from another of it, whether that one is listed yet or is behind with it.
+        const resolve: Resolve = async (other) => (await job.read(`apps/${other}.zip`)) ?? (await kept_(env, listed)(other));
+        await finish(env, app, resolve, { name, subject: "network", from, trusted: true, newer: false }, { zip, from, commit: from.commit! });
+        deployed.push(name);
+      } catch (error) {
+        failed[name] = (error as Error).message;
+      } finally {
+        await app.clear();
+      }
+    }
+    return { deployed, failed };
+  } finally {
+    await job.clear();
+  }
 }

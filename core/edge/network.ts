@@ -376,8 +376,8 @@ export async function keepDevice(env: Env, user: string, device: string, build: 
 /** The keys of the network's servers: the ones on its list. */
 export async function servers(env: Env, expected?: string): Promise<string[]> {
   const keys = (await list(env)) ?? [];
-  // One not on the list this copy has is looked for on the bucket's: a server just added (`addServer`) is on it first.
-  if (expected === undefined || keys.includes(expected) || Date.now() - kept!.at < ADDED) return keys;
+  // Refresh once from R2 if an expected server key is missing and the cache is older than ADDED.
+  if (expected === undefined || keys.includes(expected) || (kept && Date.now() - kept.at < ADDED)) return keys;
   kept = undefined;
   return (await list(env)) ?? [];
 }
@@ -423,15 +423,15 @@ export async function latestTelemetry(env: Env): Promise<number | null> {
   return newest;
 }
 
-/** The network's list of servers, as read from the bucket lately by this copy of the edge, `null` where there's none yet. */
-let kept: { at: number; list: Promise<string[] | null> } | undefined;
+/** Cached server key list (plain settled value, never an in-flight Promise across requests). */
+let kept: { at: number; list: string[] | null } | undefined;
 
 /** The list of servers, `null` if there's none yet. */
-function list(env: Env): Promise<string[] | null> {
+async function list(env: Env): Promise<string[] | null> {
   if (kept && Date.now() - kept.at < KEPT) return kept.list;
-  const reading = { at: Date.now(), list: read(env) };
-  reading.list.catch(() => kept === reading && (kept = undefined));
-  return (kept = reading).list;
+  const value = await read(env);
+  kept = { at: Date.now(), list: value };
+  return value;
 }
 
 async function read(env: Env): Promise<string[] | null> {

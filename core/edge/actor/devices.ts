@@ -23,6 +23,8 @@ const PORTABLE = ["FETCH", "IMAGES"] as const;
 
 /** How long a device call waits before the device drops it (ms). */
 const DEVICE_TIMEOUT_MS = 300_000;
+/** Payloads up to this size buffer into a Uint8Array instead of returning a ReadableStream over WorkerEntrypoint RPC (avoids workerd#8674 false hang). */
+const STREAM_ABOVE = 2_000_000;
 
 /** Whether `tool` of `app` runs in QuickJS on a device (`Served::on_device`). */
 export function onDevice(app: Built, tool: Tool): boolean {
@@ -227,7 +229,7 @@ export async function callDeviceOp(
   stream: ReadableStream<Uint8Array> | undefined,
   whose: Whose,
   signal?: AbortSignal,
-): Promise<{ value: unknown; stream?: ReadableStream<Uint8Array> }> {
+): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
   const device = whose.device ?? (await pickOnlineDevice(env, whose, `${whose.app}'s ${what}`, args));
   const bytesIn =
     stream ??
@@ -250,5 +252,12 @@ export async function callDeviceOp(
     signal,
     { subject: whose.subject },
   );
-  return unwrapDeviceAnswer(answered, true);
+  const unwrapped = unwrapDeviceAnswer(answered, true);
+  if (unwrapped.stream) {
+    const size = typeof (unwrapped.value as { bytes?: unknown } | null)?.bytes === "number" ? (unwrapped.value as { bytes: number }).bytes : 0;
+    if (size <= STREAM_ABOVE) {
+      return { value: unwrapped.value, body: new Uint8Array(await new Response(unwrapped.stream).arrayBuffer()) };
+    }
+  }
+  return unwrapped;
 }

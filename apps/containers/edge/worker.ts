@@ -102,6 +102,7 @@ export class Sandbox extends DurableObject<Env> {
       const process = await container.exec(["sh", "-c", command], { cwd: dir ?? "/workspace" });
       const ran: Ran = { exit: null, stdout: "", stderr: "" };
       const ended = Promise.all([tail(process.stdout, (text) => (ran.stdout = text)), tail(process.stderr, (text) => (ran.stderr = text)), process.exitCode.then((exit) => (ran.exit = exit))]).then(() => {});
+      this.ctx.waitUntil(ended.catch(() => {}));
       const run = crypto.randomUUID();
       this.#runs.set(run, { ran, ended });
       return this.#waited(run, idle);

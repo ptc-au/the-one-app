@@ -34,8 +34,9 @@ async function library(env: Env): Promise<{ code: string; files: [string, string
   return { code: all, files, runtime: update.runtime ?? null };
 }
 
-/** What `resources/list` says of each app's page and the files it loads, by what an app's build is (`Built.ui`): memoised, as a build never changes. */
-const listings = new Map<string, Promise<Json[]>>();
+/** Cached `resources/list` entries per immutable app build (settled arrays only, never cross-request Promises). */
+const listings = new Map<string, Json[]>();
+const LISTINGS_MAX = 200;
 
 /** The address of an app's icon, the file `path` among its source's: `ui://icons/<sha256>/icon.<ext>`, named for what's in it. */
 async function icon(source: Files | null, path: string): Promise<string | null> {
@@ -75,11 +76,14 @@ export async function list(env: Env, apps: Built[]): Promise<Json[]> {
   const lib = await library(env);
   const out: Json[] = lib.files.filter(([path]) => path.startsWith("client/") && loaded(path)).map(([path]) => ({ uri: `ui://ui/${lib.code}/${path}`, name: path, mimeType: kind(path) }));
   const each = await Promise.all(
-    apps.filter((app) => app.ui !== "").map((app) => {
+    apps.filter((app) => app.ui !== "").map(async (app) => {
       const id = `${app.name}@${app.code}@${env.VERSION}`;
-      let known = listings.get(id);
-      if (!known) listings.set(id, (known = listed(env, app, lib.runtime).catch((error) => (listings.delete(id), Promise.reject(error)))));
-      return known;
+      const known = listings.get(id);
+      if (known) return known;
+      const value = await listed(env, app, lib.runtime);
+      if (listings.size >= LISTINGS_MAX) listings.clear();
+      listings.set(id, value);
+      return value;
     }),
   );
   return [...out, ...each.flat()];

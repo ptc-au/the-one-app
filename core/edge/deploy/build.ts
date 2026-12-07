@@ -21,16 +21,6 @@ export type Sandboxes = {
 /** Something wrong with what's being deployed, which the person is told as it is. */
 export class Refused extends Error {}
 
-/** Whose turn it is: one build at a time, as the sandbox is one machine. */
-let turn: Promise<unknown> = Promise.resolve();
-
-/** Runs `work` once every one asked before it has ended. */
-export function alone<T>(work: () => Promise<T>): Promise<T> {
-  const mine = turn.then(work, work);
-  turn = mine.catch(() => {});
-  return mine;
-}
-
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("");
 
 /** A job's folder in the sandbox, and what runs in it. */

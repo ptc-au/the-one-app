@@ -495,18 +495,15 @@ async function webhook(request: Request, env: Env, url: URL, ctx: ExecutionConte
 /** The count of commits in a build's metadata, which only grows on main: `0.32.198+4449.03d2afd33ea1` is 4449. */
 const count = (build: string) => Number(build.split("+")[1]?.split(".")[0] ?? 0);
 
-/** The count of the network's oldest build of a client (`set_oldest_build` in Software Update), 0 for none, as it was read lately. */
-let oldest: { at: number; count: Promise<number> } | undefined;
+/** Cached minimum client build count (settled value, never a cross-request Promise). */
+let oldest: { at: number; count: number } | undefined;
 const OLDEST_KEPT = 60_000;
-function oldestBuild(env: Env): Promise<number> {
-  if (!oldest || Date.now() - oldest.at > OLDEST_KEPT) {
-    oldest = {
-      at: Date.now(),
-      // A bucket that doesn't answer refuses nobody: the servers check too.
-      count: networkApp(env, "software-update", "oldest-build").then((build) => (build ? count(build) : 0), () => 0),
-    };
-  }
-  return oldest.count;
+async function oldestBuild(env: Env): Promise<number> {
+  if (oldest && Date.now() - oldest.at <= OLDEST_KEPT) return oldest.count;
+  // Fall back to 0 on bucket errors so clients aren't locked out; servers check too.
+  const value = await networkApp(env, "software-update", "oldest-build").then((build) => (build ? count(build) : 0), () => 0);
+  oldest = { at: Date.now(), count: value };
+  return value;
 }
 
 /**
@@ -885,22 +882,9 @@ function withCookies(answer: Response, cookies: string[] = []) {
 }
 
 /**
- * What an app's page loads in the web client: `/apps/<session, signed>/<app>/<app>/<path>` is `path` among the
- * latest files of `app` that a server lists for that session's person, as the app's client has them at its own
- * address for each app (`clients/app/src/lib.rs`). An app opened for a group or the network says so after its name,
- * last part first (`notes.family.groups`).
- *
- * `<app>@<version>` in place of the second `<app>` is that version's file, which never changes, so it's kept in
- * Cloudflare's cache for whoever asked and answered from there, with no server asked, and in the browser's (`private,
- * immutable`). A page asked for by its app's name alone loads the rest by its version, as its `<base>` says.
- *
- * A file is read from a server once at a time in an isolate: the web client asks for all of a version's files as its
- * page opens (`preload` in clients/web/host.js), and the page's frame, asking for one as it's read, is answered by
- * that read.
+ * Serves an app's client files for the web client: `/apps/<session>/<host>/<app>[@<version>]/<path>`.
+ * Versioned (`<app>@<version>`) files are immutable and cached in `caches.default` per user and in the browser.
  */
-/** The apps' files this isolate is reading from a server, by where each is kept, so one asked for while it's read waits for that read (`file`). */
-const reading = new Map<string, Promise<Response>>();
-
 async function file(request: Request, env: Env, url: URL, ctx: ExecutionContext) {
   return served(request, env, url, ctx).catch((error: Error) => {
     console.log(JSON.stringify({ apps: "a page's file failed", path: url.pathname.split("/").slice(3).join("/"), error: String(error?.stack ?? error) }));
@@ -932,25 +916,18 @@ async function served(request: Request, env: Env, url: URL, ctx: ExecutionContex
   if (listed instanceof Response) return listed;
   const version = pinned ?? listed?.resources.map(({ uri }) => uri.split("/")).find(([scheme, , of]) => scheme === "ui:" && of === app)?.[3];
   if (!version) return failed(404, `There's nothing at ${where}`);
-  // Kept for whoever it was read for, as a server may answer another person otherwise.
+  // Cache per user since responses may vary by user.
   const kept = new Request(`${url.origin}/apps/${who.who}/${host}/${app}@${version}/${path.join("/")}`);
-  let loading = reading.get(kept.url);
-  if (!loading) {
-    loading = (async () => {
-      const found = await caches.default.match(kept);
-      if (found) return found;
-      const read = await ask<{ contents: { blob?: string; text?: string; mimeType: string }[] }>("resources/read", { uri: `ui://${app}/${version}/${path.join("/")}` });
-      if (read instanceof Response) return read;
-      const content = read.contents?.[0];
-      if (!content) return failed(404, `There's nothing at ${where}`);
-      const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : content.text;
-      const made = new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), "cache-control": "public, max-age=31536000, immutable" } });
-      ctx.waitUntil(caches.default.put(kept, made.clone()));
-      return made;
-    })().finally(() => reading.delete(kept.url));
-    reading.set(kept.url, loading);
+  let found = await caches.default.match(kept);
+  if (!found) {
+    const read = await ask<{ contents: { blob?: string; text?: string; mimeType: string }[] }>("resources/read", { uri: `ui://${app}/${version}/${path.join("/")}` });
+    if (read instanceof Response) return read;
+    const content = read.contents?.[0];
+    if (!content) return failed(404, `There's nothing at ${where}`);
+    const body = content.blob ? Uint8Array.from(atob(content.blob), (char) => char.charCodeAt(0)) : content.text;
+    found = new Response(body, { headers: { "content-type": content.mimeType.replace(";profile=mcp-app", ""), "cache-control": "public, max-age=31536000, immutable" } });
+    ctx.waitUntil(caches.default.put(kept, found.clone()));
   }
-  const found = (await loading).clone();
   if (!found.ok) return found;
   const headers = {
     "content-type": found.headers.get("content-type") ?? "",
