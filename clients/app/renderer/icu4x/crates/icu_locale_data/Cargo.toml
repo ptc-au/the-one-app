@@ -1,8 +1,0 @@
-[package]
-name = "icu_locale_data"
-version = "2.3.0"
-edition = "2024"
-license = "Unicode-3.0"
-
-[lib]
-path = "src/lib.rs"

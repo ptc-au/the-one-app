@@ -1074,7 +1074,6 @@ const WEB_TEXT_INK = 8
 /// Scenes whose web picture, or text, differs for a known reason that isn't a fault, by `<folder> · <scene>`, each with why.
 const WEB_DIFFERS = {
   "home-screen · Home, installing": "its toast, \"Couldn't install\", is 150 ms from gone natively, where each answer comes a round trip (LATENCY_MS) after it's asked on the page's clock, and the web answers at once with its clock stepped by hand, so it's drawn there before it fades",
-  "gallery · Fields/A date's calendar open": "its weekdays are narrow ('S'), which the browser's Intl gives and ICU4X's field sets, which stop at medium, give natively as 'Sun'",
 }
 
 // Our renderer on the web, on WebGPU, in Chrome on the machine's GPU through Vulkan (as the headless renderer draws), at a
@@ -1244,7 +1243,7 @@ const drawnTargets = await Promise.all(targets.map(async (target) => {
     // Pictures a little apart can still show different states (a spinner, an error): each word in sight on one is somewhere
     // on the other, as a person reads it. A word, whichever node or nodes it's in (a text in a line is a node of its own
     // here and part of its line there, and a name is its text's too), however it's spaced (Chrome keeps a plain space
-    // where ICU4X, as CLDR has it, puts a narrow no-break one in a time, "12:00 AM"), and anywhere in the other's tree,
+    // where CLDR puts a narrow no-break one in a time, "12:00 AM"), and anywhere in the other's tree,
     // so one at a window's edge, or under a clip only the native tree knows, isn't a difference.
     if (drawn.words && onWeb.words) {
       const bag = (words) => new Set(words.flatMap((word) => word.split(/[\s\u202f]+/).filter(Boolean)))

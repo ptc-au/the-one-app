@@ -1,7 +1,8 @@
 // What an app's page's JS has beyond the language itself: what its sandbox, QuickJS on a native host
-// (clients/app/renderer/src/js.rs), and a browser both have. That's ES2024 with ECMA-402's Intl, but DisplayNames,
-// DurationFormat, supportedValuesOf, formatRange and selectRange, which a native host's ICU4X doesn't make and
-// TypeScript's lib still declares; and the Web APIs a Worker has, the WinterTC Minimum Common API's (web-apis.d.ts),
+// (clients/app/renderer/src/js.rs), and a browser both have. That's ES2024, with an English-only Intl on a native host (clients/app/renderer/src/intl.js: lists, dates and
+// times, numbers and sizes, plurals, relative times, collation and the week's first day, no currencies, compact numbers,
+// formatToParts, DisplayNames, DurationFormat, Segmenter, supportedValuesOf, formatRange or selectRange, which
+// TypeScript's lib still declares); and the Web APIs a Worker has, the WinterTC Minimum Common API's (web-apis.d.ts),
 // but the network's: no `fetch`, `Request`, `Response`, `Headers` or `FormData`, as an app reaches the network through
 // `call()`, and no WebAssembly, which QuickJS hasn't. No `document`, `window` or other DOM API: the UI library is how an
 // app reaches its screen.

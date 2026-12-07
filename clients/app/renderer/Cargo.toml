@@ -80,16 +80,7 @@ llrt_utils = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac6
 # The host's language and time zone, which the sandbox's JS formats in.
 sys-locale = "0.3"
 iana-time-zone = "0.1"
-# Intl, as ECMA-402 says (intl.rs, intl.js), formatted by ICU4X with the data for English built in, as Boa formats
-# it: its experimental crate formats currencies, percentages and relative times, its `unstable` field set builder takes
-# ECMA-402's date options, and each time zone's rules are jiff's.
-# ICU4X 2.3, the version Parley 0.13 pins: move back to 2.4 (and its field bag in `intl::fields`) once Parley does.
-icu = { version = "~2.3", features = ["compiled_data", "unstable"] }
-icu_datetime = { version = "~2.3", features = ["unstable_jiff_0_2"] }
-icu_experimental = { version = "0.6", features = ["compiled_data"] }
-icu_provider = "~2.3"
-fixed_decimal = { version = "0.7", features = ["ryu"] }
-writeable = "0.6"
+# Intl (intl.js, English only) takes each time zone's rules from jiff.
 jiff = "0.2"
 # Its compiled modules' bytecode, kept by their address and source.
 sha2 = "0.11"

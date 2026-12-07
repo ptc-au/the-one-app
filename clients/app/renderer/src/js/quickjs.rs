@@ -1,6 +1,6 @@
 //! An app's JS, in a QuickJS sandbox of its own (rquickjs), with the Web APIs a Worker has, the WinterTC Minimum Common
 //! API's, but the network's (`fetch`): AWS LLRT's implementations of them, the sandbox's own clock, timers and
-//! `console` (`prelude.js`), and `Intl` on ICU4X (`intl.js`, `intl.rs`); core/ui/src/types/globals.d.ts says
+//! `console` (`prelude.js`), and an English `Intl` (`intl.js`, `intl.rs`); core/ui/src/types/globals.d.ts says
 //! which. It talks with its host over two channels. What it draws is the renderer's (core/ui/src/drawing-primitives/renderer.ts):
 //! `globalThis.mutations` is the host's functions it calls with each mutation of its tree, with its values as they are,
 //! never JSON, as React Native's JSI calls its host, and the UI library's `ui.event` is called the same way with each
@@ -34,7 +34,7 @@ use crate::tree::{Id, Kind, Mutation};
 /// The sandbox's own globals (`prelude.js`), with the DOM's events (`event-target-shim.js`).
 const PRELUDE: &str = include_str!("../prelude.js");
 const EVENT_TARGET_SHIM: &str = include_str!("../event-target-shim.js");
-/// Intl, as ECMA-402 says, on what intl.rs formats with.
+/// An English-only `Intl`, with the time zones intl.rs gives it.
 const INTL: &str = include_str!("../intl.js");
 
 /// The Web APIs that are LLRT's, as its own runtime adds them to a context.
