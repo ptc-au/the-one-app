@@ -77,13 +77,20 @@ export async function putIf(
   else if (options.onlyIf?.etagMatches) headers["if-match"] = `"${options.onlyIf.etagMatches.replace(/^"|"$/g, "")}"`;
   if (options.httpMetadata?.contentType) headers["content-type"] = options.httpMetadata.contentType;
   if (body instanceof ReadableStream) {
-    headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
-    if (options.size !== undefined) headers["content-length"] = String(options.size);
-    const signed = await bucket(env).sign(blob(env, key), { method: "PUT", headers });
-    const wrote = await fetch(signed.url, { method: "PUT", headers: signed.headers, body });
-    if (wrote.status === 412) return null;
-    if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
-    return { key, size: options.size ?? 0, etag: tagOf(wrote.headers.get("etag")), httpMetadata: options.httpMetadata ?? {} };
+    if (options.size === undefined) {
+      body = new Uint8Array(await new Response(body).arrayBuffer());
+    } else {
+      headers["x-amz-content-sha256"] = "UNSIGNED-PAYLOAD";
+      headers["content-length"] = String(options.size);
+      const signed = await bucket(env).sign(blob(env, key), { method: "PUT", headers });
+      const fixed = new FixedLengthStream(options.size);
+      const piped = body.pipeTo(fixed.writable);
+      const wrote = await fetch(signed.url, { method: "PUT", headers: signed.headers, body: fixed.readable });
+      await piped.catch(() => {});
+      if (wrote.status === 412) return null;
+      if (!wrote.ok) throw new Error(`The bucket answered ${wrote.status} for ${key}`);
+      return { key, size: options.size, etag: tagOf(wrote.headers.get("etag")), httpMetadata: options.httpMetadata ?? {} };
+    }
   }
   const wrote = await bucket(env).fetch(blob(env, key), { method: "PUT", body, headers });
   if (wrote.status === 412) return null;
