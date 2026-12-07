@@ -53,11 +53,11 @@ export type Sql = { exec(query: string, ...bindings: unknown[]): Record<string, 
 
 /** The migrations of an `encryption` database, one per owner: the Rust's, exactly, so its rows move in as they are. */
 export const SCHEMA = [
-  `create table key (id integer primary key check (id = 1), "check" text not null, name text)`,
-  "create table devices (device text primary key, name text not null, slot text not null)",
-  "create table asking (device text primary key, name text not null, x_wing text)",
-  "create table owners (who text primary key, slot text not null)",
-  "create table encrypted (artifact text primary key)",
+  `create table if not exists key (id integer primary key check (id = 1), "check" text not null, name text)`,
+  "create table if not exists devices (device text primary key, name text not null, slot text not null)",
+  "create table if not exists asking (device text primary key, name text not null, x_wing text)",
+  "create table if not exists owners (who text primary key, slot text not null)",
+  "create table if not exists encrypted (artifact text primary key)",
   "alter table key add column x_wing text",
   "alter table key add column signer text",
 ];

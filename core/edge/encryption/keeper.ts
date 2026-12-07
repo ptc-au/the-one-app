@@ -29,9 +29,12 @@ export class Encryption extends DurableObject<Env> {
     const { sql } = this.ctx.storage;
     sql.exec("create table if not exists migrations_ran (ran integer not null)");
     const ran = (sql.exec("select ran from migrations_ran").toArray()[0]?.ran as number | undefined) ?? 0;
-    if (ran >= SCHEMA.length) return;
+    const hasKey = sql.exec("select 1 from sqlite_schema where type = 'table' and name = 'key'").toArray().length > 0;
+    if (ran >= SCHEMA.length && hasKey) return;
+    // Empty databases moved in from servers can carry a non-zero `migrations_ran` without base tables; start from 0 if `key` is missing.
+    const start = hasKey ? ran : 0;
     this.ctx.storage.transactionSync(() => {
-      for (const migration of SCHEMA.slice(ran)) sql.exec(migration);
+      for (const migration of SCHEMA.slice(start)) sql.exec(migration);
       sql.exec("delete from migrations_ran");
       sql.exec("insert into migrations_ran values (?)", SCHEMA.length);
     });
@@ -93,8 +96,10 @@ export class Encryption extends DurableObject<Env> {
   }
 
   /** A message of a move of this owner's database from the bucket (`apps_move_data`), which is taken in as an Actor's is (`actor/move.js`). */
-  move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
-    return moved(this.env, this.ctx.storage, this.#snapshots, "encryption", message);
+  async move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
+    const answer = await moved(this.env, this.ctx.storage, this.#snapshots, "encryption", message);
+    if (message.op === "restore" || message.op === "finish") this.#migrate();
+    return answer;
   }
 
   /** Its snapshot where it's due. */

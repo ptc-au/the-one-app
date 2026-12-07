@@ -12,25 +12,25 @@ export const statusError = (code: string, reason: string, why: string) => new Fa
 
 /** The migrations of a Vault's database: the server's, exactly, so its rows move in as they are. */
 export const SCHEMA = [
-  `create table items (
+  `create table if not exists items (
       id text primary key, name text not null, kind text not null, type text, app text, hosts text not null, access text not null,
       oauth text, status text, added text, asked_away text, changed integer not null, deleted integer
     ) without rowid`,
-  "create unique index items_name on items (name collate nocase) where deleted is null",
-  `create table fields (
+  "create unique index if not exists items_name on items (name collate nocase) where deleted is null",
+  `create table if not exists fields (
       item text not null, name text not null, secret integer not null, value text, sealed text, length integer, sha256 text,
       position integer not null, primary key (item, name)
     ) without rowid`,
-  "create table contents (item text not null, name text not null, key text not null, size integer not null, at integer not null, primary key (item, name)) without rowid",
-  `create table requests (
+  "create table if not exists contents (item text not null, name text not null, key text not null, size integer not null, at integer not null, primary key (item, name)) without rowid",
+  `create table if not exists requests (
       id text primary key, title text not null, fields text not null, hosts text not null, app text, type text, by text, why text,
       state text not null, at integer not null, item text
     ) without rowid`,
-  `create table sign_ins (
+  `create table if not exists sign_ins (
       state text primary key, verifier text not null, service text not null, app text not null, item text not null, at integer not null,
       began text not null, apps text not null, ended text, ending text, browser text, finishing integer, kept text
     ) without rowid`,
-  `create table handles (
+  `create table if not exists handles (
       id text primary key, item text, field text, site text, value text, by text, at integer not null, expires integer not null,
       used integer, used_by text
     ) without rowid`,
