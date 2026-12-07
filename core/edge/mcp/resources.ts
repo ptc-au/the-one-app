@@ -54,6 +54,13 @@ async function listed(env: Env, app: Built, runtime: number | null): Promise<Jso
     if (path === "client/index.html") {
       const meta: Json = { trusted: app.trusted, runtimeVersion: runtime };
       if (typeof first?.category === "string") meta.category = first.category;
+      // Its menu bar extra (`menuBarExtra`): a computer's client puts its one-colour icon in the menu bar, the
+      // notification area or a panel, and opens this page under it.
+      const extra = app.described?.app.menuBarExtra;
+      if (typeof extra?.icon === "string" && !extra.icon.includes("..")) {
+        const data = (await sourceOf(env, app, extra.icon))?.[extra.icon];
+        if (data) meta.menuBarExtra = { icon: `data:${kind(extra.icon)};base64,${data.toBase64()}` };
+      }
       const src = app.icon ?? null;
       out.push({ uri, name: app.described?.app.title, mimeType: kind(path), icons: src ? [{ src }] : [], _meta: meta });
     } else {
