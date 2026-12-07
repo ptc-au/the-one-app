@@ -25,6 +25,7 @@ export { AppActor, Platform } from "./actor/actor.ts";
 export { Encryption } from "./encryption/keeper.ts";
 export { Permissions } from "./permissions/permissions.ts";
 export { SoftDelete } from "./soft-delete/soft-delete.ts";
+export { Deploy } from "./deploy/deploy.ts";
 
 /** What `edge.js` gives the edge beside what `wrangler.jsonc` says (`worker-configuration.d.ts`). */
 declare global {
@@ -49,6 +50,8 @@ declare global {
     LINK: DurableObjectNamespace<import("./relay/link.ts").DeviceLink>;
     /** Each owner's encryption bookkeeping (`encryption/keeper.ts`). */
     ENCRYPTION: DurableObjectNamespace<import("./encryption/keeper.ts").Encryption>;
+    /** The apps the network has deployed, as the edge knows them (`deploy/deploy.ts`). */
+    DEPLOY: DurableObjectNamespace<import("./deploy/deploy.ts").Deploy>;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
     /** The network's relay tunnel's token, which the server running the relay runs its connector with

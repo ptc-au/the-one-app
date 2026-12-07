@@ -11,6 +11,7 @@
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { forward } from "../origin.ts";
 import { getKept, putKept } from "../network.ts";
+import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
 import FACET from "./facet.dynamic.js";
 import { takeMove } from "./move.js";
 import MOVE from "./move.js" with { type: "text" };
@@ -294,7 +295,7 @@ export class AppActor extends DurableObject<Env> {
     return (this.ctx.exports as unknown as { Platform(options: { props: Whose }): Fetcher }).Platform({ props: whose });
   }
 
-  /** The app's code at `code` in its facet, loaded from the server's build of it where this Worker hasn't it. */
+  /** The app's code at `code` in its facet, loaded from where its build is kept where this Worker hasn't it. */
   #facet(app: string, code: string, whose: Whose): Facet {
     // The edge's own modules are in its id, so a new edge loads them anew.
     const id = `${app}@${code}@${this.env.VERSION}`;
@@ -303,7 +304,7 @@ export class AppActor extends DurableObject<Env> {
       // `AsyncLocalStorage`, by which `one.js` finds the call whose code runs (`facet.dynamic.js`).
       compatibilityFlags: ["nodejs_als"],
       mainModule: "facet.js",
-      modules: { "facet.js": FACET, one: { js: ONE }, move: { js: MOVE }, ...(await this.#built(whose)) },
+      modules: { "facet.js": FACET, one: { js: ONE }, move: { js: MOVE }, ...(await this.#built(app, whose)) },
       // It reaches the internet only through `env.FETCH`, the server's, which adds a Vault item's secret.
       globalOutbound: null,
     }));
@@ -315,17 +316,16 @@ export class AppActor extends DurableObject<Env> {
     return this.ctx.facets.get(FACET_NAME, () => ({ class: worker.getDurableObjectClass("App") })) as unknown as Facet;
   }
 
-  /** The app's server code as the server built it (`one/built`): its bundle's modules, beside `one`, which a module
-   * imports by a name resolved from its own folder (`server/`'s files are at the root, as `index.js`). */
-  async #built(whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
-    const { files } = (await asked(this.env, "one/built", {}, whose)) as { files: Record<string, string> };
-    const modules: Record<string, string | { wasm: ArrayBuffer }> = {};
-    for (const [path, base64] of Object.entries(files)) {
-      const bytes = Uint8Array.fromBase64(base64);
-      if (path.endsWith(".wasm")) modules[path.replace(/^server\//, "")] = { wasm: bytes.buffer as ArrayBuffer };
-      else if (path === "server/index.ts") modules["index.js"] = new TextDecoder().decode(bytes);
-    }
-    return modules;
+  /** The app's server code as its deploy kept it in the bucket (`deploy/code.ts`), else as a server built it (`one/built`, for an app
+   * whose build isn't kept yet): its bundle's modules, beside `one`, which a module imports by a name resolved from its own
+   * folder (`server/`'s files are at the root, as `index.js`). */
+  async #built(app: string, whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
+    const owner = await ownerOf(this.env, app);
+    const code = owner ? (await listing(this.env, owner, app))?.code : undefined;
+    const files = owner && code ? await build(this.env, owner, app, code) : null;
+    if (files) return moduled(files);
+    const { files: served } = (await asked(this.env, "one/built", {}, whose)) as { files: Record<string, string> };
+    return moduled(Object.fromEntries(Object.entries(served).map(([path, base64]) => [path, Uint8Array.fromBase64(base64)])));
   }
 }
 

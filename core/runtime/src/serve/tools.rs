@@ -50,7 +50,10 @@ impl Server {
             "search" => {
                 let limit = args["limit"].as_u64().unwrap_or(8) as usize;
                 let seen = self.seen(who.subject.as_deref()).await;
-                mcp::answered(json!({ "text": self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode, &seen) }))
+                match self.search_run(args["query"].as_str().unwrap_or_default(), limit, who, mode, &seen).await {
+                    Ok(text) => mcp::answered(json!({ "text": text })),
+                    Err(why) => refused(why),
+                }
             }
             "deploy" => match self.deploy_tool(args["name"].as_str().unwrap_or_default(), args, who).await {
                 Ok(answer) => mcp::answered(answer),
@@ -115,10 +118,13 @@ impl Server {
                 Err(why) => refused(why),
             },
             "call" => self.code_calls(&args["calls"], who).await,
-            "skills" => match self.skills_run(args, &self.seen(who.subject.as_deref()).await) {
-                Ok(answer) => mcp::answered(answer),
-                Err(why) => refused(why),
-            },
+            "skills" => {
+                let seen = self.seen(who.subject.as_deref()).await;
+                match self.at_edge("/network/skills", json!({ "inputs": args, "seen": seen.keys().collect::<Vec<_>>() })).await {
+                    Ok(answer) => mcp::answered(answer),
+                    Err(why) => refused(why),
+                }
+            }
             "agent_files" => mcp::answered(self.agent_files(who).await),
             "events_read" => match self.events_read(args["id"].as_str().unwrap_or_default(), who).await {
                 Ok(answer) => mcp::answered(answer),

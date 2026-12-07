@@ -159,6 +159,10 @@ if (what !== "pages") {
   await $`bun install --frozen-lockfile && bun build.js`.cwd(`${root}/core/ui`).quiet();
   if (what === "dev") symlinkSync(`${root}/core/ui/dist/client`, `${web}/ui/client`);
   else cpSync(`${root}/core/ui/dist/client`, `${web}/ui/client`, { recursive: true });
+  // The UI library's skills (`ui`, and Solid's and `design` beneath it), which the network's skills include (`deploy/deploy.ts`).
+  const skills = {};
+  for (const file of new Glob("{SKILL.md,skills/**/*}").scanSync({ cwd: `${root}/core/ui/dist`, onlyFiles: true })) skills[file] = await Bun.file(`${root}/core/ui/dist/${file}`).text();
+  await Bun.write(`${web}/ui/skills.json`, JSON.stringify(skills));
   // The renderer's frame, with the renderer built for it as WebAssembly.
   await $`bun build.js ${web}/renderer ${web}/ui/client`.cwd(`${root}/clients/web/renderer`).quiet();
 }

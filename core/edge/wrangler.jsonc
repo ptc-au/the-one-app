@@ -26,7 +26,8 @@
       { "name": "LINK", "class_name": "DeviceLink" },
       { "name": "ENCRYPTION", "class_name": "Encryption" },
       { "name": "PERMISSIONS", "class_name": "Permissions" },
-      { "name": "SOFT_DELETE", "class_name": "SoftDelete" }
+      { "name": "SOFT_DELETE", "class_name": "SoftDelete" },
+      { "name": "DEPLOY", "class_name": "Deploy" }
     ],
     "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
   },
@@ -41,7 +42,8 @@
     { "tag": "v8", "new_sqlite_classes": ["Relay"] },
     { "tag": "v9", "new_sqlite_classes": ["DeviceLink"] },
     { "tag": "v10", "new_sqlite_classes": ["Encryption"] },
-    { "tag": "v11", "new_sqlite_classes": ["Permissions", "SoftDelete"] }
+    { "tag": "v11", "new_sqlite_classes": ["Permissions", "SoftDelete"] },
+    { "tag": "v11-deploy", "new_sqlite_classes": ["Deploy"] }
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
