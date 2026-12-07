@@ -193,6 +193,16 @@ pub(crate) fn background(request: &Value) -> bool {
     request["params"]["_meta"]["background"] == true
 }
 
+/// Whether the edge's front door takes `request`: MCP's own methods, but not a server's (`events/*`, `one/*`) or one
+/// for a server it names.
+fn fronted(request: &Value) -> bool {
+    !request["params"]["_meta"]["server"].is_string()
+        && matches!(
+            request["method"].as_str(),
+            Some("initialize" | "server/discover" | "tools/list" | "tools/call" | "tasks/get" | "tasks/update" | "tasks/cancel" | "resources/list" | "resources/read")
+        )
+}
+
 impl Client {
     /// The edge said the network is asleep: nothing asked in the background is asked of it until its person asks
     /// something, and the relay isn't connected to meanwhile, as iroh would try it again every few seconds, which the
@@ -434,6 +444,18 @@ impl Client {
         // A server that went away after it was asked is asked again elsewhere only for what only reads: anything
         // else it may have done.
         let request = async {
+            // The edge's front door answers what it can itself, and hands a server the rest, so a call is asked of it
+            // first. A device it can't reach asks a server over iroh, as one on the same network as its server does.
+            if let Some(request) = said.as_ref().filter(|request| fronted(request)) {
+                match self.held(request.to_string().as_bytes()).await {
+                    Ok(response) => {
+                        *reached.lock().expect("no ask panics") = "edge";
+                        return Ok(response);
+                    }
+                    Err(why) if is_asleep(&why) || is_waking(&why) => return Err(why),
+                    Err(_) => {}
+                }
+            }
             let mut stopped = false;
             for _ in 0..2 {
                 let open = match self.reached().await {
