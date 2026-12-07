@@ -20,7 +20,8 @@
       { "name": "UPDATER", "class_name": "NetworkUpdater" },
       { "name": "SEEN", "class_name": "Seen" },
       { "name": "PRESENCE", "class_name": "Presence" },
-      { "name": "ACTORS", "class_name": "AppActor" }
+      { "name": "ACTORS", "class_name": "AppActor" },
+      { "name": "RELAY", "class_name": "Relay" }
     ],
     "code_update_strategy": { "mode": "deferred", "max_delay": 5 }
   },
@@ -31,7 +32,8 @@
     { "tag": "v4", "new_sqlite_classes": ["Writes"] },
     { "tag": "v5", "deleted_classes": ["Writes"] },
     { "tag": "v6", "deleted_classes": ["Changes"] },
-    { "tag": "v7", "new_sqlite_classes": ["AppActor"] }
+    { "tag": "v7", "new_sqlite_classes": ["AppActor"] },
+    { "tag": "v8", "new_sqlite_classes": ["Relay"] }
   ],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
   // TUNNEL_TOKEN and RELAY_TOKEN the network's tunnels', which `deployer/deploy.ts` gives it (`origin.ts`, `relay/relay.ts`). `wrangler dev` takes them from its environment.

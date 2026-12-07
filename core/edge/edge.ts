@@ -18,6 +18,7 @@ import { durable } from "./durable.ts";
 export { Network, Own } from "./network.ts";
 export { NetworkUpdater } from "./updater/updater.ts";
 export { Presence } from "./relay/presence.ts";
+export { Relay } from "./relay/forward.ts";
 export { Seen } from "./mcp/seen.ts";
 export { AppActor, Platform } from "./actor/actor.ts";
 
@@ -39,6 +40,7 @@ declare global {
     TUNNEL_TOKEN: string;
     /** Who's here (`relay/presence.ts`). */
     PRESENCE: DurableObjectNamespace<import("./relay/presence.ts").Presence>;
+    RELAY: DurableObjectNamespace<import("./relay/forward.ts").Relay>;
     /** Where the edge passes the network's relay on to: its relay tunnel's hostname, as `deployer/deploy.ts` names it (`relay/relay.ts`). */
     RELAY_ORIGIN: string;
     /** The network's relay tunnel's token, which the server running the relay runs its connector with

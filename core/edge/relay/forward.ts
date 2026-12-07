@@ -1,0 +1,225 @@
+// The network's relay as a Durable Object: iroh's relay protocol (`iroh-relay`'s `protos/`, version 1 and 2), spoken over
+// hibernatable WebSockets, so devices that can't reach each other directly still do (`core/client/src/transport.rs`).
+//
+// One object for the network: a device's socket stays open and hibernates between frames, and a datagram one device
+// sends to another is passed on to the other's socket as it comes, with only its frame type and key changed.
+//
+// A device reaches it at `/relay?relay=edge` (`relay.ts`), where iroh's client dials `/relay` of the relay URL it's
+// given, with the query kept. Whoever connects proves it holds its endpoint's key by iroh's challenge, and the network
+// admits it by the token it shows (`admits`), as the network's own relay does (`/relay/admits`), so a datagram goes only
+// between the network's own, which are also the devices that say here which are connected (`Presence.relayed`).
+import { DurableObject } from "cloudflare:workers";
+import { blake3 } from "@noble/hashes/blake3.js";
+import { hex } from "../ask.ts";
+import { durable } from "../durable.ts";
+import { admits } from "../network.ts";
+
+/** What each of iroh's frames starts with, its type (`FrameType`, as a one-byte QUIC varint). */
+const SERVER_CHALLENGE = 0;
+const CLIENT_AUTH = 1;
+const SERVER_CONFIRMS_AUTH = 2;
+const SERVER_DENIES_AUTH = 3;
+const CLIENT_TO_RELAY_DATAGRAM = 4;
+const CLIENT_TO_RELAY_DATAGRAM_BATCH = 5;
+const RELAY_TO_CLIENT_DATAGRAM = 6;
+const RELAY_TO_CLIENT_DATAGRAM_BATCH = 7;
+const ENDPOINT_GONE = 8;
+const PING = 9;
+const PONG = 10;
+const STATUS = 13;
+/** `Status::SameEndpointIdConnected`, which a version 2 client is told as another connects with its key. */
+const SAME_ENDPOINT_ID_CONNECTED = 1;
+
+/** The largest frame iroh sends: a datagram of at most 64 KiB, its type and key (`MAX_PACKET_SIZE`). */
+const MAX_FRAME = 64 * 1024 + 64;
+/** How often a connection is looked at: iroh's client pings every 15 to 20 s (`PING_INTERVAL`), so two quiet intervals is a connection gone. */
+const LOOK = 30_000;
+/** How many endpoints a connection may have sent to, which are told as it ends: what a socket's attachment holds. */
+const PEERS = 30;
+
+/** What a socket's attachment keeps through hibernation: where its handshake is, and who it is once it's through. */
+type Attached =
+  | { state: "challenge"; challenge: string; token: string | null; version: 1 | 2 }
+  | { state: "open"; key: string; device: string | null; tools: boolean | undefined; until: number | undefined; version: 1 | 2; peers: string[] };
+
+const frame = (type: number, ...parts: Uint8Array[]) => {
+  const out = new Uint8Array(1 + parts.reduce((total, part) => total + part.length, 0));
+  out[0] = type;
+  let at = 1;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+};
+
+/** What iroh signs of a challenge: `blake3::derive_key("iroh-relay handshake v1 challenge signature", challenge)`. */
+const signed = (challenge: Uint8Array) => blake3(challenge, { context: new TextEncoder().encode("iroh-relay handshake v1 challenge signature") });
+
+export class Relay extends DurableObject<Env> {
+  /** The open sockets by their endpoint's key, made again from their attachments as this wakes. */
+  open: Map<string, WebSocket> | undefined;
+  /** When each socket last said anything, since this woke. */
+  heard = new WeakMap<WebSocket, number>();
+
+  async fetch(request: Request) {
+    const offered = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((one) => one.trim());
+    const version = offered.includes("iroh-relay-v2") ? 2 : offered.includes("iroh-relay-v1") ? 1 : 0;
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket" || !version) return new Response("The relay is spoken over a WebSocket, as iroh-relay-v1 or v2", { status: 426 });
+    const url = new URL(request.url);
+    const bearer = /^Bearer (.+)$/.exec(request.headers.get("authorization") ?? "")?.[1];
+    const token = bearer ?? url.searchParams.get("token");
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server);
+    const challenge = crypto.getRandomValues(new Uint8Array(16));
+    server.serializeAttachment({ state: "challenge", challenge: hex.encode(challenge), token, version } satisfies Attached);
+    server.send(frame(SERVER_CHALLENGE, challenge));
+    return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": `iroh-relay-v${version}` } });
+  }
+
+  async webSocketMessage(socket: WebSocket, message: string | ArrayBuffer) {
+    this.heard.set(socket, Date.now());
+    if (typeof message === "string" || message.byteLength > MAX_FRAME || message.byteLength < 1) return socket.close(1003, "A frame is binary and at most 64 KiB");
+    const bytes = new Uint8Array(message);
+    const attached = socket.deserializeAttachment() as Attached | null;
+    if (attached?.state === "challenge") return this.authenticate(socket, attached, bytes);
+    if (attached?.state !== "open") return socket.close(1002, "No handshake");
+    switch (bytes[0]) {
+      case CLIENT_TO_RELAY_DATAGRAM:
+      case CLIENT_TO_RELAY_DATAGRAM_BATCH: {
+        if (bytes.length < 1 + 32 + 1) return socket.close(1002, "A datagram frame is too short");
+        const to = hex.encode(bytes.subarray(1, 33));
+        const peer = (await this.sockets()).get(to);
+        if (!peer || peer.readyState !== WebSocket.OPEN) return;
+        // The frame is passed on as it came, with its type and whom it's from: ECN, segment size and contents as they are.
+        const out = bytes.slice();
+        out[0] = bytes[0] === CLIENT_TO_RELAY_DATAGRAM ? RELAY_TO_CLIENT_DATAGRAM : RELAY_TO_CLIENT_DATAGRAM_BATCH;
+        out.set(hex.decode(attached.key), 1);
+        peer.send(out);
+        if (!attached.peers.includes(to) && attached.peers.length < PEERS) socket.serializeAttachment({ ...attached, peers: [...attached.peers, to] } satisfies Attached);
+        return;
+      }
+      case PING:
+        if (bytes.length === 9) socket.send(frame(PONG, bytes.subarray(1)));
+        return;
+      case PONG:
+        return;
+      default:
+        return socket.close(1002, "Unknown frame");
+    }
+  }
+
+  /** The client's answer to the challenge: it holds its endpoint's key, and the network admits it. */
+  async authenticate(socket: WebSocket, attached: Extract<Attached, { state: "challenge" }>, bytes: Uint8Array) {
+    const deny = (reason: string) => {
+      const why = new TextEncoder().encode(reason);
+      socket.send(frame(SERVER_DENIES_AUTH, new Uint8Array([why.length]), why));
+      socket.close(1008, reason);
+    };
+    // `ClientAuth`: its type, the key, and the signature as postcard's bytes (a length, 64, and the signature).
+    if (bytes[0] !== CLIENT_AUTH || bytes.length !== 1 + 32 + 1 + 64 || bytes[33] !== 64) return deny("signature invalid");
+    const key = bytes.subarray(1, 33);
+    const verified = await crypto.subtle
+      .importKey("raw", key, "Ed25519", false, ["verify"])
+      .then((verifying) => crypto.subtle.verify("Ed25519", verifying, bytes.subarray(34), signed(hex.decode(attached.challenge))))
+      .catch(() => false);
+    if (!verified) return deny("signature invalid");
+    const endpoint = hex.encode(key);
+    const admitted = await admits(this.env, endpoint, attached.token);
+    if (!admitted) return deny("This network doesn't know you");
+    // A run of a client is for the device its token names, and a server for itself, which isn't a device.
+    const shown = (attached.token ?? "").split(".");
+    const device = admitted.until === undefined ? null : (shown[1] ?? endpoint);
+    const tools = admitted.until === undefined ? undefined : shown[3] === "tools";
+    const sockets = await this.sockets();
+    const before = sockets.get(endpoint);
+    if (before && before !== socket) {
+      // Another connection holds this key: it's told so, and ends, as iroh's relay does.
+      const was = before.deserializeAttachment() as Attached;
+      if (was.state === "open" && was.version === 2) before.send(frame(STATUS, new Uint8Array([SAME_ENDPOINT_ID_CONNECTED])));
+      sockets.delete(endpoint);
+      before.close(1000, "Another endpoint connected with the same endpoint id");
+    }
+    socket.serializeAttachment({ state: "open", key: endpoint, device, tools, until: admitted.until, version: attached.version, peers: [] } satisfies Attached);
+    sockets.set(endpoint, socket);
+    socket.send(frame(SERVER_CONFIRMS_AUTH));
+    // In Telemetry as a span of its own: who connects, so a device that's relayed here is told from one that isn't.
+    console.log(JSON.stringify({ telemetry: { name: "edge relay connected", start: Date.now(), end: Date.now(), attributes: { "one.run": endpoint, ...(device && { "one.device": device }) } } }));
+    await this.look(true);
+  }
+
+  async webSocketClose(socket: WebSocket) {
+    await this.gone(socket);
+  }
+
+  async webSocketError(socket: WebSocket) {
+    await this.gone(socket);
+  }
+
+  /** `socket` ended: whoever it sent to is told it's gone, and the network's `Presence` is told who's connected. */
+  async gone(socket: WebSocket) {
+    const attached = socket.deserializeAttachment() as Attached | null;
+    if (attached?.state !== "open") return;
+    const sockets = await this.sockets();
+    if (sockets.get(attached.key) === socket) sockets.delete(attached.key);
+    else return;
+    const gone = frame(ENDPOINT_GONE, hex.decode(attached.key));
+    for (const peer of attached.peers) {
+      const other = sockets.get(peer);
+      if (other?.readyState === WebSocket.OPEN) other.send(gone);
+    }
+    await this.report();
+  }
+
+  /** The open sockets by their endpoint's key. */
+  async sockets() {
+    if (!this.open) {
+      this.open = new Map();
+      for (const socket of this.ctx.getWebSockets()) {
+        const attached = socket.deserializeAttachment() as Attached | null;
+        if (attached?.state === "open" && socket.readyState === WebSocket.OPEN) this.open.set(attached.key, socket);
+      }
+    }
+    return this.open;
+  }
+
+  /** Tells `Presence` which devices are connected here, and sets the next look. */
+  async look(report: boolean) {
+    if (report) await this.report();
+    await this.ctx.storage.setAlarm(Date.now() + LOOK);
+  }
+
+  /** The devices connected here, by the runs of each that answers its own tools, as a server says what its relay has (`Presence.connected`). */
+  async report() {
+    const devices: Record<string, string[]> = {};
+    for (const [key, socket] of await this.sockets()) {
+      const attached = socket.deserializeAttachment() as Attached;
+      if (attached.state !== "open" || attached.device === null) continue;
+      const runs = (devices[attached.device] ??= []);
+      if (attached.tools !== false) runs.push(key);
+    }
+    await durable(this.env.PRESENCE, "network", (presence) => presence.relayed(devices));
+  }
+
+  /** Closes a connection that's quiet for two of iroh's ping intervals, and one whose token ended, as the network's relay does. */
+  async alarm() {
+    const now = Date.now();
+    let closed = false;
+    for (const socket of this.ctx.getWebSockets()) {
+      const attached = socket.deserializeAttachment() as Attached | null;
+      const last = this.heard.get(socket);
+      if (last === undefined) this.heard.set(socket, now);
+      const quiet = last !== undefined && now - last > 2 * LOOK;
+      const ended = attached?.state === "open" && attached.until !== undefined && attached.until <= now;
+      // One that never finished its handshake is closed at the next look.
+      const unfinished = attached?.state === "challenge" && last !== undefined && now - last > LOOK;
+      if (socket.readyState === WebSocket.OPEN && (quiet || ended || unfinished)) {
+        socket.close(1001, ended ? "Its token ended" : "Quiet");
+        await this.gone(socket);
+        closed = true;
+      }
+    }
+    if (closed) await this.report();
+    if (this.ctx.getWebSockets().length) await this.ctx.storage.setAlarm(now + LOOK);
+  }
+}

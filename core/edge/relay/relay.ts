@@ -49,6 +49,12 @@ export default {
     // tunnel (`core/runtime/src/serve/tunnel.rs`), or in the Cloudflare server's container where it runs it
     // (`origin.ts`'s `inside`): passed on as they are, a WebSocket's frames too, which the edge
     // doesn't touch.
+    // `?relay=edge` is the edge's own relay (`forward.ts`), a Durable Object, which iroh's client reaches as it keeps the
+    // query of the relay URL it's given.
+    if (url.searchParams.get("relay") === "edge") {
+      if (url.pathname === "/ping") return new Response(null, { headers: { "access-control-allow-origin": "*" } });
+      if (url.pathname === "/relay") return durable(env.RELAY, "network", (relay) => relay.fetch(request), { repeat: false });
+    }
     if (url.pathname === "/relay" || url.pathname === "/ping") {
       // Who's asking, so a client that connects again and again names itself: all the edge knows of one before iroh's own handshake.
       const attributes = Object.fromEntries(Object.entries({ "user_agent.original": request.headers.get("user-agent")?.slice(0, 200), "client.address": request.headers.get("cf-connecting-ip") }).filter(([, value]) => value));

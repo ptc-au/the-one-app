@@ -13,6 +13,16 @@ export const assumptions = [
     says: "A Durable Object's facet (`ctx.facets.get(name, callback)`) is a Durable Object of a Dynamic Worker's class with a SQLite database of its own, kept under its name: it keeps running the class it started with until `ctx.facets.abort(name)`, after which `get` starts it again, with any class, on the same database. A facet can't set an alarm (\"Facets currently cannot set alarms\", workerd, 7 Dec 2026).",
     doc: "https://developers.cloudflare.com/dynamic-workers/usage/durable-object-facets/",
     rulesOut: "an app's new build running on the Actor's data while its old one still runs there (`AppActor` aborts the facet on a new build), and an app's alarm being lost (its code sets `AppActor`'s own, through an `RpcTarget` each call brings)",
+    id: "do-websocket-hibernation",
+    says: "A Durable Object that accepted a WebSocket with `acceptWebSocket` may be evicted from memory while it stays open, and a message on it runs the handler on a new instance whose in-memory state is gone: what survives is `serializeAttachment` (at most 2048 bytes), `getWebSockets()` and storage. A WebSocket whose object is reset ends, and `webSocketClose` may not run for it.",
+    doc: "https://developers.cloudflare.com/durable-objects/best-practices/websockets/#websocket-hibernation-api",
+    rulesOut: "the edge's relay (`relay/forward.ts`) keeping who's connected, or a handshake's challenge, anywhere but in sockets' attachments, so a datagram is forwarded, and a device is reported, after the object woke; and a device whose socket the object missed the end of staying connected past two quiet intervals",
+  },
+  {
+    id: "iroh-relay-protocol",
+    says: "iroh's relay client dials `/relay` of the relay URL it's given with the URL's query kept, offers `Sec-WebSocket-Protocol: iroh-relay-v1, iroh-relay-v2`, sends its token as `Authorization: Bearer`, answers a challenge with its key's Ed25519 signature of blake3 `derive_key(\"iroh-relay handshake v1 challenge signature\", challenge)`, and pings every 15 to 20 s; frames are binary, a QUIC varint type then the payload.",
+    doc: "https://docs.rs/iroh-relay/1.4.1/iroh_relay/protos/",
+    rulesOut: "the edge's relay (`relay/forward.ts`) speaking a protocol another version of iroh-relay doesn't: the version in `Cargo.lock` is the one it's written against",
   },
   {
     id: "do-websocket-auto-response",

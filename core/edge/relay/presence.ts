@@ -95,6 +95,8 @@ function told(name: string, attributes: Record<string, string | number | boolean
 export class Presence extends DurableObject<Env> {
   /** The runs of clients connected to the network's relay, by the device each is for, as the server running it last said. */
   devices = new Map<string, string[]>();
+  /** The runs of clients connected to the edge's own relay (`forward.ts`), by the device each is for, as it last said. */
+  via = new Map<string, string[]>();
   /** Whether the Cloudflare server's Durable Object has looked here, so it's made where it should be (`worker.ts`'s `object`), and may be told. */
   cloudflare = false;
   /** When the edge last answered each server whose WebSocket ended without its saying it's stopping (`KEEPALIVE`). */
@@ -105,6 +107,7 @@ export class Presence extends DurableObject<Env> {
     ctx.waitUntil(this.sealing().catch((error) => console.log(JSON.stringify({ presence: "environment not sealed yet", error: String(error) }))));
     ctx.blockConcurrencyWhile(async () => {
       this.devices = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("devices")) ?? {}));
+      this.via = new Map(Object.entries((await ctx.storage.get<Record<string, string[]>>("via")) ?? {}));
       this.cloudflare = (await ctx.storage.get<boolean>("cloudflare")) ?? false;
       // A server's `ping` is answered without waking this object (`KEEPALIVE`).
       ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -187,7 +190,7 @@ export class Presence extends DurableObject<Env> {
   /** What every server is told, as each answer to what it says and whenever any of it changes (`push`). */
   async told() {
     const [said, moved, relay, active] = await Promise.all([this.ctx.storage.get<string>("update"), this.ctx.storage.get<number>("moved"), this.ctx.storage.get<string>("relay"), this.current()]);
-    return { update: said ?? null, moved: moved ?? 0, relay: relay ?? null, active, devices: Object.fromEntries(this.devices) };
+    return { update: said ?? null, moved: moved ?? 0, relay: relay ?? null, active, devices: Object.fromEntries(this.connectedDevices()) };
   }
 
   /** Tells every server with a WebSocket here what's changed (`told`). */
@@ -274,6 +277,25 @@ export class Presence extends DurableObject<Env> {
     told("active server moved", { "one.epoch": now.epoch, ...(now.key && { "one.server": now.key }), ...(was.key && { "one.was": was.key }) });
     await this.seen(true);
     return now;
+  }
+
+  /** The devices connected to either relay, with the runs of each. */
+  connectedDevices() {
+    const all = new Map(this.devices);
+    for (const [device, runs] of this.via) all.set(device, [...new Set([...(all.get(device) ?? []), ...runs])]);
+    return all;
+  }
+
+  /** The runs of clients connected to the edge's own relay (`forward.ts`) are `devices`, by the device each is for: each device that came or went moved. */
+  async relayed(devices: Record<string, string[]>) {
+    const now = new Map(Object.entries(devices));
+    const moved = [...new Set([...this.via.keys(), ...now.keys()])].filter((device) => this.via.has(device) !== now.has(device));
+    const same = !moved.length && [...now].every(([device, runs]) => JSON.stringify(runs) === JSON.stringify(this.via.get(device)));
+    if (same) return;
+    this.via = now;
+    await this.ctx.storage.put("via", devices);
+    for (const device of moved) await this.moved(device, false);
+    await this.push();
   }
 
   /**
@@ -684,7 +706,7 @@ export class Presence extends DurableObject<Env> {
   on(device: string) {
     const answered = this.answered(device) ?? this.closed.get(device);
     if (answered !== undefined) return here(answered, Date.now(), KEEPALIVE);
-    return this.devices.has(device);
+    return this.devices.has(device) || this.via.has(device);
   }
 
   /**
