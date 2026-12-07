@@ -59,6 +59,14 @@ const said = (app: string, tool: string) => {
 
 const market = createProjection(() => fetchMarketplace({}));
 const network = createProjection(() => json<{ name: string | null }>("sign-in_network"));
+const ownerCheck = createProjection(async () => {
+  try {
+    const res = await json<{ may: boolean }>("permissions_check", { artifact: "network", relation: "owner" });
+    return { may: res.may };
+  } catch {
+    return { may: false };
+  }
+});
 const homes = createMemo(async () => {
   const { groups } = await json<{ groups: { group: string; called: string }[] }>("permissions_groups");
   const whose: { subject?: string; name: string }[] = [
@@ -69,7 +77,7 @@ const homes = createMemo(async () => {
   const all = await Promise.all(whose.map((h) => json<Home>("home-screen_pages", {}, h.subject).then((p) => ({ ...p, ...h }), () => undefined)));
   return all.filter((h): h is Home => !!h);
 });
-changed(() => (refresh(market), refresh(homes)));
+changed(() => (refresh(market), refresh(homes), refresh(ownerCheck)));
 
 const [category, setCategory] = createSignal<string>();
 const to = (listed: { app: string }, details = false) => go(() => navigate(`/${encodeURIComponent(listed.app)}${details ? "/details" : ""}`));
@@ -231,7 +239,7 @@ function AddApp(props: { open: boolean; onClose: () => void }) {
   return (
     <Sheet heading="Add App" open={props.open} onClose={props.onClose}>
       <View style={look.adding}>
-        <Field label="Git URL" hint="Anyone here can add an app. It runs in a sandbox, walled off from your data, until an owner of the network trusts it." error={problem()}>
+        <Field label="Git URL" hint="Only owners of the network can add an app from outside. It runs in a sandbox, walled off from other people's data." error={problem()}>
           <Input value={url()} onChangeText={setUrl} onSubmitEditing={add} inputMode="url" autoCapitalize="none" autoCorrect={false} spellCheck={false} placeholder="https://github.com/owner/repo" autoFocus />
         </Field>
         <Button onPress={add} disabled={busy() || !url().trim()}>{busy() ? "Adding…" : "Add"}</Button>
@@ -320,7 +328,7 @@ function Page(props: { listed: Listed }) {
         </View>
       </View>
       <Show when={props.listed.store}>
-        <Text style={look.quiet}>Added from outside {network.name ?? "your network"}. Its tools run in a sandbox, walled off from your data, and its screens open once an owner of the network trusts it.</Text>
+        <Text style={look.quiet}>Added from outside {network.name ?? "your network"}. It runs in a sandbox, walled off from other people's data.</Text>
       </Show>
       <Show when={props.listed.about}><Text>{props.listed.about}</Text></Show>
       <Show when={props.listed.entrypoints.length}>
@@ -373,8 +381,15 @@ export function StoreShell(props: { app?: string; details?: boolean }) {
     <Errored heading="Can't show apps" screen={{ heading: "App Store" }}>
       <Loading fallback={<Screen heading={props.app ? undefined : "App Store"} back={!!props.app} onBack={out}><Spinner delay /></Screen>}>
         <View style={[look.grows, covered() && look.hidden]}>
-          <Screen heading="App Store" action={<Button variant="secondary" onPress={() => setAdding(true)}>Add App</Button>}><Marketplace /></Screen>
-          <AddApp open={adding()} onClose={() => setAdding(false)} />
+          <Screen
+            heading="App Store"
+            action={ownerCheck.may ? <Button variant="secondary" onPress={() => setAdding(true)}>Add App</Button> : undefined}
+          >
+            <Marketplace />
+          </Screen>
+          <Show when={ownerCheck.may}>
+            <AddApp open={adding()} onClose={() => setAdding(false)} />
+          </Show>
         </View>
         <Show when={covered()}>
           <Show

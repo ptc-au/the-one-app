@@ -37,7 +37,7 @@ const listedSchema = {
     app: { type: "string", description: "Its artifact: network/apps/notes, which tells apart two apps with a name" },
     store: {
       type: "boolean",
-      description: "Whether someone added it to the App Store from a git URL outside the network (`deploy`'s `store`): untrusted, it runs only for whoever adds it to an App Library (`library_add`)",
+      description: "Whether a network owner added it to the App Store from a git URL outside the network (`deploy`'s `store`): runs in a sandbox, only for whoever adds it to an App Library (`library_add`)",
     },
     fork_of: { type: ["string", "null"], description: "The artifact of the app its repo was forked from, which lists it in `forks`" },
     title: { type: "string", description: "Its name, with whose it is where another app listed has the same: ClickUp (James)" },
@@ -165,7 +165,7 @@ async function buildMarketplace(env: Env<"APPS">) {
 
 export const marketplace = query({
   description:
-    "Lists every app in the App Store for the person, as its Marketplace shows them in two sections: the apps that run for them, the network's and those of repos in it that they may see, and those anyone added from a git URL outside it (`store`), which run only for whoever adds them to an App Library (`library_add`). Each is by its artifact (`app`) once, as its broadest copy, the one that runs for the most, with who it runs for (`runs_for`). A fork of an app (`fork_of`) has a page of its own and is on its original's, not on a shelf. Each with what a person reads of it, its `category`, one of `categories`, and what it `requires`, each with why.",
+    "Lists every app in the App Store for the person, as its Marketplace shows them in two sections: the apps that run for them, the network's and those of repos in it that they may see, and those a network owner added from a git URL outside it (`store`), which run only for whoever adds them to an App Library (`library_add`). Each is by its artifact (`app`) once, as its broadest copy, the one that runs for the most, with who it runs for (`runs_for`). A fork of an app (`fork_of`) has a page of its own and is on its original's, not on a shelf. Each with what a person reads of it, its `category`, one of `categories`, and what it `requires`, each with why.",
   args: { type: "object" },
   returns: {
     type: "object",

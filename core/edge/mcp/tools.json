@@ -338,7 +338,7 @@
     },
     "store": {
      "type": "boolean",
-     "description": "Whether to add it to the network's App Store from a git URL outside the network, which anyone may: it's built once, for the network, and runs untrusted, in a sandbox, only for whoever adds it to an App Library (`library_add`). An owner of the network trusts it by deploying it for everyone without this"
+     "description": "Whether to add it to the network's App Store from a git URL outside the network (network owners only): it's built once, for the network, and runs in a sandbox with normal app permissions, only for whoever adds it to an App Library (`library_add`)"
     }
    }
   },

@@ -9,7 +9,7 @@ import { readBlob } from "../network.ts";
 import { kept, listing } from "./code.ts";
 import type { Built } from "./deploy.ts";
 import type { Deploy as ShipCall, From } from "./ship.ts";
-import { entrypointsOf, hooksRun, ownsNamespace, reaches, type Whose } from "../platform.ts";
+import { entrypointsOf, firstOwner, hooksRun, ownsNamespace, reaches, type Whose } from "../platform.ts";
 
 type Json = any;
 
@@ -45,6 +45,12 @@ async function foundOwner(env: Env, actor: string, subject: string, name: string
     }
   }
   return null;
+}
+
+/** Whether `actor` owns the network (`network/owner` first owner, or `owner` tuple on `network`). */
+async function ownsNetwork(env: Env, actor: string): Promise<string | null> {
+  if ((await firstOwner(env)) === actor) return null;
+  return reaches(env, actor, "owner", "network");
 }
 
 /** Whether `source` is a repo of this network that exists in the bucket. */
@@ -161,14 +167,16 @@ export async function deployTool(env: Env, name: string, inputs: Json, who: Whos
     throw refused(`There's an app named ${name} here already. Add it from the App Store, or give this one another name.`);
   }
   const trusted = store ? false : source !== undefined ? repo !== null || subject === "network" || subject.startsWith("groups/") : existing?.trusted !== false;
-  // The App Store is open to everyone in the network (it builds untrusted, in a sandbox of its own): the person must be one of its users.
-  const why = store
-    ? await reaches(env, actor, "viewer", "network")
-    : repo
+  // External git URLs (App Store adds and any repo outside the network's own Git Repos) require a network owner.
+  const external = repo === null;
+  let why: string | null = external ? await ownsNetwork(env, actor) : null;
+  if (!why && !store) {
+    why = repo
       ? await reaches(env, actor, "editor", repo)
       : existing === null
         ? await reaches(env, actor, "owner", subject)
         : await reaches(env, actor, "editor", `${subject}/apps/${name}`);
+  }
   if (why) throw refused(why);
   if (!source) throw refused(`${name} wasn't deployed: give the git repo and commit it's at (from).`);
   await ship(env, subject, name, from, source, trusted, false, who);
@@ -183,13 +191,17 @@ export async function updateTool(env: Env, name: string, who: Whose): Promise<Js
   const subject = (await foundOwner(env, actor, asked, name)) ?? asked;
   const listed = await listing(env, subject, name);
   if (!listed || typeof listed.generation !== "number") throw refused(`There's no app named ${name} here.`);
-  if ((await reaches(env, actor, "owner", subject)) !== null) {
-    const why = await reaches(env, actor, "editor", `${subject}/apps/${name}`);
-    if (why) throw refused(why);
-  }
   const from: From = { ...(listed.from ?? {}) };
   if (typeof from.source !== "string" || !from.source) {
     throw refused(`${name} wasn't deployed from a git repo, so it has nothing to update from.`);
+  }
+  if ((await networkRepo(env, from.source)) === null) {
+    const why = await ownsNetwork(env, actor);
+    if (why) throw refused(why);
+  }
+  if ((await reaches(env, actor, "owner", subject)) !== null) {
+    const why = await reaches(env, actor, "editor", `${subject}/apps/${name}`);
+    if (why) throw refused(why);
   }
   const trusted = listed.trusted !== false;
   from.commit = null;
