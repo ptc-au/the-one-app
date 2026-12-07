@@ -5,7 +5,7 @@
 // reads what was sent and what wasn't, and why.
 import { RefusedError, type ActorStorage, type Env, type JsonObject } from "one";
 import { evaluate as decide, judged as decided, type Alert, type Row } from "./alerts.ts";
-import { ask, MODEL, type Caller, type Firing } from "./judge.ts";
+import { ask, MODEL, type Caller } from "./judge.ts";
 
 export interface RuleRow {
   name: string;
@@ -386,10 +386,6 @@ FROM opentelemetry_traces WHERE span_name = 'server start' AND timestamp > now()
 
 // A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the candidate kept.
 async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: RuleRow, key: string, alert: Alert, lately: readonly number[]) {
-  const firing: Firing[] = all(db, "select rule, alert from alert_instances")
-    .map((r) => ({ rule: r.rule as string, alert: JSON.parse(r.alert as string) as Alert }))
-    .filter((r) => r.alert.state === "firing")
-    .map((r) => ({ rule: r.rule, labels: r.alert.labels, detail: r.alert.detail, kind: r.alert.kind }));
   const context = sql ? await took(sql, alert) : null;
   const verdict = await ask(
     env,
@@ -405,7 +401,7 @@ async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: Ru
       took: context?.lines ?? null,
       serversReady: context?.serversReady ?? null,
     },
-    { firing, releases: lately, now: now() },
+    { releases: lately, now: now() },
     modelOf(db),
   );
   const at = now();

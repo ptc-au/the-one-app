@@ -1,16 +1,15 @@
 // Whether an alert rule's candidate is worth waking the network's maintainer for, as a decision model through AI Gateway
-// (`decisions`) answers it, after code has dropped what's already firing. A rule finds candidates cheaply and broadly,
-// and this keeps the noise out: a release's restarts, one person's device, an outside service's limit, what's already
-// firing.
+// (`decisions`) answers it. A rule finds candidates cheaply and broadly, and this keeps the noise out: a release's
+// restarts, one person's device, an outside service's limit.
 //
 // A decision model reads one text and answers each yes/no question put to it as a probability, in one pass, and it
 // doesn't weigh a run of history against an instruction: asked "worth sending?" with the history, Jev missed 7 of 17
-// real incidents on PTC's day of 3 Dec. So the history is code (`repeats`: a candidate that reads like an alert already
-// firing is that alert), and the model is asked several narrow questions about the candidate alone, side questions as
-// `dspy-side-questions` calls them (cmpnd-ai), each a clue the answer turns on. They're combined in `verdict`: a
-// candidate is sent if a question about trouble that must never be missed says yes, or no question about noise does.
-// Its questions and thresholds were set on 104 candidates of both networks' 3 Dec, 27 of them worth sending: every
-// incident among them was sent once, with the noise that's left mostly what reads like no alert firing.
+// real incidents on PTC's day of 3 Dec. So the model is asked several narrow questions about the candidate alone, side
+// questions as `dspy-side-questions` calls them (cmpnd-ai), each a clue the answer turns on. They're combined in
+// `verdict`: a candidate is sent if a question about trouble that must never be missed says yes, or no question about
+// noise does. Its questions and thresholds were set on 104 candidates of both networks' 3 Dec, 27 of them worth
+// sending: every incident among them was sent once. An alert is judged once per incident, by its rule and labels
+// (`alerts.ts`), so what's already firing is never judged again; another host's or kind's alert is another problem.
 //
 // A release (a server, the edge or a device taking a build, as the network's telemetry says) cuts calls and bursts
 // errors for a few minutes, and that stops by itself. `alerts.ts` holds a candidate that began just after one until the
@@ -86,9 +85,6 @@ const NOISE: Record<string, Question> = {
   ],
 };
 
-// How much two texts share, as the share of all their words, from which one reads like the other.
-const REPEAT = 0.2;
-
 export interface Candidate {
   rule: string;
   description: string;
@@ -111,13 +107,6 @@ export interface Caller {
   calls: number;
 }
 
-export interface Firing {
-  rule: string;
-  labels: Record<string, string>;
-  detail?: string | null;
-  kind?: string | null;
-}
-
 export interface Judged {
   send: boolean;
   kind: string | null;
@@ -130,27 +119,6 @@ const labelsOf = (a: { labels?: Record<string, string> }) =>
   Object.entries(a.labels ?? {})
     .map(([k, v]) => `${k}: ${v}`)
     .join("; ");
-
-const wordsOf = (a: { labels?: Record<string, string>; detail?: string | null }) =>
-  new Set(`${Object.values(a.labels ?? {}).join(" ")} ${a.detail ?? ""}`.toLowerCase().match(/[a-z][a-z0-9_?.:]{2,}/g) ?? []);
-
-function jaccard(a: Set<string>, b: Set<string>) {
-  const both = [...a].filter((w) => b.has(w)).length;
-  return both / Math.max(1, new Set([...a, ...b]).size);
-}
-
-/**
- * The alert in `firing` that `candidate` reads like (a different row, or the same rule's row would be the same alert),
- * or `undefined`: the words of their labels and details overlap by `REPEAT` or more.
- */
-export function repeats(candidate: Candidate, firing: readonly Firing[]): Firing | undefined {
-  const words = wordsOf(candidate);
-  return firing.find(
-    (alert) =>
-      !(alert.rule === candidate.rule && JSON.stringify(alert.labels) === JSON.stringify(candidate.labels)) &&
-      jaccard(words, wordsOf(alert)) >= REPEAT,
-  );
-}
 
 const percent = (p: number) => `${Math.round(p * 100)}%`;
 
@@ -210,26 +178,16 @@ const tookText = (c: Candidate) =>
   c.took ? `\nWhat the network's servers did about builds, from 30 minutes before it began until now:${c.took.map((line) => `\n- ${line}`).join("")}` : "";
 
 /**
- * The verdict on `candidate` given what's `firing` and the `model` (null for the default): where each question's
- * probability is `answers`. A model that can't be asked sends it, saying so.
+ * The verdict on `candidate` given the `model` (null for the default): where each question's probability is
+ * `answers`. A model that can't be asked sends it, saying so.
  */
 export async function ask(
   env: Env<"APPS">,
   candidate: Candidate,
-  context: { firing: readonly Firing[]; releases: readonly number[]; now: number },
+  context: { releases: readonly number[]; now: number },
   model: string | null,
 ): Promise<Judged> {
   const asked = model ?? MODEL;
-  const firing = repeats(candidate, context.firing);
-  if (firing) {
-    return {
-      send: false,
-      kind: firing.kind ?? firing.rule,
-      reason: `Reads like ${firing.rule} (${labelsOf(firing)}), already firing`,
-      answers: null,
-      model: null,
-    };
-  }
   try {
     const response = await env.APPS.call<{ answers: Record<string, { noul: number }> }>("ai-gateway", "decisions", {
       model: asked,

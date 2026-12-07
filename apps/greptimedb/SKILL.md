@@ -143,7 +143,7 @@ Alert rules work as Prometheus's do: a rule (`set_alert_rule`) is one SELECT who
 threshold in the query, each row an alert by its columns but `value` and `detail` (keep those to names, never a time or a
 count; `detail` is text the judge and the event carry, as what the last error said). The server running GreptimeDB
 runs every rule each minute (`evaluate` runs them once). A row that has shown for `for` seconds is a candidate, which is judged once per
-incident: dropped if it reads like an alert already firing, else a decision model (Jev, through AI Gateway's `decisions`)
+incident (an alert is its rule and its labels, so another host's or kind's is another alert): a decision model (Jev, through AI Gateway's `decisions`)
 answers narrow yes/no questions about it (a crash loop? backups? a build or release? one user's own?) and code combines
 the probabilities (`alert_candidates` keeps each answer; `alert_judge` says the model, `set_alert_judge`
 changes it). A candidate that began just after a server or device took a build waits until the release has settled and
