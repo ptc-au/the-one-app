@@ -645,7 +645,7 @@ async function fronted(env: Env, call: Call, from: { device: string } | { link: 
 }
 
 /** What the edge may answer itself (`front.ts`). */
-const FRONTED = ["tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel"];
+const FRONTED = ["tools/call", "tasks/get", "tasks/update", "tasks/cancel"];
 
 /** Why none of the network's servers answered, as a client is told (`NETWORK_ASLEEP`, `NETWORK_WAKING`, `NO_SERVER_ANSWERED`). */
 async function unanswered(env: Env, background: boolean) {
