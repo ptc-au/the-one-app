@@ -33,7 +33,6 @@
     { "tag": "v6", "deleted_classes": ["Changes"] },
     { "tag": "v7", "new_sqlite_classes": ["AppActor"] }
   ],
-  "worker_loaders": [{ "binding": "LOADER" }],
   // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
   // TUNNEL_TOKEN and RELAY_TOKEN the network's tunnels', which `deployer/deploy.ts` gives it (`origin.ts`, `relay/relay.ts`). `wrangler dev` takes them from its environment.
   "secrets": { "required": ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "TUNNEL_TOKEN", "RELAY_TOKEN"] }
