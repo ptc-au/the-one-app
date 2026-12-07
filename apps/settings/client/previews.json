@@ -1199,8 +1199,26 @@
             ],
             "access": [],
             "sign_in": true
+          },
+          {
+            "name": "Recovery code",
+            "artifact": "vault/recovery-code",
+            "kind": "password",
+            "tier": "device",
+            "type": null,
+            "status": null,
+            "fields": [
+              {
+                "name": "recovery_key",
+                "secret": true
+              }
+            ],
+            "hosts": [],
+            "access": [],
+            "sign_in": false
           }
         ],
+        "devices_online": 2,
         "requests": {
           "$ref": "#/$defs/d67"
         },
@@ -1223,6 +1241,69 @@
       1100,
       720
     ]
+  },
+  "Accounts, device item (asleep)": {
+    "like": "Accounts",
+    "page": "client/index.html#/settings/accounts?item=Recovery%20code",
+    "answers": {
+      "vault_list": {
+        "items": [
+          {
+            "$ref": "#/$defs/d66"
+          },
+          {
+            "name": "Example Mail",
+            "artifact": "vault/example-mail",
+            "kind": "account",
+            "tier": "cloud",
+            "type": null,
+            "status": null,
+            "fields": [
+              {
+                "name": "username",
+                "secret": false,
+                "value": "sam@example.com"
+              },
+              {
+                "name": "password",
+                "secret": true
+              }
+            ],
+            "hosts": [
+              "mail.example.com"
+            ],
+            "access": [],
+            "sign_in": true
+          },
+          {
+            "name": "Recovery code",
+            "artifact": "vault/recovery-code",
+            "kind": "password",
+            "tier": "device",
+            "type": null,
+            "status": null,
+            "fields": [
+              {
+                "name": "recovery_key",
+                "secret": true
+              }
+            ],
+            "hosts": [],
+            "access": [],
+            "sign_in": false
+          }
+        ],
+        "devices_online": 0,
+        "requests": [],
+        "apps": [
+          {
+            "name": "backups",
+            "title": "Backups"
+          }
+        ],
+        "types": []
+      }
+    }
   },
   "Accounts, a long Vault": {
     "like": "Accounts",

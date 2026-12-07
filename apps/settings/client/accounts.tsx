@@ -17,6 +17,7 @@ const look = styles({
   shrinks: { flexShrink: 1, minWidth: 0 },
   wrong: { color: tokens.colour.red },
   note: { color: tokens.colour.secondaryLabel },
+  deviceTier: { color: tokens.colour.blue },
   line: { flexDirection: "row", alignItems: "center", gap: tokens.grid[1.5] },
   /// An app's icon, or an item's picture, at the start of its row: its flat tile, as on the Home Screen.
   tile: { width: tokens.grid[8], height: tokens.grid[8], borderRadius: tokens.radius.icon },
@@ -34,12 +35,17 @@ interface ItemField {
   value?: string
 }
 
+/** Storage tier: `cloud` (edge-sealed, usable while devices sleep) or `device` (end-to-end encrypted to devices + recovery key). */
+type Tier = "cloud" | "device"
+
 /** An item, as `vault_list` answers it. */
 interface Item {
   name: string
   artifact: string
   /** What it is, as it was made: a password, an account (a sign-in, or what an app keeps for itself), or an app's. */
   kind: "password" | "account" | "app_item"
+  tier?: Tier
+  migrating?: boolean
   type: string | null
   status: Status | null
   fields: ItemField[]
@@ -169,7 +175,7 @@ const security = createProjection(() => ask<Security>("vault_security"))
 const requestLink = (id: string) => `${address()}/settings/settings/accounts?request=${encodeURIComponent(id)}&owner=${encodeURIComponent(security.owner)}`
 /// The link that opens one of this Vault's items on a device of its person's.
 const itemLink = (name: string) => `${address()}/settings/settings/accounts?owner=${encodeURIComponent(security.owner)}&item=${encodeURIComponent(name)}`
-const nothing = { items: [] as Item[], requests: [] as Request[], apps: [] as App[], types: [] as ItemType[] }
+const nothing = { items: [] as Item[], devices_online: null as number | null, requests: [] as Request[], apps: [] as App[], types: [] as ItemType[] }
 const contents = createProjection(async () => (security.servers.length ? await ask<typeof nothing>("vault_list") : nothing))
 const again = () => [security, contents].forEach(refresh)
 changed(again)
@@ -431,7 +437,29 @@ function Drawn(props: { type: ItemType; item: Item } & Shown) {
   )
 }
 
-/// One item: its details, its websites, and who has access, each switched here. Then Delete Item.
+/// Effective storage tier for an item (defaults to `cloud` when omitted by older builds).
+const tierOf = (item: Item): Tier => item.tier ?? "cloud"
+/// Whether the current personal Vault has device-only items while every device of its owner is asleep.
+const devicesAsleep = () => own() && contents.devices_online === 0
+
+/// Subtle end label showing whether an item lives on your devices or in Cloud.
+function TierTag(props: { item: Item }) {
+  return (
+    <Choose>
+      <Match when={props.item.migrating}>
+        <Text style={look.note}>Moving…</Text>
+      </Match>
+      <Match when={tierOf(props.item) === "device"}>
+        <Text style={look.deviceTier}>Devices</Text>
+      </Match>
+      <Match when={true}>
+        <Text style={look.note}>Cloud</Text>
+      </Match>
+    </Choose>
+  )
+}
+
+/// One item: its details, storage tier, websites, and who has access, each switched here. Then Delete Item.
 function ItemScreen(props: { item: Item } & Shown) {
   const item = () => props.item
   // Deleting it is soft delete's, as for anything an app made: it's in Recently Deleted for 30 days.
@@ -451,6 +479,18 @@ function ItemScreen(props: { item: Item } & Shown) {
       setProblem({ heading: `Couldn't switch ${title} ${on ? "on" : "off"}`, text: error as Error })
     }
   }
+  const [movingTier, setMovingTier] = createSignal(false)
+  const moveTier = async (to: Tier) => {
+    const heading = to === "cloud" ? `Move ${shown(item())} to Cloud?` : `Move ${shown(item())} to your devices?`
+    const text =
+      to === "cloud"
+        ? "Its secrets will be encrypted at the edge so your apps and schedules can use them while your devices sleep."
+        : "Its secrets will be end-to-end encrypted to your devices and recovery key. The edge won't be able to open them, and they'll be unavailable while your devices sleep."
+    if (!(await confirm({ heading, text, action: to === "cloud" ? "Move to Cloud" : "Move to Devices" }))) return
+    setMovingTier(true)
+    await does("vault_tier", { item: item().name, tier: to })
+    setMovingTier(false)
+  }
   // Deleting says so at once, on its row, until it's gone.
   const [deleting, setDeleting] = createSignal(false)
   const remove = async () => {
@@ -469,6 +509,9 @@ function ItemScreen(props: { item: Item } & Shown) {
       }
       back
     >
+      <Show when={tierOf(item()) === "device" && devicesAsleep()}>
+        <Problem warn heading="Your devices are asleep" text="This item is stored on your devices alone and can't be opened or used until one of your devices is online." />
+      </Show>
       <Show when={item().status}>
         {(status) => (
           <View style={look.status}>
@@ -489,6 +532,29 @@ function ItemScreen(props: { item: Item } & Shown) {
         <Button variant="secondary" onPress={() => props.show({ ...base(props), field: "" })}>
           Add Field
         </Button>
+      </Section>
+      <Section heading="Storage">
+        <List>
+          <Row
+            heading={item().migrating ? "Moving to your devices…" : tierOf(item()) === "device" ? "On your devices" : "Cloud"}
+            text={
+              item().migrating
+                ? "Will finish moving to end-to-end device encryption once one of your devices is online."
+                : tierOf(item()) === "device"
+                  ? "End-to-end encrypted to your devices and recovery key. The edge can't open it; unavailable while your devices sleep."
+                  : "Encrypted at the edge so your apps and schedules can use it while your devices sleep."
+            }
+            action={
+              own() && !item().sign_in && !item().migrating ? (
+                <OwnDevice what="Moving an item's storage" link={itemLink(item().name)}>
+                  <Button variant="secondary" loading={movingTier()} onPress={() => moveTier(tierOf(item()) === "device" ? "cloud" : "device")}>
+                    {tierOf(item()) === "device" ? "Move to Cloud" : "Move to Devices"}
+                  </Button>
+                </OwnDevice>
+              ) : undefined
+            }
+          />
+        </List>
       </Section>
       <Section heading={item().hosts.length === 1 ? "Website" : "Websites"}>
         <Show when={item().hosts.length} fallback={<Empty>None: its secrets go nowhere.</Empty>}>
@@ -544,16 +610,29 @@ function FieldSheet(props: Shown) {
   const [field, setField] = createSignal("")
   const [value, setValue] = createSignal("")
   const [hosts, setHosts] = createSignal("")
+  const [tier, setTier] = createSignal<Tier>("device")
+  const [tierPicked, setTierPicked] = createSignal(false)
   // Each time it opens, it starts as its screen says, or empty, or with the field's value, and a new field starts secret.
   createEffect(which, (now) => {
     if (!now) return
     const { item: named, field: typed, value, secret, hosts } = props.inputs
+    const initialHosts = [hosts ?? []].flat().join(", ")
     setSecret(secret ?? true)
     setName(at()?.item ? "" : (named ?? ""))
     setField(at()?.field ? "" : (typed ?? ""))
     setValue(at()?.field?.value ?? value ?? "")
-    setHosts([hosts ?? []].flat().join(", "))
+    setHosts(initialHosts)
+    setTierPicked(false)
+    setTier(!own() || sites(initialHosts).length > 0 ? "cloud" : "device")
   })
+  const changeHosts = (text: string) => {
+    setHosts(text)
+    if (!tierPicked() && own()) setTier(sites(text).length > 0 ? "cloud" : "device")
+  }
+  const changeTier = (next: string) => {
+    setTierPicked(true)
+    setTier(next === "cloud" ? "cloud" : "device")
+  }
   // A field's name is a word of letters, digits and _, as a tool's input names it.
   const named = () => /^[A-Za-z0-9_]+$/.test(field())
   const [busy, setBusy] = createSignal(false)
@@ -565,7 +644,10 @@ function FieldSheet(props: Shown) {
     const called = item?.name ?? name().trim()
     if (!item && contents.items.some((other) => other.name.toLowerCase() === called.toLowerCase())) return void toast(`There's an item named ${called} already.`)
     const inputs: Record<string, unknown> = { item: called, field: changing?.name ?? field(), value: value(), secret: changing ? changing.secret : secret() }
-    if (!item) inputs.hosts = sites(hosts())
+    if (!item) {
+      inputs.hosts = sites(hosts())
+      if (own()) inputs.tier = tier()
+    }
     setBusy(true)
     const saved = await does("vault_set", inputs)
     setBusy(false)
@@ -602,8 +684,27 @@ function FieldSheet(props: Shown) {
         </Show>
         <Show when={!at()!.item}>
           <Field label="Websites" hint="Where its secrets may be sent, like api.github.com.">
-            <Input inputMode="url" autoCapitalize="none" autoCorrect={false} spellCheck={false} value={hosts()} onChangeText={setHosts} onSubmitEditing={submit} />
+            <Input inputMode="url" autoCapitalize="none" autoCorrect={false} spellCheck={false} value={hosts()} onChangeText={changeHosts} onSubmitEditing={submit} />
           </Field>
+          <Show when={own()}>
+            <Field
+              label="Storage"
+              hint={
+                tier() === "device"
+                  ? "End-to-end encrypted to your devices and recovery key. Unavailable while your devices sleep."
+                  : "Encrypted at the edge so your apps and schedules can use it while your devices sleep."
+              }
+            >
+              <Select.Root
+                items={[
+                  { value: "device", label: "On your devices (private)" },
+                  { value: "cloud", label: "Cloud (apps & schedules)" },
+                ]}
+                value={tier()}
+                onValueChange={changeTier}
+              />
+            </Field>
+          </Show>
         </Show>
         <Button loading={busy()} disabled={!ready()} onPress={save}>
           Save
@@ -892,6 +993,7 @@ function ItemRow(props: { item: Item } & Shown) {
       text={props.item.status ? <Line status={props.item.status} /> : props.item.kind === "password" ? <UsedBy item={props.item} /> : <Summary item={props.item} />}
       current={props.item.name === props.inputs.item}
       onPress={() => props.show({ owner: props.inputs.owner, item: props.item.name })}
+      end={fixable(props.item) ? undefined : <TierTag item={props.item} />}
       action={fixable(props.item) ? <Fix item={props.item} /> : undefined}
     />
   )
@@ -971,6 +1073,9 @@ function Vault(props: Shown) {
         <Screen heading="Vault" back>
           <Whose inputs={props.inputs} show={props.show} />
           <Readiness secure={secure()} />
+          <Show when={devicesAsleep() && contents.items.some((i) => tierOf(i) === "device")}>
+            <Problem warn heading="Your devices are asleep" text="Device-only secrets can't be opened or used until one of your devices is online." />
+          </Show>
           <For each={waiting()} keyed={(request) => request.id}>{(request) => <Banner request={request()} inputs={props.inputs} show={props.show} />}</For>
           <Show when={ready()}>
             <Section>
