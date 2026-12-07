@@ -27,9 +27,8 @@
 /// length, shadow or font fails the check, but in an `illustration(why, …)`, a picture of what isn't ours:
 /// `const look = styles({ row: { flexDirection: "row", gap: tokens.space.md, paddingInline: tokens.length.gutter,
 /// backgroundColor: { default: tokens.colour.card, hover: tokens.colour.muted }, font: tokens.type.label } })`, then
-/// `<View style={[look.row, open() && look.open]} />`, the last to say a property winning. The build makes each
-/// `styles()` ahead of time, so what it's given is written out: literals, `tokens.…`, `negative(…)`, an app's own tokens
-/// (`defineVars`) and functions of values (dynamic styles). A component
+/// `<View style={[look.row, open() && look.open]} />`, the last to say a property winning. A function in `styles()` is a
+/// dynamic style, of the values it's called with, which may be raw as they're data. A component
 /// lets a caller change only what it names: `style?: Styles<"marginTop" | "alignSelf">`. There's no element of the
 /// DOM's (`<div>`, `<span>`, `<p>`), no `class`, no stylesheet, and no `document`, `window` or other DOM API. Its JS has
 /// the language with `Intl`, and the Web APIs a Worker has (`URL`, `TextEncoder`, `crypto`, `structuredClone`,
@@ -82,5 +81,5 @@ export { toast } from "./styled-components/toast.tsx"
 export { Widget } from "./styled-components/widget.tsx"
 export { Frame, Image, Modal, Path, Portal, Pressable, ScrollView, Svg, Text, TextInput, Video, View, VirtualizedList, Voice } from "./drawing-primitives/primitives.tsx"
 export { render } from "./render.tsx"
-export { createTheme, defineVars, illustration, negative, styles } from "./styles.ts"
+export { defineVars, illustration, negative, styles } from "./styles.ts"
 export { tokens } from "./tokens.ts"

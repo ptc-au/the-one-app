@@ -179,11 +179,14 @@ pub fn table() -> std::sync::Arc<Table> {
     TABLE.read().expect("nothing panics holding it").clone().unwrap_or_default()
 }
 
+/// The conditions a value may vary by, in the order they win.
+pub(crate) const CONDITIONS: [&str; 5] = ["dark", "touch", "phone", "reducedMotion", "reducedTransparency"];
+
 /// A value, or a value by condition: `default`, then each condition that holds, in order, the later winning.
-fn varies<'a>(value: &'a serde_json::Value, conditions: Conditions) -> &'a serde_json::Value {
+pub(crate) fn varies<'a>(value: &'a serde_json::Value, conditions: Conditions) -> &'a serde_json::Value {
     let Some(by) = value.as_object().filter(|by| by.contains_key("default")) else { return value };
     let mut out = &by["default"];
-    for condition in ["dark", "touch", "phone", "reducedMotion", "reducedTransparency"] {
+    for condition in CONDITIONS {
         if conditions.holds(condition)
             && let Some(value) = by.get(condition)
         {

@@ -7,8 +7,6 @@ const look = styles({
   column: { gap: tokens.grid[1], alignItems: "center" },
   stack: { gap: tokens.grid[4] },
   tile: { width: brand.tile, height: brand.tile, borderRadius: tokens.radius.medium, backgroundColor: brand.accent },
-  ours: { width: brand.tile, height: brand.tile, borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.magenta },
-  tint: { width: brand.tile, height: brand.tile, borderRadius: tokens.radius.medium, backgroundColor: tokens.colour.magentaTint },
   label: { font: tokens.type.small, color: tokens.colour.secondaryLabel },
   bar: (height: number, colour: `#${string}`) => ({ width: tokens.grid[8], height, borderRadius: tokens.radius.small, backgroundColor: colour }),
   track: { position: "relative", width: "100%", height: tokens.grid[8], borderRadius: tokens.radius.full, backgroundColor: tokens.colour.quinaryLabel },
@@ -198,14 +196,6 @@ export default {
       <View style={look.column}>
         <View style={look.tile} />
         <Text style={look.label}>brand.accent</Text>
-      </View>
-      <View style={look.column}>
-        <View style={look.ours} />
-        <Text style={look.label}>magenta</Text>
-      </View>
-      <View style={look.column}>
-        <View style={look.tint} />
-        <Text style={look.label}>its tint</Text>
       </View>
     </View>
   ),

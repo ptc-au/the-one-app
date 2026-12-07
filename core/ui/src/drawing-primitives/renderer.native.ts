@@ -80,9 +80,9 @@ export const { render: mount, effect, memo, createComponent, createElement, crea
       else delete node.handlers[event]
       mutations.set(node.id, name as "onClick", typeof value === "function" ? true : null)
     } else if (name === "style") {
-      // Styles go by their ids, from the tables the host has (../renderer.ts's `Styles`), the last winning, each dynamic one's
-      // values after it. A falsy one is none, as React Native's is, so a page's `cond && look.x` says nothing.
-      mutations.set(node.id, "style", flat(value as Styles).flatMap((style) => (style.$dynamic ? [style.$id, style.$dynamic] : [style.$id])))
+      // What each style says, as the host reads it, the last winning. A falsy one is none, as React Native's is, so a
+      // page's `cond && look.x` says nothing.
+      mutations.set(node.id, "style", flat(value as Styles).map((style) => style.$style))
     } else {
       if (name === "aria-modal") (value === "true" || value === true ? modals.add(node.id) : modals.delete(node.id))
       mutations.set(node.id, name as "role", (value ?? null) as never)

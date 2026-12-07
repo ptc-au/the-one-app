@@ -1,10 +1,16 @@
 // How a page and the UI library's components look: styles, static and typed, beside what uses them, whose
-// values are design tokens (tokens.ts). The build resolves each `styles({ … })` ahead of time (core/ui/tables.ts): to
-// atomic CSS classes on the web and to a style table for a native host, each style an id. Nothing about a style is
-// worked out as a page runs but which apply: a node's `style` is a list of them, and the last to say a property is
-// all it is, with no cascade and no specificity.
-import type { Dynamic, Properties, State, Varies } from "./drawing-primitives/renderer.ts"
+// values are design tokens (tokens.ts). A `styles({ … })` is worked out as its module runs, into what a host reads of a
+// style (`Style` in drawing-primitives/renderer.ts), which a node's `style` sends it as a list: the last to say a
+// property is all it is, with no cascade and no specificity. What a static style may say is typed (`Look<false>`):
+// a role (a token), never a raw colour, length, shadow or font, which only an `illustration` gives.
+import type { Properties, State, Varies } from "./drawing-primitives/renderer.ts"
 import type { Token } from "./tokens.ts"
+
+/** What `illustration` marks a raw value with, which a static style may then hold. */
+declare const illustrated: unique symbol
+type Mark = { readonly [illustrated]: true }
+/** A raw value: any in a dynamic style, whose values are data (`Free`), and a picture's alone in a static one. */
+type Raw<Free extends boolean, T> = Free extends true ? T : T & Mark
 
 /** A token of one kind, or its negative (`negative(tokens.space.lg)`, a margin pulling outward). */
 type Of<Kind extends string> = Token<Kind>
@@ -13,10 +19,10 @@ type Pull = { token: Token<"length">; negative: true }
 type Hex = `#${string}`
 /** A length: a token, or a number of pixels, which a static style can't have (name a role) and a dynamic one is
  * given. */
-type Length = Of<"length"> | number
-type Size = Length | `${number}%` | "auto"
-type Colour = Of<"colour"> | Hex
-type Radius = Of<"radius"> | number
+type Length<Free extends boolean> = Of<"length"> | 0 | Raw<Free, number>
+type Size<Free extends boolean> = Length<Free> | `${number}%` | "auto"
+type Colour<Free extends boolean> = Of<"colour"> | Raw<Free, Hex>
+type Radius<Free extends boolean> = Of<"radius"> | 0 | Raw<Free, number>
 
 /** What a style may say, as React Native names it, with its values by kind of token: a colour is a colour token, a
  * space or a size a length token (or a percentage or `auto`), a corner a radius token, and so on. A raw colour or
@@ -24,72 +30,72 @@ type Radius = Of<"radius"> | number
  * takes as it is in a dynamic one (`styles()`). `start` and `end` are the line's, left and right where text runs left to
  * right. Shorthands (`padding`, `paddingInline`, `gap`, `borderWidth`, `borderRadius`, `inset`) are written out by the
  * build, so each side is a property of its own. */
-export interface Look {
+export interface Look<Free extends boolean = true> {
   display: Properties["display"]
   flexDirection: Properties["flexDirection"]
   flexWrap: Properties["flexWrap"]
   flexGrow: number
   flexShrink: number
-  flexBasis: Size
+  flexBasis: Size<Free>
   alignItems: Properties["alignItems"]
   alignSelf: Properties["alignSelf"]
   alignContent: Properties["alignContent"]
   justifyContent: Properties["justifyContent"]
   gridTemplateColumns: { repeat: number } | { fill: Of<"length"> }
   gridColumn: { span: number }
-  gap: Length
-  rowGap: Length
-  columnGap: Length
-  padding: Length
-  paddingInline: Length
-  paddingBlock: Length
-  paddingTop: Length
-  paddingBottom: Length
-  paddingStart: Length
-  paddingEnd: Length
-  margin: Size | Pull
-  marginInline: Size | Pull
-  marginBlock: Size | Pull
-  marginTop: Size | Pull
-  marginBottom: Size | Pull
-  marginStart: Size | Pull
-  marginEnd: Size | Pull
-  width: Size
-  height: Size
-  minWidth: Size
-  minHeight: Size
-  maxWidth: Size | "none"
-  maxHeight: Size | "none"
+  gap: Length<Free>
+  rowGap: Length<Free>
+  columnGap: Length<Free>
+  padding: Length<Free>
+  paddingInline: Length<Free>
+  paddingBlock: Length<Free>
+  paddingTop: Length<Free>
+  paddingBottom: Length<Free>
+  paddingStart: Length<Free>
+  paddingEnd: Length<Free>
+  margin: Size<Free> | Pull
+  marginInline: Size<Free> | Pull
+  marginBlock: Size<Free> | Pull
+  marginTop: Size<Free> | Pull
+  marginBottom: Size<Free> | Pull
+  marginStart: Size<Free> | Pull
+  marginEnd: Size<Free> | Pull
+  width: Size<Free>
+  height: Size<Free>
+  minWidth: Size<Free>
+  minHeight: Size<Free>
+  maxWidth: Size<Free> | "none"
+  maxHeight: Size<Free> | "none"
   aspectRatio: number
   position: Properties["position"]
-  inset: Size | Pull
-  top: Size | Pull
-  bottom: Size | Pull
-  start: Size | Pull
-  end: Size | Pull
+  inset: Size<Free> | Pull
+  top: Size<Free> | Pull
+  bottom: Size<Free> | Pull
+  start: Size<Free> | Pull
+  end: Size<Free> | Pull
   zIndex: number
   overflow: Properties["overflow"]
-  translateX: Size | Pull
-  translateY: Size | Pull
+  translateX: Size<Free> | Pull
+  translateY: Size<Free> | Pull
   scale: number
   rotate: number
   opacity: number
-  backgroundColor: Colour
-  color: Colour
-  borderColor: Colour
-  borderWidth: Length
-  borderTopWidth: Length
-  borderBottomWidth: Length
-  borderStartWidth: Length
-  borderEndWidth: Length
+  backgroundColor: Colour<Free>
+  color: Colour<Free>
+  borderColor: Colour<Free>
+  borderWidth: Length<Free>
+  borderTopWidth: Length<Free>
+  borderBottomWidth: Length<Free>
+  borderStartWidth: Length<Free>
+  borderEndWidth: Length<Free>
   borderStyle: Properties["borderStyle"]
-  borderRadius: Radius
-  borderTopStartRadius: Radius
-  borderTopEndRadius: Radius
-  borderBottomStartRadius: Radius
-  borderBottomEndRadius: Radius
+  borderRadius: Radius<Free>
+  borderTopStartRadius: Radius<Free>
+  borderTopEndRadius: Radius<Free>
+  borderBottomStartRadius: Radius<Free>
+  borderBottomEndRadius: Radius<Free>
   /** A shadow token, or CSS's own as data has it, in a dynamic style: `0 10px 30px #00000024`. */
-  boxShadow: Of<"shadow"> | "none" | string
+  boxShadow: Of<"shadow"> | "none" | Raw<Free, string>
   /** A gradient, as CSS's `background-image`: `linear-gradient(…)`, `radial-gradient(…)` or `conic-gradient(…)`, its
    * colours hex, `rgba()` or `transparent`. */
   backgroundImage: string
@@ -100,22 +106,22 @@ export interface Look {
    * number that rolls. It moves like `opacity` does (`transitionProperty`, keyframes), so it snaps sharp as it
    * settles. Where glass is a plain tint (a weak GPU, or reduced transparency) it isn't blurred, only drawn sharp, and
    * where it's turned (inside what `rotate`s) it isn't either. */
-  filter: "none" | `blur(${string})`
+  filter: "none" | Raw<Free, `blur(${string})`>
   /** A type style: size, line height, weight, tracking and figures together. */
   font: Of<"type">
   fontFamily: Of<"font">
   fontWeight: Of<"weight"> | number
   /** A size, line height and letter spacing in pixels, over the type style's, as React Native's: a picture's words at
    * the size it draws them, in a dynamic style. */
-  fontSize: Length
-  lineHeight: Length
-  letterSpacing: Length
+  fontSize: Length<Free>
+  lineHeight: Length<Free>
+  letterSpacing: Length<Free>
   textAlign: Properties["textAlign"]
   lineClamp: number
   whiteSpace: Properties["whiteSpace"]
   textDecorationLine: Properties["textDecorationLine"]
-  fill: Colour | "currentColor" | "none"
-  stroke: Colour | "currentColor" | "none"
+  fill: Colour<Free> | "currentColor" | "none"
+  stroke: Colour<Free> | "currentColor" | "none"
   strokeWidth: number
   cursor: Properties["cursor"]
   pointerEvents: Properties["pointerEvents"]
@@ -134,7 +140,7 @@ export interface Look {
    * `transition`, it jumps then. */
   transitionDelay: number
   /** `spin`, `pulse`, or keyframes, as CSS's `@keyframes`: a style by where each is (`from`, `50%`, `to`). */
-  animationName: "spin" | "pulse" | "none" | { [at in "from" | "to" | `${number}%`]?: { [P in keyof Look]?: Look[P] } }
+  animationName: "spin" | "pulse" | "none" | { [at in "from" | "to" | `${number}%`]?: { [P in keyof Look]?: Look<Free>[P] } }
   animation: Of<"motion">
   /** CSS's animation longhands (Reanimated's names): a time through's length and the wait before it, in milliseconds,
    * how many times, what shows before and after, and its easing. With a duration it goes through once. */
@@ -159,76 +165,109 @@ export interface Look {
 }
 
 /** A style as it's written: each property a value, or a value by the node's state (`{ default, hover, pressed }`). */
-export type Style = { [P in keyof Look]?: Look[P] | ({ default?: Look[P] } & { [S in State]?: Look[P] }) }
+export type Style<Free extends boolean = true> = { [P in keyof Look]?: Look<Free>[P] | ({ default?: Look<Free>[P] } & { [S in State]?: Look<Free>[P] }) }
 
-/** A style as the build made it: its id, and its CSS classes by property. `P` is what it says, so a component can
- * take only styles that say what it lets a caller change (`Styled<"marginTop" | "alignSelf">`). A dynamic style's call
- * has the values it was given too (`$dynamic`), which are CSS custom properties on the web and what a host adds to its
- * style, by property. */
+/** A style as a host reads it, and what it's of: `P` is what it says, so a component can take only styles that say what
+ * it lets a caller change (`Styled<"marginTop" | "alignSelf">`). */
 export type Styled<P extends keyof Look = keyof Look> = {
-  readonly $id: string
-  readonly $dynamic?: Dynamic
-  /** A style whose `transitionVelocity` is a value: its spring's duration and bounce, for the web's easing. */
-  readonly $spring?: readonly [duration: number, bounce: number]
-  /** What it says of how something looks with the keyboard on it (a `focused` state), which takes the place of a
-   * pressable's focus ring where it isn't said again after it. */
-  readonly $focused?: readonly string[]
+  /** Each property it says, a longhand, as a value or a value by state, its tokens as `{ token }` references. */
+  readonly $style: Readonly<Record<string, unknown>>
   readonly properties?: P
 }
 
 /** What a primitive's `style` takes: styles, and a condition's `false` or `undefined` for one that doesn't apply. */
 export type Styles<P extends keyof Look = keyof Look> = Styled<P> | false | null | undefined | readonly Styles<P>[]
 
-/** What `styles()` takes: each style an object, or a function of its values that returns one (`(height: number) => ({
- * height })`), whose values are its parameters, as they are. */
-type Sheet = Record<string, Style | ((...values: never[]) => Style)>
+/** What `styles()` takes: each style an object of roles, or a function of its values (`(height: number) => ({ height
+ * })`) that returns one, whose values are data and so may be raw. */
+type Sheet = Record<string, Style<false> | ((...values: never[]) => Style<true>)>
+
+/** Each shorthand, as the longhands it says. */
+const longhands: Record<string, string[]> = {
+  padding: ["paddingTop", "paddingBottom", "paddingStart", "paddingEnd"],
+  paddingInline: ["paddingStart", "paddingEnd"],
+  paddingBlock: ["paddingTop", "paddingBottom"],
+  margin: ["marginTop", "marginBottom", "marginStart", "marginEnd"],
+  marginInline: ["marginStart", "marginEnd"],
+  marginBlock: ["marginTop", "marginBottom"],
+  gap: ["rowGap", "columnGap"],
+  inset: ["top", "bottom", "start", "end"],
+  borderWidth: ["borderTopWidth", "borderBottomWidth", "borderStartWidth", "borderEndWidth"],
+  borderRadius: ["borderTopStartRadius", "borderTopEndRadius", "borderBottomStartRadius", "borderBottomEndRadius"],
+}
+
+/** A value by the node's state (`{ default, hover }`), or `undefined` for one that's the same in every state. */
+export const byState = (value: unknown): Record<string, unknown> | undefined => {
+  const states: string[] = ["default", "hover", "pressed", "focused", "entering", "exiting"] satisfies ("default" | State)[]
+  return value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length && Object.keys(value).every((key) => states.includes(key)) ? (value as Record<string, unknown>) : undefined
+}
+
+/** A value, or each value by condition (`{ default, dark }`), made into another. */
+const each = (value: any, change: (value: any) => unknown): unknown =>
+  value && typeof value === "object" && "default" in value ? Object.fromEntries(Object.entries(value).map(([condition, one]) => [condition, change(one)])) : change(value)
+
+/** A token as a host has it: its reference, or, for an app's own (`defineVars`), which no table holds, its value as
+ * it is, which a host reads in a style as a dynamic one's. */
+function referenced(value: any): unknown {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return value
+  if ("kind" in value && "id" in value) return value.id ? { token: value.id } : value.value
+  if (value.negative && value.token) return value.token.id ? { token: value.token.id, negative: true } : each(value.token.value, (length: number) => -length)
+  return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, referenced(one)]))
+}
+
+/** A style as a host reads it: its shorthands written out, so the last style to say a property is all it is. */
+function written(style: Record<string, unknown>): Styled {
+  const out: Record<string, unknown> = {}
+  for (const [property, value] of Object.entries(style)) {
+    if (value === undefined) continue
+    // What moves names a shorthand by what it's written out as (`borderRadius`, its four corners).
+    const moves = property === "transitionProperty" && Array.isArray(value) ? value.flatMap((one: string) => longhands[one] ?? [one]) : value
+    for (const one of longhands[property] ?? [property]) out[one] = referenced(moves)
+  }
+  return { $style: out }
+}
 
 /// `const look = styles({ row: { flexDirection: "row", gap: tokens.space.md, backgroundColor: { default:
 /// tokens.colour.card, hover: tokens.colour.muted } }, bar: (height: number, colour: `#${string}`) => ({ height,
 /// backgroundColor: colour }) })`, then `<View style={[look.row, open() && look.open, look.bar(share() * 80,
 /// item.colour)]} />`: styles, beside what they style, whose values are roles, never raw colours, sizes, shadows or fonts,
 /// which fail the check (name a role; if none fits, add one in tokens.ts). A function is a dynamic style, as StyleX's are: a style of its values, which
-/// are what it's called with as it's called (a height as a number moves, a colour from data), and nothing else about it
-/// changes. Each value in what it returns is a parameter as it is, or a token or a literal; a value worked out of one
-/// is worked out where it's called. The build makes them ahead of time, so its argument is written out: an object of
-/// literals, `tokens.…`, `negative(…)`, an app's own tokens (`defineVars`) and those functions, nothing else. The last
-/// style in a list to say a property is all it is. A component takes a caller's with a typed prop that names what it
+/// are what it's called with as it's called (a height as a number moves, a colour from data), so its values may be raw.
+/// The last style in a list to say a property is all it is. A component takes a caller's with a typed prop that names what it
 /// may change: `style?: Styles<"marginTop" | "alignSelf">`.
-export function styles<const T extends Sheet>(_sheet: T): { [K in keyof T]: T[K] extends (...values: infer V) => infer R ? (...values: V) => Styled<keyof R & keyof Look> : Styled<keyof T[K] & keyof Look> } {
-  throw new Error("styles() is made by the build (core/ui/tables.ts), as a page is built: it doesn't run")
+export function styles<const T extends Sheet>(sheet: T): { [K in keyof T]: T[K] extends (...values: infer V) => infer R ? (...values: V) => Styled<keyof R & keyof Look> : Styled<keyof T[K] & keyof Look> } {
+  return Object.fromEntries(Object.entries(sheet).map(([name, style]) => [name, typeof style === "function" ? (...values: never[]) => written(style(...values)) : written(style)])) as never
 }
 
-/** A token's value by condition, as `defineVars` and `createTheme` take it: one for every condition, or `{ default,
- * dark }` (a colour's light and dark, and a length's `touch` and `phone` too). */
+/** A token's value by condition, as `defineVars` takes it: one for every condition, or `{ default, dark }` (a
+ * colour's light and dark, and a length's `touch` and `phone` too). */
 type Value<T> = Varies<T>
 type Defined<T> = { [K in keyof T]: T[K] extends Value<number> ? Token<"length"> : Token<"colour"> }
 
-/// `export const brand = defineVars({ accent: { default: "#ff5500", dark: "#ff8844" }, tile: 72 })`, then `tokens` of
+/// `export const brand = defineVars({ accent: illustration("the brand's own colour", { default: "#ff5500", dark: "#ff8844" }), tile: 72 })`, then `tokens` of
 /// an app's own, which `styles()` takes as it does ours (`backgroundColor: brand.accent`): a colour is a hex colour, the
-/// same in light and dark or `{ default, dark }`, and a length a number of pixels (`{ default, touch, phone }` where it
-/// varies). As StyleX's `defineVars`: written out in a module of the app's, as named exports, which its other modules
-/// import. Both hosts draw them the same.
-export function defineVars<const T extends Record<string, Value<Hex> | Value<number>>>(_vars: T): Defined<T> {
-  throw new Error("defineVars() is made by the build (core/ui/tables.ts), as a page is built: it doesn't run")
-}
-
-/// `createTheme(tokens.colour, { primary: { default: "#0a7a3f", dark: "#3ddc84" } })`: our tokens (`tokens.colour`,
-/// `tokens.length`) or an app's own (`defineVars`) as its page has them, each named one by its values: StyleX's
-/// `createTheme`, for the app's whole page, not a part of it. What's drawn at a part of one's opacity follows (the label's
-/// 60% is the new label at 60%). Written out, at the top of a module of the app's.
-export function createTheme<T extends Record<string, Token<"colour"> | Token<"length">>>(_vars: T, _values: { [K in keyof T]?: T[K] extends Token<"colour"> ? Value<Hex> : Value<number> }): void {
-  throw new Error("createTheme() is made by the build (core/ui/tables.ts), as a page is built: it doesn't run")
+/// same in light and dark or `{ default, dark }`, and so is an `illustration`'s, as it's raw; and a length a number of pixels (`{ default, touch, phone }` where it
+/// varies). As StyleX's `defineVars`: named exports of a module of the app's, which its other modules import. Both
+/// hosts draw them the same.
+export function defineVars<const T extends Record<string, Value<Hex & Mark> | Value<number>>>(vars: T): Defined<T> {
+  return Object.fromEntries(Object.entries(vars).map(([name, value]) => {
+    const first = value && typeof value === "object" && "default" in value ? value.default : value
+    return [name, { kind: typeof first === "number" ? "length" : "colour", id: "", value }]
+  })) as never
 }
 
 /// `const drawn = illustration("Chrome's own form, as Google draws it, in the picture of an agent filling it", { field:
 /// "#e8f0fe", edge: "#c4c7c5" })`, then `<Box fill={drawn.field} />`: the raw values a picture draws with, where it's a
 /// picture of what isn't ours (another product's screen, a device, a brand's mark, a person), which keeps its own look
 /// in light and dark, and why. It's the one place outside tokens.ts a raw colour, length, shadow or font is written:
-/// anywhere else the build refuses one, as a page names a role (`tokens.colour.secondaryLabel`), and a role that's
+/// anywhere else the check refuses one, as a page names a role (`tokens.colour.secondaryLabel`), and a role that's
 /// missing is added there. A static style of a picture is one too (`fly: illustration("…", { animationName: … })`, or
 /// one value, `boxShadow: illustration("…", "0 4px 14px #0000002e")`), and so are an app's own tokens for one
 /// (`defineVars(illustration("…", { … }))`). It gives back what it's given.
-export const illustration = <const T>(_why: string, values: T): T => values
+export const illustration = <const T>(_why: string, values: T): Drawn<T> => values as Drawn<T>
+
+/** What a picture's raw values are as `illustration` gives them: each marked, which a static style then takes. */
+export type Drawn<T> = T extends string | number ? T & Mark : T extends (...args: never[]) => unknown ? T : T extends object ? { [K in keyof T]: Drawn<T[K]> } : T
 
 /** A length's negative: a margin, an inset or a move pulling the other way. */
 export const negative = (token: Token<"length">): Pull => ({ token, negative: true })
@@ -238,51 +277,4 @@ export function flat(style: Styles | undefined, into: Styled[] = []): Styled[] {
   if (Array.isArray(style)) for (const one of style) flat(one, into)
   else if (style) into.push(style as Styled)
   return into
-}
-
-/** Properties whose numbers aren't lengths. */
-const unitless = new Set(["flexGrow", "flexShrink", "opacity", "zIndex", "aspectRatio", "scale", "strokeWidth", "lineClamp"])
-
-/** A dynamic value as CSS has it: pixels for a length, degrees for `rotate`, a number as it is where the property
- * takes one, and a string (a hex colour, `50%`, `auto`) as it is. */
-export const cssValue = (property: string, value: number | string): string =>
-  typeof value === "string" ? value : property === "rotate" ? `${value}deg` : unitless.has(property) ? String(value) : `${value}px`
-
-/** `styles` on the web: their classes, the last to say a property winning, and their inline styles as CSS. A spring
- * set off at a speed (`transitionVelocity`) is its own easing, as it's given. */
-export function web(style: Styles | undefined): { class: string; style?: Record<string, string> } {
-  const by: Record<string, string> = {}
-  const inline: Record<string, string> = {}
-  for (const one of flat(style)) {
-    for (const [property, names] of Object.entries(one)) !property.startsWith("$") && property !== "properties" && (by[property] = names as string)
-    for (const [property, value] of Object.entries(one.$dynamic ?? {})) {
-      if (property === "transitionVelocity" && one.$spring && typeof value === "number") {
-        const { settles, easing } = sprung(one.$spring[0], one.$spring[1], value)
-        Object.assign(inline, { "transition-duration": `${settles}ms`, "transition-timing-function": easing })
-      } else inline[`--${one.$id}-${property}`] = cssValue(property, value)
-    }
-  }
-  return { class: Object.values(by).join(" "), style: Object.keys(inline).length ? inline : undefined }
-}
-
-/** A spring from 0 to 1, as SwiftUI's `.spring(duration:bounce:)` moves (its stiffness and damping, a mass of 1),
- * setting off at `velocity` (of the way, a second), as CSS draws it: how long it takes to settle, in milliseconds, and
- * its path then as a `linear()` easing. CSS starts each change from rest, so one turned back midway loses the speed it
- * had, which a native host keeps. */
-export function sprung(duration: number, bounce: number, velocity = 0) {
-  const response = duration / 1000
-  const stiffness = (2 * Math.PI / response) ** 2
-  const damping = (4 * Math.PI * (bounce >= 0 ? 1 - bounce : 1 / (1 + bounce))) / response
-  const path = [0]
-  let [x, v, t] = [0, velocity, 0]
-  const step = 1 / 1000
-  while (t < 5 && (Math.abs(1 - x) > 0.001 || Math.abs(v) > 0.01)) {
-    v += (stiffness * (1 - x) - damping * v) * step
-    x += v * step
-    t += step
-    path.push(x)
-  }
-  const points = 40
-  const easing = Array.from({ length: points + 1 }, (_, at) => +(at === points ? 1 : path[Math.round((at / points) * (path.length - 1))]).toFixed(4))
-  return { settles: Math.round(t * 1000), easing: `linear(${easing.join(", ")})` }
 }

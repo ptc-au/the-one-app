@@ -14,11 +14,11 @@
 // version couldn't draw (a new type, prop, mutation, token kind, style property or condition, or a change to how they
 // cross) is a new version. A host draws every version up to its own.
 //
-// A host draws only the primitives (`Type`), each styled by styles (`Styles`) whose values are design tokens
+// A host draws only the primitives (`Type`), each styled by styles (`Style`) whose values are design tokens
 // (`Tokens`), and sends back what the person does to them (`EventName`). Every component of the UI library is written
-// once on them, so a host draws no component of its own. Both tables come with the UI library and with each app, over
-// the air, and a host knows only the kinds of token, the conditions and the style properties, never a token's or a
-// style's name or value.
+// once on them, so a host draws no component of its own. The token table comes with the UI library, over the air, and
+// a node's styles with the mutations that set them, and a host knows only the kinds of token, the conditions and the
+// style properties, never a token's or a style's name or value.
 
 /** The runtime version the tables say they need: a host's own (`RUNTIME_VERSION` in `clients/app/renderer/src/lib.rs`) is
  * this one or later, and is what an entrypoint names (`runtime_version`). */
@@ -287,9 +287,8 @@ export interface Props {
   "aria-controls"?: string
   /** The option the keyboard is on while it stays in what's typed in, by its `id` (WAI-ARIA's combobox). */
   "aria-activedescendant"?: string
-  /** How it's laid out and looks: its styles (`Styles`) by id, each dynamic one's values (`Dynamic`) after it, the last
-   * winning where two say the same property. */
-  style?: (StyleId | Dynamic)[]
+  /** How it's laid out and looks: its styles, the last winning where two say the same property. */
+  style?: Style[]
   /** `image`: a `data:` address, or a file of the app's own by its path. `frame`: the page it shows, as a `one:` link
    * names it after its scheme. */
   src?: string
@@ -421,12 +420,10 @@ export type Role =
   | "slider" | "status" | "switch" | "tab" | "tablist" | "tabpanel" | "textbox" | "toolbar" | "banner" | "alertdialog"
   | "listbox" | "option" | "combobox" | "form" | "tooltip"
 
-// The tables. The UI library's build makes both from its own TypeScript (core/ui/src/tokens.ts, and each component's
-// styles), as it makes the web's CSS from them; each app's build makes its styles' the same way. A host fetches them
-// as it fetches a page's modules: the tokens and the UI library's styles at `/ui/client/tokens.json` and
-// `/ui/client/styles.json`, an app's styles at `styles.json` beside its page's `index.html`. Each says the runtime
-// version it needs (`v`); a host whose version is older opens the page in a web view, as for an entrypoint's
-// `runtime_version`.
+// The token table. The UI library's build makes it from its own TypeScript (core/ui/src/tokens.ts), as it makes the
+// web's CSS from it, and a host fetches it as it fetches a page's modules, at `/ui/client/tokens.json`. It says the
+// runtime version it needs (`v`); a host whose version is older opens the page in a web view, as for an entrypoint's
+// `runtime_version`. Styles aren't a table: a page's `styles()` run with it, and a node's mutations carry them.
 
 /** A token's id, as its table names it. A host never knows one by name: a style says which it uses. */
 export type TokenId = string
@@ -482,23 +479,6 @@ export type Token =
   /** How a change moves: how long it takes, in milliseconds, and its easing, a cubic Bézier's two points; or a spring,
    * by its `bounce` (SwiftUI's `.spring(duration:bounce:)`), which a host that draws only Béziers draws by `easing`. */
   | { kind: "motion"; value: { duration: Varies<number>; easing: Varies<[x1: number, y1: number, x2: number, y2: number]>; bounce?: number } }
-
-/** What a dynamic style (`styles()` with a function) was called with: its values by property, a number of pixels for
- * a length (unitless for `opacity`, `scale`, `flexGrow`, and degrees for `rotate`), a hex colour, or a percentage or
- * `auto`, which a host adds to the style it has by id, as its last, so they win. The properties are longhands. */
-export type Dynamic = Record<string, number | string>
-
-/** A style's id. The same style is the same id in every table, so a host may keep them all in one. */
-export type StyleId = string
-
-/** The styles of the UI library or an app, by id. */
-export interface Styles {
-  v: number
-  styles: Record<StyleId, Style>
-  /** An app's own tokens, and the UI library's it names new values for, for its page alone: by id as `Tokens` has
-   * them, those it names winning over `/ui/client/tokens.json`'s. */
-  tokens?: Record<TokenId, Token>
-}
 
 /** Keyframes, as CSS's `@keyframes`: a style by where each is in a time through, `from`, `to` or a percentage. */
 export type Keyframes = { [at in "from" | "to" | `${number}%`]?: { [P in keyof Properties]?: Properties[P] } }

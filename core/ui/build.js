@@ -10,7 +10,7 @@ import { inputs } from "./inputs.js"
 import { fileURLToPath } from "node:url"
 import solid from "@solidjs/vite-plugin"
 import { build } from "vite"
-import { newMade, stylesPlugin, stylesTable, tokensCss, tokensTable } from "./tables.ts"
+import { tokensCss, tokensTable } from "./tables.ts"
 import { $ } from "bun"
 
 // A path of the UI library's own, as this machine writes one (Windows' with its drive's letter).
@@ -29,8 +29,6 @@ if (!into && existsSync(here("dist/.inputs")) && text("dist/.inputs") === built 
 // Built afresh, but for dist/client itself, which Vite empties: a local network's edge serves it where it is, by a
 // link (core/edge/edge.js), and stops if what it serves goes.
 if (!into) for (const made of existsSync(here("dist")) ? readdirSync(here("dist")) : []) if (made !== "client") rmSync(here(`dist/${made}`), { recursive: true, force: true })
-// The UI library's styles (src/styles.ts), made as each module is built.
-const made = newMade()
 // Solid, once, at an address of its own, so every page and module, whichever app built it, runs one Solid and one
 // reactive runtime, whose proxies the universal renderer's views recognise.
 await build({
@@ -56,7 +54,7 @@ await build({
   root: here("."),
   base: "./",
   logLevel: "warn",
-  plugins: [stylesPlugin(made), solid()],
+  plugins: [solid()],
   resolve: { alias: { "@solidjs/web": here("src/drawing-primitives/renderer.native.ts") } },
   build: {
     outDir: client,
@@ -80,11 +78,9 @@ for (const file of readdirSync(client).filter((file) => /^(ui|web)(\.js|-.*\.js)
 // Written only as it changes: a program that builds the UI library in (clients/app/build.rs) builds again as src/ does.
 if (!existsSync(here("src/tokens.css")) || text("src/tokens.css") !== tokensCss()) writeFileSync(here("src/tokens.css"), tokensCss())
 writeFileSync(`${client}/tokens.json`, JSON.stringify(tokensTable()))
-writeFileSync(`${client}/styles.json`, JSON.stringify(stylesTable(made)))
-// A raw value in its styles or its code, where a role goes (tables.ts's `refuse` and `literals`), fails it, as an app's
-// fails lint-app.js.
-for (const error of made.errors) console.error(error.replace(here("."), ""))
-if (made.errors.size) process.exit(1)
+// A host before runtime version 10 fetches a style table beside the tokens, and draws no page without one; styles come
+// with each node now (src/styles.ts), so the table is empty. Hosts stop fetching it as the builds before are gone.
+writeFileSync(`${client}/styles.json`, JSON.stringify({ v: 0, styles: {} }))
 // The licence of the UI SDK code it holds.
 cpSync(here("src/UI-SDK-LICENSE.txt"), `${client}/UI-SDK-LICENSE.txt`)
 if (into) process.exit()
@@ -127,7 +123,7 @@ await $`${here("node_modules/.bin/tsc")} -p . --noEmit false --declaration --emi
 // And the UI library as an app's page's tsconfig names it (tsconfig.app.json), which is declarations already.
 cpSync(here("src/types"), here("dist/types/types"), { recursive: true })
 
-for (const file of ["app.js", "lint-app.js", "tables.ts", "package.json", "bun.lock", "tsconfig.json", "tsconfig.app.json", "src/tokens.ts", "src/styles.ts", "src/drawing-primitives/renderer.ts"]) cpSync(here(file), here(`dist/build/${file}`))
+for (const file of ["app.js", "lint-app.js", "package.json", "bun.lock", "tsconfig.json", "tsconfig.app.json"]) cpSync(here(file), here(`dist/build/${file}`))
 cpSync(here("src/types"), here("dist/build/src/types"), { recursive: true })
 
 // Solid's own skills, unchanged, and the cheatsheet its primer points to, beside it.

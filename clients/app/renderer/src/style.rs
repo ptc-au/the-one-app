@@ -404,7 +404,16 @@ impl Text {
 
 /// Styles `list` in `state`, where `conditions` hold.
 pub fn compute(list: &[Value], state: State, conditions: Conditions) -> Computed {
-    computed(&resolve(list, state), conditions)
+    let mut style = resolve(list, state);
+    // A value an app's own token (`defineVars`) gave as it is, by condition (`{ default, dark }`), as it is where
+    // `conditions` hold: a library token's varies in the token table.
+    for value in style.values_mut() {
+        let by_condition = value.as_object().is_some_and(|by| by.contains_key("default") && by.keys().all(|key| key == "default" || crate::tokens::CONDITIONS.contains(&key.as_str())));
+        if by_condition {
+            *value = crate::tokens::varies(value, conditions).clone();
+        }
+    }
+    computed(&style, conditions)
 }
 
 /// A `Ref`'s token and whether it's negative.

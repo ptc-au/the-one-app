@@ -1,7 +1,7 @@
 // What a primitive makes of the props it's given.
 import { merge, omit, untrack } from "solid-js"
 import type { PressableProps } from "../types/ui.d.ts"
-import { flat, styles, type Styled, type Styles } from "../styles.ts"
+import { byState, flat, styles, type Styled, type Styles } from "../styles.ts"
 import { tokens } from "../tokens.ts"
 
 /** The roles of what's pressed, which the keyboard reaches too (the renderer's
@@ -15,8 +15,8 @@ const { ring, highlight } = styles({ ring: { boxShadow: { focused: tokens.shadow
  * them to say that property. */
 const showsFocus = (style: Styles) => {
   const last: Record<string, Styled> = {}
-  for (const one of flat(style)) for (const property of Object.keys(one)) last[property] = one
-  return Object.entries(last).some(([property, one]) => one.$focused?.includes(property))
+  for (const one of flat(style)) for (const property of Object.keys(one.$style)) last[property] = one
+  return Object.entries(last).some(([property, one]) => byState(one.$style[property])?.focused !== undefined)
 }
 
 /** A pressable's style, or a text's (`words`), with the focus ring first where Tab reaches it, as a browser's `:focus-visible` outline and

@@ -14,15 +14,11 @@ import { dirname, extname, join, relative, resolve, sep } from "node:path"
 import { fileURLToPath } from "node:url"
 import solid from "@solidjs/vite-plugin"
 import { build, normalizePath, parseAst } from "vite"
-import { newMade, stylesPlugin, stylesTable } from "./tables.ts"
 
 const [source, out, where = ""] = process.argv.slice(2)
 
 // What an app imports that the app `ui` serves, by where it's served (ui/build.js).
 const shared = { "solid-js": "/ui/client/solid.js", "solid-js/internal": "/ui/client/internal.js", "@solidjs/web": "/ui/client/web.js", ui: "/ui/client/ui.js" }
-
-/** The app's styles (src/styles.ts), made as each module is built. */
-const made = newMade()
 
 const pages = readdirSync(source, { recursive: true }).filter((path) => path.endsWith(".html") && !path.split(sep).includes("node_modules"))
 // The modules it exports, by their names: `./profile` is `profile`.
@@ -39,7 +35,7 @@ try {
     // Its files find each other wherever the client serves the app.
     base: "./",
     logLevel: "silent",
-    plugins: [stylesPlugin(made), solid()],
+    plugins: [solid()],
     build: {
       outDir: out,
       emptyOutDir: true,
@@ -64,9 +60,10 @@ try {
   process.exit(1)
 }
 
-// Its styles, beside each page and beside its modules: the style table the renderer draws with, which a host loads as
-// it loads a module of the app for another's page (`Modules` in the renderer's js.rs).
-for (const folder of new Set([out, ...pages.map((page) => join(out, dirname(page)))])) writeFileSync(join(folder, "styles.json"), JSON.stringify(stylesTable(made)))
+// A host before runtime version 10 loads a style table beside each page and each module it loads for another app's page,
+// and draws none without one; styles come with each node now (src/styles.ts), so the table is empty. Hosts stop
+// loading it as the builds before are gone.
+for (const folder of new Set([out, ...pages.map((page) => join(out, dirname(page)))])) writeFileSync(join(folder, "styles.json"), JSON.stringify({ v: 0, styles: {} }))
 
 /// A problem as the compiler says it, with where: the file as the app's source names it, its line and column, and
 /// the lines around it. Solid's compiler says only what's wrong, so a file it couldn't read is read again by Vite's
