@@ -235,7 +235,7 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     if (what === "events.emit" && this.ctx.props.app === "greptimedb") {
       const event = String(a.event ?? "");
       const payload = (a.payload ?? {}) as Record<string, unknown>;
-      const subject = typeof a.subject === "string" ? a.subject : (this.ctx.props.subject ?? "network");
+      const subject = "network";
       const emitted = (await durable(this.env.ACTORS, `greptimedb/events/${subject}`, (actor) =>
         actor.run({
           app: "greptimedb",
@@ -256,17 +256,6 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
         }),
       )) as Answer;
       if ("error" in emitted) throw new Error(emitted.error);
-      if (event === "alert_firing" || event === "alert_resolved") {
-        const now = Date.now();
-        const occurrence = {
-          eventId: `evt_greptimedb_workers_${crypto.randomUUID().replaceAll("-", "").slice(0, 16)}`,
-          name: `greptimedb.${event}`,
-          timestamp: new Date(now).toISOString(),
-          data: payload,
-          _meta: { place: String(payload.rule ?? "") },
-        };
-        await durable(this.env.PRESENCE, "network", (p) => p.raised(occurrence, now)).catch(() => {});
-      }
       return { value: null };
     }
     const result = await asked(this.env, "one/platform", { what, args, body: body?.toBase64() }, this.ctx.props);
@@ -518,7 +507,8 @@ export class AppActor extends DurableObject<Env> {
     if (!actor) return;
     const at = await this.#timers.app();
     if (at !== null && at <= Date.now()) {
-      const whose: Whose = { app: actor.app, subject: actor.subject, actor: null, prefix: actor.prefix };
+      const subject = actor.name === "network" ? "network" : actor.subject;
+      const whose: Whose = { app: actor.app, subject, actor: null, prefix: actor.prefix };
       // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
       await this.ctx.storage.delete("alarm");
       const facet = this.#facet(actor.app, actor.code, whose);
@@ -526,7 +516,7 @@ export class AppActor extends DurableObject<Env> {
         this.#env(facet),
         this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
       ]);
-      const answer = await facet.runAlarm({ subject: actor.subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
+      const answer = await facet.runAlarm({ subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
       await this.#timers.snapshots.changed();
       if ("error" in answer) {
         // Its failure is tried again, as Workers tries a Durable Object's failed alarm.
@@ -539,8 +529,9 @@ export class AppActor extends DurableObject<Env> {
 
   /** Whose Actor this is and the build that last ran it, which the alarm and snapshots use. */
   async #remember(call: Kept): Promise<void> {
-    const now = { app: call.app, code: call.code, name: call.name, prefix: call.prefix, subject: call.subject };
-    if (this.#actor?.code !== call.code || this.#actor.prefix !== call.prefix) {
+    const subject = call.name === "network" ? "network" : call.subject;
+    const now = { app: call.app, code: call.code, name: call.name, prefix: call.prefix, subject };
+    if (this.#actor?.code !== call.code || this.#actor.prefix !== call.prefix || this.#actor.subject !== subject) {
       await this.ctx.storage.put("actor", (this.#actor = now));
       await this.#timers.snapshots.remember(folderOf(call));
     }
