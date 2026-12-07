@@ -42,8 +42,10 @@ pub async fn take_latest(client: &Client) -> Result<Option<String>> {
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
     // Whether there's a newer build is the edge's to say, so a look asks no server, and one is asked for the build only
-    // once there is.
-    if let Some(latest) = client.latest().await? {
+    // once there is. An app's is the feed's (`fed`).
+    if fed(client) {
+        // The feed's is read again as it's taken.
+    } else if let Some(latest) = client.latest().await? {
         let newest = latest.get(&name()).and_then(Value::as_str).unwrap_or_default();
         let there = build_of(&program()?).await?.unwrap_or_default();
         if count(newest) <= count(client::build()).max(count(&there)) {
@@ -104,9 +106,13 @@ async fn in_place() -> Option<String> {
 /// build it put in place.
 async fn take_own(client: &Client) -> Result<Option<String>> {
     let program = program()?;
-    let builds = download(client, &program).await?;
-    let one =
-        builds.get(PROGRAM).with_context(|| format!("The network has no build of {PROGRAM} for {} yet.", target()))?;
+    let one = if fed(client) {
+        feed(client, &program).await?
+    } else {
+        let mut builds = download(client, &program).await?;
+        builds.remove(PROGRAM).with_context(|| format!("The network has no build of {PROGRAM} for {} yet.", target()))?
+    };
+    let one = &one;
     let latest = one["build"].as_str().context("The network's latest build says no build")?.to_owned();
     let there = build_of(&program).await?.unwrap_or_default();
     if count(&latest) <= count(client::build()).max(count(&there)) {
@@ -187,8 +193,18 @@ pub fn name() -> String {
     format!("{PROGRAM}/{}", target())
 }
 
+/// Whether this program takes its builds from the network's update feed, as the desktop app does where its device is no
+/// server: the feed has the app's, not the CLI's, and a server's pair (`take_program`) is its servers' to say. A network
+/// with no address, one being built, has no edge to have a feed.
+fn fed(client: &Client) -> bool {
+    cfg!(feature = "window") && server().is_none() && client.address().is_some()
+}
+
 /// The network's latest build of this program, if it has one, as its edge says, or a server where there's no edge.
 pub async fn latest_program(client: &Client) -> Result<Option<String>> {
+    if fed(client) {
+        return Ok(feed(client, &program()?).await?["build"].as_str().map(str::to_owned));
+    }
     if let Some(latest) = client.latest().await? {
         return Ok(latest.get(&name()).and_then(Value::as_str).map(str::to_owned));
     }

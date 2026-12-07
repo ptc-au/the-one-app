@@ -190,17 +190,55 @@ const PLATFORM: &str = "mac";
 #[cfg(windows)]
 const PLATFORM: &str = "windows-program";
 
-/// The network's own build of its app for this kind of computer, as its Software Update publishes it
-/// (`tooling/installers`): its build, name, size and SHA-256, with a link that downloads it (`download_to`). `None`
-/// where the network publishes none for this kind of computer.
+/// The network's update feed, `<address>/download/latest.json` (`feed` in `apps/software-update/server/index.ts`, which
+/// says its shape and that it never changes): a plain GET, with no sign-in and no server, as Sparkle's appcast and Tauri's
+/// `latest.json` are read. Its entry for `target`, as `fetch` and `download_to` take a build, checked it's signed by the
+/// platform (`signed`), or `None` where the network's feed has none.
+async fn entry(client: &Client, key: &str) -> Result<Option<Value>> {
+    let address = client.address().context("A network with no address has no update feed.")?;
+    let feed: Value = client::web()?
+        .get(format!("{}/download/latest.json", address.trim_end_matches('/')))
+        .send()
+        .await?
+        .error_for_status()
+        .context("The network's update feed")?
+        .json()
+        .await?;
+    let Some(found) = feed["platforms"].get(key) else { return Ok(None) };
+    let url = found["url"].as_str().context("a feed's entry has a link")?;
+    let build = json!({
+        "build": found["version"],
+        "name": url.rsplit('/').next(),
+        "size": found["size"],
+        "sha256": found["sha256"],
+        "signature": found["signature"],
+        "bundle": found["bundle"],
+        "link": {"url": url},
+    });
+    signed(&name(), &build)?;
+    Ok(Some(build))
+}
+
+/// The feed's name for this kind of computer: Tauri's, `darwin-aarch64`, `windows-x86_64`, `linux-x86_64`.
+fn feed_target() -> String {
+    target().replacen("macos", "darwin", 1)
+}
+
+/// The latest build of this program as the network's feed says it, which an app on a computer that isn't a server
+/// takes (`fetched_program`): a network's own app's (`networks_own`), or the platform's program, a Mac's under
+/// `-program`. Only the feed has it: the app's builds are the feed's.
+pub(super) async fn feed(client: &Client, program: &Path) -> Result<Value> {
+    let target = feed_target();
+    let key = if cfg!(target_os = "macos") && !networks_own(program) { format!("{target}-program") } else { target };
+    entry(client, &key).await?.with_context(|| format!("The network's update feed has no {key} yet."))
+}
+
+/// The network's own build of its app for this kind of computer, as its update feed has it: its build, name, size and
+/// SHA-256, with a link that downloads it (`download_to`). `None` where the network publishes none for this kind of
+/// computer.
 #[cfg(any(target_os = "macos", windows))]
 async fn networks_published(client: &Client) -> Result<Option<Value>> {
-    let listed: Value = serde_json::from_str(&tool(client, "software-update_installers", json!({})).await?)?;
-    let Some(found) = listed["installers"].as_array().into_iter().flatten().find(|installer| installer["platform"] == PLATFORM).cloned() else {
-        return Ok(None);
-    };
-    let installer: Value = serde_json::from_str(&tool(client, "software-update_installer", json!({"name": found["name"]})).await?)?;
-    Ok(Some(json!({"build": found["build"], "name": found["name"], "size": found["size"], "sha256": found["sha256"], "link": {"url": installer["link"]}})))
+    entry(client, &feed_target()).await
 }
 
 /// The network's own build `build` of its app for this kind of computer, `networks_published`'s: a network's own

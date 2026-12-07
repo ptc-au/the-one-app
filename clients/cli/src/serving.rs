@@ -69,7 +69,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::time::timeout;
 
 use client::serve::{Said, ServerDaemonStatus, ServerMembership, ServerUpdateStatus, Told};
-use client::builds::fetch;
+use client::builds::{fetch, signed};
 use client::{Client, target};
 
 /// Where the core's latest builds are, for a new network's first server, which has no network to download from yet:
