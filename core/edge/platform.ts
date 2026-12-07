@@ -1157,7 +1157,8 @@ async function checkBlobArtifactAccess(
   } else if (kind[0] === "own") {
     throw noAccess(`${name} is an app's own artifact, which only that app reaches`);
   } else if (kind[0] === "made" && kind[1] === whose.app && name.startsWith(`${subject}/`)) {
-    about = [];
+    // Its own app's, for whoever it runs for: only Permissions is asked, which refuses one that's deleted.
+    about = [subject];
   } else if (kind[0] === "made" && kind[1] === whose.app) {
     about = [asking];
   } else {
