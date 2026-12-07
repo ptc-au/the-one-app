@@ -247,6 +247,8 @@ export const publish_update = mutation({
   returns: { type: "object", required: ["targets"], properties: { targets: { type: "array", items: { type: "string" } } } },
   async handler({ target, ...entry }, env: Env<"DB" | "BLOBS">) {
     env.DB.sql.exec("insert into updates (target, entry) values (?, ?) on conflict(target) do update set entry = excluded.entry", target, JSON.stringify(entry));
+    // The files it names are served by the installers' names (`update/<name>`), so their blob is as this app has them.
+    await env.BLOBS.put("installers", JSON.stringify(installersBlob(env)));
     await env.BLOBS.put("feed", feedBlob(env));
     return { targets: env.DB.sql.exec<{ target: string }>("select target from updates order by target").toArray().map((row) => row.target) };
   },
