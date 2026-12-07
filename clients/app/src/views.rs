@@ -54,6 +54,9 @@ impl Views {
                     spawn(async {
                         let Ok(views) = views() else { return };
                         let Ok(listed) = views.listed(None).await else { return };
+                        // What was kept is listed first and asked again behind it, so a menu bar extra it lacked is told here.
+                        #[cfg(not(mobile))]
+                        crate::computer::listed(&listed);
                         views.prefetch(&listed, None, None);
                         let outdated = views.outdated(None, &listed);
                         if !outdated.is_empty() {
