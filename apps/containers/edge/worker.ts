@@ -61,15 +61,28 @@ export class Sandbox extends DurableObject<Env> {
   }
 
   /**
-   * Starts it if it isn't running, as `size` says, and has Cloudflare stop it once nobody has asked anything of it for
-   * `idle` ms, as it does for a Durable Object that's inactive (`setInactivityTimeout`): it's set again at each ask.
+   * Asks for it to start if it isn't running, and answers at once, before it's up (`ready` says when): a first start
+   * pulls the image, longer than a server waits. Cloudflare is asked to stop it once nobody has asked anything of it for
+   * `idle` ms, as it does for a Durable Object that's inactive (`setInactivityTimeout`), which is set again at each ask.
    */
   start(size: keyof typeof SIZES, idle: number) {
     return refused(async () => {
       const container = this.#container();
       if (!container.running) container.start({ image: container.images.sandbox, instance: { ...SIZES[size], diskMb: 8000 }, enableInternet: true });
-      await container.setInactivityTimeout(idle);
+      // It's set once the container is up, which `start` doesn't wait for.
+      this.ctx.waitUntil(container.setInactivityTimeout(idle));
       return { running: true };
+    });
+  }
+
+  /** Whether a program runs in it yet, waiting for that for `WAIT` at most. */
+  ready(idle: number) {
+    return refused(async () => {
+      const container = this.#up();
+      const up = container.exec(["true"]).then(() => true);
+      const ready = await Promise.race([up, scheduler.wait(WAIT).then(() => false)]);
+      if (ready) await container.setInactivityTimeout(idle);
+      return { ready };
     });
   }
 
@@ -179,6 +192,7 @@ export default {
     const asks = {
       state: () => sandbox.state(),
       start: () => sandbox.start(a.size, a.idle),
+      ready: () => sandbox.ready(a.idle),
       exec: () => sandbox.exec(a.command, a.dir, a.idle),
       wait: () => sandbox.wait(a.run, a.idle),
       read: () => sandbox.read(a.path, a.limit, a.idle),

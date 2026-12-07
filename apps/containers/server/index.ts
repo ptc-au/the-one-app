@@ -823,6 +823,14 @@ async function sandbox<T>(env: Env<"EDGE">, c: Cloud, what: string, body: JsonOb
   return answer as T;
 }
 
+/** Waits until `c` runs a program, asking again every time the edge says not yet, or until `until`: whether it does. */
+async function up(env: Env<"EDGE">, c: Cloud, until = Infinity) {
+  for (;;) {
+    if ((await sandbox<{ ready: boolean }>(env, c, "ready")).ready) return true;
+    if (Date.now() >= until) return false;
+  }
+}
+
 /** A container of the `cloudflare` machine as `list` shows it, with whether it runs. */
 async function shownOnCloudflare(env: Env<"EDGE">, c: Cloud) {
   const { running } = await sandbox<{ running: boolean }>(env, c, "state");
@@ -1094,7 +1102,8 @@ export const create = mutation({
         env.DB.sql.exec("delete from names where whose = ? and name = ?", whose, args.name);
         throw e;
       }
-      return shownOnCloudflare(env, made);
+      // Asked for, not up yet: `exec` waits for it.
+      return { ...(await shownOnCloudflare(env, made)), state: "starting" };
     }
     if (m.ready.length === 0) throw new RefusedError(none(m));
     const wanted = args.machine === undefined ? undefined : m.ready.find((x) => x.name.toLowerCase() === args.machine!.toLowerCase());
@@ -1258,6 +1267,7 @@ export const exec = mutation({
       if (Object.keys(args.secrets ?? {}).length > 0) throw cloudCant("device of its own to seal a secret to");
       // It answers within ten seconds, a command not yet ended with the one to ask for it again by.
       const until = Date.now() + (args.timeout ?? 60) * 1000;
+      if (!(await up(env, cloud, until))) return { exit: -1, stdout: "", stderr: "It's still starting" };
       let ran = await sandbox<{ exit: number | null; stdout: string; stderr: string; run?: string }>(env, cloud, "exec", { command: args.command, ...(args.dir === undefined ? {} : { dir: args.dir }) });
       while (ran.exit === null && ran.run && Date.now() < until) ran = await sandbox(env, cloud, "wait", { run: ran.run });
       return { exit: ran.exit ?? -1, stdout: ran.stdout, stderr: ran.stderr };
@@ -1302,7 +1312,10 @@ export const read_file = query({
   },
   handler: async (args, env: Env<"DB" | "DEVICES" | "NETWORK" | "BLOBS" | "EDGE">, ctx) => {
     const cloud = onCloudflare(env, ctx.subject, args.container);
-    if (cloud) return shaped(args.path, Uint8Array.from(atob((await sandbox<{ data: string }>(env, cloud, "read", { path: args.path, limit: LARGEST })).data), (ch) => ch.charCodeAt(0)));
+    if (cloud) {
+      await up(env, cloud);
+      return shaped(args.path, Uint8Array.from(atob((await sandbox<{ data: string }>(env, cloud, "read", { path: args.path, limit: LARGEST })).data), (ch) => ch.charCodeAt(0)));
+    }
     const { c, machine } = await container(env, ctx.subject, args.container);
     const key = `files/${crypto.randomUUID()}`;
     try {
@@ -1350,6 +1363,7 @@ export const write_file = mutation({
     if (args.text === undefined && args.data === undefined) throw new RefusedError("Give its text, or its data as base64");
     const cloud = onCloudflare(env, ctx.subject, args.container);
     if (cloud) {
+      await up(env, cloud);
       await sandbox(env, cloud, "write", { path: args.path, data: args.data ?? base64(new TextEncoder().encode(args.text)) });
       return { path: args.path };
     }
