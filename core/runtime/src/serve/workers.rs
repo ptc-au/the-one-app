@@ -168,7 +168,10 @@ impl Server {
                 return Ok((target, vec![subject.to_string()]));
             }
             let found = tokio::task::spawn_blocking(move || export::actors(&*bucket, "")).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:#}"))?;
-            return Ok((target, found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).map(String::from).collect()));
+            // Encryption keeps one for each owner; Permissions and Soft Delete only the network's (a `schedules` folder beside
+            // it is the timer's, which a server keeps).
+            let kept = |actor: &&str| name == "encryption" || *actor == "network";
+            return Ok((target, found.iter().filter_map(|prefix| prefix.strip_suffix(&folder)).filter(kept).map(String::from).collect()));
         }
         let served = self.served(name).ok_or_else(|| refused(format!("There's no app {name} on this network")))?;
         if served.untrusted.is_some() {
