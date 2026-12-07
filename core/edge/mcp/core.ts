@@ -312,6 +312,9 @@ async function systemAppSetTool(env: Env, args: Json, who: Principal): Promise<J
 }
 
 /** `open`: records opening an app and its requirements, persists denied permissions, and collects permission prompts. */
+// What an app may `require` that isn't an app to have deployed. Apps from other repos still name `database`, which every app has.
+const platform = (name: string) => name === "core" || name === "database" || ownsNamespace(name);
+
 async function openApp(env: Env, name: string, denied: unknown[] | undefined, who: Principal): Promise<Json> {
   const { apps } = await deployDo(env, (d) => d.apps());
   const byName = new Map(apps.map((a) => [a.id, a]));
@@ -329,7 +332,7 @@ async function openApp(env: Env, name: string, denied: unknown[] | undefined, wh
     const todo = [from];
     while (todo.length) {
       const next = todo.pop()!;
-      if (next === "core" || ownsNamespace(next) || seen.includes(next)) continue;
+      if (platform(next) || seen.includes(next)) continue;
       todo.push(...Object.keys(requiresOf(next)));
       seen.push(next);
     }
@@ -338,7 +341,7 @@ async function openApp(env: Env, name: string, denied: unknown[] | undefined, wh
 
   const whys = new Map<string, string[]>();
   for (const [required, why] of Object.entries(mine)) {
-    if (required === "core" || ownsNamespace(required)) continue;
+    if (platform(required)) continue;
     const text = typeof why === "string" ? why : "";
     for (const reached of reach(required)) {
       const list = whys.get(reached) ?? [];
@@ -368,7 +371,7 @@ async function openApp(env: Env, name: string, denied: unknown[] | undefined, wh
   };
 
   const missing = Object.entries(mine)
-    .filter(([n]) => n !== "core" && !ownsNamespace(n) && !byName.get(n)?.described)
+    .filter(([n]) => !platform(n) && !byName.get(n)?.described)
     .map(([n, why]) => ({ name: n, title: n, by: name, why }));
 
   if (closure.size === 0 && deniedNow.length === 0) {
