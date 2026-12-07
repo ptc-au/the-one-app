@@ -137,7 +137,20 @@ pub fn send(client: Arc<Client>) {
         let mut said = std::collections::HashSet::new();
         let (changes, mut changed) = tokio::sync::watch::channel(());
         let watched = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if event.is_ok_and(|event| event.paths.iter().any(|path| path.ends_with("events.json"))) {
+            // Only react to content/path mutations: Linux inotify emits Access(Open/CloseNoWrite)
+            // and Metadata(AccessTime) when `round()` reads `events.json`, which would spin the loop.
+            if event.is_ok_and(|event| {
+                matches!(
+                    event.kind,
+                    notify::EventKind::Create(_)
+                        | notify::EventKind::Remove(_)
+                        | notify::EventKind::Modify(
+                            notify::event::ModifyKind::Data(_)
+                                | notify::event::ModifyKind::Name(_)
+                                | notify::event::ModifyKind::Any
+                        )
+                ) && event.paths.iter().any(|path| path.ends_with("events.json"))
+            }) {
                 changes.send_replace(());
             }
         })
@@ -147,6 +160,7 @@ pub fn send(client: Arc<Client>) {
         }
         let mut connection = client.state();
         loop {
+            let _ = changed.borrow_and_update();
             match round(&client, &mut wakes, &state).await {
                 Ok(Some(wait)) => tokio::select! {
                     () = tokio::time::sleep(wait) => {}
