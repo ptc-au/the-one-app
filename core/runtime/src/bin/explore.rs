@@ -68,7 +68,7 @@ impl Answers for Checker {
         matches!(name, "platform" | "fetch" | "sleep" | "time" | "random" | "randomBytes" | "environment")
     }
 
-    fn wait(self: Rc<Self>, task: Task, _call: u32, name: String, mut args: Value) -> futures::future::LocalBoxFuture<'static, Got> {
+    fn wait(self: Rc<Self>, task: Task, name: String, mut args: Value) -> futures::future::LocalBoxFuture<'static, Got> {
         let id = self.next.get() + 1;
         self.next.set(id);
         let (tx, rx) = oneshot::channel();

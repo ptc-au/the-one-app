@@ -1,6 +1,5 @@
-//! The bindings a call or an actor is handed in `env`, as ops: each does its effect in the host, or, replaying, hands
-//! back what it got the first time, in the order it came back; either way it's recorded with the task. A binding that
-//! waits is aborted when its task is killed or cut off: its work is dropped (a request in flight is closed), and what
+//! The primitives `one.js` builds a call's or an actor's `env` on, as ops: each does its effect in the host, or, under
+//! the model checker, hands back what it chose (`Answers`); `one.js` records what each got. A binding that waits is aborted when its task is killed or cut off: its work is dropped (a request in flight is closed), and what
 //! follows its `await` never runs.
 pub mod container;
 pub mod duckdb;
@@ -11,7 +10,7 @@ pub mod push;
 pub mod runtime;
 pub mod telemetry;
 
-use crate::engine::{ActorKey, Asked, Got, Shared};
+use crate::engine::{ActorKey, Got, Shared};
 use crate::scheduler::{Action, Event, Task};
 use deno_core::{OpState, op2};
 use deno_error::JsErrorBox;
@@ -100,67 +99,16 @@ impl Abort {
     }
 }
 
-/// What hands a task back what its bindings got, in place of the host doing them: a recorded call's log (`Replay`),
-/// or the model checker (`src/bin/explore.rs`), which answers each as a step it chooses. The bindings it doesn't
-/// `answer` the host does for real.
+/// What hands a task back what its bindings got, in place of the host doing them: the model checker
+/// (`src/bin/explore.rs`), which answers each as a step it chooses. The bindings it doesn't `answer` the host does for
+/// real. (A recorded call is replayed by `one.js` itself.)
 pub trait Answers {
     /// Whether it hands back what binding `name` got.
     fn answers(&self, name: &str) -> bool;
-    /// A binding that waits: what it got, its task's `call`-th.
-    fn wait(self: Rc<Self>, task: Task, call: u32, name: String, args: Value) -> futures::future::LocalBoxFuture<'static, Got>;
+    /// A binding that waits: what it got.
+    fn wait(self: Rc<Self>, task: Task, name: String, args: Value) -> futures::future::LocalBoxFuture<'static, Got>;
     /// A binding that answers at once.
     fn now(&self, task: Task, name: &str, args: &Value) -> Got;
-}
-
-/// What a task got, handed back in the order it came back.
-pub struct Replay {
-    asked: Vec<Asked>,
-    next: Cell<u32>,
-    sync: Cell<usize>,
-    notify: Notify,
-}
-
-impl Replay {
-    pub fn new(asked: Vec<Asked>) -> Self {
-        Self { asked, next: Cell::new(0), sync: Cell::new(0), notify: Notify::new() }
-    }
-}
-
-impl Answers for Replay {
-    fn answers(&self, _name: &str) -> bool {
-        true
-    }
-
-    fn wait(self: Rc<Self>, _task: Task, call: u32, name: String, args: Value) -> futures::future::LocalBoxFuture<'static, Got> {
-        Box::pin(async move {
-            let Some(asked) = self.asked.iter().find(|a| a.call == call) else {
-                return Got::Failed(format!("replay: the task asked for {name} where it didn't"));
-            };
-            if asked.name != name || asked.args != args {
-                return Got::Failed(format!(
-                    "replay: the task asked for {name} {args} where it asked for {} {}",
-                    asked.name, asked.args
-                ));
-            }
-            while self.next.get() != asked.order {
-                self.notify.notified().await;
-            }
-            self.next.set(asked.order + 1);
-            self.notify.notify_waiters();
-            asked.got.clone()
-        })
-    }
-
-    /// The next binding the task asked for that answered at once.
-    fn now(&self, _task: Task, name: &str, _args: &Value) -> Got {
-        let i = self.sync.get();
-        let found = self.asked.iter().filter(|a| a.order == u32::MAX).nth(i);
-        self.sync.set(i + 1);
-        match found {
-            Some(a) if a.name == name => a.got.clone(),
-            _ => Got::Failed(format!("replay: the task asked for {name} where it didn't")),
-        }
-    }
 }
 
 /// Tracks which actor is currently awaiting another actor across all threads of a node, so a cycle (`A -> B -> A`,
@@ -399,7 +347,7 @@ async fn fetch(
 
 /// Starts a binding's work for a task: its id, by which the engine hands its answer to the task's JavaScript, alone
 /// in a turn of its own (`Engine::turn`). If the task ends first, the work is dropped (a request in flight is closed)
-/// and its JavaScript never hears back. Handed back from the task's record when replaying.
+/// and its JavaScript never hears back. Handed back by the model checker, where it answers it.
 pub(crate) fn ask(
     host: &Shared,
     task: Task,
@@ -411,15 +359,14 @@ pub(crate) fn ask(
     let Some(Action::Wait { binding, .. }) = h.sched.step(Event::Asked { task }).pop() else { return Err(killed()) };
     let abort = Rc::new(Abort::default());
     h.aborts.insert(binding, abort.clone());
-    let running = h.tasks.get_mut(&task).ok_or_else(killed)?;
-    running.calls += 1;
-    let (replay, call) = (running.replay.clone().filter(|r| r.answers(name)), running.calls - 1);
-    h.asked.insert(binding, (task, call, name.to_string(), args.clone()));
+    let answers = h.answers.clone().filter(|a| a.answers(name));
+    h.tasks.get(&task).ok_or_else(killed)?;
+    h.asked.insert(binding, task);
     let name = name.to_string();
     h.inflight.push(Box::pin(async move {
-        let got = match replay {
-            Some(replay) => tokio::select! {
-                got = replay.wait(task, call, name, args) => got,
+        let got = match answers {
+            Some(answers) => tokio::select! {
+                got = answers.wait(task, name, args) => got,
                 _ = abort.wait() => Got::Failed("aborted".into()),
             },
             None => tokio::select! {
@@ -621,7 +568,7 @@ pub fn op_sql(
     match got {
         Got::Value(v) => Ok(v),
         Got::Failed(e) => Err(JsErrorBox::generic(e)),
-        _ => Err(JsErrorBox::generic("replay: the task asked for sql where it didn't")),
+        _ => Err(JsErrorBox::generic("the model checker's answer for sql isn't one")),
     }
 }
 
@@ -644,7 +591,7 @@ pub fn op_alarm(state: &mut OpState, #[number] task: u64, op: u32, at: f64) -> R
     match got {
         Got::Value(v) => Ok(v),
         Got::Failed(e) => Err(JsErrorBox::generic(e)),
-        _ => Err(JsErrorBox::generic("replay: the task asked for its alarm where it didn't")),
+        _ => Err(JsErrorBox::generic("the model checker's answer for an alarm isn't one")),
     }
 }
 
@@ -658,14 +605,14 @@ pub fn op_actor(
     #[buffer(copy)] args: Vec<u8>,
 ) -> Result<f64, JsErrorBox> {
     let host = host(state);
-    let (forward, from_actor, replaying, actor_waits, subject, caller) = {
+    let (forward, from_actor, answered, actor_waits, subject, caller) = {
         let h = host.borrow();
         let running = h.tasks.get(&task).ok_or_else(killed)?;
         let (subject, caller) = (running.log.subject.clone(), running.caller.clone());
         (
             h.forward.is_some(),
             running.actor.clone(),
-            running.replay.as_ref().is_some_and(|r| r.answers("actor")),
+            h.answers.as_ref().is_some_and(|a| a.answers("actor")),
             h.actor_waits.clone(),
             subject,
             caller,
@@ -675,8 +622,8 @@ pub fn op_actor(
         return Err(JsErrorBox::generic("an untrusted app reaches no actor"));
     }
     let record = json!({ "actor": [to.app, to.class, to.name], "method": method });
-    if replaying {
-        return ask(&host, task, "actor", record, async { Got::Failed("replay".into()) });
+    if answered {
+        return ask(&host, task, "actor", record, async { Got::Failed("the model checker answers it".into()) });
     }
     let guard = match from_actor {
         Some(from) => match actor_waits.enter(from, to.clone()) {
@@ -706,7 +653,7 @@ pub fn op_actor(
     Ok(id)
 }
 
-/// Records a binding that answered at once (its `order` is `u32::MAX`), or hands back what it got when replaying.
+/// A binding that answers at once: done by the host, or answered by the model checker.
 fn answered(
     state: &OpState,
     task: Task,
@@ -715,20 +662,18 @@ fn answered(
     now: impl FnOnce(&Shared) -> Got,
 ) -> Result<Got, JsErrorBox> {
     let host = host(state);
-    let replay = host.borrow().tasks.get(&task).ok_or_else(killed)?.replay.clone().filter(|r| r.answers(name));
-    let got = match replay {
-        Some(r) => r.now(task, name, &args),
+    let answers = {
+        let h = host.borrow();
+        h.tasks.get(&task).ok_or_else(killed)?;
+        h.answers.clone().filter(|a| a.answers(name))
+    };
+    Ok(match answers {
+        Some(a) => a.now(task, name, &args),
         None => {
             let _paused = state.try_borrow::<crate::watchdog::Host>().and_then(|h| h.pause());
             now(&host)
         }
-    };
-    let mut h = host.borrow_mut();
-    let running = h.tasks.get_mut(&task).ok_or_else(killed)?;
-    running.calls += 1;
-    let call = running.calls - 1;
-    running.log.asked.push(Asked { call, order: u32::MAX, name: name.to_string(), args, got: got.clone() });
-    Ok(got)
+    })
 }
 
 /// Part of a blob held in the host: `len` bytes from `at`, fewer at its end.
@@ -778,7 +723,7 @@ pub fn op_time(state: &mut OpState, #[number] task: u64) -> Result<u64, JsErrorB
     })?;
     match got {
         Got::Time(t) => Ok(t),
-        _ => Err(JsErrorBox::generic("replay: the task asked for the time where it didn't")),
+        _ => Err(JsErrorBox::generic("the model checker's answer for the time isn't one")),
     }
 }
 
@@ -791,7 +736,7 @@ pub fn op_random(state: &mut OpState, #[number] task: u64) -> Result<f64, JsErro
     })?;
     match got {
         Got::Number(n) => Ok(n),
-        _ => Err(JsErrorBox::generic("replay: the task asked for a random number where it didn't")),
+        _ => Err(JsErrorBox::generic("the model checker's answer for a random number isn't one")),
     }
 }
 
@@ -808,7 +753,7 @@ pub fn op_random_bytes(state: &mut OpState, #[number] task: u64, #[buffer] out: 
             out.copy_from_slice(&b);
             Ok(())
         }
-        _ => Err(JsErrorBox::generic("replay: the task asked for random bytes where it didn't")),
+        _ => Err(JsErrorBox::generic("the model checker's answer for random bytes isn't one")),
     }
 }
 
@@ -824,7 +769,15 @@ pub fn op_environment(state: &mut OpState, #[number] task: u64, #[string] name: 
     match got {
         Got::Value(Value::String(v)) => Ok(v),
         Got::Failed(why) => Err(JsErrorBox::generic(why)),
-        _ => Err(JsErrorBox::generic("replay: the task asked for the environment where it didn't")),
+        _ => Err(JsErrorBox::generic("the model checker's answer for the environment isn't one")),
+    }
+}
+
+/// What `one.js` recorded of a task's primitives (JSON), as it ends: its log, to replay it (`Engine::replay`).
+#[op2(fast)]
+pub fn op_recorded(state: &mut OpState, #[number] task: u64, #[string] log: &str) {
+    if let Some(running) = host(state).borrow_mut().tasks.get_mut(&task) {
+        running.log.asked = serde_json::from_str(log).unwrap_or_default();
     }
 }
 

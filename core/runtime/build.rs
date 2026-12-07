@@ -2,7 +2,7 @@
 //! snapshot made on the machine that built it. A device doesn't have those files, and makes its own snapshot: so the
 //! JavaScript of the extensions the runtime uses is put in the binary here (`sources.rs`), from where Cargo unpacked
 //! each at the version Cargo.lock has. (`cargo metadata` would say where, but can't run while Cargo builds.) The
-//! runtime's own (`js/runtime.js`) isn't here: a path this script writes is the folder it ran in, which a build shared
+//! runtime's own (`js/runtime.js`, `js/one.js`) isn't here: a path this script writes is the folder it ran in, which a build shared
 //! by worktrees doesn't run again in another, so `engine.rs` includes it where the crate itself is compiled.
 use std::fmt::Write;
 

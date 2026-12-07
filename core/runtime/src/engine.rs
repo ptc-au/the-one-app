@@ -27,16 +27,6 @@ pub enum Got {
     Failed(String),
 }
 
-/// A binding a task asked for: the `call`-th it made, `order`-th to come back.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-pub struct Asked {
-    pub call: u32,
-    pub order: u32,
-    pub name: String,
-    pub args: serde_json::Value,
-    pub got: Got,
-}
-
 /// All a call was handed and did, enough to run it again exactly, on any machine that has its code.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct CallLog {
@@ -46,7 +36,10 @@ pub struct CallLog {
     pub function: String,
     pub args: Vec<u8>,
     pub subject: Option<String>,
-    pub asked: Vec<Asked>,
+    /// Who made it, as JSON (`one.d.ts`'s `Caller`).
+    pub caller: Option<String>,
+    /// What each primitive it asked got, as `one.js` recorded it (`recording`).
+    pub asked: serde_json::Value,
     pub answer: Result<Vec<u8>, String>,
 }
 
@@ -137,9 +130,6 @@ pub struct Running {
     pub code: Code,
     pub actor: Option<ActorKey>,
     pub log: CallLog,
-    pub replay: Option<Rc<dyn bindings::Answers>>,
-    pub calls: u32,
-    pub returned: u32,
     /// Codecs opened for encrypted databases during this call, dropped when it ends.
     pub codecs: HashMap<crate::actor::ActorId, crate::database::bucket::Codec>,
 }
@@ -149,8 +139,8 @@ pub struct Host {
     pub sched: Scheduler,
     pub tasks: HashMap<Task, Running>,
     pub aborts: HashMap<Binding, Rc<bindings::Abort>>,
-    /// What each binding in flight was asked for, and by which task: the task, its call's number, name and arguments.
-    pub asked: HashMap<Binding, (Task, u32, String, serde_json::Value)>,
+    /// Which task asked for each binding in flight.
+    pub asked: HashMap<Binding, Task>,
     /// Bindings' work just asked for, for the engine to run.
     pub inflight: Vec<futures::future::LocalBoxFuture<'static, (Binding, Got)>>,
     /// Tasks whose promise settled, with what they returned or threw.
@@ -203,6 +193,7 @@ deno_core::extension!(
         bindings::op_random,
         bindings::op_random_bytes,
         bindings::op_settled,
+        bindings::op_recorded,
         bindings::op_replied,
         bindings::op_sql,
         bindings::op_alarm,
@@ -212,7 +203,7 @@ deno_core::extension!(
         crate::pool::op_worker_cancel,
     ],
     esm_entry_point = "ext:one_runtime/runtime.js",
-    esm = [dir "js", "runtime.js"],
+    esm = [dir "js", "runtime.js", "one.js"],
 );
 
 struct Fns {
@@ -313,8 +304,8 @@ pub struct Engine {
     replies: HashMap<Task, Result<Vec<u8>, String>>,
     actors: HashMap<ActorKey, ActorId>,
     actor_keys: HashMap<ActorId, ActorKey>,
-    /// What the next started task is handed back, replaying it.
-    replaying: Option<Rc<dyn bindings::Answers>>,
+    /// What the next started task is handed back, replaying it: a log `one.js` recorded, as JSON.
+    replaying: Option<String>,
     options: Options,
     oom: Arc<AtomicBool>,
     watchdog: Watchdog,
@@ -324,6 +315,7 @@ pub struct Engine {
 
 /// The runtime's own JavaScript, included where this crate is compiled.
 const RUNTIME_JS: &str = include_str!("../js/runtime.js");
+const ONE_JS: &str = include_str!("../js/one.js");
 const CODEMODE_JS: &str = include_str!("../js/codemode.js");
 
 mod sources {
@@ -340,7 +332,7 @@ pub fn embedded(mut ext: deno_core::Extension) -> deno_core::Extension {
                 deno_core::ExtensionFileSourceCode::LoadedFromFsDuringSnapshot(path) => {
                     let ours = |file: &str, code| (path.strip_prefix(concat!(env!("CARGO_MANIFEST_DIR"), "/js/")) == Some(file)).then_some(code);
                     let found = sources::SOURCES.iter().find(|(p, _)| p == path).map(|(_, code)| *code);
-                    match found.or(ours("runtime.js", RUNTIME_JS)).or(ours("codemode.js", CODEMODE_JS)) {
+                    match found.or(ours("runtime.js", RUNTIME_JS)).or(ours("one.js", ONE_JS)).or(ours("codemode.js", CODEMODE_JS)) {
                         Some(code) => deno_core::ExtensionFileSource::new_computed(f.specifier, Arc::from(code)),
                         None => panic!("{path} isn't in the binary (build.rs)"),
                     }
@@ -954,10 +946,12 @@ impl Engine {
             function: name,
             args: args.clone(),
             subject: subject.clone(),
-            asked: vec![],
+            caller: caller.clone(),
+            asked: serde_json::Value::Null,
             answer: Ok(vec![]),
         };
-        let replay = self.replaying.take().or_else(|| self.host.borrow().answers.clone());
+        // `one.js` records the call where the engine keeps it, or replays the log it's handed.
+        let record = self.replaying.take().or_else(|| self.options.record.then(String::new));
         self.host.borrow_mut().tasks.insert(
             task,
             Running {
@@ -967,9 +961,6 @@ impl Engine {
                 code,
                 actor: actor_key,
                 log,
-                replay,
-                calls: 0,
-                returned: 0,
                 codecs: HashMap::new(),
             },
         );
@@ -985,6 +976,10 @@ impl Engine {
                 Some(c) => v8::String::new(scope, c).unwrap().into(),
                 None => v8::null(scope).into(),
             };
+            let record = match &record {
+                Some(r) => v8::String::new(scope, r).unwrap().into(),
+                None => v8::null(scope).into(),
+            };
             (
                 start,
                 vec![
@@ -996,6 +991,7 @@ impl Engine {
                     args,
                     subject,
                     caller,
+                    record,
                 ],
             )
         });
@@ -1069,7 +1065,7 @@ impl Engine {
         if killed.is_some() {
             let forget = self.fns.forget.clone();
             let _ = self.js_call(|scope, _| (forget, vec![number(scope, task)]));
-            self.host.borrow_mut().asked.retain(|_, (t, ..)| *t != task);
+            self.host.borrow_mut().asked.retain(|_, t| *t != task);
         }
         let result = match &killed {
             Some(w) => Err(why(w).to_string()),
@@ -1083,7 +1079,7 @@ impl Engine {
             h.tasks.remove(&task)
         };
         if let Some(mut running) = running
-            && (self.options.record || running.replay.is_some())
+            && !running.log.asked.is_null()
         {
             running.log.answer = result.clone();
             self.log.push(running.log);
@@ -1171,14 +1167,9 @@ impl Engine {
                 h.aborts.remove(&binding);
                 (h.sched.step(Event::Answered { binding }), h.asked.remove(&binding))
             };
-            let (Some(Action::Resume { task, .. }), Some((_, call, name, args))) = (resumed.first().cloned(), asked)
-            else {
+            let (Some(Action::Resume { task, .. }), Some(_)) = (resumed.first().cloned(), asked) else {
                 continue;
             };
-            if let Some(running) = self.host.borrow_mut().tasks.get_mut(&task) {
-                running.returned += 1;
-                running.log.asked.push(Asked { call, order: running.returned - 1, name, args, got: got.clone() });
-            }
             let resume = self.fns.resume.clone();
             let r = self.js_call_cut(|scope, _| {
                 let (kind, value): (i32, v8::Local<v8::Value>) = match got {
@@ -1282,7 +1273,7 @@ impl Engine {
         };
         let app = app.ok_or_else(|| anyhow::anyhow!("code {} isn't an app's newest", log.code))?;
         let task = self.task();
-        self.replaying = Some(Rc::new(bindings::Replay::new(log.asked.clone())));
+        self.replaying = Some(log.asked.to_string());
         let what = What::Call { function: log.function.clone() };
         self.submit(
             task,
@@ -1291,7 +1282,7 @@ impl Engine {
                 what,
                 args: log.args.clone(),
                 subject: log.subject.clone(),
-                caller: None,
+                caller: log.caller.clone(),
                 json: false,
                 reply: None,
                 guard: None,
