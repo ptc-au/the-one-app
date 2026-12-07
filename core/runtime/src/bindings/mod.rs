@@ -6,7 +6,6 @@ pub mod container;
 pub mod duckdb;
 pub mod edge;
 pub mod fetch;
-pub mod images;
 pub mod program;
 pub mod push;
 pub mod runtime;
@@ -548,14 +547,18 @@ pub fn op_binding(
                 let blobs = {
                     let h = host.borrow();
                     let mut map = std::collections::HashMap::new();
-                    for id in images::referenced_blobs(&args) {
+                    for id in ::images::referenced_blobs(&args) {
                         if let Some(b) = h.blobs.get(id) {
                             map.insert(id, b);
                         }
                     }
                     map
                 };
-                match images::run(args, blobs).await {
+                let run = tokio::task::spawn_blocking(move || ::images::run(&args, &blobs))
+                    .await
+                    .map_err(|e| format!("images task failed: {e}"))
+                    .and_then(|answer| answer);
+                match run {
                     Ok((mut head, Some(bytes))) => {
                         head["blob"] = json!(host.borrow().blobs.put(task, bytes));
                         Got::Value(head)

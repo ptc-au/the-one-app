@@ -1,7 +1,11 @@
-//! `env.IMAGES`: native image and PDF rasterizer, following Cloudflare Workers' Images binding.
+//! `env.IMAGES`: an image and PDF rasterizer, following Cloudflare Workers' Images binding. One crate, built native
+//! (a device's program, and the runtime on its blocking pool) and for `wasm32` (a Worker, `src/wasm.rs`), so both give
+//! the same bytes for the same call.
 //!
-//! Input and output bytes stay in the host's `Blobs` table (`bindings/mod.rs`), so photos and PDFs
-//! never enter V8 unless JS explicitly reads them. All CPU work runs on tokio's blocking pool.
+//! A call's input and output bytes are blobs the host keeps, named by the numbers in its args.
+
+#[cfg(target_arch = "wasm32")]
+mod wasm;
 
 use std::collections::HashMap;
 use std::io::Cursor;
@@ -106,14 +110,8 @@ fn collect_step_blobs(steps: &Value, ids: &mut Vec<u64>) {
     }
 }
 
-/// Executes an `env.IMAGES` call on the blocking thread pool.
-pub async fn run(args: Value, blobs: HashMap<u64, Bytes>) -> Result<(Value, Option<Bytes>), String> {
-    tokio::task::spawn_blocking(move || run_sync(&args, &blobs))
-        .await
-        .map_err(|e| format!("images task failed: {e}"))?
-}
-
-fn run_sync(args: &Value, blobs: &HashMap<u64, Bytes>) -> Result<(Value, Option<Bytes>), String> {
+/// Executes an `env.IMAGES` call: its answer, and the bytes it made if it made any.
+pub fn run(args: &Value, blobs: &HashMap<u64, Bytes>) -> Result<(Value, Option<Bytes>), String> {
     match args["op"].as_str().unwrap_or_default() {
         "info" => {
             let id = args["blob"].as_u64().ok_or("images.info needs a source")?;

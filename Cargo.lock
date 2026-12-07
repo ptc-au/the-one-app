@@ -5243,6 +5243,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "images"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "hayro",
+ "image",
+ "js-sys",
+ "serde",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "imagesize"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9631,10 +9644,9 @@ dependencies = [
  "flate2",
  "futures",
  "getrandom 0.3.4",
- "hayro",
  "hex",
  "hmac 0.12.1",
- "image",
+ "images",
  "iroh",
  "jni 0.21.1",
  "libc",

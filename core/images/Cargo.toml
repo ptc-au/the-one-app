@@ -1,0 +1,21 @@
+[package]
+name = "images"
+description = "env.IMAGES: image and PDF rasterizer (image + hayro), built native for a device and for wasm32 for a Worker."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+bytes = "1"
+hayro = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+serde = { version = "1", features = ["derive"] }
+serde_json.workspace = true
+
+# A Worker calls it through wasm-bindgen (`src/wasm.rs`).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+wasm-bindgen = "=0.2.130"

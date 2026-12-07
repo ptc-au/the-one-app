@@ -66,9 +66,8 @@ prost = "0.14"
 hmac = "0.12"
 md5 = { package = "md-5", version = "0.11" }
 mime_guess = "2"
-# Native image and PDF rasterizer for `env.IMAGES` (`src/bindings/images.rs`).
-hayro = "0.9"
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# Image and PDF rasterizer for `env.IMAGES`, the crate a Worker's wasm is built from too.
+images = { path = "../images" }
 # ICANN Public Suffix List for Vault OAuth host validation (`src/serve/vault/sign_in.rs`).
 psl = "2"
 unicode-normalization = "0.1"
