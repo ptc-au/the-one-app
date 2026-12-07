@@ -148,6 +148,9 @@ fn parse(args: &[String]) -> std::result::Result<Parsed, Refused> {
         ["task", ..] => Err(Refused::new(format!("Usage: {one} task <id> [--result]"))),
         ["vault", "run", ..] => vault::parse(&args[2..]).map(Parsed::VaultRun),
         ["events", ..] => events::parse(&args[1..]).map(Parsed::Events),
+        ["deploy", ..] if words.contains(&"--sandbox") && !words.contains(&"--files-from") && args.get(1).is_some_and(|arg| arg.starts_with("--")) => {
+            Ok(Parsed::Tool(args.iter().filter(|arg| *arg != "--sandbox").cloned().collect()))
+        }
         ["deploy", ..] if words.contains(&"--files-from") => Ok(Parsed::DeployFolder(args.to_vec())),
         ["deploy", repo, ..] if !repo.starts_with("--") => deploy::parse_repo(repo, &args[2..]).map(Parsed::DeployRepo),
         ["apps", "update", ..] if words.contains(&"--sandbox") => Ok(Parsed::Tool(args.iter().filter(|arg| *arg != "--sandbox").cloned().collect())),

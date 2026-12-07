@@ -134,7 +134,11 @@ pub async fn build(client: &Client, name: &str, from: Value, repo: Option<&Path>
     let (name, repo, live) = (name.to_owned(), repo.map(Path::to_owned), live.map(str::to_owned));
     tokio::task::spawn_blocking(move || -> Result<Built> {
         let work = tempfile::tempdir()?;
-        let job = json!({"name": name, "from": from, "trusted": repo.is_some(), "local": repo, "others": others});
+        // Git runs as this person for a checkout of theirs and for a repo the network's git remote helper reads (`one::users/…`,
+        // `ptc::…`, each network's own, named by the helper installed beside the program), and over https alone, signed in as
+        // nobody, for any other. `ext::` and `fd::` run commands, so they're no helper.
+        let helper = from["source"].as_str().and_then(|source| source.split_once("::")).is_some_and(|(helper, _)| !matches!(helper, "" | "ext" | "fd") && helper.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'));
+        let job = json!({"name": name, "from": from, "trusted": repo.is_some() || helper, "local": repo, "others": others});
         step(&tools, "fetch", work.path(), &job)?;
         let fetched: Value = serde_json::from_slice(&fs::read(work.path().join("from.json"))?)?;
         let commit = fetched["commit"].as_str().context("the fetch step says no commit")?;
