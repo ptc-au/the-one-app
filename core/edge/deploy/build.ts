@@ -4,8 +4,8 @@
 // its tools are put in again as it starts), builds one app at a time. What each step makes is read back as files.
 
 const SANDBOX = "deploy";
-/** How long a sandbox with nothing asked of it keeps running, in milliseconds: what Cloudflare's `sleepAfter` is for a container. */
-const IDLE = 2 * 60 * 60 * 1000;
+/** How long the build sandbox stays up with no work (Cloudflare's `sleepAfter`). Short, because it bills by the minute while up and deploys come in bursts. */
+const IDLE = 10 * 60 * 1000;
 /** A build is given what Bun needs to bundle and Vite to build a page. */
 const SIZE = "medium";
 /** How many times, each waiting up to ten seconds, a sandbox is asked whether it's running: a first start pulls its image. */
