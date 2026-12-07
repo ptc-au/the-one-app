@@ -75,13 +75,16 @@ impl Server {
         if !self.ringing.lock().unwrap().insert(id.clone()) {
             return;
         }
+        // An Actor that runs on Workers has its alarm there (`core/edge/actor/actor.ts`): this server leaves it, and looks again later.
+        if self.workers.read().unwrap().contains(&id.app) {
+            self.actors.defer_marked(&id, now + AGAIN);
+            self.ringing.lock().unwrap().remove(&id);
+            return;
+        }
         let me = self.clone();
         self.rt.spawn_blocking(move || {
             let class = me.served(&id.app).and_then(|s| s.described["app"]["database"].as_str().map(String::from));
-            // An app's events database (`events.rs`) has no class: its alarm tries again what was due, as a database's
-            // alarm runs its class's `alarm()`.
-            let events = id.key.strip_prefix("events/");
-            let codec = match me.codec_for_db(&id.app, events.unwrap_or(&id.key), None) {
+            let codec = match me.codec_for_db(&id.app, &id.key, None) {
                 Ok(codec) => codec,
                 Err(why) => {
                     eprintln!("{}'s alarm for {} couldn't open its keys: {why}", id.app, id.key);
@@ -91,8 +94,9 @@ impl Server {
                 }
             };
             let rung = me.actors.alarm(&id, &codec, now, |_at| {
-                if let Some(subject) = events {
-                    return me.rt.block_on(me.redeliver(&id.app, subject)).map_err(|why| anyhow::anyhow!(why));
+                // An app's events are kept by the edge (`events.rs`): an alarm left in the bucket for them rings for nothing.
+                if id.key.starts_with("events/") {
+                    return Ok(());
                 }
                 if id.app == "vault" {
                     return me.rt.block_on(me.vault_alarm(&id.key)).map_err(|why| anyhow::anyhow!(why));

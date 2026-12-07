@@ -238,6 +238,32 @@ impl Server {
         Ok(json!({ "app": served.name, "actors": copied }))
     }
 
+    /// `events_move_data`: copies every app's events, each app's and subject's database in the bucket (`events/<subject>/own/<app>/`),
+    /// into the Actor of the edge that keeps them now (`core/edge/events/events.ts`), for one of the network's owners.
+    /// The bucket's copies are never changed.
+    pub(super) async fn move_events_tool(self: &Arc<Self>, who: &Principal) -> Result<Value, String> {
+        self.owns_network(who).await?;
+        let bucket = Arc::new(super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone()));
+        let listing = bucket.clone();
+        let keys = tokio::task::spawn_blocking(move || listing.list("events/")).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
+        // `events/<subject>/own/<app>/log/<n>` and `snapshot/<n>`, where the subject is `network`, `users/<name>` or `groups/<name>`.
+        let mut found = BTreeSet::new();
+        for key in keys {
+            if let Some((subject, rest)) = key.strip_prefix("events/").and_then(|k| k.split_once("/own/"))
+                && let Some((app, _)) = rest.split_once('/')
+            {
+                found.insert((subject.to_string(), app.to_string()));
+            }
+        }
+        let mut moved = vec![];
+        for (subject, app) in found {
+            let target = Target { name: app.clone(), code: Some("events".into()) };
+            let copied = self.move_actor(&target, &format!("events/{subject}"), &bucket).await?;
+            moved.push(json!({ "app": app, "subject": subject, "copied": copied }));
+        }
+        Ok(json!({ "moved": moved }))
+    }
+
     /// Copies one Actor's database to its Durable Object, and gives the log's entry it's as of.
     async fn move_actor(self: &Arc<Self>, served: &Target, actor: &str, bucket: &Arc<super::platform::Prefixed>) -> Result<u64, String> {
         let prefix = format!("{actor}/own/{}/", served.name);

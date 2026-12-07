@@ -70,6 +70,10 @@ impl Server {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),
             },
+            "events_move_data" => match self.move_events_tool(who).await {
+                Ok(answer) => mcp::answered(answer),
+                Err(why) => mcp::failure(&why),
+            },
             "apps_update" => match self.update_tool(args["name"].as_str().unwrap_or_default(), who).await {
                 Ok(answer) => mcp::answered(answer),
                 Err(why) => mcp::failure(&why),

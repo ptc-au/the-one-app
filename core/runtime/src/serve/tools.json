@@ -639,6 +639,18 @@
   }
  },
  {
+  "name": "events_move_data",
+  "description": "Copies what every app's events kept (what happened, who subscribed, what's still to be sent) from the network's bucket into the\nnetwork's edge, where they're kept now, and checks each table there row by row. The bucket's copies are never changed. One of the\nnetwork's owners chooses it.\n",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  },
+  "annotations": {
+   "idempotentHint": true,
+   "readOnlyHint": false
+  }
+ },
+ {
   "name": "apps_snapshot",
   "description": "Has the edge keep an app's data on Workers in the network's bucket now (an Actor's `workers/snapshot`, beside where its database\nwas), where Backups finds it. It does so by itself an hour after the data changes. One of the network's owners chooses it.\n",
   "inputSchema": {

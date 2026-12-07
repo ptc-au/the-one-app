@@ -12,7 +12,9 @@ import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { forward } from "../origin.ts";
 import { getKept, putKept } from "../network.ts";
 import FACET from "./facet.dynamic.js";
+import { takeMove } from "./move.js";
 import MOVE from "./move.js" with { type: "text" };
+import { Events, Failed, type Who } from "../events/events.ts";
 // The `one` package, the same as the server's runtime gives an app (`one.js`).
 import ONE from "../../runtime/js/one.js";
 
@@ -111,6 +113,9 @@ class Alarm extends RpcTarget {
   }
 }
 
+/** What an Actor named `events/<subject>` is asked (`events/events.ts`): one of its operations and what it's given. */
+const EVENTS_OPS = ["emit", "poll", "subscribe", "unsubscribe", "find", "subscribers", "redeliver"];
+
 /** The facet's RPC, as `facet.dynamic.js` gives it. */
 type Facet = {
   /** `wrote`: the call wasn't a query, so what the database holds may have changed. */
@@ -124,12 +129,15 @@ type Facet = {
 export class AppActor extends DurableObject<Env> {
   /** The Dynamic Worker its facet runs now, by its id. */
   #running?: string;
+  /** The app and subject of an `events/<subject>` Actor, kept for its alarm. */
+  #kept?: { app: string; subject: string };
   /** Whose Actor it is and the build it last ran, kept for its alarm. */
   #actor?: Kept;
   #timers = new Timers(this.ctx.storage);
 
-  /** A call of the app's function `call.export`. */
+  /** A call of the app's function `call.export`, or, for the Actor `events/<subject>`, one of its events' operations. */
   async run(call: ActorCall): Promise<Answer> {
+    if (call.name.startsWith("events/")) return this.#events(call);
     await this.#remember(call);
     const facet = this.#facet(call.app, call.code, { app: call.app, subject: call.subject, actor: actorOf(call.caller) });
     const { wrote, ...answer } = await facet.call(
@@ -142,10 +150,12 @@ export class AppActor extends DurableObject<Env> {
   }
 
   /**
-   * A message of a move of the Actor's database from the bucket (`move.js`), which its facet takes in; or
-   * `snapshot`, which keeps it in the bucket now; or `restore`, which puts the snapshot back in its place.
+   * A message of a move of the Actor's database from the bucket (`move.js`), which its facet takes in, or the object
+   * itself for the Actor `events/<subject>`; or `snapshot`, which keeps it in the bucket now; or `restore`, which puts
+   * the snapshot back in its place.
    */
   async move(call: Move): Promise<Record<string, unknown>> {
+    if (call.name.startsWith("events/")) return takeMove(this.ctx.storage, call.message);
     await this.#remember(call);
     const whose = { app: call.app, subject: call.subject, actor: null };
     if (call.message.op === "snapshot") return this.#snapshot(this.#actor!);
@@ -160,8 +170,60 @@ export class AppActor extends DurableObject<Env> {
     return moved;
   }
 
-  /** The app's database Actor's alarm, as housekeeping, and the snapshot where it's due. */
+  /** What an app's events for one subject are asked (`events/events.ts`), the object's own SQLite being their database. */
+  async #events(call: ActorCall): Promise<Answer> {
+    const { app } = call;
+    const subject = call.name.slice("events/".length);
+    if (this.#kept?.app !== app) await this.ctx.storage.put("events", (this.#kept = { app, subject }));
+    const events = this.#eventsOf();
+    const args = call.args as Record<string, any>;
+    const who: Who = { actor: actorOf(call.caller), subject: call.subject, caller: call.caller };
+    try {
+      switch (call.export) {
+        case "emit": {
+          const emitted = await events.emit({ ...(args as Parameters<Events["emit"]>[0]), who });
+          if (emitted.delivering) this.ctx.waitUntil(emitted.delivering.catch((error) => console.log(`${app}'s events for ${subject}: ${error}`)));
+          return { value: { kept: emitted.kept } };
+        }
+        case "poll":
+          return { value: events.poll(args.params) };
+        case "subscribe":
+          return { value: await events.subscribe(args.params, args.declared, who) };
+        case "unsubscribe":
+          return { value: await events.unsubscribe(args.params, who) };
+        case "find":
+          return { value: events.find(args.id) };
+        case "subscribers":
+          return { value: events.subscribers(args.names) };
+        case "redeliver":
+          await events.redeliver();
+          return { value: null };
+        default:
+          return { error: JSON.stringify({ name: "Error", message: `an events Actor has no ${call.export}; it has ${EVENTS_OPS.join(", ")}` }) };
+      }
+    } catch (error) {
+      // What the events say of a call that's wrong is a JSON-RPC error's code and message, which the server hands on.
+      if (error instanceof Failed) return { error: JSON.stringify({ name: "Failed", code: error.code, message: error.message }) };
+      return { error: JSON.stringify({ name: "Error", message: error instanceof Error ? error.message : String(error) }) };
+    }
+  }
+
+  #eventsOf() {
+    return new Events({
+      storage: this.ctx.storage,
+      // An app that hooks into an event is told it by the server, which runs it where its Actor is (`one/invoke`).
+      invoke: async (hook) => {
+        const result = await asked(this.env, "one/invoke", hook, { app: hook.app, subject: hook.subject, actor: null });
+        return result.hooked !== false;
+      },
+      fetch: (request) => fetch(request),
+    });
+  }
+
+  /** The app's database Actor's alarm, as housekeeping and the snapshot where it's due, or the events' of the Actor `events/<subject>`. */
   async alarm(): Promise<void> {
+    const kept = this.#kept ?? (await this.ctx.storage.get<{ app: string; subject: string }>("events"));
+    if (kept) return this.#eventsOf().redeliver();
     const actor = await this.ctx.storage.get<Kept>("actor");
     if (!actor) return;
     const at = await this.#timers.app();

@@ -318,9 +318,8 @@ impl Server {
         for id in self.actors.held_before() {
             let me = self.clone();
             self.rt.spawn_blocking(move || {
-                let events = id.key.strip_prefix("events/");
                 let opened = me
-                    .codec_for_db(&id.app, events.unwrap_or(&id.key), None)
+                    .codec_for_db(&id.app, &id.key, None)
                     .and_then(|codec| me.actors.open(&id, &codec).map_err(|e| e.to_string()));
                 if let Err(why) = opened {
                     eprintln!("{}'s database for {} didn't open again: {why}", id.app, id.key);
@@ -676,6 +675,15 @@ impl Server {
                 Ok(answer) => mcp::reply(&id, answer),
                 Err(why) => mcp::error(&id, -32000, &why),
             },
+            // What the edge's Actor that keeps an app's events asks as it tells an app that hooks into one
+            // (`core/edge/events/events.ts`): the answer is whether the app was told, or no longer hooks into it.
+            "one/invoke" if trusted => {
+                let text = |key: &str| params[key].as_str().unwrap_or_default();
+                match self.invoke_hook(text("app"), text("export"), text("event"), &params["args"], params["subject"].as_str(), &params["caller"]).await {
+                    Ok(hooked) => mcp::reply(&id, json!({ "hooked": hooked })),
+                    Err(why) => mcp::error(&id, -32000, &why),
+                }
+            }
             "one/event" => match self.device_event(params, &who).await {
                 Ok(answer) => mcp::reply(&id, answer),
                 Err((events::NOT_FOUND, why)) => mcp::missing(&id, &why),
