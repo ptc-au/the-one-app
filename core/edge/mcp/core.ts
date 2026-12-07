@@ -325,25 +325,38 @@ async function openApp(env: Env, name: string, denied: unknown[] | undefined, wh
   const made = [...closure.keys()].filter((r) => byName.get(r)?.described).map(dataPrefix);
   const deniedNow = (denied ?? []).filter((d): d is string => typeof d === "string");
   const openedPayload = () => encoder.encode(JSON.stringify({ at: Date.now() }));
+  const ensureOpened = async (at: string) => {
+    if (openedSeen.has(at)) return;
+    if ((await bucket.head(env, `${at}opened`)) === null) await bucket.put(env, `${at}opened`, openedPayload());
+    if (openedSeen.size >= OPENED_SEEN_MAX) openedSeen.clear();
+    openedSeen.add(at);
+  };
 
-  const [beforeBlob, listedKeys] = await Promise.all([bucket.head(env, `${prefix}opened`), bucket.list(env, `${prefix}denied/`)]);
-  const before = beforeBlob !== null;
-  const listedDenied = listedKeys.map((k) => k.split("/").pop() ?? "").filter(Boolean);
+  const missing = Object.entries(mine)
+    .filter(([n]) => n !== "core" && !ownsNamespace(n) && !byName.get(n)?.described)
+    .map(([n, why]) => ({ name: n, title: n, by: name, why }));
 
-  await Promise.all([
+  if (closure.size === 0 && deniedNow.length === 0) {
+    await ensureOpened(prefix);
+    return { title: app.described.app.title, asks: [], missing };
+  }
+
+  const [listedKeys, { answer: collected }] = await Promise.all([
+    bucket.list(env, `${prefix}denied/`),
+    closure.size > 0
+      ? heard(
+          env,
+          "collect",
+          "permission",
+          { app: name, requires: [...closure.keys()] },
+          { app: "core", subject: who.subject, actor: who.actor, caller: who.caller },
+        )
+      : Promise.resolve({ answer: {} as Json }),
+    ensureOpened(prefix),
     ...deniedNow.map((d) => bucket.put(env, `${prefix}denied/${d}`, new Uint8Array())),
-    ...made.map(async (at) => {
-      if ((await bucket.head(env, `${at}opened`)) === null) await bucket.put(env, `${at}opened`, openedPayload());
-    }),
+    ...made.map(ensureOpened),
   ]);
-
-  const { answer: collected } = await heard(
-    env,
-    "collect",
-    "permission",
-    { app: name, requires: [...closure.keys()] },
-    { app: "core", subject: who.subject, actor: who.actor, caller: who.caller },
-  );
+  const listedDenied = listedKeys.map((k) => k.split("/").pop() ?? "").filter(Boolean);
 
   const permissions = Object.entries((collected ?? {}) as Record<string, Json>)
     .sort(([a], [b]) => a.localeCompare(b))
@@ -359,14 +372,12 @@ async function openApp(env: Env, name: string, denied: unknown[] | undefined, wh
   const allDenied = new Set([...listedDenied, ...deniedNow]);
   const asks = permissions.filter((p) => !allDenied.has(p.name));
 
-  if (!before) await bucket.put(env, `${prefix}opened`, openedPayload());
-
-  const missing = Object.entries(mine)
-    .filter(([n]) => n !== "core" && !ownsNamespace(n) && !byName.get(n)?.described)
-    .map(([n, why]) => ({ name: n, title: n, by: name, why }));
-
   return { title: app.described.app.title, asks, missing };
 }
+
+/** Bounded isolate cache of `<subject>/own/<app>/` prefixes already known to have an `opened` marker in R2. */
+const openedSeen = new Set<string>();
+const OPENED_SEEN_MAX = 500;
 
 /** `upload`: returns a 60-second single-use presigned PUT URL under `<owner>/own/<app>/uploads/<hex>`. */
 async function uploadUrl(env: Env, appName: string, who: Principal): Promise<Json> {

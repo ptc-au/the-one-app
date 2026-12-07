@@ -131,6 +131,35 @@ impl Client {
         });
     }
 
+    /// Loads the cached `tools/list` from disk into memory in the background on startup so the first tool call does not
+    /// block parsing it.
+    pub(crate) fn warm_listed(&self) {
+        let Some(client) = self.me.upgrade() else { return };
+        self.runtime.spawn(async move {
+            if client.listed.lock().expect("no ask panics").is_some() {
+                return;
+            }
+            let _listing = client.listing.lock().await;
+            if client.listed.lock().expect("no ask panics").is_some() {
+                return;
+            }
+            let formats = client.formats();
+            let reading = client.clone();
+            let loaded = tokio::task::spawn_blocking(move || {
+                let cached = reading.cached("tools/list", &json!({}))?;
+                cached["tools"].is_array().then(|| Arc::new(listed(&cached, &formats)))
+            })
+            .await
+            .ok()
+            .flatten();
+            if let Some(known) = loaded {
+                *client.listed.lock().expect("no ask panics") = Some(known);
+                drop(_listing);
+                client.refresh_listed();
+            }
+        });
+    }
+
     /// Whether `request` only reads: one of `READS`, or a call of a tool that says it does.
     pub(crate) async fn reads(&self, request: &Value) -> Result<bool> {
         Ok(match request["method"].as_str() {

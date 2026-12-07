@@ -201,12 +201,32 @@ pub(super) fn respond(
                 }
                 Some(Ok(json!({})))
             }
-            // A phone's launcher opens it in the page, which draws it over the launcher, for whoever it's for, out of
-            // its icon (`from`), or with `behind` only starts it, as a finger lands on its icon (`go` in client.js).
+            // A phone's launcher opens native apps directly in Rust without bouncing through the hidden WebView.
+            // Network-path links (`/foo`) and non-native fallback pages still route through `client.js`.
             #[cfg(mobile)]
             url if url.starts_with("one:") && state.launcher => {
-                let go = json!({"link": &url["one:".len()..], "subject": params["subject"], "behind": params["behind"] == true, "from": params["from"]});
-                crate::app().shell.emit("go", go);
+                let link = url["one:".len()..].to_owned();
+                let subject = params["subject"].as_str().map(str::to_owned);
+                let behind = params["behind"] == true;
+                if link.starts_with('/') {
+                    let go = json!({"link": link, "subject": subject, "behind": behind, "from": params["from"]});
+                    crate::app().shell.emit("go", go);
+                } else if behind {
+                    crate::spawn(warm(link, subject));
+                } else {
+                    let started = Instant::now();
+                    let icon = params.get("from").and_then(|from| {
+                        let (x, y, width, height) = (
+                            from["x"].as_f64()? as f32,
+                            from["y"].as_f64()? as f32,
+                            from["width"].as_f64()? as f32,
+                            from["height"].as_f64()? as f32,
+                        );
+                        (x.is_finite() && y.is_finite() && width > 0.0 && height > 0.0)
+                            .then_some(Bounds { origin: renderer::geometry::point(x, y), size: Size { width, height } })
+                    });
+                    crate::spawn(go_mobile(started, link, subject, icon, params["from"].clone()));
+                }
                 Some(Ok(json!({})))
             }
             url if url.starts_with("one:") => {

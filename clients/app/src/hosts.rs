@@ -220,16 +220,31 @@ pub fn forget(entrypoint: &str, subject: Option<&str>) {
 /// was.
 #[cfg(mobile)]
 pub async fn open_window(entrypoint: String, subject: Option<String>, link: String, icon: Option<renderer::geometry::Bounds<f32>>) -> Result<bool, String> {
+    open_window_at(std::time::Instant::now(), entrypoint, subject, link, icon).await
+}
+
+/// Same as `open_window`, starting open-timing from `started` (the tap timestamp).
+#[cfg(mobile)]
+pub async fn open_window_at(
+    started: std::time::Instant,
+    entrypoint: String,
+    subject: Option<String>,
+    link: String,
+    icon: Option<renderer::geometry::Bounds<f32>>,
+) -> Result<bool, String> {
     let key = format!("{}|{entrypoint}", subject.as_deref().unwrap_or_default());
     {
         let mut open = HOSTS.open.lock().expect("no host panics");
-        if let Some(Host { to: Some(to), .. }) = open.get(&key) {
-            let _ = to.send(json!({"event": "open", "payload": link}));
+        if let Some(host) = open.get_mut(&key) {
+            match &host.to {
+                Some(to) => drop(to.send(json!({"event": "open", "payload": link}))),
+                None => host.link = Some(link),
+            }
             return Ok(true);
         }
         open.insert(key.clone(), Host { to: None, link: None, shim: None });
     }
-    let opened = crate::native::open(&entrypoint, subject.as_deref(), &link, icon).await;
+    let opened = crate::native::open_at(started, &entrypoint, subject.as_deref(), &link, icon).await;
     if opened != Ok(true) {
         HOSTS.open.lock().expect("no host panics").remove(&key);
     }
@@ -426,18 +441,28 @@ pub(crate) async fn file(address: &str) -> Result<Value, String> {
     if let Some(upstream) = crate::app_shim::upstream() {
         return upstream.ask(json!({"file": address})).await.map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
     }
-    // The client's own pages are in this program, not the network's, and the UI library they're drawn with too, or
-    // the network's newer one it keeps.
-    if let Some(path) = address.strip_prefix(crate::native::CLIENT) {
-        let kind = if path.ends_with(".json") { "application/json" } else { "text/javascript" };
-        let page = crate::native::PAGES.iter().find(|(page, _)| *page == path).map(|(_, file)| BASE64.encode(file));
-        let ui = || path.starts_with("/ui/").then(|| crate::page::kept(path)).flatten().map(|file| BASE64.encode(&file));
-        let built_in = || UI.iter().find(|(file, _)| *file == path).map(|(_, body)| BASE64.encode(body));
-        let body = page.or_else(ui).or_else(built_in).ok_or_else(|| format!("the client has no {path}"))?;
-        return Ok(json!({"kind": kind, "body": body}));
+    let (kind, bytes) = file_raw(address).await?;
+    Ok(json!({"kind": kind, "body": BASE64.encode(&bytes)}))
+}
+
+/// Returns `(mime_type, bytes)` for an in-process app or client file without base64 or IPC round-trips.
+pub(crate) async fn file_raw(address: &str) -> Result<(String, Vec<u8>), String> {
+    #[cfg(target_os = "macos")]
+    if let Some(upstream) = crate::app_shim::upstream() {
+        let res = upstream.ask(json!({"file": address})).await.map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned))?;
+        let kind = res["kind"].as_str().unwrap_or_default().to_owned();
+        let bytes = BASE64.decode(res["body"].as_str().unwrap_or_default().as_bytes()).map_err(|error| error.to_string())?;
+        return Ok((kind, bytes));
     }
-    let (kind, file) = crate::views()?.file(address).await.map_err(|error| format!("{error:#}"))?;
-    Ok(json!({"kind": kind, "body": BASE64.encode(&file)}))
+    if let Some(path) = address.strip_prefix(crate::native::CLIENT) {
+        let kind = if path.ends_with(".json") { "application/json" } else { "text/javascript" }.to_owned();
+        let page = crate::native::PAGES.iter().find(|(page, _)| *page == path).map(|(_, file)| file.to_vec());
+        let ui = || path.starts_with("/ui/").then(|| crate::page::kept(path)).flatten();
+        let built_in = || UI.iter().find(|(file, _)| *file == path).map(|(_, body)| body.to_vec());
+        let bytes = page.or_else(ui).or_else(built_in).ok_or_else(|| format!("the client has no {path}"))?;
+        return Ok((kind, bytes));
+    }
+    crate::views()?.file(address).await.map_err(|error| format!("{error:#}"))
 }
 
 /// A file a tool answered with, a `data:` address or where this client keeps it (`/.file/<name>/<type>`), written to a

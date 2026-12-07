@@ -472,7 +472,7 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     }
   } else {
     const actor = ownerOfApp(app, who.subject);
-    const call = { app: app.name, code: app.code, name: actor, prefix: "", export: def.export, args, subject: who.subject, caller: who.caller };
+    const call = { app: app.name, owner: app.owner, code: app.code, name: actor, prefix: "", export: def.export, args, subject: who.subject, caller: who.caller };
     answer = await durable(env.ACTORS, `${app.name}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
       error: JSON.stringify({ name: "Error", message: `${app.name}'s Actor on Workers failed: ${error.message}` }),
     }));

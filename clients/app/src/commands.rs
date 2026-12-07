@@ -25,7 +25,10 @@ pub(crate) async fn apps(subject: Option<String>) -> Result<Value, String> {
     let mut listed = views.listed(subject.as_deref()).await.map_err(|error| error.to_string())?;
     listed["outdated"] = views.outdated(subject.as_deref(), &listed).into();
     if subject.is_none() {
-        shortcuts::keep(shortcuts::listed(&listed));
+        let shortcuts = shortcuts::listed(&listed);
+        spawn(async move {
+            let _ = tokio::task::spawn_blocking(move || shortcuts::keep(shortcuts)).await;
+        });
     }
     Ok(listed)
 }
@@ -369,6 +372,13 @@ pub(crate) async fn open_window(entrypoint: String, subject: Option<String>, lin
     }
     let icon = icon.map(|[x, y, width, height]| renderer::geometry::Bounds { origin: renderer::geometry::point(x, y), size: renderer::geometry::Size { width, height } });
     hosts::open_window(entrypoint, subject, link, icon).await
+}
+
+/// Syncs whether the mobile rail pull-to-go-home tip should be shown over newly opened native app windows.
+#[cfg(mobile)]
+#[tauri::command]
+pub(crate) fn rail_tip(shown: bool) {
+    crate::native::tip(shown);
 }
 
 /// Opens the launcher's page natively, as the phone's root window, under every app's (`native::computer::open`).

@@ -41,11 +41,28 @@ export async function listing(env: Env, owner: string, name: string): Promise<Li
 /** The files of a build kept as a zip, by path. */
 export type Files = Record<string, Uint8Array>;
 
-/** The files of `owner`'s app `name` at `code`, from its `build.zip`: null where it isn't kept (an app deployed
- * before builds were kept is built by the first server that loads it). */
+/** Bounded isolate cache of unzipped immutable builds (settled values only, never cross-request Promises). */
+const buildsCache = new Map<string, Files>();
+const BUILDS_CACHE_MAX = 16;
+
+/** Loads and unzips `<owner>/apps/<name>/commits/<commit>/<generation>/build.zip` from R2 (cached in isolate). */
 export async function build(env: Env, owner: string, name: string, code: string): Promise<Files | null> {
-  const zip = await read(env, `${kept(owner, name, code)}build.zip`);
-  return zip ? unzipSync(zip) : null;
+  const key = `${kept(owner, name, code)}build.zip`;
+  const cached = buildsCache.get(key);
+  if (cached) {
+    buildsCache.delete(key);
+    buildsCache.set(key, cached);
+    return cached;
+  }
+  const zip = await read(env, key);
+  if (!zip) return null;
+  const files = unzipSync(zip);
+  if (buildsCache.size >= BUILDS_CACHE_MAX) {
+    const oldest = buildsCache.keys().next().value;
+    if (oldest !== undefined) buildsCache.delete(oldest);
+  }
+  buildsCache.set(key, files);
+  return files;
 }
 
 /** The app's server code as a Dynamic Worker takes it: `server/index.ts` (esbuild's output) as its main module

@@ -2,7 +2,7 @@
 import { call, launcher } from "./apps.js"
 import { homes } from "./chrome.js"
 import { backHome, here, moving, on, showing, shown } from "./client.js"
-import { listen } from "./host.js"
+import { invoke, listen } from "./host.js"
 import { HELD } from "./move-machine.js"
 import { byId } from "./util.js"
 
@@ -125,6 +125,7 @@ function ask() {
   asked = true
   call("home-screen_tips").then(({ seen }) => {
     unseen = !seen.includes("pull-home")
+    invoke("rail_tip", { shown: unseen }).catch(() => {})
     rail()
   })
 }
@@ -143,6 +144,7 @@ function tipping(lined) {
 /// They've seen it: it goes, for good, on every device.
 function tipped() {
   unseen = false
+  invoke("rail_tip", { shown: false }).catch(() => {})
   rail()
   call("home-screen_tip", { name: "pull-home", seen: true })
 }

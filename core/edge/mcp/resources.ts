@@ -98,14 +98,24 @@ const base64 = (data: Uint8Array) => {
   return btoa(out);
 };
 
+/** Bounded isolate cache of immutable icon contents keyed by `ui://icons/<sha256>/...` (settled values only). */
+const iconsCache = new Map<string, Json>();
+const ICONS_CACHE_MAX = 100;
+
 /** What's at `uri`, of the UI library or of an app that runs for whoever asks (`apps`), or `null` where there's nothing. */
 export async function read(env: Env, uri: string, apps: Built[]): Promise<Json | null> {
   if (uri.startsWith("ui://icons/")) {
+    const cached = iconsCache.get(uri);
+    if (cached) return cached;
     const app = apps.find((a) => a.icon === uri);
     const path = app?.described?.app.icon;
     if (!app || typeof path !== "string" || path.includes("..")) return null;
     const data = (await sourceOf(env, app, path))?.[path];
-    return data ? contents(uri, data, path) : null;
+    if (!data) return null;
+    const matched = contents(uri, data, path);
+    if (iconsCache.size >= ICONS_CACHE_MAX) iconsCache.clear();
+    iconsCache.set(uri, matched);
+    return matched;
   }
   const rest = uri.startsWith("ui://") ? uri.slice("ui://".length) : null;
   if (rest === null) return null;

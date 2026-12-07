@@ -67,12 +67,24 @@ enum Asked {
 /// `subject`. → whether it did; if not, it opens in a web view, as it needs a newer host. One that should have and
 /// didn't is an error, which Telemetry hears too, for whoever opened it to show.
 pub(crate) async fn open(entrypoint: &str, subject: Option<&str>, link: &str, icon: Option<Bounds<f32>>) -> Result<bool, String> {
-    let started = Instant::now();
+    open_at(Instant::now(), entrypoint, subject, link, icon).await
+}
+
+/// Same as `open`, measuring open timing from `started` (the tap timestamp).
+pub(crate) async fn open_at(started: Instant, entrypoint: &str, subject: Option<&str>, link: &str, icon: Option<Bounds<f32>>) -> Result<bool, String> {
     window(started, entrypoint, subject, link, Kind::App(icon)).await.map_err(|error| {
         let why = format!("{error:#}");
         reported(entrypoint, started, &why);
         why
     })
+}
+
+/// Preloads the built-in design tokens in the background on startup so the first app open does not wait on them.
+#[cfg(mobile)]
+pub(crate) fn preload_tokens() {
+    crate::spawn(async {
+        let _ = tokens().await;
+    });
 }
 
 /// Opens `entrypoint`'s page, an app's menu bar extra's, in a panel put away until its icon is clicked, for its person,
@@ -173,32 +185,45 @@ async fn listing(entrypoint: &str, subject: Option<&str>) -> anyhow::Result<Opti
     // A page that names no runtime version (a component's or a sign-in page's, which no entrypoint names) is tried, as
     // every page is drawn natively: one this program can't draw says so as it starts.
     let needed = resource["_meta"]["runtimeVersion"].as_u64();
-    Ok(needed.is_none_or(|needed| needed <= u64::from(renderer::RUNTIME_VERSION)).then(|| resource.clone()))
+    if !needed.is_none_or(|needed| needed <= u64::from(renderer::RUNTIME_VERSION)) {
+        return Ok(None);
+    }
+    let app = entrypoint.split('/').next().unwrap_or_default();
+    if let Ok(views) = crate::views() {
+        views.prefetch(&listed, app, subject);
+    }
+    Ok(Some(resource.clone()))
 }
 
-/// What `entrypoint`'s page, listed as `resource`, is drawn with, where its tables need a runtime version this program
-/// has too.
+/// Reads an app's icon, HTML page, and style tables in parallel.
 async fn read(entrypoint: &str, subject: Option<&str>, resource: &Value) -> anyhow::Result<Option<Page>> {
     let view = format!("{}|{entrypoint}", subject.unwrap_or_default());
     let trusted = resource["_meta"]["trusted"] == true;
-    // Its icon, as its app lists it, as a `data:` address, for the window's title.
-    let icon = match resource["icons"][0]["src"].as_str() {
-        Some(src) if src.starts_with("data:") => Some(src.to_owned()),
-        Some(src) => crate::hosts::file(src).await.ok().and_then(|file| Some(format!("data:{};base64,{}", file["kind"].as_str()?, file["body"].as_str()?))),
-        None => None,
-    };
-    // Its page and everything it names by a relative address are the version listed now (`<app>@<code>/<path>`), as a
-    // browser's page is by its `<base>`: a list that moves to a newer version between its page and its module being
-    // read, as an update does, would otherwise name the module (`assets/index-<hash>.js`) in a version that has none.
     let (app, code, path) = crate::views::parts(resource["uri"].as_str().unwrap_or_default()).ok_or_else(|| anyhow::anyhow!("its page is listed with no version"))?;
     let page = Url::parse(&origin(entrypoint, subject))?.join(&format!("{app}@{code}/{path}"))?;
-    let html = crate::hosts::file(page.as_str()).await.map_err(|error| anyhow::anyhow!(error))?;
-    let html = BASE64.decode(html["body"].as_str().unwrap_or_default().as_bytes())?;
-    Opening::step(&view, "page read");
+    let table_urls = [page.join("/ui/client/tokens.json")?, page.join("/ui/client/styles.json")?, page.join("styles.json")?];
+    let icon_src = resource["icons"][0]["src"].as_str().map(str::to_owned);
+    let icon_fut = async move {
+        match icon_src.as_deref() {
+            Some(src) if src.starts_with("data:") => Some(src.to_owned()),
+            Some(src) => crate::hosts::file_raw(src).await.ok().map(|(kind, bytes)| format!("data:{kind};base64,{}", BASE64.encode(&bytes))),
+            None => None,
+        }
+    };
+    let html_fut = async {
+        let (_, html) = crate::hosts::file_raw(page.as_str()).await.map_err(|error| anyhow::anyhow!(error))?;
+        Opening::step(&view, "page read");
+        anyhow::Ok(html)
+    };
+    let tables_fut = async {
+        let loaded = tables(&table_urls).await?;
+        Opening::step(&view, "tables read");
+        anyhow::Ok(loaded)
+    };
+    let (icon, html, tables) = tokio::join!(icon_fut, html_fut, tables_fut);
+    let html = html?;
+    let Some(tables) = tables? else { return Ok(None) };
     let module = module_script(&String::from_utf8_lossy(&html)).ok_or_else(|| anyhow::anyhow!("its page loads no module"))?;
-    // Its tables: the UI library's, and its app's styles, which its build writes beside every page (`core/ui/app.js`).
-    let Some(tables) = tables(&[page.join("/ui/client/tokens.json")?, page.join("/ui/client/styles.json")?, page.join("styles.json")?]).await? else { return Ok(None) };
-    Opening::step(&view, "tables read");
     Ok(Some(Page { module: page.join(&module)?, page, trusted, tables, name: listed_name(resource), icon }))
 }
 
@@ -272,26 +297,33 @@ fn loaded(at: usize, file: &str) -> bool {
     if at == 0 { loaded.0.as_deref() == Some(file) } else { loaded.1.iter().any(|(known, _)| known == file) }
 }
 
-/// The tables at `addresses`, those not loaded already read, or none where one needs a runtime version this program
-/// hasn't, so its page is a web view's.
+/// Reads all uncached style/token tables in parallel, returning `Ok(None)` if any needs a newer runtime version.
 async fn tables(addresses: &[Url]) -> anyhow::Result<Option<Vec<Table>>> {
-    let mut tables = Vec::new();
+    let mut tasks = tokio::task::JoinSet::new();
     for (at, table) in addresses.iter().enumerate() {
-        let file = crate::hosts::resource(table.as_str()).await.map_err(|error| anyhow::anyhow!("{table} didn't load: {error}"))?;
-        if loaded(at, &file) {
-            tables.push(Table { file, text: None });
-            continue;
-        }
-        let read = crate::hosts::file(table.as_str()).await.map_err(|error| anyhow::anyhow!("{table} didn't load: {error}"))?;
-        let read = BASE64.decode(read["body"].as_str().unwrap_or_default().as_bytes())?;
-        let text = String::from_utf8(read)?;
-        let v = serde_json::from_str::<Value>(&text).map(|table| table["v"].as_u64().unwrap_or(0)).unwrap_or(0);
-        if v > u64::from(renderer::RUNTIME_VERSION) {
-            return Ok(None);
-        }
-        tables.push(Table { file, text: Some(text) });
+        let address = table.as_str().to_owned();
+        tasks.spawn(async move {
+            let file = crate::hosts::resource(&address).await.map_err(|error| anyhow::anyhow!("{address} didn't load: {error}"))?;
+            if loaded(at, &file) {
+                return anyhow::Ok((at, Some(Table { file, text: None })));
+            }
+            let (_, bytes) = crate::hosts::file_raw(&address).await.map_err(|error| anyhow::anyhow!("{address} didn't load: {error}"))?;
+            let text = String::from_utf8(bytes)?;
+            let v = serde_json::from_str::<Value>(&text).map(|table| table["v"].as_u64().unwrap_or(0)).unwrap_or(0);
+            if v > u64::from(renderer::RUNTIME_VERSION) {
+                return Ok((at, None));
+            }
+            Ok((at, Some(Table { file, text: Some(text) })))
+        });
     }
-    Ok(Some(tables))
+    let mut results: Vec<(usize, Table)> = Vec::with_capacity(addresses.len());
+    while let Some(joined) = tasks.join_next().await {
+        let (at, table) = joined??;
+        let Some(table) = table else { return Ok(None) };
+        results.push((at, table));
+    }
+    results.sort_by_key(|(at, _)| *at);
+    Ok(Some(results.into_iter().map(|(_, table)| table).collect()))
 }
 
 /// What a native window is: an app's own, or the launcher, a panel the system summons, which tells whoever opens it
@@ -311,18 +343,29 @@ enum Kind {
     MenuBarExtra(Option<tokio::sync::oneshot::Sender<Option<WindowId>>>),
 }
 
-/// Opens a native window of `kind` for `entrypoint`'s page at `link`, for `subject`, asked to at `started`: its window
-/// made as soon as it's known what it shows, while its page is read and started, which it's then given. → whether it
-/// opened; not where its page needs a web view.
+/// Opens a native window of `kind` for `entrypoint`'s page at `link`, for `subject`, asked to at `started`.
+/// For app windows (`Kind::App`), the native window is created immediately before listing or fetching any files so the
+/// open transition and snapshot/placeholder show on the very next frame while listing, code, and data load in parallel.
 async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link: &str, mut kind: Kind) -> anyhow::Result<bool> {
     let view = format!("{}|{entrypoint}", subject.unwrap_or_default());
     Opening::begin(&view, started);
-    let Some((own, listed)) = shows(&kind, entrypoint, subject).await? else {
-        OPENING.lock().expect("nothing panics holding it").remove(&view);
-        return Ok(false);
+    let deferred_listing = matches!(kind, Kind::App(_));
+    let (own, listed) = if deferred_listing {
+        (None, None)
+    } else {
+        let Some((own, listed)) = shows(&kind, entrypoint, subject).await? else {
+            OPENING.lock().expect("nothing panics holding it").remove(&view);
+            return Ok(false);
+        };
+        (own, listed)
     };
-    let name = own.as_ref().and_then(|page| page.name.clone()).or_else(|| listed.as_ref().and_then(listed_name));
-    let name = name.unwrap_or_else(|| entrypoint.split('/').next().unwrap_or_default().to_owned());
+    let fallback_name = entrypoint.split('/').next().unwrap_or_default().to_owned();
+    let name = own
+        .as_ref()
+        .and_then(|page| page.name.clone())
+        .or_else(|| listed.as_ref().and_then(listed_name))
+        .or_else(|| crate::views().ok().and_then(|views| views.title(entrypoint, subject)))
+        .unwrap_or_else(|| fallback_name.clone());
     let launcher = matches!(kind, Kind::Launcher(..));
     let menu_bar = matches!(kind, Kind::MenuBarExtra(_));
     // A menu bar extra's panel starts with the app, put away, and is drawn while the app isn't in the background: its
@@ -376,17 +419,24 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
     };
     let opened = open_window(&view, options, on_event, &window, told)?;
 
-    // Its page, read and started meanwhile, unless its person closes its window first: one still blank as its page
-    // was read (Settings, as the edge's new build reloaded the pages, 4 Dec) is closed, and its opening ends with it,
-    // so nothing of it keeps its app (`app_shim::KeepAlive`) and the next open opens it anew, where it opened nothing.
+    // List, prefetch, read page/tables, and start JS in parallel while the window is already open and animating.
     let reading = async {
         let page = match own {
             Some(page) => Ok(Some(page)),
-            None => read(entrypoint, subject, listed.as_ref().expect("an app's page is listed")).await,
+            None => {
+                let resource = match listed {
+                    Some(resource) => Some(resource),
+                    None => listing(entrypoint, subject).await?,
+                };
+                match resource {
+                    Some(resource) => read(entrypoint, subject, &resource).await,
+                    None => Ok(None),
+                }
+            }
         };
-        let Some(Page { page, module, trusted, tables, name: _, icon }) = page? else { return Ok(None) };
+        let Some(Page { page, module, trusted, tables, name: page_name, icon }) = page? else { return Ok(None) };
         let begun = start_page(&view, entrypoint, subject, &module, page, &tables, &to, &asked).await?;
-        anyhow::Ok(Some((begun, trusted, icon)))
+        anyhow::Ok(Some((begun, trusted, page_name, icon)))
     };
     let read = tokio::select! {
         read = reading => read,
@@ -395,11 +445,12 @@ async fn window(started: Instant, entrypoint: &str, subject: Option<&str>, link:
             return Ok(true);
         }
     };
-    let Some(((begun, tokens_page, chosen), trusted, icon)) = read.inspect_err(|_| close(&window))? else {
+    let Some(((begun, tokens_page, chosen), trusted, page_name, icon)) = read.inspect_err(|_| close(&window))? else {
         close(&window);
         OPENING.lock().expect("nothing panics holding it").remove(&view);
         return Ok(false);
     };
+    let name = page_name.unwrap_or(name);
 
     // Its window shows its page.
     let fragment = link.split_once('#').map(|(_, fragment)| fragment.to_owned());
@@ -745,20 +796,30 @@ fn open_window(view: &str, options: WindowOptions, on_event: impl FnMut(Event) +
 }
 
 /// Starts `page`, its `module` and `tables`, over its window's channel `to`: its tables loaded, its JS on a thread of
-/// its own, and where its device is with its network, as a page asks as it opens. → it, its page's own tokens
-/// (`load`), and the Colour Mode chosen on its device, if one was.
+/// its own, and the device's chosen Colour Mode (read directly in-process, or via `start` for a macOS app shim).
 #[allow(clippy::too_many_arguments)]
 async fn start_page(view: &str, entrypoint: &str, subject: Option<&str>, module: &Url, page: Url, tables: &[Table], to: &UnboundedSender<Value>, asked: &Arc<Mutex<HashMap<String, Asked>>>) -> anyhow::Result<(Started, u32, Option<String>)> {
     let tokens_page = load(tables)?;
     Opening::step(view, "tables loaded");
     let begun = self::started(entrypoint, subject, to.clone(), asked.clone(), module, page, next_page());
     Opening::step(view, "JS thread started");
-    let (start_to, start) = tokio::sync::oneshot::channel();
-    asked.lock().expect("nothing panics holding it").insert("start".into(), Asked::Start(start_to));
-    let _ = to.send(json!({"id": "start", "command": "start", "args": {"entrypoint": entrypoint}}));
-    let start = start.await?;
+    #[cfg(target_os = "macos")]
+    let via_channel = crate::app_shim::upstream().is_some();
+    #[cfg(not(target_os = "macos"))]
+    let via_channel = false;
+    let chosen = if via_channel {
+        let (start_to, start) = tokio::sync::oneshot::channel();
+        asked.lock().expect("nothing panics holding it").insert("start".into(), Asked::Start(start_to));
+        let _ = to.send(json!({"id": "start", "command": "start", "args": {"entrypoint": entrypoint}}));
+        start.await?["theme"].as_str().map(str::to_owned)
+    } else {
+        crate::app().chosen.lock().expect("nothing panics holding it").flatten().map(|theme| match theme {
+            crate::Theme::Light => "light".to_owned(),
+            crate::Theme::Dark => "dark".to_owned(),
+        })
+    };
     Opening::step(view, "started");
-    Ok((begun, tokens_page, start["theme"].as_str().map(str::to_owned)))
+    Ok((begun, tokens_page, chosen))
 }
 
 /// Window `window` shows its page, `screen`'s, once the windows' thread has opened it: or closes, where its screen
@@ -1020,9 +1081,52 @@ pub(crate) async fn go(link: String, subject: Option<String>) {
     }
 }
 
+/// Opens an app directly in Rust on mobile when tapped from the native launcher, bypassing the hidden WebView.
+/// Falls back to emitting `"go"` to `client.js` only if the page needs an iframe or a newer runtime version.
+#[cfg(mobile)]
+pub(crate) async fn go_mobile(started: Instant, link: String, subject: Option<String>, icon: Option<Bounds<f32>>, raw_from: Value) {
+    let (entrypoint, fragment) = link.split_once('#').map_or((link.as_str(), None), |(page, fragment)| (page, Some(fragment)));
+    let page = match entrypoint.contains('/') {
+        true => Some(entrypoint.to_owned()),
+        false => first(entrypoint, subject.as_deref()).await,
+    };
+    let Some(page) = page else {
+        let go = json!({"link": link, "subject": subject, "behind": false, "from": raw_from});
+        crate::app().shell.emit("go", go);
+        return;
+    };
+    if launcher_window().is_some_and(|(_, launcher)| launcher == page) {
+        if let Some(fragment) = fragment {
+            let _ = crate::hosts::open_window(page.clone(), subject, format!("{page}#{fragment}"), None).await;
+        }
+        return;
+    }
+    let full_link = fragment.map_or_else(|| page.clone(), |fragment| format!("{page}#{fragment}"));
+    match crate::hosts::open_window_at(started, page.clone(), subject.clone(), full_link.clone(), icon).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let go = json!({"link": link, "subject": subject, "behind": false, "from": raw_from});
+            crate::app().shell.emit("go", go);
+        }
+        Err(why) => {
+            self::unopened(page, subject, full_link, why, false);
+        }
+    }
+}
+
+/// Pre-warms the app's resource listing and prefetches any uncached code/assets on pointer-down (`behind: true`).
+#[cfg(mobile)]
+pub(crate) async fn warm(link: String, subject: Option<String>) {
+    let entrypoint = link.split_once('#').map_or(link.as_str(), |(page, _)| page);
+    let Ok(listed) = crate::apps(subject.clone()).await else { return };
+    let app = entrypoint.split('/').next().unwrap_or_default();
+    if let Ok(views) = crate::views() {
+        views.prefetch(&listed, app, subject.as_deref());
+    }
+}
+
 /// The page `app` opens first, for `subject`, as its apps are listed (`launcherIn` in apps.js): the last one listed,
 /// or the launcher's, for its own app.
-#[cfg(not(mobile))]
 pub(crate) async fn first(app: &str, subject: Option<&str>) -> Option<String> {
     let listed = crate::apps(subject.map(str::to_owned)).await.ok()?;
     let pages: Vec<(String, &Value)> = pages(&listed).collect();
@@ -1034,7 +1138,6 @@ pub(crate) async fn first(app: &str, subject: Option<&str>) -> Option<String> {
 }
 
 /// The pages listed, each `<app>/<page>`, with its `_meta`, as an MCP App's are at ui://<app>/<version>/<page>.
-#[cfg(not(mobile))]
 pub(crate) fn pages(listed: &Value) -> impl Iterator<Item = (String, &Value)> {
     listed["resources"].as_array().into_iter().flatten().filter(|resource| resource["mimeType"] == "text/html;profile=mcp-app").filter_map(|resource| {
         let mut parts = resource["uri"].as_str()?.strip_prefix("ui://")?.split('/');

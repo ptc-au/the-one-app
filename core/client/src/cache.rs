@@ -145,6 +145,11 @@ impl Client {
         serde_json::from_slice(&used(&self.cache_file(method, params))?).ok()
     }
 
+    /// Checks whether a cached response file exists on disk without reading or parsing it.
+    pub fn has_cached(&self, method: &str, params: &Value) -> bool {
+        self.cache_file(method, params).exists()
+    }
+
     fn cache_file(&self, method: &str, params: &Value) -> PathBuf {
         let key = json!([self.link().who, self.says, method, params]);
         self.home.join("cache").join(crate::hex(&Sha256::digest(key.to_string())))

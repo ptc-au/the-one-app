@@ -12,12 +12,19 @@ use url::Url;
 
 use crate::{app, spawn, views};
 
+/// In-flight `resources/read` fetches keyed by `<subject>|<uri>` so concurrent reads share one network call.
+type InFlightReads = HashMap<String, tokio::sync::watch::Receiver<Option<Result<(String, Vec<u8>), String>>>>;
+
 /// The views in the window, by name: the window's own page (`client`) and each app that's open.
 pub(crate) struct Views {
     pub(crate) client: Arc<Client>,
     pub(crate) subscriptions: Mutex<HashMap<String, Arc<Subscription>>>,
     /// The files each open app's page has loaded, by the app's name.
     pub(crate) loaded: Mutex<HashMap<String, HashSet<String>>>,
+    /// Deduplicates concurrent uncached `resources/read` fetches (e.g. parallel prefetch + QuickJS module import).
+    pub(crate) reading: Mutex<InFlightReads>,
+    /// In-memory display names keyed by `<subject>|<entrypoint>`, populated whenever `listed()` returns.
+    pub(crate) titles: Mutex<HashMap<String, String>>,
     pub(crate) started: Instant,
     /// The windows that are on screen, the Home Screen's (`main`) and on a computer each app's (`hosts`), so its
     /// views ask again when something changed.
@@ -178,25 +185,99 @@ impl Views {
     /// The files of every app a server lists for `subject`, a group or the network, or for this client's user, as MCP
     /// lists resources.
     pub(crate) async fn listed(&self, subject: Option<&str>) -> anyhow::Result<Value> {
-        self.subscription("client").request("resources/list", listing(subject)).await
+        let listed = self.subscription("client").request("resources/list", listing(subject)).await?;
+        let prefix = subject.unwrap_or_default();
+        let mut titles = self.titles.lock().expect("no view panics");
+        for resource in listed["resources"].as_array().into_iter().flatten() {
+            let (Some(uri), Some(name)) = (resource["uri"].as_str(), resource["name"].as_str()) else { continue };
+            if name.is_empty() || resource["mimeType"] != "text/html;profile=mcp-app" {
+                continue;
+            }
+            if let Some((app, _, path)) = parts(uri) {
+                titles.insert(format!("{prefix}|{app}/{path}"), name.to_owned());
+            }
+        }
+        Ok(listed)
     }
 
-    /// One file a server listed: what kind it is, and what's in it, which is its text or, for a picture or a font,
-    /// base64 as MCP's `blob`. An app's is read for whoever it was listed for, `subject`, as a server finds the app
-    /// among theirs. A set of an app's files never changes, so a file that's kept is never asked for again.
+    /// Returns the last-known display title for `entrypoint`/`subject` from memory in O(1), with no disk or network I/O.
+    pub(crate) fn title(&self, entrypoint: &str, subject: Option<&str>) -> Option<String> {
+        self.titles.lock().expect("no view panics").get(&format!("{}|{entrypoint}", subject.unwrap_or_default())).cloned()
+    }
+
+    /// Reads a resource from disk cache if present, otherwise fetches it once across concurrent callers.
     pub(crate) async fn read(&self, resource: &str, subject: Option<&str>) -> anyhow::Result<(String, Vec<u8>)> {
         let mut request = listing(subject);
         request["uri"] = json!(resource);
-        let read = match self.client.cached("resources/read", &request) {
-            Some(read) => read,
-            None => self.client.fresh("resources/read", &request, false).await?,
-        };
-        let file = &read["contents"][0];
-        let kind = file["mimeType"].as_str().unwrap_or_default().to_owned();
-        match file["blob"].as_str() {
-            Some(blob) => Ok((kind, BASE64.decode(blob.as_bytes())?)),
-            None => Ok((kind, file["text"].as_str().unwrap_or_default().as_bytes().to_vec())),
+        if let Some(read) = self.client.cached("resources/read", &request) {
+            return decode_resource(&read);
         }
+        let key = format!("{}|{resource}", subject.unwrap_or_default());
+        let asker = {
+            let mut reading = self.reading.lock().expect("no view panics");
+            match reading.get(&key).filter(|rx| rx.has_changed().is_ok()) {
+                Some(rx) => Err(rx.clone()),
+                None => {
+                    let (tx, rx) = tokio::sync::watch::channel(None);
+                    reading.insert(key.clone(), rx);
+                    Ok(tx)
+                }
+            }
+        };
+        match asker {
+            Ok(tx) => {
+                let fetched = self.client.fresh("resources/read", &request, false).await.and_then(|read| decode_resource(&read));
+                self.reading.lock().expect("no view panics").remove(&key);
+                let _ = tx.send(Some(fetched.as_ref().map(Clone::clone).map_err(|error| format!("{error:#}"))));
+                fetched
+            }
+            Err(mut rx) => {
+                match rx.wait_for(Option::is_some).await.ok().and_then(|value| value.clone()) {
+                    Some(Ok(file)) => Ok(file),
+                    Some(Err(error)) => Err(anyhow::anyhow!("{error}")),
+                    None => self.client.fresh("resources/read", &request, false).await.and_then(|read| decode_resource(&read)),
+                }
+            }
+        }
+    }
+
+    /// Prefetches all uncached files for `app` and the shared `ui` library listed in `listed` concurrently so module
+    /// imports and style tables hit cache or join an already-in-flight fetch instead of serializing network calls.
+    pub(crate) fn prefetch(&self, listed: &Value, app: &str, subject: Option<&str>) {
+        let app_prefix = format!("ui://{app}/");
+        let mut uris: Vec<String> = Vec::new();
+        for resource in listed["resources"].as_array().into_iter().flatten() {
+            let Some(uri) = resource["uri"].as_str() else { continue };
+            if uri.starts_with(&app_prefix) || uri.starts_with("ui://ui/") {
+                uris.push(uri.to_owned());
+                if let Some(icon) = resource["icons"][0]["src"].as_str().filter(|src| src.starts_with("ui://")) {
+                    uris.push(icon.to_owned());
+                }
+            }
+        }
+        if uris.is_empty() {
+            return;
+        }
+        let subject = subject.map(str::to_owned);
+        spawn(async move {
+            let Ok(views) = views() else { return };
+            let mut tasks = tokio::task::JoinSet::new();
+            for uri in uris {
+                let mut req = listing(subject.as_deref());
+                req["uri"] = json!(uri);
+                if views.client.has_cached("resources/read", &req) {
+                    continue;
+                }
+                while tasks.len() >= 16 {
+                    let _ = tasks.join_next().await;
+                }
+                let subject = subject.clone();
+                tasks.spawn(async move {
+                    let _ = views.read(&uri, subject.as_deref()).await;
+                });
+            }
+            while tasks.join_next().await.is_some() {}
+        });
     }
 
     /// One file for an app's page: `oneapp://<app>.localhost/<app>/<path>` is `path` among the latest files of
@@ -323,6 +404,16 @@ fn resources(listed: &Value) -> impl Iterator<Item = &str> {
 fn runs<'a>(app: &'a str, files: &'a HashSet<String>) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
     let own = app.split('.').next().unwrap_or(app);
     files.iter().filter_map(|file| Some((file.as_str(), parts(file)?))).filter(move |(_, (name, ..))| [own, "ui"].contains(name)).map(|(file, (name, code, _))| (file, name, code))
+}
+
+/// Decodes an MCP `resources/read` response into `(mime_type, bytes)`.
+fn decode_resource(read: &Value) -> anyhow::Result<(String, Vec<u8>)> {
+    let file = &read["contents"][0];
+    let kind = file["mimeType"].as_str().unwrap_or_default().to_owned();
+    match file["blob"].as_str() {
+        Some(blob) => Ok((kind, BASE64.decode(blob.as_bytes())?)),
+        None => Ok((kind, file["text"].as_str().unwrap_or_default().as_bytes().to_vec())),
+    }
 }
 
 /// An app's file by its address, `ui://<app>/<code>/<path>`: its app, the version's code, and its path.

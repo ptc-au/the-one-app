@@ -109,6 +109,12 @@ pub fn run() {
             spawn(opens());
             links(app)?;
             window(app.handle())?;
+            // Warm up Metal context/pipeline compilation and built-in design tokens in parallel with client/webview boot.
+            #[cfg(target_os = "ios")]
+            if let Ok(native) = renderer::platform::Native::get() {
+                native.run(|_| {});
+            }
+            native::preload_tokens();
             eprintln!("the window was made {} ms after the app started", started.elapsed().as_millis());
             Ok(())
         })
@@ -132,6 +138,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             apps,
             open_window,
+            rail_tip,
             open_launcher,
             launcher_shown,
             request,

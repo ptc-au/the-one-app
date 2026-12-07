@@ -72,6 +72,8 @@ pub(crate) async fn opens() {
         client: client.clone(),
         subscriptions: Mutex::default(),
         loaded: Mutex::default(),
+        reading: Mutex::default(),
+        titles: Mutex::default(),
         started: app.started,
         on_screen: Mutex::new(HashSet::from(["main".to_owned()])),
         missed: AtomicBool::new(false),

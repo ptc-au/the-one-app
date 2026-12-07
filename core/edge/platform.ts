@@ -427,6 +427,7 @@ async function invokeBuilt(env: Env, app: Built, exportName: string, args: Json,
   const actorName = ownerOfApp(app, who.subject);
   const call: ActorCall = {
     app: app.name,
+    owner: app.owner,
     code: app.code,
     name: actorName,
     prefix: who.prefix ?? "",
@@ -484,10 +485,11 @@ export async function appsCall(env: Env, app: string, tool: string, args: Json, 
 export async function heard(env: Env, kind: "collect" | "validate" | "mutate", hook: string, about: Json, who: Whose): Promise<{ answer: Json; unheard: [string, string][] }> {
   const { apps } = await deployDo(env, (d) => d.apps());
   const viewer = new Viewer(env, who.subject);
-  const visible: Built[] = [];
-  for (const app of apps) {
-    if (app.trusted && app.described && (await viewer.sees(app)) !== null) visible.push(app);
-  }
+  const visible = (
+    await Promise.all(
+      apps.map(async (app) => (app.trusted && app.described && (await viewer.sees(app)) !== null ? app : null)),
+    )
+  ).filter((app): app is Built => app !== null);
   const collected: Record<string, unknown> = {};
   let current = about;
   const unheard: [string, string][] = [];
@@ -500,43 +502,63 @@ export async function heard(env: Env, kind: "collect" | "validate" | "mutate", h
       return raw;
     }
   };
-  if (kind === "collect" && hook === "backups.changing") {
-    try {
-      collected["soft-delete"] = await callCoreService(env, "soft-delete", "changing", {}, { app: "soft-delete", subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } });
-    } catch (error) {
-      unheard.push(["soft-delete", parseWhy(error)]);
+  if (kind === "collect") {
+    const tasks: Promise<void>[] = [];
+    if (hook === "backups.changing") {
+      tasks.push(
+        callCoreService(env, "soft-delete", "changing", {}, { app: "soft-delete", subject: "network", actor: null, caller: { kind: "housekeeping", permissions: [] } })
+          .then((res) => {
+            collected["soft-delete"] = res;
+          })
+          .catch((error) => {
+            unheard.push(["soft-delete", parseWhy(error)]);
+          }),
+      );
     }
+    for (const app of visible) {
+      const subscribed = (app.described!.triggers ?? [])
+        .filter((t) => t.kind === "hook" && t.hook === hook && typeof t.export === "string")
+        .map((t) => t.export as string);
+      for (const exportName of subscribed) {
+        tasks.push(
+          invokeBuilt(env, app, exportName, current, who)
+            .then((answer) => {
+              collected[app.name] = answer;
+            })
+            .catch((error) => {
+              unheard.push([app.name, parseWhy(error)]);
+            }),
+        );
+      }
+    }
+    if (hook === "soft-delete.moved") {
+      tasks.push(
+        callCoreService(env, "vault", "moved", current, who)
+          .then(() => {
+            collected.vault = null;
+          })
+          .catch((error) => {
+            unheard.push(["vault", parseWhy(error)]);
+          }),
+      );
+    }
+    await Promise.all(tasks);
+    return { answer: collected, unheard };
   }
   for (const app of visible) {
     const subscribed = (app.described!.triggers ?? [])
       .filter((t) => t.kind === "hook" && t.hook === hook && typeof t.export === "string")
       .map((t) => t.export as string);
     for (const exportName of subscribed) {
-      let answer: Json;
-      try {
-        answer = await invokeBuilt(env, app, exportName, current, who);
-      } catch (error) {
-        if (kind === "collect") {
-          unheard.push([app.name, parseWhy(error)]);
-          continue;
-        }
-        throw error;
-      }
-      if (kind === "collect") collected[app.name] = answer;
-      else if (kind === "validate" && answer?.ok === false) return { answer, unheard };
-      else if (kind === "mutate" && answer && typeof answer === "object" && !Array.isArray(answer)) current = answer;
+      const answer: Json = await invokeBuilt(env, app, exportName, current, who);
+      if (kind === "validate" && answer?.ok === false) return { answer, unheard };
+      if (kind === "mutate" && answer && typeof answer === "object" && !Array.isArray(answer)) current = answer;
     }
   }
   if (hook === "soft-delete.moved") {
-    try {
-      await callCoreService(env, "vault", "moved", current, who);
-      if (kind === "collect") collected.vault = null;
-    } catch (error) {
-      if (kind === "collect") unheard.push(["vault", parseWhy(error)]);
-      else throw error;
-    }
+    await callCoreService(env, "vault", "moved", current, who);
   }
-  return { answer: kind === "collect" ? collected : kind === "validate" ? { ok: true } : current, unheard };
+  return { answer: kind === "validate" ? { ok: true } : current, unheard };
 }
 
 /** Runs `heard` and throws if any subscriber failed on `collect`. */
@@ -897,6 +919,7 @@ async function devicesCall(env: Env, whose: Whose, device: string, named: string
     const actorName = ownerOfApp(built, whose.subject);
     const call: ActorCall = {
       app: built.name,
+      owner: built.owner,
       code: built.code,
       name: actorName,
       prefix: whose.prefix ?? "",

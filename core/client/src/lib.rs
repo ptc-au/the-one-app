@@ -616,6 +616,7 @@ impl Client {
             tokio::spawn(link::run(Arc::downgrade(&client)));
         }
         tokio::spawn(cache::evicting(Arc::downgrade(&client)));
+        client.warm_listed();
         Ok(client)
     }
 

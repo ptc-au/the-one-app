@@ -40,6 +40,7 @@ export type Caller = {
 /** A call of an app's function a server passes on: of `app` at its build `code`, for `subject`, its Actor's `name`. */
 export type ActorCall = {
   app: string;
+  owner?: string;
   code: string;
   name: string;
   prefix: string;
@@ -57,7 +58,7 @@ export type Answer = { value: unknown } | { error: string };
 export type Move = Kept & { message: { op: string } & Record<string, unknown> };
 
 /** Whose Actor it is and the build that last ran it, kept for its alarm and snapshots. */
-type Kept = { app: string; code: string; name: string; prefix: string; subject: string | null };
+type Kept = { app: string; owner?: string; code: string; name: string; prefix: string; subject: string | null };
 
 /** Whose call a platform call is: the app or service making it, its subject, its actor, and its full `Caller`. */
 export type Whose = { app: string; subject: string | null; actor: string | null; prefix?: string; caller?: Caller; device?: string };
@@ -78,11 +79,11 @@ const dynamic = (modules: Record<string, string | { wasm: ArrayBuffer }>): Worke
   globalOutbound: null,
 });
 
-/** Loads the app's compiled server code from `build.zip` in the bucket. */
-async function builtModules(env: Env, app: string): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
-  const owner = await ownerOf(env, app);
-  const code = owner ? (await listing(env, owner, app))?.code : undefined;
-  const files = owner && code ? await build(env, owner, app, code) : null;
+/** Loads the app's compiled server code from `build.zip` in the bucket, using `owner` and `code` directly when given. */
+async function builtModules(env: Env, app: string, owner?: string, code?: string): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
+  const resolvedOwner = owner ?? (await ownerOf(env, app));
+  const resolvedCode = code ?? (resolvedOwner ? (await listing(env, resolvedOwner, app))?.code : undefined);
+  const files = resolvedOwner && resolvedCode ? await build(env, resolvedOwner, app, resolvedCode) : null;
   if (!files) throw new Error(`${app} has no build kept in the bucket`);
   return moduled(files);
 }
@@ -252,7 +253,7 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       // with `device` bound, avoiding re-entering the same AppActor DO.
       const whose: Whose = { ...this.ctx.props, device };
       const id = `${built.name}@${built.code}@${this.env.VERSION}`;
-      const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, built.name)));
+      const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, built.name, built.owner, built.code)));
       const address = this.env.ADDRESS ?? (await durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null));
       const platform = (this.ctx.exports as unknown as { Platform(options: { props: Whose }): Fetcher }).Platform({ props: whose });
       const runner = worker.getEntrypoint("Runner") as unknown as {
@@ -465,7 +466,7 @@ export class AppActor extends DurableObject<Env> {
     let facet: Facet | undefined;
     let pending = false;
     const invoke = async () => {
-      facet = this.#facet(call.app, call.code, whose);
+      facet = this.#facet(call.app, call.code, whose, call.owner);
       const [env, address] = await Promise.all([
         this.#env(facet),
         this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
@@ -506,7 +507,7 @@ export class AppActor extends DurableObject<Env> {
     await this.#remember(call);
     const whose = { app: call.app, subject: call.subject, actor: null };
     const alarm = new Alarm(this.#timers);
-    const facet = () => this.#facet(call.app, call.code, whose);
+    const facet = () => this.#facet(call.app, call.code, whose, call.owner);
     const folder = folderOf(call);
     if (call.message.op === "snapshot") {
       this.#inFlight++;
@@ -614,7 +615,7 @@ export class AppActor extends DurableObject<Env> {
         await this.ctx.storage.delete("alarm");
         let failed: string | null = null;
         try {
-          facet = this.#facet(actor.app, actor.code, whose);
+          facet = this.#facet(actor.app, actor.code, whose, actor.owner);
           const [env, address] = await Promise.all([
             this.#env(facet),
             this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
@@ -637,7 +638,7 @@ export class AppActor extends DurableObject<Env> {
           await this.ctx.storage.delete("alarm fails");
         }
       }
-      await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers)));
+      await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }, actor.owner).dump(new Alarm(this.#timers)));
     } finally {
       this.#inFlight--;
       this.#release(facet, pending, `${actor.app} alarm idle`);
@@ -666,8 +667,9 @@ export class AppActor extends DurableObject<Env> {
   /** Whose Actor this is and the build that last ran it, which the alarm and snapshots use. */
   async #remember(call: Kept): Promise<void> {
     const subject = call.name === "network" ? "network" : call.subject;
-    const now = { app: call.app, code: call.code, name: call.name, prefix: call.prefix, subject };
-    if (this.#actor?.code !== call.code || this.#actor.prefix !== call.prefix || this.#actor.subject !== subject) {
+    const owner = call.owner ?? this.#actor?.owner;
+    const now = { app: call.app, ...(owner && { owner }), code: call.code, name: call.name, prefix: call.prefix, subject };
+    if (this.#actor?.code !== call.code || this.#actor.owner !== owner || this.#actor.prefix !== call.prefix || this.#actor.subject !== subject) {
       await this.ctx.storage.put("actor", (this.#actor = now));
       await this.#timers.snapshots.remember(folderOf(call));
     }
@@ -678,10 +680,10 @@ export class AppActor extends DurableObject<Env> {
   }
 
   /** The app's code at `code` in its facet, loaded from where its build is kept where this Worker hasn't it. */
-  #facet(app: string, code: string, whose: Whose): Facet {
+  #facet(app: string, code: string, whose: Whose, owner?: string): Facet {
     // The edge's own modules are in its id, so a new edge loads them anew.
     const id = `${app}@${code}@${this.env.VERSION}`;
-    const worker = this.env.LOADER.get(id, async () => dynamic(await this.#built(app, whose)));
+    const worker = this.env.LOADER.get(id, async () => dynamic(await this.#built(app, code, owner)));
     // A facet runs the class it was first given until it's aborted: a new build starts it again, on the same SQLite.
     if (this.#running !== id) {
       if (this.#running !== undefined) this.ctx.facets.abort(FACET_NAME, new Error(`${app} is now ${code}`));
@@ -708,8 +710,8 @@ export class AppActor extends DurableObject<Env> {
   /** The app's server code as its deploy kept it in the bucket (`deploy/code.ts`), else as a server built it (`one/built`, for an app
    * whose build isn't kept yet): its bundle's modules, beside `one`, which a module imports by a name resolved from its own
    * folder (`server/`'s files are at the root, as `index.js`). */
-  #built(app: string, whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
-    return builtModules(this.env, app);
+  #built(app: string, code: string, owner?: string): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
+    return builtModules(this.env, app, owner, code);
   }
 }
 
