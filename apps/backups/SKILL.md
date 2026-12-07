@@ -11,7 +11,7 @@ metadata:
 Backups are copies of the whole network, every person's and group's data, to the network's own S3-compatible storage:
 its environment has `BACKUPS_BUCKET` (`https://<account>.r2.cloudflarestorage.com/<name>`),
 `BACKUPS_ACCESS_KEY_ID` and `BACKUPS_SECRET_ACCESS_KEY`. Every Actor on Workers snapshots its SQLite database to the
-bucket hourly (`<subject>/own/<app>/workers/snapshot`), so each backup holds those snapshots alongside every other blob
+bucket (`<subject>/own/<app>/workers/snapshots/<time>`, the last few, and `workers/snapshot`, which points at the newest), so each backup holds those snapshots alongside every other blob
 in the bucket. They're the network's: only its owners use these tools.
 
 - A backup holds the network's blobs as they are, so it's trusted as the network's own storage is: what's encrypted
@@ -29,7 +29,7 @@ in the bucket. They're the network's: only its owners use these tools.
 - `restore` brings back what a backup holds that's gone from the network, by how its names start: `users/alice/`
   for a person, `users/alice/own/notes/` for what one app keeps for them (and `users/alice/made/notes/` for
   what it made them), or one blob's whole name. It changes nothing that's there, so it can't put a database back
-  to an earlier moment over what's there now. After restoring a missing Actor snapshot (`*/workers/snapshot`),
+  to an earlier moment over what's there now. After restoring a missing Actor snapshot (everything under `*/workers/snapshot`),
   `one apps restore --app <app> --subject <subject>` reloads it into its Durable Object. Settings › Backups does the
   same, for a person, an app or a file.
 - When backups have kept failing for 10 minutes (a retry a minute later that works tells no one), or none finished

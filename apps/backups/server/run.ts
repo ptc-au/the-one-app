@@ -96,8 +96,8 @@ export interface Made {
 
 type Blob = { key: string; tag: string; object: string; size: number; sha256: string };
 
-/** Whether a key is an Actor's R2 snapshot (`workers/snapshot`) or a database's log/snapshot, which are listed last. */
-const logged = (key: string) => /\/(log|snapshot)\/\d+$|\/workers\/snapshot$/.test(key);
+/** Whether a key is an Actor's R2 snapshot (`workers/snapshot`, which points at its versions, `workers/snapshots/<time>`) or a database's log/snapshot, which are listed last. */
+const logged = (key: string) => /\/(log|snapshot)\/\d+$|\/workers\/snapshot$|\/workers\/snapshots\/\d+$/.test(key);
 const marks = (values: readonly unknown[]) => JSON.stringify(values);
 // The highest a key or an object's name sorts.
 const END = "\u{10FFFF}";
@@ -381,7 +381,7 @@ export class Run {
         this.sql.exec(
           `insert or replace into blobs (key, tag, object, size, sha256, pass)
            select value->>'key', trim(value->>'tag', '"'), value->>'object', value->>'size', value->>'sha256',
-             case when value->>'key' like '%/workers/snapshot' or (rtrim(value->>'key', '0123456789') != value->>'key'
+             case when value->>'key' like '%/workers/snapshot' or value->>'key' like '%/workers/snapshots/%' or (rtrim(value->>'key', '0123456789') != value->>'key'
                and (rtrim(value->>'key', '0123456789') glob '*/log/' or rtrim(value->>'key', '0123456789') glob '*/snapshot/')) then 'log' else 'other' end
            from json_each(?)`,
           page,

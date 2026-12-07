@@ -242,7 +242,7 @@ export const status = query({
       size: { type: "integer", description: "How much it holds, in bytes" },
       snapshots: {
         type: "object",
-        description: "The Actors' hourly R2 snapshots (`*/workers/snapshot`) held in the newest backup",
+        description: "The Actors' R2 snapshots (`*/workers/snapshot`, and the versions it points at) held in the newest backup",
         properties: { count: { type: "integer" }, bytes: { type: "integer" } },
         required: ["count", "bytes"],
       },
@@ -274,7 +274,7 @@ export const status = query({
       "select name, at, took, blobs, bytes, sent, sent_bytes from backups order by at desc",
     ).toArray();
     const size = sql.exec<{ size: number }>("select (select coalesce(sum(stored), 0) from objects) + (select coalesce(sum(stored), 0) from backups) as size").one().size;
-    const snapshots = sql.exec<{ count: number; bytes: number }>("select count(*) as count, coalesce(sum(size), 0) as bytes from blobs where key like '%/workers/snapshot'").one();
+    const snapshots = sql.exec<{ count: number; bytes: number }>("select coalesce(sum(key like '%/workers/snapshot'), 0) as count, coalesce(sum(size), 0) as bytes from blobs where key like '%/workers/snapshot' or key like '%/workers/snapshots/%'").one();
     return {
       every: (sql.exec<{ value: string }>("select value from settings where name = 'every'").toArray()[0]?.value ?? "day") as "hour" | "day" | "week" | "never",
       retention: RETENTION,
