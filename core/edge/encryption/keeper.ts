@@ -6,7 +6,8 @@
 import { DurableObject } from "cloudflare:workers";
 import { asked } from "../actor/actor.ts";
 import { readBlob, writeBlob } from "../network.ts";
-import { takeMove } from "../actor/move.js";
+import { dumpMove } from "../actor/move.js";
+import { moved, Snapshots } from "../snapshots.ts";
 import { Failure, SCHEMA, tool, type Call, type Chosen, type Deps, type Sql } from "./tools.ts";
 
 /** The answer to a call: its value, or why it failed, as the server's Rust says a refusal. */
@@ -16,6 +17,8 @@ export type Answer = { value: unknown } | { error: string };
 export type ServiceCall = Call;
 
 export class Encryption extends DurableObject<Env> {
+  #snapshots = new Snapshots(this.ctx.storage);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => this.#migrate());
@@ -64,8 +67,18 @@ export class Encryption extends DurableObject<Env> {
     };
   }
 
+  /** A call of the service, which a server passes on (`prefix`, where it keeps data), then snapshotted an hour after at the latest (`snapshots.ts`). */
+  async run(call: ServiceCall & { prefix?: string }): Promise<Answer> {
+    await this.#snapshots.remember({ prefix: call.prefix ?? "", name: call.subject ?? "network", app: "encryption" });
+    try {
+      return await this.#run(call);
+    } finally {
+      await this.#snapshots.changed();
+    }
+  }
+
   /** One of Encryption's tools, for its owner. Not tried again where it fails: a handover that ran once isn't run twice. */
-  async run(call: ServiceCall): Promise<Answer> {
+  async #run(call: ServiceCall): Promise<Answer> {
     const actor = call.caller?.user ?? call.caller?.link ?? null;
     try {
       return { value: await tool(this.#deps(call.subject, actor), call) };
@@ -76,9 +89,13 @@ export class Encryption extends DurableObject<Env> {
   }
 
   /** A message of a move of this owner's database from the bucket (`apps_move_data`), which is taken in as an Actor's is (`actor/move.js`). */
-  async move(message: unknown): Promise<Record<string, unknown>> {
-    const { storage } = this.ctx;
-    return takeMove({ sql: storage.sql, transactionSync: (closure) => storage.transactionSync(closure), setAlarm: (at) => storage.setAlarm(at), deleteAlarm: () => storage.deleteAlarm() }, message);
+  move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
+    return moved(this.env, this.ctx.storage, this.#snapshots, "encryption", message);
+  }
+
+  /** Its snapshot where it's due. */
+  async alarm(): Promise<void> {
+    await this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
   }
 }
 

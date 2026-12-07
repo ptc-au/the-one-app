@@ -238,6 +238,8 @@ export function storage(reading = false) {
       },
     }),
     transactionSync(closure) {
+      // A host whose SQLite refuses `savepoint` (a Durable Object's) runs the closure in its own transaction.
+      if (host.transactionSync) return host.transactionSync(closure);
       exec("savepoint one_transaction");
       try {
         const value = closure();

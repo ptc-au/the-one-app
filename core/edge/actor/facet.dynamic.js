@@ -70,6 +70,7 @@ one.install(
       };
       return reading ? storage.transactionSync(run) : run();
     },
+    transactionSync: (closure) => call().storage.transactionSync(closure),
     alarm(op, at) {
       const { alarm } = call();
       return op === 0 ? alarm.get() : op === 1 ? alarm.set(at) : alarm.delete();

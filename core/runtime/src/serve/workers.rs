@@ -72,7 +72,7 @@ impl Server {
         }
         let housekeeping = json!({ "kind": "housekeeping", "permissions": [] });
         let caller = caller.unwrap_or(&housekeeping);
-        let body = json!({ "service": name, "tool": tool, "args": args, "subject": subject, "caller": caller }).to_string();
+        let body = json!({ "service": name, "tool": tool, "args": args, "subject": subject, "caller": caller, "prefix": self.config.prefix }).to_string();
         let address = self.config.address.clone().ok_or_else(|| refused("This network has no edge"))?;
         let (status, answer) =
             crate::bindings::edge::run(&address, "/network/service", body, &self.secret().map_err(refused)?, "network").await?;
@@ -201,7 +201,13 @@ impl Server {
                     "subject": subject.filter(|_| actor != "network"), "message": message,
                 }),
             ),
-            None => ("/network/service/move", json!({ "service": target.name, "subject": actor, "message": message })),
+            // A service's object keeps its snapshot where this server kept its data (`prefix`), under the subject's name.
+            None => {
+                let mut message = message;
+                message["prefix"] = json!(self.config.prefix);
+                message["name"] = json!(actor);
+                ("/network/service/move", json!({ "service": target.name, "subject": actor, "message": message }))
+            }
         };
         let (status, answer) = crate::bindings::edge::run(&address, path, body.to_string(), &secret, "network").await?;
         match (status, answer["failed"].as_str()) {
@@ -214,8 +220,8 @@ impl Server {
     /// last back in the database's place, for every Actor of `app` (or `subject`'s), for one of the network's owners.
     pub(super) async fn snapshot_tool(self: &Arc<Self>, args: &Value, who: &Principal, restore: bool) -> Result<Value, String> {
         let (served, names) = self.actors_of(args, who).await?;
-        if served.code.is_none() || !self.workers.read().unwrap().contains(&served.name) {
-            return Err(refused(format!("{} doesn't run on Workers with a snapshot", served.name)));
+        if !self.workers.read().unwrap().contains(&served.name) {
+            return Err(refused(format!("{} doesn't run on Workers, so it has no snapshot", served.name)));
         }
         let mut done = Vec::new();
         for name in names {
@@ -233,6 +239,10 @@ impl Server {
     /// once it has switched.
     pub(super) async fn move_data_tool(self: &Arc<Self>, args: &Value, who: &Principal) -> Result<Value, String> {
         let (served, names) = self.actors_of(args, who).await?;
+        // What's on Workers is the data now: a second move would put the bucket's copy, which is behind, over it.
+        if self.workers.read().unwrap().contains(&served.name) {
+            return Err(refused(format!("{} runs on Workers already, so its data there is live: restore it with apps_restore", served.name)));
+        }
         let bucket = Arc::new(super::platform::Prefixed(self.config.bucket.clone(), self.config.prefix.clone()));
         let mut copied = serde_json::Map::new();
         for name in &names {

@@ -5,7 +5,8 @@
 // the network's `soft-delete` database from the bucket (`network/own/soft-delete/`), which `apps_move_data soft-delete`
 // copies in (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { takeMove } from "../actor/move.js";
+import { dumpMove } from "../actor/move.js";
+import { moved, Snapshots } from "../snapshots.ts";
 import * as bucket from "../bucket.ts";
 import { readBlob, writeBlob } from "../network.ts";
 import { durable } from "../durable.ts";
@@ -18,6 +19,8 @@ import { changing, expireAll, renamed, tool, type Host } from "./tools.ts";
 const failure = (error: unknown) => (error instanceof Refused ? JSON.stringify({ name: "RefusedError", message: error.message }) : error instanceof Error ? error.message : String(error));
 
 export class SoftDelete extends DurableObject<Env> {
+  #snapshots = new Snapshots(this.ctx.storage);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => this.#migrate());
@@ -55,8 +58,18 @@ export class SoftDelete extends DurableObject<Env> {
     };
   }
 
+  /** A call of the service, which a server passes on (`prefix`, where it keeps data), then snapshotted an hour after at the latest (`snapshots.ts`). */
+  async run(call: ServiceCall & { prefix?: string }): Promise<Answer> {
+    await this.#snapshots.remember({ prefix: call.prefix ?? "", name: "network", app: "soft-delete" });
+    try {
+      return await this.#run(call);
+    } finally {
+      await this.#snapshots.changed();
+    }
+  }
+
   /** A service call of a server: one of the 6 `soft-delete_*` tools, or `changing`, `renamed`, `expire`. */
-  async run({ tool: name, args, subject, caller }: ServiceCall): Promise<Answer> {
+  async #run({ tool: name, args, subject, caller }: ServiceCall): Promise<Answer> {
     const host = this.#host();
     const who: Principal = { actor: caller?.kind === "person" ? (caller.user ?? null) : caller?.kind === "link" ? (caller.link ?? null) : null, subject, caller };
     try {
@@ -72,7 +85,12 @@ export class SoftDelete extends DurableObject<Env> {
   }
 
   /** A message of a move of the database from the bucket (`apps_move_data soft-delete`). */
-  move(message: unknown): Promise<Record<string, unknown>> {
-    return takeMove(this.ctx.storage, message);
+  move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
+    return moved(this.env, this.ctx.storage, this.#snapshots, "soft-delete", message);
+  }
+
+  /** Its snapshot where it's due. */
+  async alarm(): Promise<void> {
+    await this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
   }
 }

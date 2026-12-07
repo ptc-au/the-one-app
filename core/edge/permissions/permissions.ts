@@ -5,7 +5,8 @@
 // on Workers does (`actor/actor.ts`). Its data is the network's `permissions` database from the bucket
 // (`network/own/permissions/`), which `apps_move_data permissions` copies in byte for byte (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
-import { takeMove } from "../actor/move.js";
+import { dumpMove } from "../actor/move.js";
+import { moved, Snapshots } from "../snapshots.ts";
 import { asked } from "../actor/actor.ts";
 import * as bucket from "../bucket.ts";
 import { Refused, SCHEMA, groupsOf, may, usersWith, type Principal, type Row } from "./graph.ts";
@@ -21,6 +22,8 @@ export type Answer = { value: unknown } | { error: string };
 const failure = (error: unknown) => (error instanceof Refused ? JSON.stringify({ name: "RefusedError", message: error.message }) : error instanceof Error ? error.message : String(error));
 
 export class Permissions extends DurableObject<Env> {
+  #snapshots = new Snapshots(this.ctx.storage);
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     ctx.blockConcurrencyWhile(async () => this.#migrate());
@@ -70,8 +73,18 @@ export class Permissions extends DurableObject<Env> {
     return this.#host().transaction((sql) => usersWith(sql, artifact, relation));
   }
 
+  /** A call of the service, which a server passes on (`prefix`, where it keeps data), then snapshotted an hour after at the latest (`snapshots.ts`). */
+  async run(call: ServiceCall & { prefix?: string }): Promise<Answer> {
+    await this.#snapshots.remember({ prefix: call.prefix ?? "", name: "network", app: "permissions" });
+    try {
+      return await this.#run(call);
+    } finally {
+      await this.#snapshots.changed();
+    }
+  }
+
   /** A service call of a server: one of the 14 `permissions_*` tools, or `reach`, `groups_of`, `ensure_owner`, `renamed`. */
-  async run({ tool: name, args, subject, caller }: ServiceCall): Promise<Answer> {
+  async #run({ tool: name, args, subject, caller }: ServiceCall): Promise<Answer> {
     const host = this.#host();
     const who: Principal = { actor: caller?.kind === "person" ? (caller.user ?? null) : caller?.kind === "link" ? (caller.link ?? null) : null, subject, caller };
     try {
@@ -88,7 +101,12 @@ export class Permissions extends DurableObject<Env> {
   }
 
   /** A message of a move of the database from the bucket (`apps_move_data permissions`), which `takeMove` takes in. */
-  move(message: unknown): Promise<Record<string, unknown>> {
-    return takeMove(this.ctx.storage, message);
+  move(message: { op: string } & Record<string, unknown>): Promise<Record<string, unknown>> {
+    return moved(this.env, this.ctx.storage, this.#snapshots, "permissions", message);
+  }
+
+  /** Its snapshot where it's due. */
+  async alarm(): Promise<void> {
+    await this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
   }
 }

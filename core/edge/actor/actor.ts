@@ -10,10 +10,11 @@
 // folder (`<subject>/own/<app>/workers/snapshot`), where Backups finds it with everything else; `restore` puts it back.
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { forward } from "../origin.ts";
-import { getKept, putKept } from "../network.ts";
+import { dumpMove } from "./move.js";
+import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
 import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
 import FACET from "./facet.dynamic.js";
-import { dumpMove, takeMove } from "./move.js";
+
 import MOVE from "./move.js" with { type: "text" };
 import { Events, Failed, type Who } from "../events/events.ts";
 // The `one` package, the same as the server's runtime gives an app (`one.js`).
@@ -30,12 +31,6 @@ export type Answer = { value: unknown } | { error: string };
 
 /** A message of a move of an Actor's database from a server (`apps_move_data`), or of its snapshot (`snapshot`, `restore`). */
 export type Move = Kept & { message: { op: string } & Record<string, unknown> };
-
-/**
- * How long a changed database waits for its next snapshot, in milliseconds: an hour, so a Backups of any schedule keeps
- * one at most that old, and an Actor that's written all day makes 24 writes of its snapshot a day.
- */
-const SNAPSHOT_EVERY = 60 * 60 * 1000;
 
 /** Whose Actor it is and the build that last ran it, kept for its alarm and snapshots. */
 type Kept = { app: string; code: string; name: string; prefix: string; subject: string | null };
@@ -86,9 +81,12 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
   }
 }
 
-/** The Durable Object's one alarm, the sooner of the app's own and the next snapshot's, which each is kept beside. */
+/** An app's own alarm, which its code sets (`ctx.storage.setAlarm`), beside the next snapshot's in the object's one (`Snapshots`). */
 class Timers {
-  constructor(private storage: DurableObjectStorage) {}
+  readonly snapshots: Snapshots;
+  constructor(private storage: DurableObjectStorage) {
+    this.snapshots = new Snapshots(storage, () => this.app());
+  }
 
   /** The app's own alarm, or null. */
   async app(): Promise<number | null> {
@@ -98,20 +96,7 @@ class Timers {
   async setApp(at: number | null): Promise<void> {
     if (at === null) await this.storage.delete("alarm");
     else await this.storage.put("alarm", at);
-    await this.arm();
-  }
-
-  /** The database changed: a snapshot is due once it's waited, unless one is already due. */
-  async changed(): Promise<void> {
-    if ((await this.storage.get<number>("snapshot")) === undefined) await this.storage.put("snapshot", Date.now() + SNAPSHOT_EVERY);
-    await this.arm();
-  }
-
-  /** Sets the alarm to whichever is sooner, or none where neither is wanted. */
-  async arm(): Promise<void> {
-    const wanted = [await this.app(), (await this.storage.get<number>("snapshot")) ?? null].filter((at): at is number => at !== null);
-    if (wanted.length === 0) await this.storage.deleteAlarm();
-    else await this.storage.setAlarm(Math.min(...wanted));
+    await this.snapshots.arm();
   }
 }
 
@@ -152,6 +137,8 @@ export class AppActor extends DurableObject<Env> {
   /** Whose Actor it is and the build it last ran, kept for its alarm. */
   #actor?: Kept;
   #timers = new Timers(this.ctx.storage);
+  /** An events Actor's snapshots: its own work's alarm is its Durable Object's. */
+  #snapshots = new Snapshots(this.ctx.storage);
 
   /** A call of the app's function `call.export`, or, for the Actor `events/<subject>`, one of its events' operations. */
   async run(call: ActorCall): Promise<Answer> {
@@ -163,7 +150,7 @@ export class AppActor extends DurableObject<Env> {
       this.#platform({ app: call.app, subject: call.subject, actor: actorOf(call.caller) }),
       new Alarm(this.#timers),
     );
-    if (wrote) await this.#timers.changed();
+    if (wrote) await this.#timers.snapshots.changed();
     return answer;
   }
 
@@ -173,31 +160,28 @@ export class AppActor extends DurableObject<Env> {
    * the snapshot back in its place.
    */
   async move(call: Move): Promise<Record<string, unknown>> {
-    if (call.name.startsWith("events/")) {
-      // Its database is the object's own: dumped and taken in as a facet's, but its alarm is the events', not the snapshot's.
-      const storage = this.ctx.storage;
-      if (call.message.op === "snapshot") return this.#snapshot(call, async () => dumpMove(storage, await storage.getAlarm()));
-      if (call.message.op === "restore") return this.#restore(call, (message) => takeMove(storage, message));
-      return takeMove(storage, call.message);
-    }
+    if (call.name.startsWith("events/")) return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
     await this.#remember(call);
     const whose = { app: call.app, subject: call.subject, actor: null };
     const alarm = new Alarm(this.#timers);
-    if (call.message.op === "snapshot") return this.#snapshot(this.#actor!, () => this.#facet(call.app, call.code, whose).dump(alarm));
+    const facet = () => this.#facet(call.app, call.code, whose);
+    const folder = folderOf(call);
+    if (call.message.op === "snapshot") return keep(this.env, folder, () => facet().dump(alarm));
     if (call.message.op === "restore") {
-      const restored = await this.#restore(this.#actor!, (message) => this.#facet(call.app, call.code, whose).move(message, alarm));
+      const restored = await restore(this.env, folder, (message) => facet().move(message, alarm));
       this.#running = undefined;
       this.ctx.facets.abort(FACET_NAME, new Error(`${call.app}'s data restored`));
+      await this.#timers.snapshots.arm();
       return restored;
     }
-    const moved = await this.#facet(call.app, call.code, whose).move(call.message, alarm);
+    const answer = await facet().move(call.message, alarm);
     // What came in is what's to be snapshotted, and its migrations are for the next start of the facet to run.
-    if (call.message.op === "finish" && moved.ok === true) {
+    if (call.message.op === "finish" && answer.ok === true) {
       this.#running = undefined;
       this.ctx.facets.abort(FACET_NAME, new Error(`${call.app}'s data moved in`));
-      await this.#timers.changed();
+      await this.#timers.snapshots.changed();
     }
-    return moved;
+    return answer;
   }
 
   /** What an app's events for one subject are asked (`events/events.ts`), the object's own SQLite being their database. */
@@ -205,12 +189,14 @@ export class AppActor extends DurableObject<Env> {
     const { app } = call;
     const subject = call.name.slice("events/".length);
     if (this.#kept?.app !== app) await this.ctx.storage.put("events", (this.#kept = { app, subject }));
+    await this.#snapshots.remember({ prefix: call.prefix, name: call.name, app });
     const events = this.#eventsOf();
     const args = call.args as Record<string, any>;
     const who: Who = { actor: actorOf(call.caller), subject: call.subject, caller: call.caller };
     try {
       switch (call.export) {
         case "emit": {
+          await this.#snapshots.changed();
           const emitted = await events.emit({ ...(args as Parameters<Events["emit"]>[0]), who });
           if (emitted.delivering) this.ctx.waitUntil(emitted.delivering.catch((error) => console.log(`${app}'s events for ${subject}: ${error}`)));
           return { value: { kept: emitted.kept } };
@@ -218,8 +204,10 @@ export class AppActor extends DurableObject<Env> {
         case "poll":
           return { value: events.poll(args.params) };
         case "subscribe":
+          await this.#snapshots.changed();
           return { value: await events.subscribe(args.params, args.declared, who) };
         case "unsubscribe":
+          await this.#snapshots.changed();
           return { value: await events.unsubscribe(args.params, who) };
         case "find":
           return { value: events.find(args.id) };
@@ -253,7 +241,10 @@ export class AppActor extends DurableObject<Env> {
   /** The app's database Actor's alarm, as housekeeping and the snapshot where it's due, or the events' of the Actor `events/<subject>`. */
   async alarm(): Promise<void> {
     const kept = this.#kept ?? (await this.ctx.storage.get<{ app: string; subject: string }>("events"));
-    if (kept) return this.#eventsOf().redeliver();
+    if (kept) {
+      await this.#eventsOf().redeliver();
+      return this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
+    }
     const actor = await this.ctx.storage.get<Kept>("actor");
     if (!actor) return;
     const at = await this.#timers.app();
@@ -262,58 +253,23 @@ export class AppActor extends DurableObject<Env> {
       // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
       await this.ctx.storage.delete("alarm");
       const answer = await this.#facet(actor.app, actor.code, whose).runAlarm({ subject: actor.subject }, this.#platform(whose), new Alarm(this.#timers));
-      await this.#timers.changed();
+      await this.#timers.snapshots.changed();
       if ("error" in answer) {
         // Its failure is tried again, as Workers tries a Durable Object's failed alarm.
         if ((await this.#timers.app()) === null) await this.#timers.setApp(at);
         throw new Error(`${actor.app}'s alarm failed: ${answer.error}`);
       }
     }
-    const snapshot = await this.ctx.storage.get<number>("snapshot");
-    if (snapshot !== undefined && snapshot <= Date.now()) {
-      // Cleared first, so a write while it's made is snapshotted after.
-      await this.ctx.storage.delete("snapshot");
-      await this.#snapshot(actor, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers))).catch(async (error) => {
-        await this.ctx.storage.put("snapshot", snapshot);
-        throw error;
-      });
-    }
-    await this.#timers.arm();
-  }
-
-  /** Keeps the Actor's database in the bucket, in place of its last snapshot. */
-  async #snapshot(actor: Kept, dump: () => Promise<{ manifest: unknown; messages: unknown[] }>): Promise<Record<string, unknown>> {
-    const { manifest, messages } = await dump();
-    const at = Date.now();
-    const kept = await new Response(new Blob([JSON.stringify({ v: 1, at, manifest, messages })]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
-    const key = snapshotKey(actor);
-    await putKept(this.env, key, kept);
-    return { key, at, size: kept.byteLength };
-  }
-
-  /** Puts the Actor's last snapshot back in the database's place, as a move in does, checked row by row. */
-  async #restore(actor: Kept, take: (message: unknown) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
-    const key = snapshotKey(actor);
-    const kept = await getKept(this.env, key);
-    if (kept === null) throw new Error(`there's no snapshot of ${actor.app}'s ${actor.name} at ${key}`);
-    const { at, manifest, messages } = (await new Response(new Blob([kept]).stream().pipeThrough(new DecompressionStream("gzip"))).json()) as {
-      at: number;
-      manifest: unknown;
-      messages: unknown[];
-    };
-    // Every restore is a move of its own, so a second isn't taken for the first.
-    const from = `${key}@${at}:${Date.now()}`;
-    await take({ op: "begin", from, manifest });
-    for (const message of messages) await take({ op: "rows", from, message });
-    const finished = await take({ op: "finish", from });
-    if (finished.ok !== true) throw new Error(`${actor.app}'s snapshot doesn't match what was restored: ${JSON.stringify(finished)}`);
-    return { key, at, restored: true, found: finished.found };
+    await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers)));
   }
 
   /** Whose Actor this is and the build that last ran it, which the alarm and snapshots use. */
   async #remember(call: Kept): Promise<void> {
     const now = { app: call.app, code: call.code, name: call.name, prefix: call.prefix, subject: call.subject };
-    if (this.#actor?.code !== call.code || this.#actor.prefix !== call.prefix) await this.ctx.storage.put("actor", (this.#actor = now));
+    if (this.#actor?.code !== call.code || this.#actor.prefix !== call.prefix) {
+      await this.ctx.storage.put("actor", (this.#actor = now));
+      await this.#timers.snapshots.remember(folderOf(call));
+    }
   }
 
   #platform(whose: Whose): Fetcher {
@@ -346,5 +302,5 @@ export class AppActor extends DurableObject<Env> {
   }
 }
 
-/** Where an Actor's snapshot is in the bucket: in its own folder, which its database's log and snapshots were in for a server (under `prefix`, the one they keep their data under). */
-const snapshotKey = ({ app, name, prefix }: Kept) => `${prefix}${name}/own/${app}/workers/snapshot`;
+/** Whose database an Actor's is: where a server kept it (under `prefix`, the one servers keep their data under). */
+const folderOf = ({ app, name, prefix }: Kept): Folder => ({ app, name, prefix });
