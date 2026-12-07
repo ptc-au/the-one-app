@@ -124,20 +124,34 @@ jobs:
           j_android=$(latest_json android-aarch64)
           j_ios=$(latest_json ios)
 
+          count() { sed -n 's/.*+\([0-9]*\)\..*/\1/p' <<<"$1"; }
+          build_count=$(count "$build")
           latest_edge_inputs=$(jq -r '.edge.inputs // ""' <<<"$j_linux")
           latest_edge_build=$(jq -r '.edge.build // ""' <<<"$j_linux")
+          latest_edge_count=$(count "$latest_edge_build")
           edge_behind=false
+          edge_all_newer=true
           for addr in $(jq -r '.[].address' <<<"$networks"); do
             live_ver=$(curl -fsSL "$addr/page/update.signed.json?$(date +%s%N)" 2>/dev/null | jq -r '.update | fromjson | .version // ""' || echo "")
-            if [[ -n $latest_edge_build && $live_ver != "$latest_edge_build" ]]; then
-              echo "Edge at $addr is $live_ver (latest is $latest_edge_build)"
-              edge_behind=true
+            live_count=$(count "$live_ver")
+            if [[ -n $live_count ]] && ((live_count > build_count)); then
+              echo "Edge at $addr is already on newer build $live_ver (this run is $build); skipping"
+            else
+              edge_all_newer=false
+              if [[ -n $latest_edge_count && ( -z $live_count || live_count -lt latest_edge_count ) ]]; then
+                echo "Edge at $addr is ${live_ver:-unknown} (behind latest $latest_edge_build)"
+                edge_behind=true
+              fi
             fi
           done
 
           want_edge=false want_linux=false want_macos=false want_windows=false want_android=false want_ios=false
           if [[ $PART == all || $PART == edge ]]; then
-            if [[ $FORCE == true || $edge_inputs != "$latest_edge_inputs" || $edge_behind == true ]]; then want_edge=true; fi
+            if [[ $edge_all_newer == true && $FORCE != true ]]; then
+              echo "Every target network already runs a newer edge than $build; skipping edge deploy"
+            elif [[ $FORCE == true || $edge_inputs != "$latest_edge_inputs" || $edge_behind == true ]]; then
+              want_edge=true
+            fi
           fi
           if [[ $PART == all || $PART == client ]]; then
             if [[ $FORCE == true || $linux_inputs != "$(jq -r '.one.inputs // ""' <<<"$j_linux")" ]]; then want_linux=true; fi
@@ -357,7 +371,7 @@ jobs:
         run: |
           set -euo pipefail
           curl -fsSL -o "$RUNNER_TEMP/dxc.zip" "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip"
-          unzip -q "$RUNNER_TEMP/dxc.zip" -d "$RUNNER_TEMP/dxc"
+          powershell -NoProfile -Command "Expand-Archive -Force -Path '$(cygpath -w "$RUNNER_TEMP/dxc.zip")' -DestinationPath '$(cygpath -w "$RUNNER_TEMP/dxc")'"
           dxc_dir=$(find "$RUNNER_TEMP/dxc" -name dxc.exe -path '*/x64/*' | head -1 | xargs dirname)
           echo "$(cygpath -w "$dxc_dir")" >> "$GITHUB_PATH"
           "$dxc_dir/dxc.exe" --version

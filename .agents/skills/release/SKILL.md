@@ -3,24 +3,33 @@ name: release
 description: Use once your change is on main, to put it live on the network by the smallest path it needs, or to see what is live. Whoever makes a change releases it.
 ---
 
-Release from `main` as it is now, never an older commit, and only what your change touched: a release is split into
-independent parts (`edge`, `client`), and any part whose inputs did not change is skipped.
+Release from `main` as it is now, never an older commit, and only what your change touched: releases run in GitHub
+Actions (`.github/workflows/release.yml`), split into independent parts (`edge`, `client`, `ios`), and any part whose
+inputs did not change is skipped.
 
 Check `one builds` first: if the live build for your part already covers your commit, you are live and run nothing.
-`tooling/release` performs the same check before building.
+The workflow performs the same check before building or deploying.
 
 A release is part of your change: it is not done until it is live.
 
 ## Running it
 
-`tooling/release edge` builds the edge bundle, publishes it to GitHub Releases, notifies every network's edge, and waits
-until `one builds` shows the edge live (`Live after ...`), or fails if the deploy fails. Run it in the foreground or
-wait with your harness's background wait; never wrap `tooling/release` in `timeout` or poll `one builds` in a loop.
-If interrupted, run it again — `tooling/signoff` reuses already-built draft assets.
+Trigger `.github/workflows/release.yml` on `main` (either with `tooling/release` or `gh workflow run` directly):
 
-`bun edge.js deploy` by hand is only for a network's initial bootstrap deploy and refuses to run while the edge's own
-deployer workflow is active. Protocol compatibility between the edge and clients is checked against `core/protocol.json`:
-only raise `oldest` once active clients and the edge overlap on the newer protocol.
+- Edge only: `tooling/release edge` (or `gh workflow run release.yml --ref main -f part=edge`)
+- Clients (desktop, Android, iOS TestFlight): `tooling/release client` (or `gh workflow run release.yml --ref main -f part=client`)
+- iOS TestFlight only: `tooling/release ios`
+- Everything: `tooling/release`
+
+`tooling/release` verifies `HEAD` is on `origin/main`, dispatches `.github/workflows/release.yml`, and watches it to
+completion. Pass `--force` to bypass input-hash skipping, or `--network one|ptc` to target one network.
+
+The workflow runs the kept invariant tests (`bun run test:ts` for edge, `cargo test -p client -p runtime` for clients),
+deploys each network in `tooling/networks.json` directly via `wrangler deploy`, builds/signs/packages all desktop and
+mobile clients on native GitHub runners, publishes to GitHub Releases and each network's `/download/latest.json` update
+feed, and uploads both iOS apps to TestFlight.
+
+Run `tooling/release` in the foreground or wait with your harness's background wait; never wrap it in `timeout`.
 
 | Changed | Release |
 | --- | --- |
@@ -30,17 +39,19 @@ only raise `oldest` once active clients and the edge overlap on the newer protoc
 | An app's container image (`server/<folder>/Dockerfile` or inputs) | `tooling/publish-images` once on `main`, then deploy the app |
 | The edge, UI library, or web client (`core/edge/`, `core/ui/`, `clients/web/`, `clients/app/page/`, `apps/*/edge/`) | `tooling/release edge` |
 | The desktop app, CLI, or device runtime (`core/client/`, `core/runtime/`, `core/encryption/`, `clients/`) | `tooling/release client` |
-| iOS app | `tooling/release client` triggers `tooling/testflight` automatically when native inputs change (see the `iphone` skill) |
+| iOS app | `tooling/release client` (or `tooling/release ios`) |
 | Docs, `tooling/`, `.agents/` | Nothing |
 
 ## Secrets
 
-Secrets are resolved via `varlock` from `.env.schema`: this repo's for build/signing/release, and each network repo's
-for `CLOUDFLARE_API_TOKEN` and Vault items (`tooling/vault-sync`).
+Release and signing secrets live in GitHub Actions: repo secrets for platform signing keys (`BUILD_SIGNING_KEY`,
+`PAGE_SIGNING_KEY`, `DEVELOPER_ID_P12*`, `APPLE_DISTRIBUTION_*`, `ASC_API_KEY_P8`, `ANDROID_KEYSTORE_*`,
+`ARTIFACT_SIGNING_*`), and per-network GitHub Environments (`one`, `ptc`) for `CLOUDFLARE_API_TOKEN`,
+`NETWORK_REPO_SSH_KEY`, and `ONE_DEVICE_KEY`. Network Vault items are synced via `tooling/vault-sync`.
 
 ## What is live
 
-- `one builds` shows the live `edge` build (`<version>+<count>.<commit>`), `network.edge_update`, and connected `devices`.
+- `one builds` shows the live `edge` build (`<version>+<count>.<commit>`) and connected `devices`.
 - `git diff --stat <commit> origin/main` shows commits not yet live on that part.
 
 ## Mistakes already made
@@ -52,5 +63,5 @@ for `CLOUDFLARE_API_TOKEN` and Vault items (`tooling/vault-sync`).
 
 ## Report
 
-Record what you released, which command you ran, and the time from commit on `main` to `one builds` (or `one apps`)
+Record what you released, which command/run you used, and the time from commit on `main` to `one builds` (or `one apps`)
 showing it live.
