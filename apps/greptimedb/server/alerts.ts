@@ -12,7 +12,7 @@
 // is taken only for the claim it was asked under, so one that comes back after another server asked again is dropped;
 // one claimed longer than `JUDGING` ago, whose server stopped while it asked, is asked again.
 //
-// A release (a server, the edge or a device taking a build) cuts calls and bursts errors for a few minutes, and what it
+// A release (the edge or a device taking a build) cuts calls and bursts errors for a few minutes, and what it
 // cut stops by itself. So a candidate that began just after one waits until the release has settled and its value has
 // stopped rising (`rose` is when it last did), or it has been there `PATIENCE` seconds, and is judged only if its row
 // still shows then: a burst that's gone by then was never an alert, and one that's there is judged knowing it stopped
@@ -66,8 +66,8 @@ const QUIET = 120;
 const PATIENCE = 900;
 /** How long a candidate stays claimed by whoever asked the model about it, in seconds: longer than the model is given. */
 export const JUDGING = 120;
-/** Short-lived noise kinds (a build restart, release burst, or build note) are re-judged if the condition still holds past their normal length. */
-export const SHORT_LIVED_NOISE = new Set(["a release's burst", "servers restarting for builds", "a build or release"]);
+/** Short-lived noise kinds (a release burst or build note) are re-judged if the condition still holds past their normal length. */
+export const SHORT_LIVED_NOISE = new Set(["a release's burst", "a build or release"]);
 /** How long after a short-lived noise verdict a still-active candidate is judged again, in seconds. */
 export const REJUDGE_AFTER = 600;
 

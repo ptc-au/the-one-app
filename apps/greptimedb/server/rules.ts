@@ -4,7 +4,7 @@
 // its verdict for 30 days (`alert_candidates`).
 import { RefusedError, type ActorStorage, type Env, type JsonObject } from "one";
 import { evaluate as decide, judged as decided, type Alert, type Row } from "./alerts.ts";
-import { ask, MODEL, type Caller } from "./judge.ts";
+import { ask, formatReleaseContext, MODEL, type Caller, type ReleaseEvent } from "./judge.ts";
 
 export interface RuleRow {
   name: string;
@@ -75,19 +75,38 @@ const ARRIVING: RuleRow = {
 /** How long telemetry waits to be taken before it's an alert, in minutes. */
 const BEHIND = 20;
 
-// When the network took a build lately, in seconds, from its telemetry: the edge's first spans at a build it hadn't
-// reported in the 4 hours before, and each 10 minutes' first update of a device.
+// Recent edge releases and device updates (unix seconds) in the last 30 minutes:
+// - Edge release notifications (`POST /relay/released`), edge build transitions (`service_version` when set),
+//   and core app deploys on edge (`is deployed for the network at the core`).
+// - Device updates from `one.client.updated` logs and per-host `service_version` transitions (2nd+ build seen on a host in 4h).
 const RELEASES = `
-WITH took AS (
-  SELECT min(timestamp) AS first
+WITH trace_events AS (
+  SELECT
+    CASE WHEN span_name = 'POST /relay/released' AND service_name = 'one-edge' AND http_status_code = 200 THEN 'edge_released'
+         WHEN service_name = 'one-edge' AND service_version IS NOT NULL THEN 'edge_ver'
+         ELSE 'device_ver' END AS kind,
+    host_name,
+    coalesce(service_version, CAST(date_bin(INTERVAL '5 minutes', timestamp) AS VARCHAR)) AS ver,
+    min(timestamp) AS first
   FROM opentelemetry_traces
-  WHERE service_name = 'one-edge' AND service_version IS NOT NULL AND timestamp > now() - INTERVAL '4 hours'
-  GROUP BY host_name, service_version)
-SELECT to_unixtime(first) AS at FROM took WHERE first > now() - INTERVAL '30 minutes'
+  WHERE timestamp > now() - INTERVAL '4 hours'
+    AND (service_version IS NOT NULL OR (service_name = 'one-edge' AND span_name = 'POST /relay/released' AND http_status_code = 200))
+  GROUP BY kind, host_name, ver),
+ranked AS (
+  SELECT kind, host_name, ver, first,
+    row_number() OVER (PARTITION BY kind, host_name ORDER BY first) AS rn
+  FROM trace_events)
+SELECT to_unixtime(first) AS at
+FROM ranked
+WHERE first > now() - INTERVAL '30 minutes'
+  AND (kind <> 'device_ver' OR rn > 1)
 UNION ALL
-SELECT to_unixtime(min(timestamp)) FROM opentelemetry_logs
-WHERE body = 'one.client.updated' AND timestamp > now() - INTERVAL '30 minutes'
-GROUP BY date_bin(INTERVAL '10 minutes', timestamp)`;
+SELECT to_unixtime(min(timestamp)) AS at
+FROM opentelemetry_logs
+WHERE ((service_name = 'one-edge' AND body LIKE '%is deployed for the network at the core%')
+    OR body = 'one.client.updated')
+  AND timestamp > now() - INTERVAL '30 minutes'
+GROUP BY date_bin(INTERVAL '5 minutes', timestamp)`;
 
 const number = (value: unknown): number | null => {
   if (typeof value === "number") return value;
@@ -431,64 +450,77 @@ GROUP BY client, host ORDER BY calls DESC LIMIT 5`)
   }
 }
 
-/** How long before a candidate began, in seconds, the builds and restarts the judge is told of start. */
+/** How long before a candidate began, in seconds, the releases and device updates the judge is told of start. */
 const BEFORE = 1800;
 
-// What the network's own servers did about a build from `BEFORE` seconds before a candidate began until now, as lines
-// the judge reads: each build the edge published (when its servers began restarting, when all were up to date, or why
-// one went back, from the edge's `network update` spans) and each server start with the build it took (`one.server.start`:
-// its span ends when the server is ready). Times are minutes from when the candidate began, so a model needn't weigh
-// dates. Empty where none happened, and `null` where the query fails: the judge is then told nothing of it.
-async function took(sql: Sql, alert: Alert): Promise<{ lines: string[]; serversReady: boolean | null } | null> {
-  const seconds = Math.min(86_400, Math.max(BEFORE, now() - alert.since + BEFORE));
-  const at = (t: unknown) => {
-    const m = Math.round(((number(t) ?? 0) - alert.since) / 60);
-    return m < 0 ? `${-m} min before it began` : m === 0 ? "as it began" : `${m} min after it began`;
-  };
+// Queries edge releases and device updates from `BEFORE` seconds before `alert.since` until now, returning
+// relative-timed lines for the judge. Returns `null` if the query fails.
+async function took(sql: Sql, alert: Alert, atNow = now()): Promise<string[] | null> {
+  const seconds = Math.min(86_400, Math.max(BEFORE, atNow - alert.since + BEFORE));
+  const traceLookback = Math.min(86_400, seconds + 14_400);
   try {
-    const builds = (
-      await sql(`SELECT json_get_str(span_attributes, 'one.update.build') AS build, to_unixtime(min(timestamp)) AS published,
-  to_unixtime(min(timestamp_end) FILTER (WHERE json_get_str(span_attributes, 'one.update.status') = 'restarting')) AS restarting,
-  to_unixtime(min(timestamp_end) FILTER (WHERE json_get_str(span_attributes, 'one.update.status') = 'up_to_date' AND duration_nano > 0)) AS done,
-  max(CAST(span_status_message AS VARCHAR)) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS went_back
-FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp > now() - INTERVAL '${seconds + 3600} seconds' AND timestamp_end > now() - INTERVAL '${seconds} seconds'
-GROUP BY build ORDER BY published`)
+    const traceRows = (
+      await sql(`WITH trace_events AS (
+  SELECT
+    CASE WHEN span_name = 'POST /relay/released' AND service_name = 'one-edge' AND http_status_code = 200 THEN 'edge_released'
+         WHEN service_name = 'one-edge' AND service_version IS NOT NULL THEN 'edge_ver'
+         ELSE 'device_ver' END AS kind,
+    host_name,
+    coalesce(service_version, CAST(date_bin(INTERVAL '2 minutes', timestamp) AS VARCHAR)) AS ver,
+    min(timestamp) AS first
+  FROM opentelemetry_traces
+  WHERE timestamp > now() - INTERVAL '${traceLookback} seconds'
+    AND (service_version IS NOT NULL OR (service_name = 'one-edge' AND span_name = 'POST /relay/released' AND http_status_code = 200))
+  GROUP BY kind, host_name, ver),
+ranked AS (
+  SELECT kind, host_name, ver, first,
+    row_number() OVER (PARTITION BY kind, host_name ORDER BY first) AS rn
+  FROM trace_events)
+SELECT kind, host_name, ver, to_unixtime(first) AS at
+FROM ranked
+WHERE first > now() - INTERVAL '${seconds} seconds'
+  AND (kind <> 'device_ver' OR rn > 1)
+ORDER BY at`)
     ).results[0]?.rows ?? [];
-    const starts = (
-      await sql(`SELECT host_name AS host, service_version AS build, to_unixtime(timestamp) AS began, to_unixtime(timestamp_end) AS ready
-FROM opentelemetry_traces WHERE span_name = 'one.server.start' AND timestamp > now() - INTERVAL '${seconds} seconds' ORDER BY timestamp`)
+    const logRows = (
+      await sql(`SELECT
+  CASE WHEN body = 'one.client.updated' THEN 'client_updated' ELSE 'core_deployed' END AS kind,
+  host_name, service_name,
+  CASE WHEN body = 'one.client.updated' THEN json_get_str(resource_attributes, 'service.version')
+       ELSE regexp_replace(body, '^.*at the core''s ', '') END AS build,
+  json_get_str(log_attributes, 'one.build.previous') AS prev,
+  to_unixtime(min(timestamp)) AS at
+FROM opentelemetry_logs
+WHERE timestamp > now() - INTERVAL '${seconds} seconds'
+  AND (body = 'one.client.updated' OR (service_name = 'one-edge' AND body LIKE '%is deployed for the network at the core%'))
+GROUP BY kind, host_name, service_name, build, prev
+ORDER BY at`)
     ).results[0]?.rows ?? [];
-    const rose = Math.round(((alert.rose ?? alert.since) - alert.since) / 60);
-    const ready = Math.max(...starts.map(([, , , t]) => number(t) ?? 0));
-    const lag = Math.round(((alert.rose ?? alert.since) - ready) / 60);
-    const unfinished = builds.filter(([, , restarting, done]) => restarting !== null && done === null).length;
-    const slowest = Math.max(...starts.map(([, , began, end]) => Math.round((number(end) ?? 0) - (number(began) ?? 0))));
-    const serversReady = starts.length > 0 ? unfinished === 0 && lag <= 5 : builds.length > 0 ? false : null;
-    return {
-      serversReady,
-      lines: [
-        ...(starts.length
-          ? [
-              `In short: ${starts.length} server starts, each ready within ${slowest} s, and ${
-                unfinished ? `${unfinished} update${unfinished > 1 ? "s" : ""} that began restarting did not finish` : "every update that began restarting finished"
-              }`,
-            ]
-          : []),
-        ...builds.map(([build, published, restarting, done, back]) =>
-          [
-            `Build ${build} was published ${at(published)}`,
-            restarting === null ? "its servers had not begun restarting" : `its servers began restarting ${at(restarting)}`,
-            done === null ? "the update was not done" : `every server was up to date ${at(done)}`,
-            ...(back ? [`a server kept its old build (${String(back).slice(0, 100)})`] : []),
-          ].join("; "),
-        ),
-        ...starts.map(([host, build, began, ready]) => `Server ${host} started build ${build} ${at(began)} and was ready ${Math.round((number(ready) ?? 0) - (number(began) ?? 0))} s later`),
-        ...(builds.length || starts.length ? [] : ["no build was published and no server restarted"]),
-        `Its value last rose ${rose} min after it began${
-          starts.length ? `, and ${Math.abs(lag)} min ${lag >= 0 ? "after" : "before"} the last server was ready` : ""
-        }`,
-      ],
-    };
+
+    const events: ReleaseEvent[] = [
+      ...traceRows.flatMap(([kind, host, ver, at]): ReleaseEvent[] => {
+        const ts = number(at);
+        if (ts === null) return [];
+        const k = String(kind) as ReleaseEvent["kind"];
+        return [{ kind: k, host: String(host ?? ""), build: k === "edge_released" ? undefined : String(ver ?? ""), at: Math.trunc(ts) }];
+      }),
+      ...logRows.flatMap(([kind, host, svc, build, prev, at]): ReleaseEvent[] => {
+        const ts = number(at);
+        if (ts === null) return [];
+        const k = String(kind) as ReleaseEvent["kind"];
+        return [
+          {
+            kind: k,
+            host: String(host ?? ""),
+            service: svc ? String(svc) : undefined,
+            build: build ? String(build) : undefined,
+            previous: prev ? String(prev) : undefined,
+            at: Math.trunc(ts),
+          },
+        ];
+      }),
+    ];
+    return formatReleaseContext(alert, events, atNow);
   } catch {
     return null;
   }
@@ -496,7 +528,8 @@ FROM opentelemetry_traces WHERE span_name = 'one.server.start' AND timestamp > n
 
 // A candidate judged, and the verdict taken where it's still that claim's, in one transaction with the candidate kept.
 async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: RuleRow, key: string, alert: Alert, lately: readonly number[]) {
-  const context = sql ? await took(sql, alert) : null;
+  const atNow = now();
+  const context = sql ? await took(sql, alert, atNow) : null;
   const verdict = await ask(
     env,
     {
@@ -508,10 +541,9 @@ async function judgeOne(db: ActorStorage, env: Events, sql: Sql | null, rule: Ru
       since: alert.since,
       rose: alert.rose,
       callers: sql ? await callers(sql, alert) : [],
-      took: context?.lines ?? null,
-      serversReady: context?.serversReady ?? null,
+      took: context,
     },
-    { releases: lately, now: now() },
+    { releases: lately, now: atNow },
     modelOf(db),
   );
   const at = now();

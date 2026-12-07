@@ -31,7 +31,7 @@ type Question = readonly [label: string, instructions: string, yes: string, no: 
 const TROUBLE: Record<string, Question> = {
   crash_loop: [
     "crash loop",
-    "Did a server or device end or restart again and again without being asked and with no release to explain it?",
+    "Did a device or Worker crash, OOM, or restart again and again without a release or update to explain it?",
     "A crash loop",
     "Not a crash loop",
   ],
@@ -44,24 +44,17 @@ const TROUBLE: Record<string, Question> = {
   backups: ["backups", "Is this about backups failing or not reporting?", "Backups are not working", "Not about backups"],
 };
 
-// What a candidate is when it isn't worth sending. `release_burst`, `server_restart` and `release` count only for one that began just
-// after a release and has stopped rising (`releaseOf`). `release` never counts for a kind that has lasted across two or
-// more builds: that isn't what one release caused. `server_restart` is told, in the candidate's text, what each build and
-// server restart was and when its value last rose, so a run of builds one after another is judged as one burst, and a
-// server that didn't come back, or a value that kept rising after every server was ready, isn't.
-const RELEASE_NOISE = ["release_burst", "server_restart", "release"];
+// Noise categories. `release_burst` and `release` only apply when code has already verified a recent edge release
+// or device update AND that the candidate's value has stopped rising (`releaseOf`). `release` never suppresses a
+// condition that spans two or more builds.
+const RELEASE_NOISE = ["release_burst", "release"];
+export const RELEASE_BURST_THRESHOLD = 0.35;
 const NOISE: Record<string, Question> = {
   release_burst: [
     "a release's burst",
-    "Is this a request that failed in transit: a call cut off, a connection closed, a response that was empty or couldn't be read, a timeout, or something that stopped while it ran a call? A server restarting or the edge being replaced does that for a few minutes, and it stops by itself. Not: a person's call failing in an app, a wrong answer, anything that keeps going, or data, backups or storage failing.",
-    "A burst a release causes",
-    "Not what a release causes",
-  ],
-  server_restart: [
-    "servers restarting for builds",
-    "Is this a failure to reach a server (the edge answering 5xx such as 502, 503 or 530, a timeout, a call cut off) caused by the network's servers restarting for builds? Yes where the text shows servers restarted for builds around when it began or while it ran, every update that began restarting finished, and its value last rose no more than 5 minutes after the last server was ready. Builds taken one after another, each restarting a server, make one long burst. No where it is an error in code or data rather than a failure to reach a server, no server restarted, an update that began restarting did not finish, a server stopped and did not come back, its value kept rising long after every server was ready, or it is tens of thousands of failures.",
-    "The servers were restarting for builds",
-    "Not what restarting servers cause",
+    "Is this a transient burst caused by an edge release or a device updating its build — such as WebSocket or link resets, presence or edge request timeouts, connections closed or empty responses, a brief dip in connected relay devices, or an app reloading and logging errors on a host that just updated — where the context shows a recent edge release or device update and the value has stopped rising? Not: a code bug (TypeError, ReferenceError, missing RPC method), a Durable Object or app hitting its memory limit (OOM), a failure in app logic, data, backups or storage, or anything that keeps rising.",
+    "A burst a release or device update causes",
+    "Not what a release or device update causes",
   ],
   release: [
     "a build or release",
@@ -94,10 +87,8 @@ export interface Candidate {
   since: number;
   rose?: number;
   callers?: readonly Caller[];
-  /** What the network's servers did about builds from 30 minutes before it began (`rules.ts`); `null` where unknown. */
+  /** Edge releases and device updates from 30 minutes before it began until now (`rules.ts`); `null` where unknown. */
   took?: readonly string[] | null;
-  /** Whether the network's servers came back ready after any restart/outage (`rules.ts`); `null` where unknown. */
-  serversReady?: boolean | null;
 }
 
 /** A client and the host it called from, with how many of its calls logged what a candidate is about. */
@@ -135,26 +126,29 @@ export function verdict(
   const release = releaseOf(candidate as Pick<Alert, "since" | "rose">, releases, now);
   const trouble = Object.keys(TROUBLE).find((name) => (answers[name] ?? 0) >= 0.5);
   const oneBuild = releases.filter((r) => r >= candidate.since && r <= now).length < 2;
-  // A short-lived release/restart burst only lasts a few minutes; if it's still going past 15 min without servers back ready, release noise doesn't suppress it.
-  const stillShortLived = now - candidate.since < 900 || candidate.serversReady === true;
-  const noise = Object.keys(NOISE).find(
-    (name) =>
-      (answers[name] ?? 0) >= 0.5 &&
-      (!RELEASE_NOISE.includes(name) || (release !== null && stillShortLived && (name !== "release" || oneBuild))),
-  );
+  // A release burst only lasts a few minutes; if an alert is still active past 15 min, release noise cannot suppress it.
+  const stillShortLived = now - candidate.since < 900;
+  const noise = Object.keys(NOISE).find((name) => {
+    const p = answers[name] ?? 0;
+    if (!RELEASE_NOISE.includes(name)) return p >= 0.5;
+    if (release === null || !stillShortLived) return false;
+    if (name === "release") return p >= 0.5 && oneBuild;
+    // Code already verified a recent edge release or device update and that the burst has stopped rising.
+    return p >= RELEASE_BURST_THRESHOLD;
+  });
   if (trouble) {
     const label = TROUBLE[trouble]![0];
     return { send: true, kind: label, reason: `A ${label} (${percent(answers[trouble]!)})` };
   }
   if (noise) {
     const label = NOISE[noise]![0];
-    const after = RELEASE_NOISE.includes(noise) ? ": it began within minutes of a build being taken, and has stopped rising" : "";
+    const after = RELEASE_NOISE.includes(noise) ? ": it began within minutes of a release or update, and has stopped rising" : "";
     return { send: false, kind: label, reason: `Noise: ${label} (${percent(answers[noise]!)})${after}` };
   }
   return { send: true, kind: candidate.rule, reason: "Nothing marks it as noise" };
 }
 
-const questions = () =>
+export const questions = () =>
   Object.fromEntries(
     Object.entries({ ...TROUBLE, ...NOISE }).map(([name, [, instructions, yes, no]]) => [
       name,
@@ -162,20 +156,66 @@ const questions = () =>
     ]),
   );
 
-const textOf = (c: Candidate, now: number) => {
+export const textOf = (c: Candidate, now: number) => {
   const lasted = Math.max(0, Math.round((now - c.since) / 60));
-  const ready = c.serversReady === true ? "\nServers back ready: yes" : c.serversReady === false ? "\nServers back ready: no" : "";
   return `A candidate alert from a One App network's telemetry, found by a rule.
 Rule: ${c.rule}. ${c.description}
 This candidate: ${labelsOf(c)}; value ${c.value}${c.detail ? `; detail: ${c.detail}` : ""}
-Duration so far: ${lasted} min.${ready}${
+Duration so far: ${lasted} min.${
     c.callers?.length ? `\nThe calls that logged it came from: ${c.callers.map((k) => `client ${k.client} on host ${k.host} (${k.calls} calls)`).join("; ")}` : ""
   }${tookText(c)}`;
 };
 
-// What the network's servers did about builds around a candidate (`took` in `rules.ts`), one line each.
+export interface ReleaseEvent {
+  kind: "edge_released" | "edge_ver" | "core_deployed" | "client_updated" | "device_ver";
+  host: string;
+  service?: string;
+  build?: string;
+  previous?: string;
+  at: number;
+}
+
+/** Formats edge releases and device updates relative to `alert.since`, plus whether the candidate has stopped rising. */
+export function formatReleaseContext(alert: Pick<Alert, "since" | "rose">, events: readonly ReleaseEvent[], atNow: number): string[] {
+  const rel = (t: number) => {
+    const m = Math.round((t - alert.since) / 60);
+    return m < 0 ? `${-m} min before it began` : m === 0 ? "as it began" : `${m} min after it began`;
+  };
+  const seenDeviceBuild = new Set<string>();
+  const lines: string[] = [];
+  const sorted = [...events].sort((a, b) => a.at - b.at);
+  for (const e of sorted) {
+    if (e.kind === "client_updated") {
+      seenDeviceBuild.add(`${e.host}\0${e.build ?? ""}`);
+      const from = e.previous ? ` from ${e.previous}` : "";
+      const to = e.build ? ` to ${e.build}` : "";
+      const svc = e.service ? ` (${e.service})` : "";
+      lines.push(`Host ${e.host}${svc} updated${from}${to} ${rel(e.at)}`);
+    }
+  }
+  for (const e of sorted) {
+    if (e.kind === "edge_released") {
+      lines.push(`Edge received a release notification ${rel(e.at)}`);
+    } else if (e.kind === "edge_ver") {
+      lines.push(`Edge started build ${e.build} ${rel(e.at)}`);
+    } else if (e.kind === "core_deployed") {
+      lines.push(`Edge deployed core apps at ${e.build} ${rel(e.at)}`);
+    } else if (e.kind === "device_ver") {
+      if (seenDeviceBuild.has(`${e.host}\0${e.build ?? ""}`)) continue;
+      lines.push(`Host ${e.host} switched to build ${e.build} ${rel(e.at)}`);
+    }
+  }
+  if (!lines.length) lines.push("No edge release or device update in this window");
+  const roseAt = alert.rose ?? alert.since;
+  const roseMin = Math.round((roseAt - alert.since) / 60);
+  const quietMin = Math.max(0, Math.round((atNow - roseAt) / 60));
+  const stopped = atNow - roseAt >= 120 ? `, and has stopped rising (${quietMin} min ago)` : ", and is still rising";
+  lines.push(`Candidate value last rose ${roseMin} min after it began${stopped}`);
+  return lines;
+}
+
 const tookText = (c: Candidate) =>
-  c.took ? `\nWhat the network's servers did about builds, from 30 minutes before it began until now:${c.took.map((line) => `\n- ${line}`).join("")}` : "";
+  c.took ? `\nEdge releases and device updates (from 30 minutes before it began until now):${c.took.map((line) => `\n- ${line}`).join("")}` : "";
 
 /**
  * The verdict on `candidate` given the `model` (null for the default): where each question's probability is
