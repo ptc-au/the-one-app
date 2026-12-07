@@ -6,15 +6,10 @@ import { durable } from "../durable.ts";
 import { FORBIDDEN_ENV_KEYS } from "../system.ts";
 import type { Input } from "../updater/rules.ts";
 import type { Presence as Here } from "./common.ts";
-import { FAILING, FAILING_HOLD, failing, recipients, type Hook, type Outage } from "./outage.ts";
+import { FAILING, FAILING_HOLD, failing, type Outage } from "./outage.ts";
 
-export type Subscription = { id: string; url: string; secret: string } & Hook;
-type Delivery = { id: string; subscription: Subscription; body: string; tries: number; at: number };
 type Raised = { seq: number; occurrence: { eventId: string; name: string; timestamp: string; data: Record<string, unknown>; _meta: { place: string } } };
 
-const WAITS = [60_000, 300_000, 1_800_000];
-const TRIES = 5;
-const SENDING = 60_000;
 const DEVICES_METRIC = 60_000;
 const RAISED = 7 * 24 * 3_600_000;
 
@@ -166,10 +161,6 @@ export class Presence extends DurableObject<Env> {
     }
   }
 
-  async subscribed(subscriptions: Subscription[], network: string) {
-    await this.ctx.storage.put({ subscriptions, network });
-  }
-
   async look() {
     const { storage } = this.ctx;
     const now = Date.now();
@@ -180,7 +171,6 @@ export class Presence extends DurableObject<Env> {
       if (next.kept.since !== failed?.since || next.kept.fired !== failed.fired) await storage.put("failing", next.kept);
     } else if (failed) await storage.delete("failing");
     if (next.send) await this.alerted(next.send, (next.kept ?? failed)!.since, now);
-    await this.deliver();
     if (next.kept && failedAt !== null) await this.wake(Math.min(failedAt + FAILING_HOLD, next.kept.fired ? Infinity : next.kept.since + FAILING));
   }
 
@@ -195,8 +185,7 @@ export class Presence extends DurableObject<Env> {
   }
 
   async alerted(name: "edge_failing" | "edge_failing_resolved", since: number, now: number) {
-    const { storage } = this.ctx;
-    const [subscriptions, network, outbox] = await Promise.all([storage.get<Subscription[]>("subscriptions"), storage.get<string>("network"), storage.get<Delivery[]>("outbox")]);
+    const network = await this.networkAddress();
     const minutes = Math.round((now - since) / 60_000);
     const firing = !name.endsWith("_resolved");
     const rule = "network down";
@@ -207,11 +196,8 @@ export class Presence extends DurableObject<Env> {
     const data = { network: network ?? null, rule, labels: { cause }, value: minutes, detail: null, since: new Date(since).toISOString(), resolved: firing ? null : new Date(now).toISOString(), kind: "edge", reason: null, summary: `${rule}: cause ${cause} (${minutes}). ${description}` };
     const event = firing ? "telemetry.alert_firing" : "telemetry.alert_resolved";
     const occurrence = { eventId: `evt_telemetry_network_${random().slice(0, 16)}`, name: event, timestamp: new Date(now).toISOString(), data, _meta: { place: rule } };
-    const body = JSON.stringify({ eventId: occurrence.eventId, name: event, timestamp: occurrence.timestamp, data });
     await this.raised(occurrence, now);
-    told(event, { "one.subscriptions": (subscriptions ?? []).length, "one.rule": rule, "one.cause": cause });
-    const queued = recipients(subscriptions ?? [], event, data, now).map((subscription) => ({ id: `msg_${random()}`, subscription, body, tries: 0, at: now }));
-    await storage.put("outbox", [...(outbox ?? []), ...queued]);
+    told(event, { "one.rule": rule, "one.cause": cause });
   }
 
   async raised(occurrence: Raised["occurrence"], now: number) {
@@ -224,24 +210,6 @@ export class Presence extends DurableObject<Env> {
   async read(id: string) {
     const kept = (await this.ctx.storage.get<Raised[]>("raised")) ?? [];
     return kept.find((r) => r.occurrence.eventId === id)?.occurrence ?? null;
-  }
-
-  async deliver() {
-    const { storage } = this.ctx;
-    const due = ((await storage.get<Delivery[]>("outbox")) ?? []).filter((delivery) => delivery.at <= Date.now());
-    const change = async (f: (outbox: Delivery[]) => Delivery[]) => storage.put("outbox", f((await storage.get<Delivery[]>("outbox")) ?? []));
-    const ids = new Set(due.map((delivery) => delivery.id));
-    if (due.length) await change((outbox) => outbox.map((delivery) => (ids.has(delivery.id) ? { ...delivery, at: Date.now() + SENDING } : delivery)));
-    for (const delivery of due) {
-      const failed = await send(delivery);
-      const tries = delivery.tries + 1;
-      if (failed) told("edge alert not delivered", { "one.tries": tries }, failed);
-      await change((outbox) =>
-        outbox.flatMap((kept) => (kept.id !== delivery.id ? [kept] : !failed || tries >= TRIES ? [] : [{ ...kept, tries, at: Date.now() + WAITS[Math.min(tries, WAITS.length) - 1] }])),
-      );
-    }
-    const waiting = ((await storage.get<Delivery[]>("outbox")) ?? []).map((delivery) => delivery.at);
-    if (waiting.length) await this.wake(Math.min(...waiting));
   }
 
   presence(keys: string[]): Record<string, Here | null> {
@@ -276,21 +244,3 @@ export class Presence extends DurableObject<Env> {
 }
 
 const random = () => hex.encode(crypto.getRandomValues(new Uint8Array(12)));
-
-async function send({ id, subscription, body }: Delivery): Promise<string | null> {
-  const timestamp = String(Math.floor(Date.now() / 1000));
-  const key = await crypto.subtle.importKey("raw", Uint8Array.from(atob(subscription.secret.slice("whsec_".length)), (c) => c.charCodeAt(0)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const signature = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`${id}.${timestamp}.${body}`)))));
-  try {
-    const answer = await fetch(subscription.url, {
-      method: "POST",
-      body,
-      redirect: "manual",
-      signal: AbortSignal.timeout(5_000),
-      headers: { "content-type": "application/json", "webhook-id": id, "webhook-timestamp": timestamp, "webhook-signature": `v1,${signature}`, "x-mcp-subscription-id": subscription.id },
-    });
-    return answer.ok ? null : `it answered ${answer.status}`;
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-}

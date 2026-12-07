@@ -40,12 +40,12 @@ export const app = defineApp({
   database: GoogleChatAppActor,
   environment: { GOOGLE_CHAT_APP_CREDENTIALS: "to act as the network's Chat app, with its service account's key" },
   events: [
-    { name: "message_created", description: "A message was posted in a space the Chat app watches for you.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "message_updated", description: "A message was edited in a space the Chat app watches for you.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "message_deleted", description: "A message was deleted in a space the Chat app watches for you.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "reaction_created", description: "A reaction was added to a message in a space the Chat app watches for you.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "reaction_deleted", description: "A reaction was taken off a message in a space the Chat app watches for you.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "mentioned", description: "The Chat app was mentioned, or was sent a direct message.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "message_created", description: "A message was posted in a space the Chat app watches for you.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "message_updated", description: "A message was edited in a space the Chat app watches for you.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "message_deleted", description: "A message was deleted in a space the Chat app watches for you.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "reaction_created", description: "A reaction was added to a message in a space the Chat app watches for you.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "reaction_deleted", description: "A reaction was taken off a message in a space the Chat app watches for you.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "mentioned", description: "The Chat app was mentioned, or was sent a direct message.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
   ],
   migrations: [
     "create table config (name text primary key, value text not null)",

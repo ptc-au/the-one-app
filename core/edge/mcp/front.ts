@@ -1,5 +1,5 @@
 // The network's MCP front door on the edge: answers initialize, server/discover, ping, tools/list, tools/call,
-// tasks/*, resources/list|read, events/list|poll|subscribe|unsubscribe, one/event, and one/built directly on Workers.
+// tasks/*, resources/list|read, events/list|poll, one/event, and one/built directly on Workers.
 import tools from "./tools.json";
 import { invalidateAccessScope } from "../access.ts";
 import { durable } from "../durable.ts";
@@ -9,7 +9,7 @@ import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
 import { callDeviceFunction, callDeviceTool, onDevice, pickOnlineDevice, prepareDirectCall, type DirectHandoffSpec } from "../actor/devices.ts";
-import { DEVICE_EVENTS, eventsEmit, originOf, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
+import { DEVICE_EVENTS, eventsEmit, ownerOfApp, reaches, stored, Viewer } from "../platform.ts";
 import { systemGrantFor } from "../system.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
@@ -164,8 +164,6 @@ export const METHODS = [
   "resources/read",
   "events/list",
   "events/poll",
-  "events/subscribe",
-  "events/unsubscribe",
   "one/event",
   "one/built",
 ];
@@ -222,9 +220,7 @@ export async function front(env: Env, input: Input): Promise<string | null> {
     case "events/list":
       return eventsList(env, call.id, call.params ?? {}, who);
     case "events/poll":
-    case "events/subscribe":
-    case "events/unsubscribe":
-      return eventsCall(env, call.id, call.method.slice("events/".length) as "poll" | "subscribe" | "unsubscribe", call.params ?? {}, who);
+      return eventsCall(env, call.id, call.params ?? {}, who);
     case "one/event":
       return deviceEvent(env, call.id, call.params ?? {}, who);
     case "one/built":
@@ -567,9 +563,6 @@ function givenShort(value: unknown): string {
   return text.length > 40 ? `${text.slice(0, 40)}…` : text;
 }
 
-const deliveryOf = (event: Json): string[] =>
-  Array.isArray(event?.delivery) ? event.delivery.filter((m: unknown): m is string => typeof m === "string") : ["poll", "webhook"];
-
 async function eventsList(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {
   const apps = await seeing(env, who);
   const events: Json[] = [];
@@ -578,7 +571,7 @@ async function eventsList(env: Env, id: unknown, params: Json, who: Principal): 
       events.push({
         name: `${app.name}.${event.name ?? ""}`,
         description: event.description,
-        delivery: deliveryOf(event),
+        delivery: ["poll"],
         inputSchema: event.filter,
         payloadSchema: event.payload,
       });
@@ -588,7 +581,7 @@ async function eventsList(env: Env, id: unknown, params: Json, who: Principal): 
     events.push({
       name: `device.${event.name}`,
       description: event.description,
-      delivery: deliveryOf(event),
+      delivery: ["poll"],
       inputSchema: event.filter,
       payloadSchema: event.payload,
     });
@@ -621,7 +614,7 @@ async function declaredEvent(env: Env, name: string, subject: string): Promise<{
   return found ? { app: built!.name, event, schema: found } : missing();
 }
 
-async function eventsCall(env: Env, id: unknown, op: "poll" | "subscribe" | "unsubscribe", params: Json, who: Principal): Promise<string> {
+async function eventsCall(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {
   if (typeof params.name !== "string" || params.name.length === 0) {
     return JSON.stringify(mcp.error(id, -32602, `An event is named <app>.<event>, as events/list gives it, and this is ${givenShort(params.name)}.`));
   }
@@ -630,9 +623,8 @@ async function eventsCall(env: Env, id: unknown, op: "poll" | "subscribe" | "uns
   const found = await declaredEvent(env, name, subject);
   if ("missing" in found) return JSON.stringify(missingError(id, found.missing));
 
-  const args = op === "subscribe" ? { params, declared: found.schema } : { params };
   const answer = (await durable(env.ACTORS, `${found.app}/events/${subject}`, (actor) =>
-    actor.run({ app: found.app, code: "", name: `events/${subject}`, prefix: "", export: op, args, subject, caller: who.caller }),
+    actor.run({ app: found.app, code: "", name: `events/${subject}`, prefix: "", export: "poll", args: { params }, subject, caller: who.caller }),
   )) as { value?: Json; error?: string };
 
   if ("error" in answer && typeof answer.error === "string") {
@@ -649,22 +641,7 @@ async function eventsCall(env: Env, id: unknown, op: "poll" | "subscribe" | "uns
     }
   }
 
-  // Keep edge outage alert recipients in sync when subscriptions to alert_firing / alert_resolved change.
-  if ((op === "subscribe" || op === "unsubscribe") && subject === "network" && (found.event === "alert_firing" || found.event === "alert_resolved")) {
-    await syncAlertSubscriptions(env, found.app).catch((error) => console.log(`edge: alert subscriptions sync failed: ${error}`));
-  }
-
   return JSON.stringify(mcp.reply(id, answer.value));
-}
-
-async function syncAlertSubscriptions(env: Env, app: string) {
-  const names = [`${app}.alert_firing`, `${app}.alert_resolved`];
-  const found = (await durable(env.ACTORS, `${app}/events/network`, (actor) =>
-    actor.run({ app, code: "", name: "events/network", prefix: "", export: "subscribers", args: { names }, subject: "network", caller: null }),
-  )) as { value?: unknown; error?: string };
-  if ("error" in found && typeof found.error === "string") return;
-  const address = await originOf(env);
-  await durable(env.PRESENCE, "network", (p) => p.subscribed((found.value as any) ?? [], address));
 }
 
 async function deviceEvent(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {

@@ -1,6 +1,6 @@
-//! MCP Events commands (`list`, `poll`, `read`, `subscribe`, `unsubscribe`), plus `--device` local subscriptions
-//! (`subscribe`, `unsubscribe`, `subscriptions`, `on`, `off`). Webhook URLs and `whsec_…` secrets are read from files
-//! so neither appears in arguments or stdout.
+//! MCP Events commands (`list`, `poll`, `read`), plus `--device` local subscriptions (`subscribe`, `unsubscribe`,
+//! `subscriptions`, `on`, `off`). Webhook URLs and `whsec_…` secrets are read from files so neither appears in
+//! arguments or stdout.
 
 use std::fs;
 use std::path::PathBuf;
@@ -15,8 +15,6 @@ pub enum Command {
     List,
     Poll { name: String, cursor: Option<String> },
     Read { id: String },
-    Subscribe { names: Vec<String>, url_from: PathBuf, secret_from: PathBuf, ttl_ms: Value },
-    Unsubscribe { names: Vec<String>, url_from: PathBuf },
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     Device(DeviceCommand),
 }
@@ -44,7 +42,7 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, Refused> {
     }
 
     let mut names = Vec::new();
-    let (mut url_from, mut secret_from, mut cursor, mut ttl_ms, mut id) = (None, None, None, Value::Null, None);
+    let (mut cursor, mut id) = (None, None);
     let mut given = args.get(1..).unwrap_or_default().iter();
     while let Some(flag) = given.next() {
         let Some(value) = given.next() else {
@@ -52,27 +50,21 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, Refused> {
         };
         match flag.as_str() {
             "--name" => names.push(value.clone()),
-            "--url-from" => url_from = Some(PathBuf::from(value)),
-            "--secret-from" => secret_from = Some(PathBuf::from(value)),
             "--cursor" => cursor = Some(value.clone()),
             "--id" => id = Some(value.clone()),
-            "--ttl-ms" => {
-                let ms = value.parse::<u64>().map_err(|_| Refused::new("--ttl-ms is a whole number of milliseconds"))?;
-                ttl_ms = json!(ms);
-            }
             _ => return Err(Refused::new(format!("one events {method} doesn't take {flag}"))),
         }
     }
 
     match method {
         "list" => {
-            if !names.is_empty() || url_from.is_some() || secret_from.is_some() || cursor.is_some() || !ttl_ms.is_null() || id.is_some() {
+            if !names.is_empty() || cursor.is_some() || id.is_some() {
                 return Err(Refused::new("one events list takes no flags"));
             }
             Ok(Command::List)
         }
         "poll" => {
-            if url_from.is_some() || secret_from.is_some() || !ttl_ms.is_null() || id.is_some() {
+            if id.is_some() {
                 return Err(Refused::new("one events poll takes --name <event> [--cursor <cursor>]"));
             }
             let [name] = names.as_slice() else {
@@ -81,7 +73,7 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, Refused> {
             Ok(Command::Poll { name: name.clone(), cursor })
         }
         "read" => {
-            if !names.is_empty() || url_from.is_some() || secret_from.is_some() || cursor.is_some() || !ttl_ms.is_null() {
+            if !names.is_empty() || cursor.is_some() {
                 return Err(Refused::new("one events read takes --id <event's id>"));
             }
             let Some(id) = id else {
@@ -89,34 +81,7 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, Refused> {
             };
             Ok(Command::Read { id })
         }
-        "subscribe" => {
-            if cursor.is_some() || id.is_some() {
-                return Err(Refused::new("one events subscribe takes --name <event>... --url-from <file> --secret-from <file> [--ttl-ms <ms>]"));
-            }
-            let Some(url_from) = url_from else {
-                return Err(Refused::new("one events subscribe takes --url-from <file>"));
-            };
-            let Some(secret_from) = secret_from else {
-                return Err(Refused::new("one events subscribe takes --secret-from <file>, the receiver's whsec_… secret"));
-            };
-            if names.is_empty() {
-                return Err(Refused::new("one events subscribe takes --name <event>, once for each event"));
-            }
-            Ok(Command::Subscribe { names, url_from, secret_from, ttl_ms })
-        }
-        "unsubscribe" => {
-            if cursor.is_some() || id.is_some() || !ttl_ms.is_null() {
-                return Err(Refused::new("one events unsubscribe takes --name <event>... --url-from <file>"));
-            }
-            let Some(url_from) = url_from else {
-                return Err(Refused::new("one events unsubscribe takes --url-from <file>"));
-            };
-            if names.is_empty() {
-                return Err(Refused::new("one events unsubscribe takes --name <event>, once for each event"));
-            }
-            Ok(Command::Unsubscribe { names, url_from })
-        }
-        _ => Err(Refused::new("one events takes list, poll, read, subscribe or unsubscribe")),
+        _ => Err(Refused::new("one events takes list, poll or read, or subscribe, unsubscribe, subscriptions, on or off with --device")),
     }
 }
 
@@ -179,29 +144,6 @@ pub async fn run(client: &Client, command: Command) -> Result<String> {
                 return Err(refused(result["content"][0]["text"].as_str().unwrap_or("it refused")));
             }
             Ok(result["structuredContent"].to_string())
-        }
-        Command::Subscribe { names, url_from, secret_from, ttl_ms } => {
-            let url = read(&url_from)?;
-            let secret = read(&secret_from)?;
-            let mut answers = Vec::new();
-            for name in &names {
-                let delivery = json!({"mode": "webhook", "url": url, "secret": secret});
-                let params = json!({"name": name, "delivery": delivery, "ttlMs": ttl_ms});
-                let answer = client.request("events/subscribe", params).await?;
-                answers.push(json!({"name": name, "answer": answer}));
-            }
-            Ok(Value::Array(answers).to_string())
-        }
-        Command::Unsubscribe { names, url_from } => {
-            let url = read(&url_from)?;
-            let mut answers = Vec::new();
-            for name in &names {
-                let delivery = json!({"mode": "webhook", "url": url, "secret": Value::Null});
-                let params = json!({"name": name, "delivery": delivery});
-                let answer = client.request("events/unsubscribe", params).await?;
-                answers.push(json!({"name": name, "answer": answer}));
-            }
-            Ok(Value::Array(answers).to_string())
         }
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         Command::Device(command) => run_device(command),

@@ -442,7 +442,7 @@ class Alarm extends RpcTarget {
 }
 
 /** What an Actor named `events/<subject>` is asked (`events/events.ts`): one of its operations and what it's given. */
-const EVENTS_OPS = ["emit", "poll", "subscribe", "unsubscribe", "find", "subscribers", "redeliver"];
+const EVENTS_OPS = ["emit", "poll", "find", "redeliver"];
 
 /** The facet's RPC, as `facet.dynamic.js` gives it. */
 type Facet = {
@@ -587,16 +587,8 @@ export class AppActor extends DurableObject<Env> {
         }
         case "poll":
           return { value: events.poll(args.params) };
-        case "subscribe":
-          await this.#snapshots.changed();
-          return { value: await events.subscribe(args.params, args.declared, who) };
-        case "unsubscribe":
-          await this.#snapshots.changed();
-          return { value: await events.unsubscribe(args.params, who) };
         case "find":
           return { value: events.find(args.id) };
-        case "subscribers":
-          return { value: events.subscribers(args.names) };
         case "redeliver":
           await events.redeliver();
           return { value: null };
@@ -615,7 +607,6 @@ export class AppActor extends DurableObject<Env> {
       storage: this.ctx.storage,
       // An app that hooks into an event is told directly on its AppActor (`platform.ts`).
       invoke: (hook) => invokeEventHook(this.env, hook),
-      fetch: (request) => fetch(request),
     });
   }
 

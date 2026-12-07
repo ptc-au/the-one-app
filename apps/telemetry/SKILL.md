@@ -150,8 +150,6 @@ that began right after a release wait until the release settles and the value st
 
     one telemetry alert_rules                       every rule, its alerts now, and why its query last failed
     one telemetry alert_candidates --hours 24       every candidate and its verdict, kept 30 days, to tune rules by
-    one events subscribe --name telemetry.alert_firing --name telemetry.alert_resolved \
-      --url-from <file> --secret-from <file>        a webhook sent each one, as Standard Webhooks says
     one events subscribe --device --name telemetry.alert_firing --name telemetry.alert_resolved \
       --url-from <file>                             wakes an agent on this computer instead (Agent Board's skill says how)
 

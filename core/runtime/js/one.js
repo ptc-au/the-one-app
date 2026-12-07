@@ -789,7 +789,6 @@ function serverBindings(app) {
     }),
     EVENTS: Object.freeze({
       emit: async (event, payload, options = {}) => void (await call("events.emit", { event, payload, ...options })),
-      subscribed: async (event) => void (await call("events.subscribed", { event })),
     }),
     WEBHOOKS: Object.freeze({
       create: (name) => call("webhooks.create", { name }),

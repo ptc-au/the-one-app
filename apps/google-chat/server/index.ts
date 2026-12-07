@@ -61,11 +61,11 @@ export const app = defineApp({
   database: GoogleChatActor,
   requires: { "google-account": "to read your spaces and react as you" },
   events: [
-    { name: "message_created", description: "A message was posted in a space you watch.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "message_updated", description: "A message was edited in a space you watch.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "message_deleted", description: "A message was deleted in a space you watch.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "reaction_created", description: "A reaction was added to a message in a space you watch.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
-    { name: "reaction_deleted", description: "A reaction was taken off a message in a space you watch.", delivery: ["poll", "webhook"], filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "message_created", description: "A message was posted in a space you watch.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "message_updated", description: "A message was edited in a space you watch.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "message_deleted", description: "A message was deleted in a space you watch.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "reaction_created", description: "A reaction was added to a message in a space you watch.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
+    { name: "reaction_deleted", description: "A reaction was taken off a message in a space you watch.", filter: FILTER_SCHEMA, payload: HAPPENED_SCHEMA },
   ],
   migrations: [
     "create table config (name text primary key, value text not null)",

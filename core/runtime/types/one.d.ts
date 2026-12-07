@@ -312,11 +312,9 @@ export interface Notify {
   }): Promise<void>;
 }
 
-/** `env.EVENTS`: emits one of the app's declared events (`<app>.<event>`), kept for subscribers and MCP. */
+/** `env.EVENTS`: emits one of the app's declared events (`<app>.<event>`), kept for MCP clients that poll for it. */
 export interface Events {
   emit(event: string, payload: JsonObject, options?: { readonly subject?: Subject; readonly idempotencyKey?: string }): Promise<void>;
-  /** Syncs the edge's alert outage recipients for `alert_firing` and `alert_resolved` (Telemetry's alone), each webhook with its secret, event, arguments and expiry. Also synced automatically on subscribe/unsubscribe. */
-  subscribed(event: "alert_firing"): Promise<void>;
 }
 
 /** `env.HOOKS`: calls the hooks this app offers (`<app>.<hook>`), or the platform's own by its bare name (`reach`), answered by every app that subscribes with `onHook`. */
@@ -1239,10 +1237,9 @@ export declare const CATEGORIES: readonly AppCategory[];
 export interface EventDeclaration {
   readonly name: string;
   readonly description: string;
-  /** What a subscriber filters by. */
+  /** What a client that polls for it filters by. */
   readonly filter?: ObjectSchema;
   readonly payload: ObjectSchema;
-  readonly delivery?: readonly ("poll" | "webhook")[];
   /** The payload's field that says where it happened, and who did it, for a notification. */
   readonly place?: string;
   readonly author?: string;

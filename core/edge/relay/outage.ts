@@ -26,11 +26,3 @@ export function tallied(was: Tally, now: number, failed: boolean): { kept: Tally
   const report = failed && kept.failed > kept.ok && now - kept.reported >= REPORT;
   return { kept: report ? { ...kept, reported: now } : kept, report };
 }
-
-export type Hook = { name?: string; arguments?: Record<string, unknown>; expires?: number | null };
-
-export function recipients<T extends Hook>(subscriptions: T[], event: string, data: Record<string, unknown>, now: number): T[] {
-  return subscriptions.filter(
-    (one) => (one.name === undefined || one.name === event) && (one.expires == null || one.expires > now) && Object.entries(one.arguments ?? {}).every(([key, value]) => data[key] === value),
-  );
-}

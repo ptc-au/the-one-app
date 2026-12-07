@@ -1519,18 +1519,6 @@ async function runPlatformCall(
       return { value: await devicesCall(env, whose, String(a.device ?? ""), String(a.tool ?? ""), a.args, a.direct === true) };
     case "events.emit":
       return { value: await eventsEmit(env, whose, a) };
-    case "events.subscribed": {
-      const event = String(a.event ?? "");
-      if (event !== "alert_firing") throw refused(`The edge is told who's subscribed to alert_firing alone, not ${whose.app}.${event}`);
-      const names = [`${whose.app}.alert_firing`, `${whose.app}.alert_resolved`];
-      const found = (await durable(env.ACTORS, `${whose.app}/events/network`, (actor) =>
-        actor.run({ app: whose.app, code: "", name: "events/network", prefix: whose.prefix ?? "", export: "subscribers", args: { names }, subject: "network", caller: null }),
-      )) as { value?: unknown; error?: string };
-      if ("error" in found && typeof found.error === "string") throw new Error(found.error);
-      const address = await originOf(env);
-      await durable(env.PRESENCE, "network", (p) => p.subscribed((found.value as any) ?? [], address));
-      return { value: null };
-    }
     case "notify.send": {
       const asked: Record<string, unknown> = {};
       if (a.title !== null && a.title !== undefined) asked.title = a.title;
