@@ -1,7 +1,7 @@
-// Encryption's edge piece: holds encrypted artifacts' keys encrypted to the edge's key (`edge`), hands them to a
-// server for one call of the artifact's owner's (`open`), and re-encrypts a secret a person typed to the server that
-// keeps it (`secret`). Each ask is signed with the server's key (`core/runtime/src/bindings/edge.rs`).
-// A group's are handed for a call signed by someone in the group now (`member`), whatever they kept of it once they left.
+// Encryption's edge piece: says the edge's key (`edge`), and re-encrypts a secret a person typed to the server that
+// keeps it (`secret`). Each ask is signed with the server's key (`core/runtime/src/bindings/edge.rs`). No server opens an
+// artifact's keys: a device of its owner's does, with the key it holds (`encryption::artifact_keys`).
+// A group's secret is handed for a call signed by someone in the group now (`member`), whatever they kept of it once they left.
 import { networkOf } from "../network.ts";
 import { member, Refused, type Signer } from "../vault/fetch.ts";
 
@@ -24,7 +24,7 @@ async function outside(network: ReturnType<typeof networkOf>, owner: string, sig
   }
 }
 
-/** What a server of the network asks of encryption's edge (`/encryption/keys/<what>`), signed with its key. */
+/** What a server of the network asks of encryption's edge (`/encryption/keys/<what>`: `edge` or `secret`), signed with its key. */
 async function keys(request: Request, env: Env, what: string) {
   if (!env.WHO) return Response.json({ error: "Sign-In isn't on this network's edge" }, { status: 503 });
   const network = networkOf(env);
@@ -42,14 +42,7 @@ async function keys(request: Request, env: Env, what: string) {
     if (opened.unproven) said("one.encryption.unproven", { "one.secret": String(owner), "one.server": server, "one.why": opened.unproven });
     return Response.json({ sealed: opened.sealed, ...(opened.unproven && { unproven: opened.unproven }) });
   }
-  if (what !== "open") return Response.json({ error: `Encryption's edge does edge, open or secret, not ${what}.` }, { status: 404 });
-  const { keyed, slot, x_wing, signed } = JSON.parse(body) as { keyed: string; slot: string; x_wing: string; signed?: unknown };
-  const opened = await env.WHO.keysOpened!(String(keyed), String(slot), server, String(x_wing), signed);
-  if ("error" in opened) return Response.json(opened, { status: 422 });
-  const refused = await outside(network, String(keyed).match(/^((?:users|groups)\/[^/]+|network)\//)?.[1] ?? "", opened.unproven ? undefined : opened.signer);
-  if (refused) return refused;
-  said(opened.unproven ? "one.encryption.unproven" : "one.encryption.opened", { "one.artifact": String(keyed), "one.server": server, ...(opened.unproven && { "one.why": opened.unproven }) });
-  return Response.json({ sealed: opened.sealed, ...(opened.unproven && { unproven: opened.unproven }) });
+  return Response.json({ error: `Encryption's edge does edge or secret, not ${what}.` }, { status: 404 });
 }
 
 export default {

@@ -1,7 +1,7 @@
 // Encryption's bookkeeping on Workers (all-Workers step 5): one Durable Object for each owner, `users/<name>`,
 // `groups/<name>` or `network`, whose SQLite is that owner's `encryption` database, and the tools over it (`tools.ts`).
 // The network's servers still decide who may call what and pass each call on (`/network/service`); a database of an owner
-// listed in `network/workers` under `encryption` is read here, and the server's Rust only opens keys (`open_encrypted`).
+// listed in `network/workers` under `encryption` is read here.
 // Its rows come from the bucket by `apps_move_data`, as an app's Actor's do (`actor/move.js`).
 import { DurableObject } from "cloudflare:workers";
 import { asked } from "../actor/actor.ts";

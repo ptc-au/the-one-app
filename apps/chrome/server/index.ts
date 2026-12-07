@@ -10,12 +10,14 @@
 // As a browser is created it offers `chrome.starting`, for an app to hand it a user data dir to start from (an artifact
 // and the blob's key); an app that keeps one takes it with `quit`, which leaves a gzipped tar of it on the browser's
 // device, and `send`, which puts it in an artifact. As a browser closes it offers `chrome.closing`, for that app to
-// refuse while it hasn't. A secret on a page, or in a file the browser downloaded, goes to whoever keeps it by `upload`:
+// refuse while it hasn't. What goes into an artifact from the device that runs `send` or `upload`, and what `launch` is handed,
+// is encrypted or opened on that device (`env.BLOBS` there), with the key its person's devices hold: no server has it. A secret on a page, or in a file the browser downloaded, goes to whoever keeps it by `upload`:
 // only the gathered file leaves the device, into an artifact, never in a tool's result. `snapshot` blots out what password
 // fields and the elements taken hold, and every tool that answers with the page's text what's shaped like a secret
 // (`secrets.ts`).
 import {
   defineApp,
+  fn,
   mutation,
   onHook,
   query,
@@ -72,8 +74,9 @@ export const folders = query({
 const sessionArg = { type: "string" } as const;
 
 // Starts a browser here, from `userData`'s blob if it's new.
-export const launch = mutation({
+export const launch = fn({
   internal: true,
+  placement: "device",
   args: {
     type: "object",
     required: ["session", "headed"],
@@ -83,7 +86,7 @@ export const launch = mutation({
       userData: { type: "object", properties: { artifact: { type: "string" }, key: { type: "string" } }, required: ["artifact", "key"] },
     },
   },
-  handler: async (args, env: Env<"CHROME" | "BLOBS">) => {
+  run: async (args, env: Env<"CHROME" | "BLOBS">) => {
     let userData: ReadableStream<Uint8Array> | undefined;
     if (args.userData) {
       const stored = await (await env.BLOBS.open(args.userData.artifact, "viewer")).get(args.userData.key);
@@ -122,10 +125,11 @@ export const stop = mutation({
 });
 
 /** Puts the tarball `quit` packed in the artifact as `key`. */
-export const sendPacked = mutation({
+export const sendPacked = fn({
   internal: true,
+  placement: "device",
   args: { type: "object", required: ["session", "artifact", "key"], properties: { session: sessionArg, artifact: { type: "string" }, key: { type: "string" } } },
-  handler: async (args, env: Env<"CHROME" | "BLOBS">) => {
+  run: async (args, env: Env<"CHROME" | "BLOBS">) => {
     const artifact = await env.BLOBS.open(args.artifact, "editor");
     const put = await artifact.put(args.key, await env.CHROME.packed(args.session));
     return { size: put?.size ?? 0 };
@@ -135,8 +139,9 @@ export const sendPacked = mutation({
 // Gathers what `upload` sends into one JSON object, {site, values}: each field from what the element holds, or from the
 // download, the whole of it or a value in its JSON at a dotted path. It says only what's wrong in its own words, never
 // what it read, and leaves only the gathered blob.
-export const gather = mutation({
+export const gather = fn({
   internal: true,
+  placement: "device",
   args: {
     type: "object",
     required: ["session", "artifact", "key", "fields"],
@@ -151,7 +156,7 @@ export const gather = mutation({
       },
     },
   },
-  handler: async (args, env: Env<"CHROME" | "BLOBS">) => {
+  run: async (args, env: Env<"CHROME" | "BLOBS">) => {
     const cdp = cdpOf(env, args.session);
     const values: Record<string, string> = {};
     let whole: string | undefined;
@@ -455,21 +460,26 @@ export const upload = mutation({
       },
     },
   },
-  returns: { type: "object", properties: { session, size: { type: "integer", description: "What was sent, in bytes" } }, required: ["session", "size"] },
+  returns: {
+    type: "object",
+    properties: { session, size: { type: "integer", description: "What was sent, in bytes" }, device: { type: "string", description: "The device its browser is on, which opens what was sent" } },
+    required: ["session", "size", "device"],
+  },
   handler: async (args, env: Env<"DB" | "DEVICES">) => {
     const names = Object.keys(args.fields);
     if (names.length === 0) throw new RefusedError("Say what to take, as `fields`.");
     if (names.some((n) => !/^[A-Za-z0-9_]+$/.test(n))) throw new RefusedError("A field's name is letters, digits and _.");
     if (args.download !== undefined && (args.download !== args.download.split(/[/\\]/).pop() || args.download === "." || args.download === ".."))
       throw new RefusedError("Name the download as Chrome saved it, like client_secret_123.json.");
-    const sent = await ask<{ size: number }>(env, running(env, args.session), "gather", {
+    const browser = running(env, args.session);
+    const sent = await ask<{ size: number }>(env, browser, "gather", {
       session: args.session,
       artifact: args.artifact,
       key: args.key,
       ...(args.download === undefined ? {} : { download: args.download }),
       fields: args.fields,
     });
-    return { session: args.session, size: sent.size };
+    return { session: args.session, size: sent.size, device: browser.device };
   },
 });
 

@@ -59,19 +59,13 @@ pub const ASSUMPTIONS: &[Assumption] = &[
         id: "edge-servers-list",
         says: "The network's servers a person's keys are handed to are the ones the edge's Sign-In keeps in its database (`servers` in `apps/sign-in/edge/signed.ts`), which grows only for an owner whose device signed `add_server`, and which the device reads from the edge over TLS (`edge-tls`); Sign-In and its database run on Cloudflare, not on a network's server, which may hold the bucket's keys and so its list.",
         doc: "https://developers.cloudflare.com/d1/reference/data-security/",
-        rules_out: "a hacked server putting a server of its own on the list a device hands its person's keys to (`encryption::should`)",
+        rules_out: "a hacked server putting a server of its own on the list a device hands its person's keys to (`encryption::chosen`)",
     },
     Assumption {
         id: "edge-x-wing",
         says: "What a device fills in of the format `edge` is encrypted (HPKE, RFC 9180) to the X-Wing key the edge lists to it over TLS (`edge-tls`), signed by the edge's own key, from a secret only the edge holds; a phone's passkey request carries the AES-256-GCM key its answer comes back encrypted with, so neither the request nor the answer can be read or made by the server that passes them on.",
         doc: "https://www.rfc-editor.org/rfc/rfc9180.html#section-9.1",
         rules_out: "a hacked server reading the session a phone's passkey makes, changing the key its PRF output derives, or answering it with servers of its own",
-    },
-    Assumption {
-        id: "device-clock-timer",
-        says: "A tokio interval fires on the device's own clock for as long as its runtime runs, whatever any server says.",
-        doc: "https://docs.rs/tokio/latest/tokio/time/fn.interval.html",
-        rules_out: "a server choosing when a device hands its person's key to servers (`encryption::Servers`)",
     },
 ];
 

@@ -22,32 +22,19 @@ Its words:
   key the person's key is encrypted to; one without PRF says so in Sign In & Security, and Unlock with Passkey
   offers to make one that has it. Another passkey of theirs unlocks it once a device that holds the key encrypts it
   to that passkey, when its person allows it there (`sign-in`'s `encrypt_for_passkeys`).
-- An artifact's keys are made from its owner's key, so they first reach servers from something that holds that key:
-  a device of the person's whose app is open or that runs `one serve run`, by itself, when one of the network's servers is waiting for the keys
-  (`check`, every 10 minutes, and as a call finds no server that opens them), as a password manager shares a new vault
-  to your other devices; or their passkey, on the sign-in page: Unlock with Passkey (`sign-in`'s
-  `unlock_with_passkey`). A group's or the network's keys come only from an owner's passkey. After that, a server that holds them hands them to
-  each server newly on the network's list, encrypted to its key, and takes them from one taken off it (`check`, every
-  10 minutes), since being on that list is being one of the network's servers. A device gets its person's key that way too, or from a device of theirs that
-  holds it, as they scan its QR code to let it in or to unlock their Vault there (`hand_over`): the code carries the
-  new device's key, and the key is encrypted to it on the device that holds it, so nothing between them reads it, as
-  Signal's and 1Password's device linking have it. Where the phone's own scanner read the code (or the system opened its link in the app), the key it
-  carried is the only one the key is encrypted to, whatever the page, which the network serves, says (`client::scanned`). There the passkey opens its person's key, and with it a group's or the
-  network's key that's encrypted to theirs (`wrapped`, one for each of its owners); lets in the device that asked
-  (`ask`); and hands the keys of what's encrypted for them to every one of the network's servers that is waiting, and
-  takes them from one taken off its list, as a new epoch, signed by its owner. The page keeps what it encrypted with
-  `store`, which nothing but a holder of the key can fill in. No agent hands a key over, a server only to another of the network's, and a device only to one its person named by scanning its code, or an artifact's keys to the network's servers, as their passkey does.
-- Every server of the network should hold an artifact's key, since any of them may run its calls. `key`'s `access` says, for each artifact encrypted for someone, its `epoch`, which servers hold it,
-  which are waiting for it (`missing`) and which hold it and are no longer on the network's list (`extra`), and it keeps a
-  `one.encryption.access` record in the network's telemetry, `incomplete` while that's so (`check`, every 10 minutes). Sign In & Security shows a row for each key servers are
-  waiting for, with Use Passkey, and the network's owners are notified once when a server starts waiting (`check`),
-  by a notification that opens it. A job of someone's own that no server can open the key for is refused, not
-  failed, and they are notified the same way, once; it runs again once a device of theirs or their passkey hands the key over. A call that no
-  server can open says which are waiting.
-- A server given the network's keys adds itself (an owner takes one off with `remove_server`):
-  one that should hold someone's keys is handed them by another that holds them. Taking it off takes its slot out of
-  the artifact at the next `check`, at the same epoch, so what's written after is under a key it held until its
-  owner's passkey hands the keys over again, which starts a new one. What it read before, it read.
+- An artifact's keys are made from its owner's key, so only something that holds that key has them: a device of the
+  person's, which derives them to open and encrypt what's in the artifact. No server and not the edge ever holds an
+  artifact's keys, so a function that reads or writes what's encrypted (a Chrome profile, kept in the Vault) is placed on
+  a device (`placement: "device"`), whose `env.BLOBS` opens and encrypts there, as it asks its server for the bytes.
+- A device gets its person's key from a device of theirs that holds it, as they scan its QR code to let it in or to
+  unlock their Vault there (`hand_over`): the code carries the new device's key, and the key is encrypted to it on the
+  device that holds it, so nothing between them reads it, as Signal's and 1Password's device linking have it. Where the
+  phone's own scanner read the code (or the system opened its link in the app), the key it carried is the only one the
+  key is encrypted to, whatever the page, which the network serves, says (`client::scanned`). Or from their passkey, on
+  the network's sign-in page, which opens its person's key, and with it a group's or the network's key that's encrypted
+  to theirs (`wrapped`, one for each of its owners), and lets in the device that asked (`ask`). The page keeps what it
+  encrypted with `store`, which nothing but a holder of the key can fill in. No agent hands a key over, and a device
+  only to one its person named by scanning its code.
 - Every key is handed over with HPKE's X-Wing (ML-KEM-768 with X25519), so a copy taken now can't be opened by a
   quantum computer later. A machine publishes an X-Wing key signed by its own (a server in `x_wings`, a device as it
   asks for a key or shows its code), and what's encrypted to it is encrypted to that, checked by its key; one whose
@@ -62,9 +49,7 @@ Its words:
   so a passkey gives each network a different key. The page comes from the network's edge, so whoever can change
   the edge's code could take what a passkey opens there, as they could change the page you sign in on. And a device
   that holds a key unencrypted, as `one` on a computer does, can always hand it on, whatever servers check: making
-  servers verify a passkey's assertion before they take a key wouldn't stop that, so they don't. A device of yours hands
-  what's waiting to the servers the network lists without asking you, as a server hands keys to one
-  newly listed and as your passkey would: that list is what all three trust. Trust the devices
+  a server verifying a passkey's assertion wouldn't stop that. Trust the devices
   you let hold your key as you trust yourself; `tooling/keys.ts` does from one what a passkey does, for a network
   being built.
 - When every passkey and device that held the key is gone, its person lets a new device in with their recovery
@@ -72,10 +57,9 @@ Its words:
   again. A recovery key is a secret: never ask for one in a chat, and never repeat one.
 - An assistant has no passkey, so it hands no key over: its person does, in Sign In & Security or the Vault.
 
-An app keeps what it keeps for someone encrypted by saying so in its `defineApp`: `encrypted: true`, with its own
-artifact's keys, or `encrypted: "made/<app>/<name>"`, with those of an artifact it makes (the Vault's is
-`"made/vault/items"`). Its database and blobs then reach the bucket encrypted, and only the edge opens their keys, for
-one call of the owner's at a time.
+What's kept encrypted is blobs, which a function placed on a device writes and reads, its `env.BLOBS` encrypting and opening
+them there: a Vault item's contents (a Chrome profile) are, under the keys of the owner's `made/vault/items`. No server
+opens an artifact's keys, so an app's database can't be encrypted (`encrypted` in its `defineApp` is refused when it's opened).
 
 - A blob's name and size aren't hidden, so name blobs by what says nothing. The names under `keys/` are One Core's.
 - What a person types that's secret is encrypted on their device, by an input that says so: `{ type: "string",

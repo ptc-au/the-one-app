@@ -37,7 +37,7 @@ impl OnDevice {
         let key = client::key(&home.join("key"))?;
         let (name, folder) = (client::name(), home.join("apps"));
         let native = Arc::new(client::native::Natives::new(name.clone(), folder.clone(), windows));
-        let device = Device { key, name, folder, native, programs: Default::default(), helpers: Default::default() };
+        let device = Device { key, name, folder, native, programs: Default::default(), helpers: Default::default(), client: Default::default() };
         Ok(Arc::new(OnDevice {
             device: Arc::new(device),
             quick: OnceLock::new(),
@@ -54,6 +54,7 @@ impl OnDevice {
 
     /// The client its program opened with `tools`, which what its functions ask of their server goes through.
     pub fn opened(&self, client: Arc<client::Client>) {
+        let _ = self.device.client.set(client.clone());
         let _ = self.client.set(client);
     }
 
@@ -119,6 +120,13 @@ impl OnDevice {
             return Ok(json!({ "value": self.call(app, said["export"].as_str().unwrap_or_default(), arguments).await? }));
         }
         let body = asked["body"].as_str().map(|b| b64.decode(b)).transpose().map_err(|e| e.to_string())?;
+        // What a server read of an encrypted blob that a function of this device put (a secret from a browser), which only this
+        // device opens: the blob `name` of `artifact`, as the keys of what it's encrypted with open it.
+        if asked["what"] == "keys.open" {
+            let text = |k: &str| asked["args"][k].as_str().unwrap_or_default().to_string();
+            let opened = self.device.opened(&text("artifact"), &text("name"), &body.unwrap_or_default()).await?;
+            return Ok(json!({ "value": null, "body": b64.encode(opened) }));
+        }
         let call = PlatformCall {
             app: asked["app"].as_str().unwrap_or_default().into(),
             subject: None,

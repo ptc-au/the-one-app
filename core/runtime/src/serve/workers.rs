@@ -58,6 +58,39 @@ fn listed(bucket: &(impl BucketStore + ?Sized)) -> anyhow::Result<(Workers, Opti
 }
 
 impl Server {
+    /// Asks the edge's Encryption for its `tool`, for `subject`, as `caller` makes the call (none: housekeeping).
+    pub(super) async fn encryption_service(
+        &self,
+        tool: &str,
+        args: &Value,
+        subject: &str,
+        caller: Option<&Value>,
+    ) -> Result<Value, String> {
+        self.edge_service("encryption", tool, args, subject, caller).await
+    }
+
+    /// `encryption_check` and its 10-minute scheduled check, for `subject`.
+    pub(crate) async fn encryption_checking(&self, subject: &str, caller: Option<&Value>) -> Result<Value, String> {
+        self.encryption_service("check", &json!({}), subject, caller).await
+    }
+
+    /// Updates Encryption's tables when `who` is renamed to `to` (run for `to`, `network`, and each group).
+    pub(crate) async fn encryption_on_renamed(&self, scope: &str, who: &str, to: &str) -> Result<(), String> {
+        let args = json!({ "scope": scope, "who": who, "to": to });
+        self.encryption_service("renamed", &args, scope, None).await.map(|_| ())
+    }
+
+    /// One of Encryption's tools (public or internal `unlocked_on`), which the edge answers for whoever asks.
+    pub(crate) async fn encryption_tool(&self, tool: &str, args: &Value, who: &super::Principal) -> Option<Result<Value, String>> {
+        if !["key", "unlocked_on", "store", "hand_over", "ask", "revoke", "check"].contains(&tool) {
+            return None;
+        }
+        Some(match who.subject.as_deref() {
+            Some(subject) if !subject.starts_with("links/") => self.encryption_service(tool, args, subject, Some(&who.caller)).await,
+            _ => Err(refused("A key is a person's, a group's or the network's.")),
+        })
+    }
+
     /// Asks the edge's service `name` for its `tool`, for `subject`, as `caller` makes the call, or housekeeping where none
     /// does: its answer, or the error its tools give a refusal as (`core/edge/network.ts`'s `/network/service`).
     pub(super) async fn edge_service(
@@ -289,15 +322,7 @@ impl Server {
     async fn move_actor(self: &Arc<Self>, served: &Target, actor: &str, bucket: &Arc<super::platform::Prefixed>) -> Result<u64, String> {
         let prefix = format!("{actor}/own/{}/", served.name);
         let post = |message: Value| self.post_move(served, actor, Some(actor), message);
-        // A service's database is read with the keys a server holds for it, where it's encrypted (Vault's): what the
-        // Durable Object keeps is in plain text, its secrets still sealed by the edge (Andre, 7 Dec).
-        let codec = match served.code {
-            Some(_) => Codec::Plain,
-            None => {
-                let (me, name, owner) = (self.clone(), served.name.clone(), actor.to_string());
-                tokio::task::spawn_blocking(move || me.codec_for_db(&name, &owner, None)).await.map_err(|e| e.to_string())??
-            }
-        };
+        let codec = Codec::Plain;
         let mut copied = 0;
         for _ in 0..3 {
             // Reads the database as of the log's end, into a SQLite file of this server's scratch space.

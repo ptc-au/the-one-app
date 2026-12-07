@@ -24,7 +24,7 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 aes-gcm = "0.10"
 # The network's cipher, which an encrypted database's blobs are kept in.
-encryption = { path = "../encryption", default-features = false }
+encryption = { path = "../encryption" }
 base64 = "0.22"
 hex = "0.4"
 # Comparing a secret in constant time, as `one-origin` is.
@@ -122,10 +122,6 @@ path = "checks/tasks_events.rs"
 [[test]]
 name = "fetch_routing"
 path = "checks/fetch_routing.rs"
-
-[[test]]
-name = "encryption_open"
-path = "checks/encryption_open.rs"
 
 # The bucket's container images swept as apps are deployed (`checks/image_sweep.rs`):
 # `cargo test -p runtime --test image_sweep`.

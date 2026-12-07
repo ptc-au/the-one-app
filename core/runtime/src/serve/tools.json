@@ -2172,53 +2172,7 @@
    ]
   }
  },
- {
-  "name": "encryption_reencrypt",
-  "description": "Encrypts again with the newest keys each blob of what's encrypted for you that's encrypted with an older\nepoch's, so keys a server held before a device took them off at a new epoch open none of it. A device of\nyours does it as it takes servers' keys off; it's done for your call alone, as the edge hands the keys for it.\n",
-  "inputSchema": {
-   "type": "object",
-   "properties": {}
-  },
-  "annotations": {
-   "readOnlyHint": false,
-   "idempotentHint": false
-  },
-  "_meta": {
-   "app": "encryption"
-  },
-  "outputSchema": {
-   "type": "object",
-   "properties": {
-    "artifacts": {
-     "type": "array",
-     "items": {
-      "type": "object",
-      "properties": {
-       "artifact": {
-        "type": "string"
-       },
-       "epoch": {
-        "type": "integer"
-       },
-       "blobs": {
-        "type": "integer",
-        "description": "How many blobs it encrypted again"
-       }
-      },
-      "required": [
-       "artifact",
-       "epoch",
-       "blobs"
-      ]
-     }
-    }
-   },
-   "required": [
-    "artifacts"
-   ]
-  }
- },
- {
+  {
   "name": "encryption_revoke",
   "description": "Takes a device's copy of your key away, or its asking for one",
   "inputSchema": {

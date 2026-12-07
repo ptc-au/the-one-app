@@ -301,11 +301,7 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         tools.push(Arc::new(::client::events::Device { home: home.clone() }));
         // A native window's inspector, which is this program's own.
         tools.push(Arc::new(native::Inspector));
-        // Handing its person's keys to the servers waiting for them, with the client it opens.
-        let servers = Arc::new(encryption::Servers::default());
-        tools.push(servers.clone());
         let client = Client::open(home, "app", cli::resolvers(), tools).await?;
-        servers.set(&client);
         #[cfg(not(target_os = "android"))]
         device.opened(client.clone());
         remote_shell_client::set(&client);

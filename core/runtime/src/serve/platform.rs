@@ -68,19 +68,6 @@ impl Platform for Given {
         let rt = server.rt.clone();
         async move { rt.spawn(async move { server.given(call).await }).await.map_err(|e| e.to_string())? }.boxed()
     }
-
-    fn codec(
-        &self,
-        _app: &str,
-        subject: &str,
-        caller: Option<&str>,
-        artifact: &str,
-    ) -> Result<crate::database::bucket::Codec, String> {
-        let Some(server) = self.server.get().and_then(Weak::upgrade) else {
-            return Err("the server is stopping".to_string());
-        };
-        server.open_encrypted_sync(artifact, subject, caller)
-    }
 }
 
 /// A refusal, as `failure` in `js/runtime.js` writes one, which the app's code gets as a `RefusedError`.
@@ -604,10 +591,6 @@ impl Server {
                 return Ok((json!({ "name": format!("{subject}/made/{}/{id}", call.app) }), None));
             }
             "open" => return self.blobs_open(call, who).await,
-            "reencrypt" => {
-                let base = self.blob_artifact(call, &artifact);
-                return Ok((self.reencrypt_artifact(&base, who).await?, None));
-            }
             "move" => {
                 let to_path = |p: &str| format!("{}/", p.trim_end_matches('/'));
                 let (from, to) = (
@@ -678,7 +661,6 @@ impl Server {
         let key = args["key"].as_str().unwrap_or_default().to_string();
         let full = self.blob_key(call, &artifact, &key)?;
         let raw_artifacts = call.what.starts_with("artifacts.");
-        let base = if raw_artifacts { String::new() } else { self.blob_artifact(call, &artifact) };
         match what.as_str() {
             "head" | "get" => {
                 let read = tokio::task::spawn_blocking(move || bucket.read(&full))
@@ -688,12 +670,6 @@ impl Server {
                 Ok(match read {
                     None => (Value::Null, None),
                     Some((bytes, etag)) => {
-                        let bytes = if what == "get" && !raw_artifacts {
-                            let codec = self.blob_codec(&base, &key, who).await?;
-                            codec.open(&format!("{base}/{key}"), &bytes).map_err(|e| e.to_string())?
-                        } else {
-                            bytes
-                        };
                         let meta = json!({ "key": key, "size": bytes.len(), "etag": etag.trim_matches('"') });
                         (meta, (what == "get").then(|| bytes.into()))
                     }
@@ -702,12 +678,7 @@ impl Server {
             "put" => {
                 let body = call.body.clone().unwrap_or_default();
                 let size = body.len();
-                let stored: Vec<u8> = if !raw_artifacts {
-                    let codec = self.blob_codec(&base, &key, who).await?;
-                    codec.seal(&format!("{base}/{key}"), &body).map_err(|e| e.to_string())?
-                } else {
-                    body.to_vec()
-                };
+                let stored = body.to_vec();
                 // S3's and R2's etag of a blob put in one request: its MD5.
                 let etag = hex::encode(<md5::Md5 as md5::Digest>::digest(&stored));
                 let only_if = &args["onlyIf"];

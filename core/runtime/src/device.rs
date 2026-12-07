@@ -6,6 +6,8 @@
 //! A command writes what it prints to files, not to a pipe, so one it starts in the background (`nohup … &`,
 //! `start /b …`) doesn't hold the call open and runs on after it. Only where the command itself outlives its timeout
 //! is its process group stopped, and on Windows, which has none, its tree.
+mod blobs;
+
 use crate::bindings::{PlatformAnswer, PlatformCall};
 use client::native::Native;
 use futures::future::BoxFuture;
@@ -30,6 +32,8 @@ pub struct Device {
     pub programs: crate::bindings::program::Programs,
     /// The helpers its apps bring, run as MCP servers over stdio (`env.MCP`).
     pub helpers: client::stdio::Programs,
+    /// The client of the program it's built into, which what its apps ask of their server goes through (`env.BLOBS`).
+    pub client: std::sync::OnceLock<Arc<client::Client>>,
 }
 
 /// A refusal in a person's words, which the app's code gets as a `RefusedError`.
@@ -77,6 +81,7 @@ impl Device {
                     .map(|v| (v, None))
             }),
             what if what.starts_with("program.") => Box::pin(async move { me.programs.answer(&call).await }),
+            what if what.starts_with("blobs.") || what.starts_with("artifacts.") => Box::pin(me.blobs(call)),
             "device.open" => Box::pin(async move { plain(json!(me.open(&call.args)?)) }),
             "mcp.call" => Box::pin(async move { plain(me.helper(&call).await?) }),
             what if ["inspector.", "chrome.", "desktop.", "accessibility."].iter().any(|b| what.starts_with(b)) => {

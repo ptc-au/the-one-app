@@ -122,7 +122,6 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     };
     // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
     // and its meter.
-    let servers = Arc::new(encryption::Servers::default());
     // And the apps' functions that run on this device: where its server asks them, and the ones its own calls run (`runtime::serve::device`).
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     let device = runtime::serve::device::OnDevice::new(&client::home()?, None)?;
@@ -132,8 +131,6 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         // First, as it's asked only what One Core never asks, and Remote Shell's runner would take its names.
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         tools.insert(0, device.tools());
-        // Handing its person's keys to the servers waiting for them, as a computer's app does.
-        tools.push(servers.clone());
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         tools.extend::<[Arc<dyn client::DeviceTools>; 3]>([
             Arc::new(client::load::Load),
@@ -145,7 +142,6 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         Vec::new()
     };
     let client = Client::open(client::home()?, service, resolvers(), tools).await?;
-    servers.set(&client);
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     device.opened(client.clone());
     remote_shell_client::set(&client);

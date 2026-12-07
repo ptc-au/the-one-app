@@ -13,8 +13,6 @@ pub struct Held {
     pub containers: Containers,
     /// Who reaches what, as kept (`reach`).
     pub reach: super::reach::Kept,
-    /// The network's edge key and its signed X-Wing key, cached once read (`/encryption/keys/edge`).
-    pub edge: std::sync::Mutex<Option<(String, String)>>,
     /// The tasks it's running (`tasks`).
     pub tasks: super::tasks::Tasks,
     /// What the network's edge was last told of who's subscribed to the alerts (`subscribed`).
@@ -26,7 +24,6 @@ impl Held {
         Self {
             containers: Containers::new(key, bucket),
             reach: Default::default(),
-            edge: Default::default(),
             tasks: Default::default(),
             told: Default::default(),
         }

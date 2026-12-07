@@ -84,15 +84,7 @@ impl Server {
         let me = self.clone();
         self.rt.spawn_blocking(move || {
             let class = me.served(&id.app).and_then(|s| s.described["app"]["database"].as_str().map(String::from));
-            let codec = match me.codec_for_db(&id.app, &id.key, None) {
-                Ok(codec) => codec,
-                Err(why) => {
-                    eprintln!("{}'s alarm for {} couldn't open its keys: {why}", id.app, id.key);
-                    me.actors.defer_marked(&id, now + AGAIN);
-                    me.ringing.lock().unwrap().remove(&id);
-                    return;
-                }
-            };
+            let codec = crate::database::bucket::Codec::Plain;
             let rung = me.actors.alarm(&id, &codec, now, |_at| {
                 // An app's events are kept by the edge (`events.rs`): an alarm left in the bucket for them rings for nothing.
                 if id.key.starts_with("events/") {

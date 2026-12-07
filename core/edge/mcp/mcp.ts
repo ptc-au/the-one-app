@@ -49,7 +49,6 @@ declare global {
       sleepAfter?(): Promise<number | null>;
       /** Encryption & Vault operations on Sign-In's edge keys (`apps/sign-in/edge/worker.ts`). */
       machine?(): Promise<{ edge: string; x_wing: string }>;
-      keysOpened?(keyed: string, slot: string, server: string, published: string, signed: unknown): Promise<{ sealed: string; unproven?: string; signer?: import("../vault/fetch.ts").Signer } | { error: string }>;
       secretOpened?(sealed: string, server: string, published: string, signed: unknown, owner: string): Promise<{ sealed: string; unproven?: string; signer?: import("../vault/fetch.ts").Signer } | { error: string }>;
       vaultOpened?(artifact: string, field: string, sealed: string, signed: unknown, moving?: boolean): Promise<import("../vault/fetch.ts").OpenedResult>;
       vaultSealed?(artifact: string, field: string, value: string, hosts: string[], made?: number): Promise<string>;

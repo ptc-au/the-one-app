@@ -1,10 +1,9 @@
-// Encryption's tools on Workers (all-Workers step 5), ported from `core/runtime/src/serve/encryption/tools.rs`: who holds
+// Encryption's tools on Workers (all-Workers step 5): who holds
 // which key, who is asking for one, which artifacts are encrypted, and each artifact's choice of machines (`keys/chosen`).
 //
 // This is bookkeeping only. What it keeps is ciphertext (a slot is a key encrypted to one machine's public key, which only
 // that machine opens) and public values (a device's key, an X-Wing public key, a key's check). Nothing here opens a key:
-// opening an artifact's keys for a call (`open_encrypted`), re-encrypting what it encrypts (`encryption_reencrypt`) and a
-// device's handover stay where the key is used. All I/O goes through `deps`, so `tooling/explore` runs this exact code.
+// opening an artifact's keys and what's encrypted with them, and a device's handover, happen on a device, where the key is. All I/O goes through `deps`, so `tooling/explore` runs this exact code.
 
 /** A refusal for what the caller asked, as Rust's `refused()` writes it, which the server hands on as it does its own. */
 export class Failure extends Error {}

@@ -8,7 +8,6 @@ pub mod builds;
 pub mod daemon;
 pub mod deploy;
 pub mod device;
-pub mod encryption;
 pub mod events;
 pub mod images;
 pub mod iroh;
@@ -40,6 +39,7 @@ pub mod workers;
 pub mod writes;
 
 use crate::apps::{Built, Route};
+use crate::database::bucket::Codec;
 use crate::mcp;
 use crate::node::Node;
 use anyhow::{Context, Result};
@@ -290,10 +290,7 @@ impl Server {
         for id in self.actors.held_before() {
             let me = self.clone();
             self.rt.spawn_blocking(move || {
-                let opened = me
-                    .codec_for_db(&id.app, &id.key, None)
-                    .and_then(|codec| me.actors.open(&id, &codec).map_err(|e| e.to_string()));
-                if let Err(why) = opened {
+                if let Err(why) = me.actors.open(&id, &Codec::Plain).map_err(|e| e.to_string()) {
                     eprintln!("{}'s database for {} didn't open again: {why}", id.app, id.key);
                 }
             });

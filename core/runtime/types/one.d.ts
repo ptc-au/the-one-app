@@ -252,12 +252,6 @@ export interface Artifact {
     readonly truncated: boolean;
     readonly cursor?: string;
   }>;
-  /**
-   * Encrypts again with the newest keys, which the network's edge hands for this call of its owner's, each blob of an
-   * encrypted artifact that's encrypted with an older epoch's, where nobody wrote it meanwhile. Gives the newest epoch
-   * and how many it encrypted again; throws `RefusedError` where the artifact isn't encrypted or the edge won't hand them.
-   */
-  reencrypt(): Promise<{ readonly epoch: number; readonly blobs: number }>;
   /** A short-lived presigned URL to download `key`, saved as `filename` if given, valid for `expiresIn` seconds. */
   link(key: string, options?: { readonly filename?: string; readonly expiresIn?: number }): Promise<{ readonly url: string }>;
 }

@@ -65,15 +65,15 @@ pub use client::native::{PlatformAnswer, PlatformCall};
 pub trait Platform: Send + Sync {
     fn call(&self, call: PlatformCall) -> futures::future::BoxFuture<'static, PlatformAnswer>;
 
-    /// The codec for an encrypted database's `artifact`, fetched from the edge for this call.
+    /// The codec for an encrypted database's `artifact`: no server opens one, as no server holds a person's key.
     fn codec(
         &self,
         _app: &str,
         _subject: &str,
         _caller: Option<&str>,
-        _artifact: &str,
+        artifact: &str,
     ) -> Result<crate::database::bucket::Codec, String> {
-        Ok(crate::database::bucket::Codec::Plain)
+        Err(format!("{artifact} is encrypted, and no server holds its keys: a device of its owner's opens it."))
     }
 }
 

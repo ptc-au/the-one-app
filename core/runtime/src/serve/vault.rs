@@ -87,8 +87,8 @@ impl Server {
         self.edge_service("vault", tool, &args, &subject, Some(&caller)).await
     }
 
-    /// Reads values captured from a person's browser by Chrome's `upload`, into a blob encrypted with their Vault's key
-    /// under `<subject>/own/vault/saving/<id>`, then deletes the blob.
+    /// Reads values captured from a person's browser by Chrome's `upload`, into a blob its device encrypted with their Vault's
+    /// key under `<subject>/own/vault/saving/<id>`, which that device opens (no server has the key), then deletes the blob.
     async fn from_browser(
         &self,
         subject: &str,
@@ -119,12 +119,16 @@ impl Server {
         browsing.subject = Some(user);
         browsing.caller["app"] = json!("vault");
         let result = async {
-            self.apps_call("chrome", "upload", upload, &browsing).await?;
+            let uploaded = self.apps_call("chrome", "upload", upload, &browsing).await?;
             let (bucket, at) = (self.config.bucket.clone(), full.clone());
             let raw = tokio::task::spawn_blocking(move || bucket.read(&at)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())?;
             let Some((bytes, _)) = raw else { return Err("The browser sent nothing.".to_string()) };
-            let (codec, _) = self.open_encrypted(&format!("{subject}/made/vault/items"), who).await?;
-            let sent: Value = serde_json::from_slice(&codec.open(&full, &bytes).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+            let device = uploaded["device"].as_str().ok_or_else(|| refused("Chrome didn't say which device its browser is on."))?;
+            let b64 = base64::engine::general_purpose::STANDARD;
+            let asked = json!({ "app": "chrome", "what": "keys.open", "args": { "artifact": artifact, "name": full }, "body": b64.encode(&bytes) });
+            let opened = self.device_call(device, "runtime_op", asked, &browsing, std::time::Duration::from_secs(60)).await?;
+            let plain = b64.decode(opened["body"].as_str().unwrap_or_default()).map_err(|e| e.to_string())?;
+            let sent: Value = serde_json::from_slice(&plain).map_err(|e| e.to_string())?;
             let values: BTreeMap<String, String> = sent["values"]
                 .as_object()
                 .into_iter()

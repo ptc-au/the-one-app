@@ -1,7 +1,6 @@
 //! Encryption's native code in a client: what only a device does. A person's key is made on a device of theirs and never
-//! leaves one unencrypted: it's kept encrypted to each device they let in, and what a server is given of it is one
-//! artifact's keys, encrypted to that server. What a person types that's secret is encrypted on the device for the
-//! servers that open what it's kept in, so nothing that carries a call can read it.
+//! leaves one unencrypted: it's kept encrypted to each device they let in. What a person types that's secret is
+//! encrypted on the device for the servers that open what it's kept in, so nothing that carries a call can read it.
 //!
 //! None of that is a command of its own. A tool says which of its inputs a device fills in, by the input's `format`
 //! in the tool's schema, and whatever calls the tool through a client (an app, the CLI, an agent over MCP) gets
@@ -12,14 +11,13 @@
 //!   with a key from its PRF output and that can't unlock it yet.
 //! - `device-key`: the owner's key, encrypted to the device the input `device` names, whose QR code its person scanned.
 //!
-//! A person's passkey hands the keys of what's encrypted for them to their servers, on the network's sign-in page
-//! (`apps/sign-in/client/passkey.ts`), and so does a device that holds their key, by itself, when a server acting
-//! for them that's waiting for keys asks it (`Servers`). A device hands its person's key to another device only as they
-//! let it in by its QR code (`device-key`), and takes its own copy with the recovery key (`recover`).
+//! A device that holds its person's key derives each artifact's keys from it and opens and seals what's encrypted
+//! there (`artifact_keys`): no server, and not the edge, opens an artifact's keys. A device hands its person's key to
+//! another device only as they let it in by its QR code (`device-key`), and takes its own copy with the recovery key
+//! (`recover`).
 //!
-//! What encryption is made of (`cipher`) is a server's too: the runtime
-//! (`core/runtime`) builds this crate without its feature `client`, which is all of the
-//! above, so a server and a device do the same thing with the same code, and the runtime needs nothing of a client.
+//! What encryption is made of (`cipher`) is a server's too, so a server and a device do the same thing with the same
+//! code.
 
 pub mod cipher;
 #[cfg(feature = "client")]
