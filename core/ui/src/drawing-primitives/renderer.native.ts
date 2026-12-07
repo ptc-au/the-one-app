@@ -5,7 +5,7 @@
 import { createRenderer } from "@solidjs/universal"
 import { dynamicComponent, omit, type Component } from "solid-js"
 import type { Event, Mutations, Type } from "./renderer.ts"
-import { flat, type Styles } from "../styles.ts"
+import { flat, forHost, type Styles } from "../styles.ts"
 
 /** A node as the sandbox keeps it: where it is in the tree, and the handlers the host's events go to, by the event's
  * name (`keydown` for `onKeyDown`). */
@@ -82,7 +82,7 @@ export const { render: mount, effect, memo, createComponent, createElement, crea
     } else if (name === "style") {
       // What each style says, as the host reads it, the last winning. A falsy one is none, as React Native's is, so a
       // page's `cond && look.x` says nothing.
-      mutations.set(node.id, "style", flat(value as Styles).map((style) => style.$style))
+      mutations.set(node.id, "style", flat(value as Styles).flatMap(forHost))
     } else {
       if (name === "aria-modal") (value === "true" || value === true ? modals.add(node.id) : modals.delete(node.id))
       mutations.set(node.id, name as "role", (value ?? null) as never)

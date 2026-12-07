@@ -272,9 +272,23 @@ export type Drawn<T> = T extends string | number ? T & Mark : T extends (...args
 /** A length's negative: a margin, an inset or a move pulling the other way. */
 export const negative = (token: Token<"length">): Pull => ({ token, negative: true })
 
+/** A style from an app built before `styles()` ran as a page runs: the build wrote its id (and a dynamic one's values) in
+ * place of what it says, which is in the app's own `styles.json`, where the host still reads it. Apps built against
+ * the older library run on this one until each is built again, on every network, so this stays until none is. */
+type Built = { readonly $id: string; readonly $dynamic?: unknown; readonly $focused?: readonly string[] }
+
+/** What a host is sent of a style: the entries it says, or an older build's id and values. */
+export const forHost = (style: Styled | Built) => ("$style" in style ? [style.$style] : style.$dynamic ? [style.$id, style.$dynamic] : [style.$id])
+
+/** The properties a style says. */
+export const saysProperties = (style: Styled | Built) => ("$style" in style ? Object.keys(style.$style) : Object.keys(style).filter((key) => !key.startsWith("$")))
+
+/** Whether a style says a property's `focused` state. */
+export const saysFocused = (style: Styled | Built, property: string) => ("$style" in style ? byState(style.$style[property])?.focused !== undefined : !!style.$focused?.includes(property))
+
 /** The styles that apply, in order, as one list: what a list of `Styles` says, its falsy ones left out. */
-export function flat(style: Styles | undefined, into: Styled[] = []): Styled[] {
+export function flat(style: Styles | undefined, into: (Styled | Built)[] = []): (Styled | Built)[] {
   if (Array.isArray(style)) for (const one of style) flat(one, into)
-  else if (style) into.push(style as Styled)
+  else if (style) into.push(style as Styled | Built)
   return into
 }

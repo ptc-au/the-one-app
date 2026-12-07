@@ -287,8 +287,9 @@ export interface Props {
   "aria-controls"?: string
   /** The option the keyboard is on while it stays in what's typed in, by its `id` (WAI-ARIA's combobox). */
   "aria-activedescendant"?: string
-  /** How it's laid out and looks: its styles, the last winning where two say the same property. */
-  style?: Style[]
+  /** How it's laid out and looks: its styles, the last winning where two say the same property. A style from an app built
+   * before styles ran as a page runs is its id (and values) in the app's own `styles.json`, which the host still reads. */
+  style?: readonly unknown[]
   /** `image`: a `data:` address, or a file of the app's own by its path. `frame`: the page it shows, as a `one:` link
    * names it after its scheme. */
   src?: string
