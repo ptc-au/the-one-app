@@ -148,6 +148,11 @@ export async function migrateOld(host: Host, limit: number): Promise<number> {
     }
     const { state: _s, moved: _m, since: _i, as: _a, retry: _r, partly: _p, erasing: _e, why: _w, ...rest } = old as Old & Record<string, unknown>;
     const item: Item = { ...(rest as Item), due: old.at + RETENTION };
+    // A listing that's there (put back from a backup) is kept in the record, for restore.
+    for (const name of item.artifacts.filter((a) => APP.test(a) && item.listings?.[a] === undefined)) {
+      const listed = await host.bucket.read(listingKey(name));
+      if (listed !== null) item.listings = { ...item.listings, [name]: listed };
+    }
     host.transaction((sql) => put(sql, id, item));
     await hide(host, item);
     done++;
@@ -253,6 +258,7 @@ export async function tool(host: Host, name: string, args: Record<string, unknow
     }
     case "expire": {
       // Temporary, with `migrateOld`.
+      if (Array.isArray(args.recover)) host.transaction((sql) => (args.recover as { id: string; record: Item }[]).forEach(({ id, record }) => put(sql, id, record)));
       const left = await migrateOld(host, 3);
       return { purged: await expireAll(host), migrating: left };
     }

@@ -5015,7 +5015,11 @@
   "description": "Purges what was deleted more than 30 days ago, and finishes any move that was cut short. The clock calls it each day",
   "inputSchema": {
    "type": "object",
-   "properties": {}
+   "properties": {
+    "recover": {
+     "type": "array"
+    }
+   }
   },
   "annotations": {
    "idempotentHint": false,
