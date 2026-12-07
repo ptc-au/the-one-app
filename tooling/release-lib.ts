@@ -126,7 +126,7 @@ async function cmdPublishRelease(args: string[]) {
 
   const gh = (ghArgs: string[]) => {
     const ran = Bun.spawnSync(["gh", ...ghArgs], { stderr: "inherit" });
-    if (ran.exitCode !== 0) throw new Error(`gh ${ghArgs.slice(0, 3).join(" ")} failed`);
+    if (ran.exitCode !== 0) throw new Error(`gh ${ghArgs.slice(0, 4).join(" ")} failed`);
     return ran.stdout.toString();
   };
   const api = (...apiArgs: string[]) => gh(["api", ...apiArgs]);
@@ -243,10 +243,9 @@ async function cmdPublishRelease(args: string[]) {
       for (const target of TARGETS) {
         if (!lists[target]) continue;
         const was = lists[target]!.edge;
-        if (!was || count(build) > count(was.build) || was.inputs !== edgeInputs) {
-          lists[target]!.edge = { build, inputs: edgeInputs };
-          changed = true;
-        }
+        if (was && count(was.build) >= count(build)) continue;
+        lists[target]!.edge = { build, inputs: edgeInputs };
+        changed = true;
       }
     }
     if (iosInputsRaw) {
@@ -664,8 +663,8 @@ def ext(name):
 def entitlements(target, out_name, doms):
     prof = (target / "embedded.mobileprovision").read_bytes()
     granted = plistlib.loads(prof[prof.index(b"<?xml"):prof.index(b"</plist>") + 8])["Entitlements"]
-    # The app and its extensions share one keychain group, which holds the device's key (`core/client/src/key.rs`). The
-    # profile's own is a wildcard, which a signature can't hold, and the first group listed is where new items go.
+    # The app and its extensions share one keychain group for the device key (core/client/src/key.rs).
+    # The profile's own is a wildcard, which a signature cannot hold, and the first group listed is where new items go.
     granted["keychain-access-groups"] = [f"{granted['com.apple.developer.team-identifier']}.{identifier}"]
     granted.pop("com.apple.developer.associated-domains", None)
     if doms:
@@ -688,7 +687,7 @@ for eb in (bundle / "PlugIns").glob("*.appex"):
     writeFileSync(pwPath, distPw, { mode: 0o600 });
 
     const rcodeSign = (extra: string[]) => {
-      const p = Bun.spawnSync([rcodesign, "sign", "--p12-file", p12Path, "--p12-password-file", pwPath, ...extra], { stderr: "pipe", stdout: "pipe" });
+      const p = Bun.spawnSync([rcodesign, "-C", "/dev/null", "sign", "--p12-file", p12Path, "--p12-password-file", pwPath, ...extra], { stderr: "pipe", stdout: "pipe" });
       if (p.exitCode !== 0) {
         process.stderr.write(p.stderr.toString());
         throw new Error(`rcodesign failed for ${extra.at(-1)}`);

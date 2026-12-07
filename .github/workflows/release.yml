@@ -474,7 +474,7 @@ jobs:
           chmod +x "$bundle/Contents/MacOS/one"
           printf '%s' "$DEVELOPER_ID_P12" | base64 -d > "$work/dev.p12"
           printf '%s' "$DEVELOPER_ID_P12_PASSWORD" > "$work/dev.pw"
-          "$RUNNER_TEMP/rcodesign" sign --p12-file "$work/dev.p12" --p12-password-file "$work/dev.pw" \
+          "$RUNNER_TEMP/rcodesign" -C /dev/null sign --p12-file "$work/dev.p12" --p12-password-file "$work/dev.pw" \
             --entitlements-xml-path clients/app/macos.entitlements "$bundle" >/dev/null
           cmp -s "$bundle/Contents/_CodeSignature/CodeResources" clients/app/macos/Contents/_CodeSignature/CodeResources || {
             echo "Signed bundle CodeResources differs from clients/app/macos/Contents/_CodeSignature/CodeResources" >&2
@@ -705,10 +705,10 @@ jobs:
           printf '%s' "$DEVELOPER_ID_P12" | base64 -d > "$work/dev.p12"
           printf '%s' "$DEVELOPER_ID_P12_PASSWORD" > "$work/dev.pw"
           printf '%s' "$ASC_API_KEY_P8" > "$work/key.p8"
-          "$RUNNER_TEMP/rcodesign" encode-app-store-connect-api-key -o "$work/key.json" 2dac44a7-07fb-45f2-85a8-e7f63345f838 R49QVKSHMK "$work/key.p8" >/dev/null
+          "$RUNNER_TEMP/rcodesign" -C /dev/null encode-app-store-connect-api-key -o "$work/key.json" 2dac44a7-07fb-45f2-85a8-e7f63345f838 R49QVKSHMK "$work/key.p8" >/dev/null
 
-          sign() { "$RUNNER_TEMP/rcodesign" sign --p12-file "$work/dev.p12" --p12-password-file "$work/dev.pw" "$@" >/dev/null; }
-          notarise() { "$RUNNER_TEMP/rcodesign" notary-submit --api-key-file "$work/key.json" --wait --max-wait-seconds 1800 --staple "$1"; }
+          sign() { "$RUNNER_TEMP/rcodesign" -C /dev/null sign --p12-file "$work/dev.p12" --p12-password-file "$work/dev.pw" "$@" >/dev/null; }
+          notarise() { "$RUNNER_TEMP/rcodesign" -C /dev/null notary-submit --api-key-file "$work/key.json" --wait --max-wait-seconds 1800 --staple "$1"; }
 
           sign --code-signature-flags runtime --entitlements-xml-path clients/app/macos.entitlements "$app"
           notarise "$app"
