@@ -120,13 +120,14 @@ const zone = await resolveZone(at);
 const account = zone.account.id;
 console.log(`Target ${at.origin} (account ${account}, zone ${zone.name}, build ${manifest.version})`);
 
-// Refuse downgrade unless explicitly allowed.
+// Skip if a concurrent release already deployed a newer build (unless explicitly allowing downgrade).
 if (!allowDowngrade && !dryRun) {
   const livePage = await fetch(new URL("/page/update.signed.json", at), { cache: "no-store" })
     .then(async (r) => (r.ok ? (JSON.parse(((await r.json()) as { update: string }).update) as { version?: string }) : null))
     .catch(() => null);
   if (livePage?.version && count(livePage.version) > count(manifest.version)) {
-    throw new Error(`${at.host} is already on newer build ${livePage.version} (this build is ${manifest.version})`);
+    console.log(`Skipping ${at.host}: already on newer build ${livePage.version} (covers ${manifest.version})`);
+    process.exit(0);
   }
 }
 

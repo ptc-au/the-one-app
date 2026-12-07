@@ -353,12 +353,14 @@ jobs:
         with:
           key: windows-client
       - uses: mozilla-actions/sccache-action@v0.0.9
-      - name: Locate DXC, NSIS, and jsign
+      - name: Install DXC, NSIS, and jsign
         run: |
-          dxc_dir=$(find "/c/Program Files (x86)/Windows Kits/10/bin" -name dxc.exe -path '*/x64/*' 2>/dev/null | sort -V | tail -1 | xargs -r dirname)
-          if [[ -n $dxc_dir ]]; then
-            echo "$(cygpath -w "$dxc_dir")" >> "$GITHUB_PATH"
-          fi
+          set -euo pipefail
+          curl -fsSL -o "$RUNNER_TEMP/dxc.zip" "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2609/dxc_2026_09_29.zip"
+          unzip -q "$RUNNER_TEMP/dxc.zip" -d "$RUNNER_TEMP/dxc"
+          dxc_dir=$(find "$RUNNER_TEMP/dxc" -name dxc.exe -path '*/x64/*' | head -1 | xargs dirname)
+          echo "$(cygpath -w "$dxc_dir")" >> "$GITHUB_PATH"
+          "$dxc_dir/dxc.exe" --version
           if [[ -d "/c/Program Files (x86)/NSIS" ]]; then
             echo 'C:\Program Files (x86)\NSIS' >> "$GITHUB_PATH"
           elif ! command -v makensis >/dev/null; then
@@ -417,7 +419,7 @@ jobs:
   build-macos:
     needs: plan
     if: needs.plan.outputs.run_macos == 'true'
-    runs-on: macos-26
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -595,9 +597,9 @@ jobs:
             "${dirs[@]}"
 
   package-mac:
-    needs: [plan, publish-core]
-    if: needs.publish-core.result == 'success' && (needs.plan.outputs.run_macos == 'true' || inputs.force)
-    runs-on: macos-26
+    needs: [plan, build-macos, publish-core]
+    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success' && needs.build-macos.result == 'success'
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
@@ -708,8 +710,8 @@ jobs:
           echo "mac: published $name.dmg, $build"
 
   package-windows:
-    needs: [plan, publish-core]
-    if: needs.publish-core.result == 'success' && (needs.plan.outputs.run_windows == 'true' || inputs.force)
+    needs: [plan, build-windows, publish-core]
+    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success' && needs.build-windows.result == 'success'
     runs-on: windows-latest
     defaults:
       run:
@@ -819,8 +821,8 @@ jobs:
           echo "windows: published $name Setup.exe and $cmd.exe, $build"
 
   package-linux-android:
-    needs: [plan, publish-core]
-    if: needs.publish-core.result == 'success' && (needs.plan.outputs.run_linux == 'true' || needs.plan.outputs.run_android == 'true' || inputs.force)
+    needs: [plan, build-linux, build-android, publish-core]
+    if: always() && needs.plan.result == 'success' && needs.publish-core.result == 'success' && (needs.build-linux.result == 'success' || needs.build-android.result == 'success')
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -922,8 +924,8 @@ jobs:
 
   package-ios:
     needs: [plan, test-rust, build-ios]
-    if: needs.plan.outputs.run_ios == 'true' && needs.build-ios.result == 'success'
-    runs-on: macos-26
+    if: always() && needs.plan.result == 'success' && needs.test-rust.result != 'failure' && needs.test-rust.result != 'cancelled' && needs.build-ios.result == 'success'
+    runs-on: macos-15
     strategy:
       fail-fast: false
       matrix:
@@ -968,7 +970,7 @@ jobs:
 
   record-ios:
     needs: [plan, package-ios]
-    if: needs.plan.outputs.run_ios == 'true' && needs.package-ios.result == 'success'
+    if: always() && needs.plan.result == 'success' && needs.package-ios.result == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
