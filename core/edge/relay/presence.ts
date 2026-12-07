@@ -56,6 +56,18 @@ export class Presence extends DurableObject<Env> {
     return this.env.ADDRESS ?? (await this.ctx.storage.get<string>("network")) ?? null;
   }
 
+  /**
+   * Opens the network's sealed app environment variables (`BACKUPS_*`, `GOOGLE_ACCOUNT_*`, etc.)
+   * stored in this Durable Object, merged with the bucket keys from this Worker's own env.
+   */
+  async environment(): Promise<Record<string, string>> {
+    const who = this.env.WHO;
+    const sealed = (await this.ctx.storage.get<Record<string, string>>("environment sealed")) ?? {};
+    const opened = await Promise.all(Object.entries(sealed).map(async ([name, value]) => [name, await who?.environmentOpened?.(name, value)] as const));
+    const { BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY } = this.env;
+    return { ...Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string")), BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY };
+  }
+
   async ensureMetricAlarm() {
     await this.wake(Date.now() + DEVICES_METRIC);
   }
