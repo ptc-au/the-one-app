@@ -31,6 +31,12 @@ use crate::Client;
 /// How many bytes of a call's answer one frame holds at most, as the edge's frames of a call's body are (`FRAME` in `link.ts`).
 const FRAME: usize = 1024 * 1024;
 
+/// How often it pings the edge down its link, and how many quiet intervals it takes the link for gone: iroh's relay's own
+/// (`PING_INTERVAL`, `core/edge/relay/relay.ts`), since nothing between here and the edge says a socket that went quiet
+/// without closing (a NAT's or a proxy's, which drop one that's idle) is dead, and a call down it would wait forever.
+const PING: Duration = Duration::from_secs(15);
+const QUIET: u32 = 2;
+
 /// How long it waits before it opens its link again, first and at most, as the first wait doubles; a random half of each,
 /// so devices that lost the edge together don't all ask at once.
 const FIRST: Duration = Duration::from_secs(1);
@@ -105,6 +111,15 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
     })?;
     let (mut sink, mut frames) = socket.split();
     let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
+    // What it sends goes on a task of its own, so a socket whose send stalls doesn't stall hearing that it's quiet.
+    let mut writer = tokio::spawn(async move {
+        while let Some(message) = outgoing.recv().await {
+            sink.send(message).await?;
+        }
+        Ok::<(), tokio_tungstenite::tungstenite::Error>(())
+    });
+    let mut pings = tokio::time::interval(PING);
+    let mut heard_at = tokio::time::Instant::now();
     let incoming: Arc<Mutex<HashMap<u64, Incoming>>> = Arc::default();
     let running: Arc<Mutex<HashMap<u64, AbortHandle>>> = Arc::default();
     let relinked = client.relinked.notified();
@@ -112,11 +127,18 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
     let ended = loop {
         tokio::select! {
             _ = &mut relinked => break Ok(Ended::Relinked),
-            sending = outgoing.recv() => match sending {
-                Some(message) => if let Err(why) = sink.send(message).await { break Err(why.into()) },
-                None => break Ok(Ended::Closed),
+            _ = pings.tick() => {
+                if heard_at.elapsed() > PING * QUIET {
+                    break Err(anyhow::anyhow!("the edge said nothing for {} s", (PING * QUIET).as_secs()));
+                }
+                let _ = out.send(Message::text("ping"));
+            }
+            sent = &mut writer => break match sent {
+                Ok(Ok(())) => Ok(Ended::Closed),
+                Ok(Err(why)) => Err(why.into()),
+                Err(why) => Err(why.into()),
             },
-            heard = frames.next() => match heard {
+            heard = frames.next() => match heard.inspect(|frame| if frame.is_ok() { heard_at = tokio::time::Instant::now() }) {
                 Some(Ok(Message::Text(text))) => {
                     let Ok(said) = serde_json::from_str::<Value>(&text) else { continue };
                     let Some(id) = said["id"].as_u64() else { continue };
@@ -149,6 +171,7 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
             },
         }
     };
+    writer.abort();
     // What the edge was still waiting for isn't done: it knows once the socket's gone.
     for (_, call) in running.lock().expect("no call panics").drain() {
         call.abort();
