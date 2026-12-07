@@ -113,7 +113,7 @@ export async function expireAll(host: Host): Promise<string[]> {
   const now = Date.now();
   const purged: string[] = [];
   for (const [id, item] of host.transaction(all)) {
-    if (item.due > now) continue;
+    if (!(item.due <= now)) continue;
     try {
       purged.push(...(await purgeOne(host, id)));
     } catch (error) {
