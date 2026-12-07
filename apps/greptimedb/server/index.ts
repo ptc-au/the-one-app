@@ -2,8 +2,8 @@
 // Iceberg tables in R2 (`opentelemetry_traces`, `opentelemetry_logs`, `opentelemetry_metrics`) and is queried via
 // Cloudflare Basin SQL (`sql`): all of it by the network's owners, and by anyone else as `scope.ts` lets them.
 //
-// Alert rules and state live in this Actor's SQLite Durable Object on Workers; its 1-minute alarm evaluates every rule
-// against Basin SQL, judges candidates through AI Gateway, and emits `greptimedb.alert_firing` / `alert_resolved`.
+// Alert rules and state live in this Actor's SQLite Durable Object on Workers; its alarm evaluates each rule on its
+// window's cadence against Basin SQL, judges candidates through AI Gateway, and emits `greptimedb.alert_firing` / `alert_resolved`.
 import { defineApp, mutation, query, type Database, type Env, type JsonObject } from "one";
 import * as Rules from "./rules.ts";
 import { ENVIRONMENT, Telemetry } from "./telemetry.ts";
@@ -41,6 +41,10 @@ export const app = defineApp({
     "create table alert_candidates (id integer primary key autoincrement, at integer not null, rule text not null, labels text not null, value real, sent integer, kind text, reason text, model text, answers text)",
     "create table alert_settings (id integer primary key, model text)",
     "alter table alert_candidates add column judged integer",
+    "alter table alert_rules add column interval_seconds integer",
+    "alter table alert_rules add column last_evaluated_at integer",
+    "alter table alert_settings add column last_telemetry_at integer",
+    "alter table alert_settings add column last_arriving_check_at integer",
   ],
   // Alerts, as Prometheus's alerting rules fire and resolve them, each once per incident.
   events: [
@@ -77,6 +81,8 @@ export const sql = query({
     required: ["took_ms", "results"],
     properties: {
       took_ms: { type: "integer" },
+      bytes_scanned: { type: "integer" },
+      files_scanned: { type: "integer" },
       results: {
         type: "array",
         items: {
@@ -142,7 +148,7 @@ export const alertRules = query({
 export const setAlertRule = mutation({
   name: "set_alert_rule",
   description:
-    "Adds an alert rule, or changes the one of that name. Its sql is one SELECT on the telemetry (Basin SQL over opentelemetry_traces, opentelemetry_logs, opentelemetry_metrics), run each minute on Workers, whose rows are what's wrong now: each row is an alert by its columns but `value` and `detail`, so keep those to names (a server, an app, a kind of error), never a time or a count; `detail` is text the judge and the event carry. A row that has shown for `for` seconds is a candidate, which a model judges worth sending or not, once; it's over once its row has been gone `keep_firing_for` seconds. The description says what it means and what's normal, which the judge reads",
+    "Adds an alert rule, or changes the one of that name. Its sql is one time-bounded SELECT on the telemetry (Basin SQL over hour-partitioned opentelemetry_traces, opentelemetry_logs, opentelemetry_metrics), evaluated on Workers as often as its window needs (or every `interval` seconds), whose rows are what's wrong now: each row is an alert by its columns but `value` and `detail`, so keep those to names (a server, an app, a kind of error), never a time or a count; `detail` is text the judge and the event carry. A row that has shown for `for` seconds is a candidate, which a model judges worth sending or not, once; it's over once its row has been gone `keep_firing_for` seconds. The description says what it means and what's normal, which the judge reads",
   args: {
     type: "object",
     required: ["name", "sql", "description"],
@@ -151,11 +157,12 @@ export const setAlertRule = mutation({
       sql: { type: "string" },
       for: { type: "integer", minimum: 0, description: "Seconds a row shows before it's a candidate" },
       keep_firing_for: { type: "integer", minimum: 0, description: "Seconds a row is gone before its alert is over" },
+      interval: { type: "integer", minimum: 60, description: "Seconds between evaluations; derived from the SQL's time window when omitted" },
       description: { type: "string", description: "What it means, what's normal, what to look at" },
     },
   },
   returns: { type: "object", required: ["name"], properties: { name: { type: "string" } } },
-  handler: (args, env: Env<"DB">) => Rules.set(env.DB, args),
+  handler: (args, env: Env<"DB">) => actor(env).setRule(args),
 });
 
 export const removeAlertRule = mutation({
@@ -201,8 +208,8 @@ export const setAlertJudge = mutation({
 });
 
 export const evaluate = mutation({
-  description: "Evaluates all alert rules once against R2 Iceberg telemetry (Basin SQL), as the 1-minute alarm on Workers does",
+  description: "Evaluates all alert rules once against R2 Iceberg telemetry (Basin SQL), ignoring per-rule intervals",
   args: { type: "object" },
   returns: { type: "object", properties: { rules: { type: "integer" }, judged: { type: "integer" } } },
-  handler: (_args, env: Env<"DB">) => actor(env).evaluate(),
+  handler: (_args, env: Env<"DB">) => actor(env).evaluate(true),
 });

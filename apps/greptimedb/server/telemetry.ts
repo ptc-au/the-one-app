@@ -1,7 +1,8 @@
 // Telemetry Actor on Workers: answers read-only SQL queries via Cloudflare Basin SQL (`env.TELEMETRY.query`), scopes
-// non-owner reads (`scope.ts`), and evaluates all alert rules every minute on a Durable Object alarm (`rules.ts`).
+// non-owner reads (`scope.ts`), and evaluates alert rules on a Durable Object alarm (`rules.ts`), running each rule
+// only as often as its time window needs.
 import { Actor, RefusedError, type ActorState, type Env } from "one";
-import { evaluate, type QueryResult } from "./rules.ts";
+import * as Rules from "./rules.ts";
 import * as Scope from "./scope.ts";
 
 export const ENVIRONMENT = {} as const;
@@ -35,37 +36,59 @@ export class Telemetry extends Actor<Bindings> {
     return this.#sql(scoped);
   }
 
-  /** Evaluates all alert rules once, including `telemetry not arriving` based on the latest Iceberg span timestamp. */
-  async evaluate() {
-    let arriving: readonly [number, string];
-    let sqlOk = true;
-    try {
-      const res = await this.#sql("SELECT to_unixtime(max(timestamp)) AS latest FROM telemetry.opentelemetry_traces");
-      const raw = res.results[0]?.rows?.[0]?.[0];
-      const latest = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : 0;
-      const minutes = latest > 0 && Number.isFinite(latest) ? Math.max(0, Math.floor((Date.now() / 1000 - latest) / 60)) : 0;
-      this.#failedSince = null;
-      arriving = [minutes, minutes >= 20 ? "No new spans in R2 Iceberg" : ""];
-    } catch (error) {
-      sqlOk = false;
-      const now = Date.now();
-      this.#failedSince ??= now;
-      const minutes = Math.floor((now - this.#failedSince) / 60_000);
-      arriving = [minutes, message(error).slice(0, 300)];
-    }
-    return evaluate(this.ctx.storage, this.env, sqlOk ? (statement) => this.#sql(statement) : null, arriving);
+  /** Creates or updates an alert rule and pulls the DO alarm forward so the new rule runs within a minute. */
+  async setRule(rule: { name: string; sql: string; for?: number; keep_firing_for?: number; interval?: number; description: string }) {
+    const saved = Rules.set(this.ctx.storage, rule);
+    const soon = Date.now() + 60_000;
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || current > soon) await this.ctx.storage.setAlarm(soon);
+    return saved;
   }
 
-  /** Evaluates all alert rules every minute on Workers, with no server needed. */
+  /** Evaluates due alert rules (or all rules when `force` is true), including bounded `telemetry not arriving` checks. */
+  async evaluate(force = false) {
+    const at = Math.floor(Date.now() / 1000);
+    const state = Rules.freshness(this.ctx.storage);
+    const arrivingDue = force || at - (state.lastCheckAt ?? 0) >= (state.activeArriving ? 60 : Rules.ARRIVING_INTERVAL);
+
+    let arriving: readonly [number, string] | null = null;
+    let sqlOk = true;
+    if (arrivingDue) {
+      try {
+        // Bounded to the last 25 minutes so Basin SQL prunes to the current hour partition instead of scanning all history.
+        const res = await this.#sql(
+          "SELECT to_unixtime(max(timestamp)) AS latest FROM telemetry.opentelemetry_traces WHERE timestamp > now() - INTERVAL '25 minutes'",
+        );
+        const raw = res.results[0]?.rows?.[0]?.[0];
+        const latest = typeof raw === "number" ? raw : typeof raw === "string" ? Number(raw) : 0;
+        const valid = latest > 0 && Number.isFinite(latest) ? Math.trunc(latest) : null;
+        Rules.recordFreshness(this.ctx.storage, at, valid);
+        const minutes = valid !== null ? Math.max(0, Math.floor((at - valid) / 60)) : state.lastTelemetryAt ? Math.max(25, Math.floor((at - state.lastTelemetryAt) / 60)) : 25;
+        this.#failedSince = null;
+        arriving = [minutes, minutes >= 20 ? "No new spans in R2 Iceberg" : ""];
+      } catch (error) {
+        sqlOk = false;
+        const nowMs = Date.now();
+        this.#failedSince ??= nowMs;
+        Rules.recordFreshness(this.ctx.storage, at, null);
+        const minutes = Math.floor((nowMs - this.#failedSince) / 60_000);
+        arriving = [minutes, message(error).slice(0, 300)];
+      }
+    }
+    return Rules.evaluate(this.ctx.storage, this.env, sqlOk ? (statement) => this.#sql(statement) : null, arriving, { force });
+  }
+
+  /** Runs due alert rules and sleeps until the earliest rule (or freshness check) is next due (minimum 60 s). */
   override async alarm() {
     try {
-      await this.evaluate();
+      await this.evaluate(false);
     } finally {
-      await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      const nextMs = Math.max(Date.now() + 60_000, Rules.nextDueAt(this.ctx.storage) * 1000);
+      await this.ctx.storage.setAlarm(nextMs);
     }
   }
 
-  async #sql(statement: string): Promise<QueryResult & { took_ms: number }> {
-    return (await this.env.TELEMETRY.query(statement)) as QueryResult & { took_ms: number };
+  async #sql(statement: string): Promise<Rules.QueryResult & { took_ms: number }> {
+    return (await this.env.TELEMETRY.query(statement)) as Rules.QueryResult & { took_ms: number };
   }
 }

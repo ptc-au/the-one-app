@@ -10,14 +10,18 @@ metadata:
 
 The network's telemetry flows from the edge (Logpush), clients and servers through Cloudflare Basin Pipelines into
 Apache Iceberg tables in the network's R2 bucket (`telemetry.opentelemetry_traces`, `telemetry.opentelemetry_logs`,
-`telemetry.opentelemetry_metrics`), with a 60-second pipeline roll (~90 s end-to-end visibility). Queries run via
-Cloudflare Basin SQL on Workers, and alert rules evaluate every minute in a Durable Object alarm — no server or
-GreptimeDB container is needed.
+`telemetry.opentelemetry_metrics`), partitioned by `hour(timestamp)` with a 60-second pipeline roll (~90 s end-to-end
+visibility). Queries run via Cloudflare Basin SQL on Workers, and alert rules evaluate in a Durable Object alarm on each
+rule's window cadence — no server or GreptimeDB container is needed.
 
-    one greptimedb sql --sql "SELECT count(*) FROM opentelemetry_traces"
+    one greptimedb sql --sql "SELECT count(*) FROM opentelemetry_traces WHERE timestamp > now() - INTERVAL '1 hour'"
 
-`ptc greptimedb sql` for PTC's network. The answer is `results`, one per statement, each `columns` and `rows`, and
-`took_ms`. Queries run in Cloudflare Basin SQL (DataFusion, read-only, UTC timestamps):
+`ptc greptimedb sql` for PTC's network. The answer is `results`, one per statement, each `columns` and `rows`, plus
+`took_ms`, `bytes_scanned`, and `files_scanned`. Queries run in Cloudflare Basin SQL (DataFusion, read-only, UTC
+timestamps):
+
+- **Always bound `timestamp`** (`WHERE timestamp > now() - INTERVAL '...'`) on every table reference and join so Basin
+  SQL prunes to the matching hour partitions instead of scanning all history (Basin SQL bills by bytes scanned).
 
 - Bare table names (`opentelemetry_traces`, `opentelemetry_logs`, `opentelemetry_metrics`) are automatically aliased to
   `telemetry.opentelemetry_*`.
@@ -77,7 +81,9 @@ One trace, every span of it in order, across servers, devices and the edge:
 
     SELECT timestamp, duration_nano / 1e6 AS ms, host_name AS host, span_name,
       span_status_message, span_id, parent_span_id
-    FROM opentelemetry_traces WHERE trace_id = '<id>' ORDER BY timestamp
+    FROM opentelemetry_traces
+    WHERE trace_id = '<id>' AND timestamp > now() - INTERVAL '1 day'
+    ORDER BY timestamp
 
 Connected devices over the last hour (emitted each minute by the edge):
 
@@ -131,7 +137,10 @@ now, the threshold in the query, each row an alert by its columns other than `va
 names, never a time or a count; `detail` is text the judge and the event carry).
 
 **For rule authors (changes from GreptimeDB):**
-- Rules run every minute in a Durable Object alarm on Workers (even while PTC's server is asleep).
+- Rules run in a Durable Object alarm on Workers (even while PTC's server is asleep), each evaluated on its window's
+  cadence (`interval`, or derived from its smallest lookback `INTERVAL`: 5m / 15m / 30m / 60m; 60s while an alert is
+  pending/judging). Always bound every table scan and join on `timestamp` and avoid referencing the same table CTE
+  multiple times (DataFusion inlines CTEs, multiplying bytes scanned).
 - Pipeline roll interval is 60 s (~90 s end-to-end), so a new incident shows up ~1.5–2.5 minutes after it starts.
 - Use top-level columns (`host_name`, `one_app`, `one_for`, `one_outcome`, `http_status_code`, `service_version`,
   `event_name`) and `json_get_str(col, 'key')` / `json_get_int(col, 'key')` (plain key names, no `'["..."]'`).

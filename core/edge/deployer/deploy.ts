@@ -633,6 +633,26 @@ const TELEMETRY_SCHEMAS: Record<"traces" | "logs" | "metrics", { binding: string
  */
 async function telemetryPipelines(api: Cloudflare, account: string, bucket: string, token: string): Promise<{ name: string; type: "pipelines"; stream: string }[]> {
   await api.ask(`/accounts/${account}/r2-catalog/${bucket}/enable`, { method: "POST" }).catch(() => {});
+  // Ensure Basin Catalog maintenance credentials, compaction (64 MB target), and snapshot expiration (7d) are active so
+  // small 60 s pipeline files don't pile up into hundreds of uncompacted manifests that inflate Basin SQL scan bytes.
+  const catalog = await api
+    .ask<{ credential_status?: string; maintenance_config?: { compaction?: { state?: string; target_size_mb?: string }; snapshot_expiration?: { state?: string; max_snapshot_age?: string } } }>(`/accounts/${account}/r2-catalog/${bucket}`)
+    .catch(() => null);
+  if (catalog && catalog.credential_status !== "present") {
+    await api.ask(`/accounts/${account}/r2-catalog/${bucket}/credential`, { method: "POST", body: JSON.stringify({ token }) }).catch(() => {});
+  }
+  const mc = catalog?.maintenance_config;
+  if (!mc || mc.compaction?.state !== "enabled" || mc.compaction?.target_size_mb !== "64" || mc.snapshot_expiration?.state !== "enabled" || mc.snapshot_expiration?.max_snapshot_age !== "7d") {
+    await api
+      .ask(`/accounts/${account}/r2-catalog/${bucket}/maintenance-configs`, {
+        method: "POST",
+        body: JSON.stringify({
+          compaction: { state: "enabled", target_size_mb: "64" },
+          snapshot_expiration: { state: "enabled", min_snapshots_to_keep: 5, max_snapshot_age: "7d" },
+        }),
+      })
+      .catch(() => {});
+  }
   const [streams, sinks, pipelines] = await Promise.all([
     api.ask<{ id: string; name: string }[]>(`/accounts/${account}/pipelines/v1/streams`),
     api.ask<{ id: string; name: string }[]>(`/accounts/${account}/pipelines/v1/sinks`),
@@ -677,9 +697,27 @@ async function telemetryPipelines(api: Cloudflare, account: string, bucket: stri
   if (prefix) {
     const tables: Record<string, string> = {};
     for (const spec of Object.values(TELEMETRY_SCHEMAS)) {
-      const info = await fetch(`https://catalog.cloudflarestorage.com/${account}/${bucket}/v1/${prefix}/namespaces/telemetry/tables/${spec.table}`, {
+      const tableUrl = `https://catalog.cloudflarestorage.com/${account}/${bucket}/v1/${prefix}/namespaces/telemetry/tables/${spec.table}`;
+      const info = await fetch(tableUrl, {
         headers: { authorization: `Bearer ${token}` },
-      }).then((r) => (r.ok ? (r.json() as Promise<{ metadata?: { location?: string } }>) : null)).catch(() => null);
+      })
+        .then((r) => (r.ok ? (r.json() as Promise<{ metadata?: { location?: string; "default-spec-id"?: number; snapshots?: unknown[] } }>) : null))
+        .catch(() => null);
+      // Evolve brand-new empty tables from the default day(__ingest_ts) spec to hour(timestamp) so time-bounded queries
+      // prune by hour. Existing tables with snapshots are skipped here because Basin SQL rejects mixed partition specs.
+      if (info?.metadata && info.metadata["default-spec-id"] === 0 && !(info.metadata.snapshots?.length)) {
+        await fetch(tableUrl, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({
+            requirements: [{ type: "assert-default-spec-id", "default-spec-id": 0 }],
+            updates: [
+              { action: "add-spec", spec: { "spec-id": 1, fields: [{ "source-id": 2, "field-id": 1001, name: "timestamp_hour", transform: "hour" }] } },
+              { action: "set-default-spec", "spec-id": -1 },
+            ],
+          }),
+        }).catch(() => {});
+      }
       const loc = info?.metadata?.location;
       if (loc) tables[spec.table] = loc.replace(new RegExp(`^s3://${bucket}/`), "");
     }

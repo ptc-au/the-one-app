@@ -370,6 +370,8 @@ async function runBasinSql(sql: string, account?: string, bucket?: string): Prom
   const started = Date.now();
   const endpoint = `https://api.sql.cloudflarestorage.com/api/v1/accounts/${accountId}/basin-sql/query/${bucketName}`;
   const results: { columns: string[]; rows: unknown[][] }[] = [];
+  let bytesScanned = 0;
+  let filesScanned = 0;
   for (const statement of statements) {
     const response = await fetch(endpoint, {
       method: "POST",
@@ -378,18 +380,24 @@ async function runBasinSql(sql: string, account?: string, bucket?: string): Prom
     });
     const body = (await response.json().catch(() => null)) as {
       success?: boolean;
-      result?: { schema?: { name: string }[]; rows?: Record<string, unknown>[] };
+      result?: {
+        schema?: { name: string }[];
+        rows?: Record<string, unknown>[];
+        metrics?: { bytes_scanned?: number; files_scanned?: number };
+      };
       errors?: { code?: number; message?: string }[];
     } | null;
     if (!response.ok || !body?.success || !body.result) {
       const msg = body?.errors?.map((e) => e.message).filter(Boolean).join("; ") || `Basin SQL answered ${response.status}`;
       return Response.json({ error: msg }, { status: response.status >= 400 && response.status < 500 ? 400 : 502 });
     }
+    bytesScanned += body.result.metrics?.bytes_scanned ?? 0;
+    filesScanned += body.result.metrics?.files_scanned ?? 0;
     const columns = (body.result.schema ?? []).map((c) => c.name);
     const rows = (body.result.rows ?? []).map((r) => columns.map((c) => (c in r ? r[c] : null)));
     results.push({ columns, rows });
   }
-  return Response.json({ took_ms: Date.now() - started, results });
+  return Response.json({ took_ms: Date.now() - started, bytes_scanned: bytesScanned, files_scanned: filesScanned, results });
 }
 
 export default {

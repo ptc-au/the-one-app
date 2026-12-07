@@ -11,13 +11,17 @@ export interface RuleRow {
   sql: string | null;
   for: number;
   keep_firing_for: number;
+  interval: number;
   description: string;
   updated_at?: number;
+  last_evaluated_at?: number | null;
   last_error?: string | null;
 }
 
 export interface QueryResult {
   readonly results: readonly { readonly columns?: readonly string[]; readonly rows?: readonly (readonly unknown[])[] }[];
+  readonly bytes_scanned?: number;
+  readonly files_scanned?: number;
 }
 
 type Sql = (statement: string) => Promise<QueryResult>;
@@ -25,6 +29,37 @@ type Events = Env<"EVENTS" | "NETWORK" | "APPS">;
 
 /** How long candidates are kept, in seconds. */
 const KEPT = 30 * 86_400;
+/** How often `telemetry not arriving` checks Iceberg freshness when healthy, in seconds. */
+export const ARRIVING_INTERVAL = 300;
+/** Minimum evaluation interval in seconds (matches the 60 s pipeline roll interval). */
+const MIN_INTERVAL = 60;
+
+const UNIT_SECONDS: Record<string, number> = {
+  second: 1,
+  minute: 60,
+  hour: 3600,
+  day: 86_400,
+  week: 7 * 86_400,
+};
+
+/**
+ * Derives an evaluation interval (seconds) from the smallest lookback `INTERVAL` in `sql`, ignoring `date_bin`
+ * bucket sizes. Queries with no `INTERVAL` (e.g. synthetic test rules) evaluate every 60 s.
+ */
+export function defaultInterval(sql: string): number {
+  const stripped = sql.replaceAll(/date_bin\s*\(\s*interval\s+'[^']*'/gi, "date_bin(");
+  const matches = [...stripped.matchAll(/interval\s+'(\d+(?:\.\d+)?)\s+(second|minute|hour|day|week)s?'/gi)];
+  if (!matches.length) return MIN_INTERVAL;
+  const shortest = Math.min(...matches.map((m) => Number.parseFloat(m[1]!) * (UNIT_SECONDS[m[2]!.toLowerCase()] ?? 60)));
+  if (!Number.isFinite(shortest)) return 300;
+  if (shortest >= 86_400) return 3600;
+  if (shortest >= 7200) return 1800;
+  if (shortest >= 1800) return 900;
+  return 300;
+}
+
+const dueInterval = (interval: number, alerts: readonly Alert[]) =>
+  alerts.some((a) => a.state === "pending" || a.state === "judging") ? MIN_INTERVAL : Math.max(MIN_INTERVAL, interval);
 
 // The rule no query can be: telemetry not arriving in R2 Iceberg, or Basin SQL failing, for 20 minutes or more.
 const ARRIVING: RuleRow = {
@@ -32,6 +67,7 @@ const ARRIVING: RuleRow = {
   sql: null,
   for: 0,
   keep_firing_for: 1200,
+  interval: ARRIVING_INTERVAL,
   description:
     "The network's telemetry pipeline hasn't committed new spans to R2 Iceberg (or Basin SQL hasn't answered) for 20 minutes or more (value: minutes since the latest span or since SQL failed; detail: why). While telemetry isn't arriving, alert rules can't see fresh data.",
 };
@@ -71,15 +107,21 @@ type Row_ = Record<string, string | number | null | ArrayBuffer>;
 const all = (db: ActorStorage, statement: string, ...bindings: (string | number | null)[]) =>
   db.sql.exec<Row_>(statement, ...bindings).toArray();
 
-const shown = (r: Row_): RuleRow => ({
-  name: r.name as string,
-  sql: r.sql as string,
-  for: r.for_seconds as number,
-  keep_firing_for: r.keep_firing_for as number,
-  description: r.description as string,
-  updated_at: r.updated_at as number,
-  last_error: r.last_error as string | null,
-});
+const shown = (r: Row_): RuleRow => {
+  const sql = r.sql as string;
+  const rawInterval = r.interval_seconds as number | null | undefined;
+  return {
+    name: r.name as string,
+    sql,
+    for: r.for_seconds as number,
+    keep_firing_for: r.keep_firing_for as number,
+    interval: rawInterval != null && rawInterval >= MIN_INTERVAL ? rawInterval : defaultInterval(sql),
+    description: r.description as string,
+    updated_at: r.updated_at as number,
+    last_evaluated_at: (r.last_evaluated_at as number | null | undefined) ?? null,
+    last_error: r.last_error as string | null,
+  };
+};
 
 const alertsOf = (db: ActorStorage, rule: string) =>
   Object.fromEntries(
@@ -109,17 +151,32 @@ export function list(db: ActorStorage) {
 }
 
 /** Adds the rule `name`, or changes it: the alerts it has stay, and are decided on by the rule as it is now. */
-export function set(db: ActorStorage, rule: { name: string; sql: string; for?: number; keep_firing_for?: number; description: string }) {
+export function set(
+  db: ActorStorage,
+  rule: { name: string; sql: string; for?: number; keep_firing_for?: number; interval?: number; description: string },
+) {
   if (rule.name === ARRIVING.name) {
     throw new RefusedError(`"${rule.name}" is GreptimeDB's own rule, which no query can be: give yours another name`);
   }
+  const interval = rule.interval != null ? Math.max(MIN_INTERVAL, Math.round(rule.interval)) : null;
   all(
     db,
-    "insert or replace into alert_rules (name, sql, for_seconds, keep_firing_for, description, updated_at, last_error) values (?, ?, ?, ?, ?, ?, null)",
+    `insert into alert_rules (name, sql, for_seconds, keep_firing_for, interval_seconds, description, updated_at, last_evaluated_at, last_error)
+     values (?, ?, ?, ?, ?, ?, ?, null, null)
+     on conflict(name) do update set
+       sql = excluded.sql,
+       for_seconds = excluded.for_seconds,
+       keep_firing_for = excluded.keep_firing_for,
+       interval_seconds = excluded.interval_seconds,
+       description = excluded.description,
+       updated_at = excluded.updated_at,
+       last_evaluated_at = null,
+       last_error = null`,
     rule.name,
     rule.sql,
     rule.for ?? 0,
     rule.keep_firing_for ?? 0,
+    interval,
     rule.description,
     now(),
   );
@@ -158,8 +215,59 @@ export const judge = (db: ActorStorage) => ({ model: modelOf(db), default_model:
 
 /** Sets which model the judge is, and an empty one back to the default. */
 export function setJudge(db: ActorStorage, model: string) {
-  all(db, "insert or replace into alert_settings (id, model) values (1, ?)", model !== "" ? model : null);
+  all(
+    db,
+    "insert into alert_settings (id, model) values (1, ?) on conflict(id) do update set model = excluded.model",
+    model !== "" ? model : null,
+  );
   return judge(db);
+}
+
+/** Reads and updates persisted freshness timestamps so `telemetry not arriving` stays time-bounded. */
+export function freshness(db: ActorStorage): { lastTelemetryAt: number | null; lastCheckAt: number | null; activeArriving: boolean } {
+  const row = all(db, "select last_telemetry_at, last_arriving_check_at from alert_settings where id = 1")[0];
+  const activeArriving = all(db, "select 1 from alert_instances where rule = ? limit 1", ARRIVING.name).length > 0;
+  return {
+    lastTelemetryAt: (row?.last_telemetry_at as number | null | undefined) ?? null,
+    lastCheckAt: (row?.last_arriving_check_at as number | null | undefined) ?? null,
+    activeArriving,
+  };
+}
+
+export function recordFreshness(db: ActorStorage, checkedAt: number, telemetryAt: number | null) {
+  if (telemetryAt != null) {
+    all(
+      db,
+      `insert into alert_settings (id, last_telemetry_at, last_arriving_check_at) values (1, ?, ?)
+       on conflict(id) do update set last_telemetry_at = excluded.last_telemetry_at, last_arriving_check_at = excluded.last_arriving_check_at`,
+      telemetryAt,
+      checkedAt,
+    );
+  } else {
+    all(
+      db,
+      `insert into alert_settings (id, last_arriving_check_at) values (1, ?)
+       on conflict(id) do update set last_arriving_check_at = excluded.last_arriving_check_at`,
+      checkedAt,
+    );
+  }
+}
+
+/** Earliest unix timestamp (seconds) when any rule or the freshness check is next due. */
+export function nextDueAt(db: ActorStorage): number {
+  const state = freshness(db);
+  const arrivingDue = (state.lastCheckAt ?? 0) + (state.activeArriving ? MIN_INTERVAL : ARRIVING_INTERVAL);
+  const instances = Object.groupBy(
+    all(db, "select rule, alert from alert_instances"),
+    (r) => r.rule as string,
+  );
+  let earliest = arrivingDue;
+  for (const rule of all(db, "select * from alert_rules").map(shown)) {
+    const alerts = (instances[rule.name] ?? []).map((r) => JSON.parse(r.alert as string) as Alert);
+    const due = (rule.last_evaluated_at ?? 0) + dueInterval(rule.interval, alerts);
+    if (due < earliest) earliest = due;
+  }
+  return earliest;
 }
 
 // A query's rows, each `{labels, value, detail}`: every column but `value` and `detail` a label, as text.
@@ -232,34 +340,61 @@ export async function evaluate(
   env: Env<"EVENTS" | "NETWORK" | "APPS">,
   sql: Sql | null,
   arriving: readonly [number, string] | null,
+  options?: { force?: boolean },
 ) {
   // Where the edge can't be told, it's told at the next evaluation.
   await env.EVENTS.subscribed("alert_firing").catch((error) => console.warn(`The edge wasn't told who's subscribed to alerts: ${error?.message ?? error}`));
   const at = now();
-  const rules = sql ? all(db, "select * from alert_rules").map(shown) : [];
+  const force = options?.force ?? false;
+  const instances = Object.groupBy(
+    all(db, "select rule, alert from alert_instances"),
+    (r) => r.rule as string,
+  );
+  const allRules = sql ? all(db, "select * from alert_rules").map(shown) : [];
+  const rules = allRules.filter((rule) => {
+    if (force) return true;
+    const alerts = (instances[rule.name] ?? []).map((r) => JSON.parse(r.alert as string) as Alert);
+    return at - (rule.last_evaluated_at ?? 0) >= dueInterval(rule.interval, alerts);
+  });
   const built: [RuleRow, () => Promise<{ ok: Row[] } | { error: string }>][] = [
     ...rules.map((rule): [RuleRow, () => Promise<{ ok: Row[] } | { error: string }>] => [rule, () => rows(sql!, rule.sql!)]),
     ...(arriving ? [[ARRIVING, async () => ({ ok: arrivingRows(arriving) })] as [RuleRow, () => Promise<{ ok: Row[] }>]] : []),
   ];
-  const lately = sql ? await releases(sql) : [];
+  if (!built.length) return { rules: 0, judged: 0 };
+
   const judging: { rule: RuleRow; key: string; alert: Alert }[] = [];
 
-  // Run rule queries in parallel batches of 6 so all 18 rules complete in ~5 s within a Worker invocation.
+  // Run due rule queries in parallel batches of 6 so evaluations complete quickly within a Worker invocation.
   const answers: ({ ok: Row[] } | { error: string })[] = [];
   for (let i = 0; i < built.length; i += 6) {
     answers.push(...(await Promise.all(built.slice(i, i + 6).map(([, query]) => query()))));
   }
 
+  // Only query recent releases when at least one evaluated rule returned rows or has an alert awaiting a release settle.
+  const needsReleases =
+    sql !== null &&
+    built.some(([rule], i) => {
+      const answer = answers[i]!;
+      if (!("error" in answer) && answer.ok.length > 0) return true;
+      return (instances[rule.name] ?? []).some((r) => {
+        const state = (JSON.parse(r.alert as string) as Alert).state;
+        return state === "pending" || state === "judging";
+      });
+    });
+  const lately = needsReleases ? await releases(sql!) : [];
+
   for (let i = 0; i < built.length; i++) {
     const rule = built[i]![0];
     const answer = answers[i]!;
     if ("error" in answer) {
-      all(db, "update alert_rules set last_error = ? where name = ?", answer.error, rule.name);
+      all(db, "update alert_rules set last_error = ?, last_evaluated_at = ? where name = ?", answer.error, at, rule.name);
       continue;
     }
     const resolved: Alert[] = [];
     db.transactionSync(() => {
-      all(db, "update alert_rules set last_error = null where name = ? and last_error is not null", rule.name);
+      if (rule.sql !== null) {
+        all(db, "update alert_rules set last_error = null, last_evaluated_at = ? where name = ?", at, rule.name);
+      }
       const was = alertsOf(db, rule.name);
       const next = decide(was, answer.ok, rule, at, () => btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(9)))), lately);
       write(db, rule.name, was, next.alerts);
@@ -283,7 +418,7 @@ async function callers(sql: Sql, alert: Alert): Promise<Caller[]> {
   const text = [alert.detail, ...Object.values(alert.labels)].filter((t): t is string => !!t).sort((a, b) => b.length - a.length)[0] ?? "";
   if (text.length < 20) return [];
   const pattern = text.replaceAll("'", "''").replaceAll(/\\|…/g, "").replaceAll("#", "%");
-  const seconds = now() - alert.since + 300;
+  const seconds = Math.min(86_400, Math.max(300, now() - alert.since + 300));
   try {
     const rows = (
       await sql(`SELECT json_get_str(t.span_attributes, 'mcp.client.name') AS client, t.host_name AS host, count(DISTINCT l.trace_id) AS calls
@@ -307,7 +442,7 @@ const BEFORE = 1800;
 // its span ends when the server is ready). Times are minutes from when the candidate began, so a model needn't weigh
 // dates. Empty where none happened, and `null` where the query fails: the judge is then told nothing of it.
 async function took(sql: Sql, alert: Alert): Promise<{ lines: string[]; serversReady: boolean | null } | null> {
-  const seconds = now() - alert.since + BEFORE;
+  const seconds = Math.min(86_400, Math.max(BEFORE, now() - alert.since + BEFORE));
   const at = (t: unknown) => {
     const m = Math.round(((number(t) ?? 0) - alert.since) / 60);
     return m < 0 ? `${-m} min before it began` : m === 0 ? "as it began" : `${m} min after it began`;
@@ -318,7 +453,7 @@ async function took(sql: Sql, alert: Alert): Promise<{ lines: string[]; serversR
   to_unixtime(min(timestamp_end) FILTER (WHERE json_get_str(span_attributes, 'one.update.status') = 'restarting')) AS restarting,
   to_unixtime(min(timestamp_end) FILTER (WHERE json_get_str(span_attributes, 'one.update.status') = 'up_to_date' AND duration_nano > 0)) AS done,
   max(CAST(span_status_message AS VARCHAR)) FILTER (WHERE span_status_code = 'STATUS_CODE_ERROR') AS went_back
-FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp_end > now() - INTERVAL '${seconds} seconds'
+FROM opentelemetry_traces WHERE span_name = 'network update' AND timestamp > now() - INTERVAL '${seconds + 3600} seconds' AND timestamp_end > now() - INTERVAL '${seconds} seconds'
 GROUP BY build ORDER BY published`)
     ).results[0]?.rows ?? [];
     const starts = (
