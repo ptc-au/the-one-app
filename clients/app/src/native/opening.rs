@@ -63,8 +63,7 @@ impl Opening {
                 return;
             }
             let at = sent.duration_since(opening.started).as_millis() as u64;
-            let server = crate::views().ok().and_then(|views| views.client.asking());
-            opening.steps.push((what, at, Some(took), server));
+            opening.steps.push((what, at, Some(took), None));
         });
     }
 

@@ -444,25 +444,7 @@ export default {
       return new Response(null, { status: ok ? 204 : 503 });
     }
     if (pathname === "/telemetry/ingest") {
-      if (request.method !== "POST") return new Response("Method not allowed", { status: 405 });
-      const body = await request.text();
-      const key = await verifiedKey(request, body);
-      const servers = key && env.NETWORK ? await env.NETWORK.servers().catch(() => []) : [];
-      if (!key || !servers.includes(key)) return new Response("Only a server of this network may ingest telemetry", { status: 403 });
-      let payload: PipelineBatch & { otlp?: { signal: string; otlp: string }[]; owner?: string; device?: string | null };
-      try {
-        payload = JSON.parse(body) as typeof payload;
-      } catch {
-        return new Response("What was sent isn't JSON", { status: 400 });
-      }
-      const decoded = payload.otlp?.length ? decodeOtlp(payload.otlp, payload.owner ?? "link", payload.device ?? null) : null;
-      const batch: PipelineBatch = {
-        traces: [...(payload.traces ?? []), ...(decoded?.traces ?? [])],
-        logs: [...(payload.logs ?? []), ...(decoded?.logs ?? [])],
-        metrics: [...(payload.metrics ?? []), ...(decoded?.metrics ?? [])],
-      };
-      await sendToPipelines(batch);
-      return new Response(null, { status: 204 });
+      return new Response("Not found", { status: 404 });
     }
     if (request.method !== "POST" || !(await pushed(request))) return new Response("Only Cloudflare's Logpush says what the Workers did", { status: 403 });
     const body = request.headers.get("content-encoding") === "gzip" ? request.body!.pipeThrough(new DecompressionStream("gzip")) : request.body!;

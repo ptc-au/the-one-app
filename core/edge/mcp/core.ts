@@ -2,7 +2,7 @@
 // open, upload, library_add, library_remove, events_read, agent_files, builds, download, update,
 // apps_snapshot, apps_restore, and the four core services (encryption, vault, permissions, soft-delete).
 import { durable } from "../durable.ts";
-import CORE_TOOLS from "../../runtime/src/serve/tools.json";
+import CORE_TOOLS from "./tools.json";
 import * as bucket from "../bucket.ts";
 import { blob as blobUrl, bucket as s3Client, readBlob } from "../network.ts";
 import { hex } from "../ask.ts";
@@ -579,80 +579,42 @@ async function readJsonBlob(env: Env, key: string): Promise<Json> {
   }
 }
 
-/** `builds`: edge/server/device build inventory, live presence, updater state, and latest releases. */
+/** `builds`: edge and device build inventory, live presence, updater state, and latest releases. */
 async function buildsInfo(env: Env, who: Principal): Promise<Json> {
   if (!who.actor || isLink(who.actor)) throw new Error("Only a person's devices are listed");
   const by = who.actor;
-  const [serversRaw, deviceBlobs] = await Promise.all([readJsonBlob(env, "network/servers"), bucket.list(env, `${by}/devices/`).catch(() => [] as string[])]);
-  const keys = Array.isArray(serversRaw) ? serversRaw.filter((k): k is string => typeof k === "string") : [];
-  const deviceIds = deviceBlobs.map((b) => b.split("/").pop() ?? "").filter(Boolean);
-  const namedKeys = [...deviceIds, ...keys].filter((k) => /^[0-9a-f]{64}$/.test(k)).slice(0, 1000);
+  const deviceBlobs = await bucket.list(env, `${by}/devices/`).catch(() => [] as string[]);
+  const deviceIds = deviceBlobs.map((b) => b.split("/").pop() ?? "").filter((k) => /^[0-9a-f]{64}$/.test(k)).slice(0, 1000);
 
-  const [here, active, updateRaw, latest] = await Promise.all([
-    presence(env, namedKeys).catch(() => ({} as Record<string, Json>)),
-    durable(env.PRESENCE, "network", (p) => p.current()).catch(() => null),
+  const [here, updateRaw, latest] = await Promise.all([
+    presence(env, deviceIds).catch(() => ({} as Record<string, Json>)),
     durable(env.PRESENCE, "network", (p) => p.updated({ status: true })).catch(() => null),
     latestReleases(),
   ]);
 
-  const [servers, devices] = await Promise.all([
-    Promise.all(
-      keys.map(async (key) => {
-        const [buildRaw, nameRaw] = await Promise.all([readJsonBlob(env, `servers/${key}/build`), readJsonBlob(env, `servers/${key}/name`)]);
-        const server: Json = buildRaw && typeof buildRaw === "object" && !Array.isArray(buildRaw) ? { ...buildRaw } : {};
-        const at = here[key] ?? {};
-        for (const field of PRESENCE_FIELDS) {
-          if (at[field] !== undefined && at[field] !== null) server[field] = at[field];
-        }
-        server.server = key;
-        server.name = nameRaw;
-        if (server.connected === false) {
-          const said: Json = { at: server.last_seen ?? null };
-          for (const field of UPDATE_FIELDS) {
-            if (field in server) {
-              said[field] = server[field];
-              delete server[field];
-            }
-          }
-          server.last_said = said;
-        }
-        return server;
-      }),
-    ),
-    Promise.all(
-      deviceBlobs.map(async (blob) => {
-        const info = await readJsonBlob(env, blob);
-        const device = blob.split("/").pop();
-        if (!device || !info || typeof info !== "object" || Array.isArray(info)) return null;
-        const out: Json = { ...info, device };
-        const at = here[device] ?? {};
-        for (const field of ["connected", "last_seen"] as const) {
-          if (at[field] !== undefined && at[field] !== null) out[field] = at[field];
-        }
-        return out;
-      }),
-    ),
-  ]);
-
-  let network: Json = null;
-  if (updateRaw && typeof updateRaw === "object" && !Array.isArray(updateRaw)) {
-    network = { ...(updateRaw as Record<string, unknown>) };
-    const targetBuild = network.serving?.["server-code"] ?? network.build ?? null;
-    network.behind = servers
-      .filter((s) => s.installed === true && s.connected === true && s.build !== targetBuild)
-      .map((s) => s.name);
-  }
+  const devices = await Promise.all(
+    deviceBlobs.map(async (blob) => {
+      const info = await readJsonBlob(env, blob);
+      const device = blob.split("/").pop();
+      if (!device || !info || typeof info !== "object" || Array.isArray(info)) return null;
+      const out: Json = { ...info, device };
+      const at = here[device] ?? {};
+      for (const field of ["connected", "last_seen"] as const) {
+        if (at[field] !== undefined && at[field] !== null) out[field] = at[field];
+      }
+      return out;
+    }),
+  );
 
   return {
     server: "edge",
     build: env.VERSION,
     protocol: SPEAKS,
-    network,
+    network: updateRaw,
     edge: env.VERSION,
     edge_protocol: SPEAKS,
-    active,
     latest,
-    servers,
+    servers: [],
     devices: devices.filter((d): d is Json => d !== null),
     apps: "synced",
     waiting: [],
@@ -663,10 +625,7 @@ async function buildsInfo(env: Env, who: Principal): Promise<Json> {
 function softwareUpdateText(update: Json): string {
   if (!update || typeof update !== "object") return "This network's edge has no updater yet.";
   const version = typeof update.build === "string" ? update.build.split("+")[0] : "";
-  const parts = [update.network_update_status === "up_to_date" ? `Up to date · ${version}` : `Updating… ${update.done} of ${update.of}`];
-  for (const went of Array.isArray(update.went_back) ? update.went_back : []) {
-    parts.push(`${went?.name ?? ""} didn't update: ${went?.why ?? ""}`);
-  }
+  const parts = [update.network_update_status === "up_to_date" ? `Up to date · ${version}` : `Updating…`];
   const edge = update.edge_update;
   if (edge?.status === "needs_setup" && edge?.why) parts.push(`The network's address needs setting up to update itself: ${edge.why}`);
   else if (edge?.status === "failed" && edge?.why) parts.push(`The network's address didn't update: ${edge.why}`);

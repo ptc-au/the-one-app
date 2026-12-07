@@ -41,7 +41,7 @@ export type Step = <T extends Rpc.Serializable<T>>(name: string, run: () => Prom
 /** A Worker of the build, as `edge.js` lists it in `workers.json`: a Worker after the ones it's bound to. */
 interface Built {
   name: string;
-  kind: "logpush" | "part" | "edge" | "server" | "deployer";
+  kind: "logpush" | "part" | "edge" | "deployer";
   tag: string;
   d1: string[];
   /** Whether it has sandboxes' images to copy to the account's registry (`partImages`). */
@@ -63,14 +63,10 @@ interface Plan {
   version: string;
   workers: Built[];
   before: Record<string, Live | null>;
-  /** The release's server runtime and code, which the network server's image is of, tagged by `image`. */
-  server: { build: string; image: string };
 }
 
 /** How long before `until` it starts no step: a step's own time, as `deployer.ts` stops what's left at its end anyway. */
 const MARGIN = 60_000;
-/** The network server's images, one for each server runtime and code of the core's releases (`tooling/server-image`). */
-const IMAGES = { registry: "ghcr.io", repository: "ptc-au/the-one-app/server" };
 /** A Worker's module types, as Wrangler names them by their files (its `rules`). */
 const MODULES: Record<string, string> = { js: "application/javascript+module", mjs: "application/javascript+module", wasm: "application/wasm", txt: "text/plain", md: "text/plain", html: "text/plain", bin: "application/octet-stream" };
 
@@ -124,9 +120,8 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   try {
     for (const worker of workers) {
       if (worker.kind === "deployer") continue;
-      if (worker.kind === "server") await upload(worker).catch(unfinishedBy(unfinished, "The Cloudflare server isn't deployed"));
-      // A part with images as the Cloudflare server has, which GitHub's release has to serve: the network's edge goes on without it.
-      else if (worker.containers) await upload(worker).catch(unfinishedBy(unfinished, `${worker.name} isn't deployed`));
+      // A part with container images that GitHub's release has to serve: the network's edge goes on without it.
+      if (worker.containers) await upload(worker).catch(unfinishedBy(unfinished, `${worker.name} isn't deployed`));
       else await upload(worker);
     }
     const why = await step("check", () => checked(api, plan, at, deployed));
@@ -139,17 +134,13 @@ export async function deploy(deploy: Deploy, step: Step): Promise<{ why?: string
   // to its path at the network's address (`apps/greptimedb/edge/worker.ts`): one job for the account.
   if (workers.some(({ kind }) => kind === "logpush"))
     await timed("logpush", () => logpushed(api, plan, at)).catch(unfinishedBy(unfinished, "The Logpush job isn't made (the network's Cloudflare token needs Account › Logs › Edit)"));
-  // The registry keeps only the images the Cloudflare server's live Worker and the version before it name: those it
-  // pushed for this deploy are named now, and no other deploy runs at once.
-  const server = workers.find(({ kind }) => kind === "server");
-  if (server) await timed("prune registry", () => pruned(api, plan.account.id, server.name, [server.name, `${server.name}-apps`])).catch(unfinishedBy(unfinished, "The account's image registry isn't pruned"));
   for (const part of workers.filter(({ containers }) => containers)) await timed(`prune ${part.name}'s images`, () => pruned(api, plan.account.id, part.name, [part.name])).catch(unfinishedBy(unfinished, `${part.name}'s images aren't pruned`));
   // The network's deployer once the edge is live, as this deploy may be running in it. So a change to this file first
   // runs in the release after its own (6 Dec: a one-time step ran a release late), and a deploy that fails leaves it.
   const deployer = workers.find(({ kind }) => kind === "deployer");
   if (deployer) await upload(deployer).catch(unfinishedBy(unfinished, "The network's deployer isn't deployed"));
   // Those deployed without a binding to a Worker that wasn't there yet, now that it is: on a new account, the parts and
-  // the edge, which are bound to each other, and the edge to the Cloudflare server and the deployer.
+  // the edge, which are bound to each other, and the edge to the deployer.
   for (const name of again) {
     const worker = workers.find((one) => one.name === name)!;
     await timed(`deploy ${name} again`, () => uploaded(deploy, api, plan, worker, [...there()], true)).catch(unfinishedBy(unfinished, `${name} isn't bound to every Worker`));
@@ -225,7 +216,7 @@ async function workflowMade(api: Cloudflare, account: string, { name, class_name
   await api.ask(`/accounts/${account}/workflows/${name}`, { method: "PUT", body: JSON.stringify({ class_name, script_name }) });
 }
 
-/** Reads the build, the account and what's live, checks a deploy may go ahead, and makes the network's tunnels. */
+/** Reads the build, the account and what's live, and checks a deploy may go ahead. */
 async function planned(deploy: Deploy, api: Cloudflare, at: URL): Promise<Plan> {
   // Deployed to the account of the zone the address is on, as Cloudflare says to the token, and nowhere the token can't
   // see the zone: a token taken for another network's once deployed one network's Workers in place of another's (20 Nov).
@@ -245,42 +236,7 @@ async function planned(deploy: Deploy, api: Cloudflare, at: URL): Promise<Plan> 
   if (elsewhere.length) throw new Error(`The edge answers at ${elsewhere.join(", ")}, not ${at.hostname}: nothing was deployed. Remove that name from the edge first to move the network`);
   const account = zone.account.id;
   const before = Object.fromEntries(await Promise.all(built.workers.map(async ({ name }) => [name, await api.live(account, name)] as const)));
-  // A token made before the network's servers ran its tunnels can't make one (PTC's, 2 Dec).
-  await Promise.all(["servers", "relay"].map((kind) => tunnel(api, { id: zone.id, name: zone.name, account }, at, kind))).catch((error: Error) => {
-    throw new Error(`${error.message}. The network's Cloudflare token needs Account › Cloudflare Tunnel › Edit and Zone › DNS › Edit`);
-  });
-  // The runtime of this build's own release, not the latest's: GitHub's latest is the one before until the release is
-  // published (an edge deployed 20 s early kept the earlier build's server image, 6 Dec), and a newer one's after.
-  // The deploy fails until it's listed, and the update tries it again.
-  const tags = [`server-v${built.version}`, `edge-v${built.version}`];
-  const own = (tag: string) => built.releases.replace("/latest/download", `/download/${encodeURIComponent(tag)}`);
-  let listed: Response | undefined;
-  for (const one of tags) if ((listed = await fetch(`${own(one)}/linux-x86_64.json?${Date.now()}`)).ok) break;
-  if (!listed?.ok) throw new Error(`The core's release of ${built.version} isn't listed yet (${listed?.status}), which has the server runtime and code its image is of`);
-  const parts = (await listed.json()) as Record<string, { sha256: string; build: string }>;
-  const [runtime, code] = [parts["server-runtime"], parts["server-code"]];
-  const server = { build: code.build, image: await hex(`${runtime.sha256} ${code.sha256}`) };
-  return { account: zone.account, zone: { id: zone.id, name: zone.name }, version: built.version, workers: built.workers, before, server };
-}
-
-/**
- * One of the network's Cloudflare Tunnels, `kind` (`servers`, which every network server runs a replica of, or `relay`,
- * which the one running the network's relay does: `core/runtime/src/serve/tunnel.rs`), made where there's none,
- * with its hostname beside
- * the address (`<kind>.<zone>` for a network at its zone's apex, else `<its first label>-<kind>.<zone>`), under one label
- * so the zone's certificate covers it. Gives the hostname and the token a connector runs with.
- */
-async function tunnel(api: Cloudflare, zone: { id: string; name: string; account: string }, at: URL, kind: string) {
-  const tunnels = `/accounts/${zone.account}/cfd_tunnel`;
-  const name = `${kind}-${at.hostname}`;
-  const secret = btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32))));
-  const made = (await api.ask(`${tunnels}?name=${name}&is_deleted=false`))[0] ?? (await api.ask(tunnels, { method: "POST", body: JSON.stringify({ name, config_src: "local", tunnel_secret: secret }) }));
-  const host = at.hostname === zone.name ? `${kind}.${zone.name}` : `${at.hostname.split(".")[0]}-${kind}.${zone.name}`;
-  const record = { type: "CNAME", name: host, content: `${made.id}.cfargotunnel.com`, proxied: true };
-  const [kept] = await api.ask(`/zones/${zone.id}/dns_records?name=${host}`);
-  if (!kept) await api.ask(`/zones/${zone.id}/dns_records`, { method: "POST", body: JSON.stringify(record) });
-  else if (kept.content !== record.content || !kept.proxied) await api.ask(`/zones/${zone.id}/dns_records/${kept.id}`, { method: "PUT", body: JSON.stringify(record) });
-  return { host, token: (await api.ask(`${tunnels}/${made.id}/token`)) as string };
+  return { account: zone.account, zone: { id: zone.id, name: zone.name }, version: built.version, workers: built.workers, before };
 }
 
 /**
@@ -301,24 +257,14 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
   let containers: { name: string; class_name: string; images: Record<string, string> }[] | undefined;
   let exports: Record<string, unknown> | undefined;
   if (kind === "edge") {
-    // The network's deployer, which its update deploys the edge from, and the Cloudflare server, which it tells when a
-    // server comes or goes (`relay/presence.ts`), each where it's deployed.
+    // The network's deployer, which its update deploys the edge from, when it's deployed.
     const deployer = plan.workers.find(({ kind }) => kind === "deployer");
-    const server = plan.workers.find(({ kind }) => kind === "server");
-    bindings.durable_objects = [
-      ...(deployer ? [{ name: "DEPLOYER", class_name: "EdgeDeploy", script_name: deployer.name }] : []),
-      ...(server ? [{ name: "SERVER", class_name: "Server", script_name: server.name }] : []),
-    ];
-  }
-  if (kind === "server") {
-    const images = await serverImages(deploy, api, plan, name);
-    containers = images.containers;
-    exports = images.exports;
-    // A new image is a new tag, as is an app's, and the Worker deployed again to take it.
-    tag = (await hex(`${tag} ${JSON.stringify(containers)}`)).slice(0, 24);
+    bindings.durable_objects = [...(deployer ? [{ name: "DEPLOYER", class_name: "EdgeDeploy", script_name: deployer.name }] : [])];
   }
   const pipelineBindings: { name: string; type: "pipelines"; stream: string }[] = [];
+  let lpSecret: string | undefined;
   if (kind === "logpush") {
+    lpSecret = await logpushSecret(api.token, at);
     const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
     if (bucket) {
       const bound = await telemetryPipelines(api, account, bucket, deploy.token);
@@ -326,8 +272,8 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
       vars.ACCOUNT_ID = account;
       vars.TELEMETRY_BUCKET = bucket;
       if (!live) secrets.BASIN_SQL_TOKEN = deploy.token;
-      tag = (await hex(`${tag} ${account} ${bucket} ${JSON.stringify(pipelineBindings)}`)).slice(0, 24);
     }
+    tag = (await hex(`${tag} ${lpSecret.slice(0, 16)} ${account} ${bucket ?? ""} ${JSON.stringify(pipelineBindings)}`)).slice(0, 24);
   }
   // A Worker whose containers have no application yet is deployed again, as below: a Durable Object class has a container
   // only in a version uploaded after its application was made (6 Dec: a new script, the Cloudflare server's, ran with none).
@@ -342,20 +288,13 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
     exports = images.exports;
   }
   exports ??= config.exports;
-  if (kind === "edge" || kind === "server") {
-    // The edge reaches the network's servers at its tunnel's address (`origin.ts`), and the Cloudflare server's container
-    // runs its connectors, with the tunnels' tokens, the same until a tunnel's made again.
-    const [servers, relay] = await Promise.all(["servers", "relay"].map((kind) => tunnel(api, { ...plan.zone, account }, at, kind)));
-    Object.assign(secrets, { TUNNEL_TOKEN: servers.token, RELAY_TOKEN: relay.token });
-    if (kind === "edge") Object.assign(vars, { ADDRESS: at.origin, ORIGIN: `https://${servers.host}`, RELAY_ORIGIN: `https://${relay.host}` });
-    if (kind === "server") vars.ADDRESS = at.origin;
-  }
+  if (kind === "edge") vars.ADDRESS = at.origin;
   if (kind === "deployer") {
     vars.ADDRESS = at.origin;
     // It deploys with this deploy's token, which it's given each time it's deployed.
     secrets.CLOUDFLARE_API_TOKEN = deploy.token;
   }
-  if (kind === "logpush") secrets.LOGPUSH_SECRET = await logpushSecret(api, plan, at);
+  if (kind === "logpush") secrets.LOGPUSH_SECRET = lpSecret!;
   const durable = [...(config.durable_objects?.bindings ?? []), ...(bindings.durable_objects ?? [])];
   const missing = (script?: string) => script !== undefined && script !== name && !there.includes(script);
   const without = durable.some(({ script_name }) => missing(script_name)) || (config.services ?? []).some(({ service }: { service: string }) => missing(service));
@@ -532,17 +471,16 @@ function base64(bytes: Uint8Array) {
   return btoa(binary);
 }
 
-/** What Logpush's job shows to say a request is its own: from the servers' tunnel's token, as the origin secret is (`origin.ts`). */
-async function logpushSecret(api: Cloudflare, plan: Plan, at: URL) {
-  const { token } = await tunnel(api, { ...plan.zone, account: plan.account.id }, at, "servers");
-  return hex(`one-logpush\n${token}`);
+/** Shared bearer token for Cloudflare Logpush, derived from the deploy token and origin. */
+async function logpushSecret(token: string, at: URL) {
+  return hex(`one-logpush\n${token}\n${at.origin}`);
 }
 
 /** Makes the account's Logpush job, or makes it as it should be. */
 async function logpushed(api: Cloudflare, plan: Plan, at: URL) {
   const edge = plan.workers.find(({ kind }) => kind === "edge")!;
   const job = {
-    destination_conf: `${at.origin}/telemetry?header_Authorization=Bearer%20${await logpushSecret(api, plan, at)}`,
+    destination_conf: `${at.origin}/telemetry?header_Authorization=Bearer%20${await logpushSecret(api.token, at)}`,
     enabled: true,
     max_upload_interval_seconds: 60,
     output_options: { output_type: "ndjson", field_names: ["Event", "EventTimestampMs", "EventType", "Exceptions", "Logs", "Outcome", "ScriptName", "Entrypoint", "WallTimeMs"] },
@@ -744,7 +682,7 @@ async function checked(api: Cloudflare, plan: Plan, at: URL, deployed: string[])
     if (!deployed.includes(name)) continue;
     const now = await api.live(account, name);
     const was = plan.before[name];
-    const right = kind === "edge" ? now?.build === plan.version : kind === "server" || kind === "logpush" || now?.tag === tag;
+    const right = kind === "edge" ? now?.build === plan.version : kind === "logpush" || now?.tag === tag;
     if (!now || now.percentage !== 100 || now.version === was?.version || !right) return `Cloudflare says ${name} runs ${now ? `${now.version} at ${now.percentage}%` : "nothing"}, not the build deployed`;
   }
   const edge = plan.workers.find(({ kind }) => kind === "edge")!;
@@ -831,51 +769,6 @@ class Registry {
 }
 
 /**
- * The Cloudflare server's containers, with their images in the account's registry: its own (`server`) is the image of the
- * release's server runtime and code, the network server's image (`tooling/server-image`), copied from GitHub's registry the first time, layer by layer; the
- * apps' (`server/apps.ts`) are those the network's servers built and kept in its bucket. Each by its digest, as a
- * container of Cloudflare's `durable_object` scheduling policy takes no image from another registry.
- */
-async function serverImages(deploy: Deploy, api: Cloudflare, plan: Plan, name: string) {
-  const account = plan.account.id;
-  const { username, password } = await api.ask(`/accounts/${account}/containers/registries/registry.cloudflare.com/credentials`, { method: "POST", body: JSON.stringify({ expiration_minutes: 30, permissions: ["push", "pull"] }) });
-  const authorization = `Basic ${btoa(`${username}:${password}`)}`;
-  const own = new Registry(`https://registry.cloudflare.com/v2/${account}/${name}`, authorization);
-  const tag = `server-${plan.server.image}`;
-  let digest = await own.has(tag);
-  if (!digest) {
-    const pull = (await (await fetch(`https://${IMAGES.registry}/token?scope=repository:${IMAGES.repository}:pull`)).json().catch(() => ({}))) as { token?: string };
-    const published = new Registry(`https://${IMAGES.registry}/v2/${IMAGES.repository}`, `Bearer ${pull.token}`);
-    if (!pull.token || !(await published.has(plan.server.image))) throw new Error(`the image of the release's server (${plan.server.build}) isn't published yet: \`tooling/server-image\` publishes it`);
-    const manifest = await published.manifest(plan.server.image);
-    for (const { digest, size } of [manifest.parsed.config, ...manifest.parsed.layers]) {
-      if (await own.hasBlob(digest)) continue;
-      await own.put(digest, size, async () => {
-        // GitHub's registry answers with where the blob is, which takes no authorization of its own.
-        const asked = await published.ask(`blobs/${digest}`, { redirect: "manual" });
-        const blob = asked.status >= 300 && asked.status < 400 ? await fetch(asked.headers.get("location")!) : asked;
-        if (!blob.ok || !blob.body) throw new Error(`${IMAGES.registry} didn't give the blob ${digest} (${blob.status})`);
-        return blob.body;
-      });
-    }
-    digest = await own.tag(tag, manifest);
-  }
-  const containers: { name: string; class_name: string; images: Record<string, string> }[] = [{ name: "server", class_name: "Server", images: { server: `registry.cloudflare.com/${account}/${name}@${digest}` } }];
-  const exports = { Server: { type: "durable-object", storage: "sqlite", container: "server" }, AppContainer: { type: "durable-object", storage: "sqlite" } as Record<string, string> };
-  // A token that may not read R2 (PTC's, 4 Dec) has no app's container on Cloudflare, and the Cloudflare server all the same.
-  const apps = await appImages(deploy, api, account, new Registry(`https://registry.cloudflare.com/v2/${account}/${name}-apps`, authorization)).catch((error: Error & { status?: number }) => {
-    if (error.status !== 401 && error.status !== 403) throw error;
-    return {};
-  });
-  // The apps' containers once there's an image for them: Cloudflare takes no container without one.
-  if (Object.keys(apps).length) {
-    containers.push({ name: "apps", class_name: "AppContainer", images: apps });
-    exports.AppContainer.container = "apps";
-  }
-  return { containers, exports };
-}
-
-/**
  * A part's containers (`containers` in the config `edge.js` ships), each from the image `tooling/publish-images` published
  * for its folder, copied the first time from GitHub's release to the account's registry, as an OCI archive
  * (`archived`), tagged by what it was built from and named by its digest, as a container of Cloudflare's `durable_object`
@@ -900,37 +793,6 @@ async function partImages(api: Cloudflare, plan: Plan, name: string, wanted: { n
     exports[class_name] = { ...exported[class_name], container };
   }
   return { containers, exports };
-}
-
-/**
- * The apps' container images, each by its name in the Cloudflare server's Worker (`app-<id>`) and its reference in `registry`,
- * where it's copied the first time from the network's bucket, which keeps
- * each as an OCI archive, `containers/<id>.tar`. An image no live Worker names any more goes from the registry
- * after a deploy (`pruned`).
- */
-async function appImages(deploy: Deploy, api: Cloudflare, account: string, registry: Registry) {
-  const bucket = deploy.bucket && new URL(deploy.bucket).pathname.slice(1);
-  if (!bucket) return {};
-  const r2 = `https://api.cloudflare.com/client/v4/accounts/${account}/r2/buckets/${bucket}`;
-  const asked = async (path: string) => {
-    const answer = await fetch(`${r2}${path}`, { headers: { authorization: `Bearer ${api.token}` } });
-    if (!answer.ok) throw Object.assign(new Error(`Cloudflare's R2 API refused ${path.split("?")[0]}: ${answer.status} ${await answer.text()}`), { status: answer.status });
-    return answer;
-  };
-  const images: Record<string, string> = {};
-  let cursor = "";
-  do {
-    const listed = (await (await asked(`/objects?prefix=containers/&per_page=1000${cursor && `&cursor=${cursor}`}`)).json()) as { result: { key: string }[]; result_info?: { cursor?: string } };
-    for (const { key } of listed.result) {
-      const id = /^containers\/([0-9a-f]{64})\.tar$/.exec(key)?.[1];
-      if (!id) continue;
-      const tag = id.slice(0, 16);
-      const digest = (await registry.has(tag)) ?? (await archived(registry, tag, () => asked(`/objects/${key}`).then((answer) => answer.body!)));
-      images[`app-${tag}`] = `${registry.at.replace("https://", "").replace("/v2/", "/")}@${digest}`;
-    }
-    cursor = listed.result_info?.cursor ?? "";
-  } while (cursor);
-  return images;
 }
 
 /**

@@ -31,6 +31,7 @@ export class Job {
   }
 
   #ask(what: string, a: Record<string, unknown> = {}) {
+    if (!this.env.SANDBOXES) throw new Error("the build sandbox isn't bound");
     return this.env.SANDBOXES.ask(SANDBOX, what, { idle: IDLE, ...a }).then((answer) => {
       if (typeof answer.refused === "string") throw new Error(`the sandbox: ${answer.refused}`);
       return answer;
@@ -81,6 +82,7 @@ export class Job {
 
   /** A file of the job's folder, or `null` where it has none. */
   async read(name: string): Promise<Uint8Array | null> {
+    if (!this.env.SANDBOXES) throw new Error("the build sandbox isn't bound");
     const got = await this.env.SANDBOXES.ask(SANDBOX, "read", { path: `${this.folder}/${name}`, limit: LIMIT, idle: IDLE });
     if (typeof got.refused === "string") return /no such file|ENOENT/i.test(got.refused) ? null : fail(got.refused);
     return Uint8Array.fromBase64(got.data);

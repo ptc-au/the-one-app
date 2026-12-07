@@ -1,9 +1,8 @@
 // The network's MCP front door on the edge: answers initialize, server/discover, ping, tools/list, tools/call,
 // tasks/*, resources/list|read, events/list|poll|subscribe|unsubscribe, one/event, and one/built directly on Workers.
-import tools from "../../runtime/src/serve/tools.json";
+import tools from "./tools.json";
 import { durable } from "../durable.ts";
-import { signedBy } from "../ask.ts";
-import { step } from "../origin.ts";
+import { signedBy, step } from "../ask.ts";
 import { build as readBuild } from "../deploy/code.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
@@ -29,6 +28,7 @@ export type Input = {
   signal?: AbortSignal;
   ctx?: ExecutionContext;
   message?: string;
+  web?: boolean;
 };
 
 /** Resolved actor, subject, and `ctx.caller` object for a request. */
@@ -73,7 +73,7 @@ async function principal(input: Input): Promise<Principal | { refused: string } 
   const caller: Json = { kind: "person", user: actor };
   if (device) caller.device = device;
   caller.agent = typeof said === "string" && !["one-app", "one-web", "one-cli"].includes(said);
-  caller.client = { name: said ?? null, web: true, signed: typeof meta?.["one/signed"] === "object" && meta["one/signed"] !== null ? meta["one/signed"] : null };
+  caller.client = { name: said ?? null, web: input.web !== false, signed: typeof meta?.["one/signed"] === "object" && meta["one/signed"] !== null ? meta["one/signed"] : null };
   const xWing = device ? await published(device, meta?.x_wing) : null;
   if (xWing) caller.xWing = xWing;
   return { actor, subject, caller };

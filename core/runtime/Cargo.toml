@@ -1,79 +1,37 @@
 [package]
 name = "runtime"
-description = "Apps' code run in V8: queries, mutations and actors by hash, each call run to its next await on a thread's isolate, its time, randomness and every effect through the bindings in its env, each result recorded so any call can be replayed."
+description = "Device-side QuickJS runtime and bindings for apps running on a user's machine."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
-[features]
-# What runs apps' code in V8 (a server's), which a device's program leaves out: its apps' functions run in QuickJS
-# (`quick`), and V8 has no build for an iPhone's app.
-default = ["v8"]
-v8 = ["dep:deno_core", "dep:deno_error", "dep:deno_web", "dep:deno_webidl", "dep:deno_crypto"]
-
 [dependencies]
 anyhow.workspace = true
-deno_core = { version = "0.413", optional = true }
-deno_error = { version = "=0.7.1", optional = true }
-deno_web = { version = "0.291", optional = true }
-deno_webidl = { version = "0.260", optional = true }
-dotenvy = "0.15"
-deno_crypto = { version = "0.274", optional = true }
 serde = { version = "1", features = ["derive"] }
-serde_bytes = "0.11"
 serde_json.workspace = true
-serde_yaml_ng = "0.10"
 tokio.workspace = true
-ed25519-dalek = "2"
 getrandom = "0.3"
-rusqlite = { version = "0.41", features = ["bundled"] }
 sha2 = "0.10"
 aes-gcm = "0.10"
-# The network's cipher, which an encrypted database's blobs are kept in.
+ed25519-dalek = "2"
+chrono = "0.4"
 encryption = { path = "../encryption" }
 base64 = "0.22"
 hex = "0.4"
-# Comparing a secret in constant time, as `one-origin` is.
-subtle = "2"
-ciborium = "0.2"
-# RFC 8785 canonical JSON, which the runtime-neutral hashes are of.
-serde_json_canonicalizer = "0.3"
-zstd = "0.13"
 swc_common = "28"
 swc_ts_fast_strip = "61"
 ureq = "3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
-dashmap = "6"
 bytes = "1"
 futures = "0.3"
-rusty-s3 = "0.11"
 url = "2"
-# The HTTP its server answers on, each request a future on its runtime.
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
-# A runtime is a client of its network as every device program is: its key, reaching and being reached over iroh
-# (`one/mcp/1`), and what the Vault seals to a device (`src/device.rs`, `src/serve/device.rs`).
-client = { path = "../client", features = ["relay"] }
+client = { path = "../client" }
 iroh.workspace = true
-# `env.CHROME` talks to Chrome over its DevTools Protocol, on a WebSocket.
-# Its own TLS is never used: the server gives it the one iroh reaches the relay with (`presence.rs`).
-tokio-tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 dirs = "7"
 regex = "1"
-croner = "5"
-chrono = "0.4"
-# A folder read or written as a gzipped tar of what's in it, keeping its files' modes and links (`env.FILES`).
 flate2 = "1"
 tar = "0.4"
-# The zip One Core keeps of an app's source (`Store.source_key`), which a server builds the app from.
-zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-# OTLP's messages, which `env.TELEMETRY` records as.
-opentelemetry-proto = { version = "0.33", default-features = false, features = ["gen-tonic-messages", "trace", "logs", "metrics"] }
-prost = "0.14"
-hmac = "0.12"
-md5 = { package = "md-5", version = "0.11" }
 mime_guess = "2"
-# An app's functions on a device run in QuickJS, the engine the renderer runs an app's screens in (`src/quick.rs`), with the
-# Web APIs AWS's LLRT implements on it, from its repo at the release the renderer uses.
 rquickjs = { version = "0.14", features = ["loader", "futures"] }
 futures-lite = "2"
 llrt_buffer = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
@@ -82,51 +40,15 @@ llrt_exceptions = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be1
 llrt_stream_web = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
 llrt_url = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
 llrt_util = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
-# Image and PDF rasterizer for `env.IMAGES`, the crate a Worker's wasm is built from too.
 images = { path = "../images" }
 unicode-normalization = "0.1"
 
-# Stopping a command's whole process group once it runs out of time (`env.SHELL`).
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
-
-# systemd, which restarts a server that's stuck (`src/serve/watchdog.rs`), runs only on Linux.
-[target.'cfg(target_os = "linux")'.dependencies]
-sd-notify = "0.5"
-
-[[bin]]
-name = "serve"
-required-features = ["v8"]
-
-[[bin]]
-name = "explore"
-required-features = ["v8"]
-
-[[bin]]
-name = "data_move"
-required-features = ["v8"]
 
 [dev-dependencies]
 stateright = "0.31"
 
-# What a thread's processes do, checked in every interleaving the engine allows (`checks/scheduler.rs`):
-# `cargo test -p runtime --test scheduler`.
-[[test]]
-name = "scheduler"
-path = "checks/scheduler.rs"
-
-[[test]]
-name = "database_lease"
-path = "checks/database_lease.rs"
-
-[[test]]
-name = "database_timers"
-path = "checks/database_timers.rs"
-
 [[test]]
 name = "fetch_routing"
 path = "checks/fetch_routing.rs"
-
-[[test]]
-name = "code_swap"
-path = "checks/code_swap.rs"

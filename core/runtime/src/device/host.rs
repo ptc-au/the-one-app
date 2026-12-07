@@ -4,7 +4,6 @@
 //! the client of the program it's built into (`client::Client`: the One App, `one` on a server's machine, or
 //! `serve --device`): each app's device functions are tools of the device's own (`DeviceTools`, `<app>_<function>`),
 //! and a function that reaches anything of the network's is placed where that is, and handed on there (`ELSEWHERE`).
-use super::Served;
 use crate::bindings::PlatformCall;
 use crate::device::Device;
 use crate::quick::Quick;
@@ -15,6 +14,33 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Arc, OnceLock, RwLock};
+
+/// Bindings that only a device provides (`one.d.ts`'s `DeviceBinding`).
+const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
+
+/// Loaded app metadata for device-side function execution.
+pub struct Served {
+    pub code: String,
+    pub described: Value,
+    pub bindings: BTreeMap<String, Vec<String>>,
+}
+
+impl Served {
+    pub fn tools(&self) -> impl Iterator<Item = &Value> {
+        self.described["tools"].as_array().into_iter().flatten()
+    }
+
+    pub fn on_device(&self, def: &Value) -> bool {
+        def["placement"] == "device"
+            || (self.uses(def).any(|b| DEVICE_BINDINGS.contains(&b))
+                && self.uses(def).all(|b| DEVICE_BINDINGS.contains(&b) || b == "FETCH" || b == "IMAGES"))
+    }
+
+    fn uses(&self, def: &Value) -> impl Iterator<Item = &str> {
+        let export = def["export"].as_str().unwrap_or_default();
+        self.bindings.get(export).into_iter().flatten().map(String::as_str)
+    }
+}
 
 pub struct OnDevice {
     pub device: Arc<Device>,
@@ -146,21 +172,10 @@ impl OnDevice {
         let entry = built["entry"].as_str().context("no entry")?;
         let bindings: BTreeMap<String, Vec<String>> = serde_json::from_value(built["bindings"].clone())?;
         let described: Value = serde_json::from_str(&self.quick().load(app, files, entry).await?)?;
-        super::crons(app, &described)?;
         Ok(Arc::new(Served {
-            owner: "network".into(),
-            name: app.into(),
             code: built["code"].as_str().unwrap_or_default().into(),
             described,
-            routes: vec![],
             bindings,
-            folder: self.device.folder.join(app),
-            client: None,
-            commit: String::new(),
-            from: Value::Null,
-            trusted: true,
-            listed: Default::default(),
-            repo: Default::default(),
         }))
     }
 

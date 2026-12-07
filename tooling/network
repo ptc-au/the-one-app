@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Starts a whole network on this machine, to build or test with, and says how to use it:
+# Starts a whole local network on this machine (Workers edge + local S3 bucket + emulators, no server or sandbox),
+# builds and deploys the checkout's apps into the bucket, signs in the local client device, and prints READY <address>:
 #
-#     tooling/network <folder> [--standby] [--owner <name>] [--live-edge] [--like one|ptc]
+#     tooling/network <folder> [--owner <name>] [--live-edge]
 #     tooling/network start <folder> [the same flags]
 #     tooling/network stop <folder>
 #     tooling/network restart <folder> [the same flags]
@@ -9,110 +10,37 @@
 #     tooling/network google <folder>
 #     tooling/network allow <folder> <item> <app>
 #     tooling/network device <folder> <name>
-#     tooling/network freeze|unfreeze <folder> [<server>]
 #     tooling/network gap <folder> [<seconds>]
-#
-# `google` installs the Google apps in a running network, signs `owner`, `alice` and `bob` in to the emulated Google
-# its apps reach (`tooling/emulate`: Google, GitHub and AI models are emulators here, so a request to one leaves for
-# it, with no change to an app), and sets up its Chat app, which Agent Board Google Chat Sync maps a channel to. A network
-# that had it run sets it up again by itself each time it starts.
-#
-# `allow` switches a Vault item of the user ONE_AS names (`owner`) on for an app, which the Vault leaves to a person's own
-# screen (an agent asks with `vault_request`, and the person answers on their device): here, as their signed-in browser.
-#
-# `device` signs another device in as `owner`, by the code it shows and `one sign-in approve`, as a person's second one
-# is, and says its home, `<folder>/devices/<name>`: `ONE_HOME=<that> one ...` acts as that device, which holds no key, as
-# a phone that hasn't been given one doesn't. An assistant (`one mcp`) acts as the first client, whose home the start says.
-# What lets one in at `/mcp` by itself is a person's passkey (Allow on its consent page asks for one, `signedInJustNow`).
-#
-# `freeze` stops a server as a machine asleep is, and `unfreeze` lets it go on. `gap` has the edge go away for
-# `seconds`, as a deploy of it does: its connections are reset and a new one is refused, until it's back.
-#
-# `pages` builds again, in the running network's edge, the pages it serves: the web client's, and the sign-in page and
-# every other app's of its own (`core/edge/edge.js`), where they're built as it starts and a change to one took a
-# start again.
-#
-# `start` runs it in the background, as `pg_ctl start -w` does: it returns once the network answers, with a line
-# `READY <address>` and how to use it, or at once with the reason of the first thing that failed and exit status 1.
-# What runs in the background says what it does in `<folder>/network.log`. Started where it's running already, it
-# says `READY` again. `stop` ends all of it and returns once it has, and clears what a kill left behind.
-#
-# It needs what `mise install` and `rustup` install, and on Linux WebKitGTK (`libwebkit2gtk-4.1-dev`), which the
-# app's window is built on.
-#
-# It builds what isn't built (`one` and the runtime's `serve`), then starts the network's server in the folder, which is
-# where everything the network keeps goes but its bucket: each server's home, its edge's, a client's home and the logs.
-# A new network is set up by its first server, the runtime's (`serve --owner`). Apps are built in the edge's sandbox
-# (Cloudflare Containers, `core/edge/deploy/`), which a local network's edge doesn't have, so it runs none: check an app
-# on the live network. Starting again in the same folder carries on with what's there, on the same
-# ports. Without `start`, it runs in the foreground, as `docker compose up` does, and says `READY <address>` once it
-# answers; Ctrl-C stops it. Its PID is in the folder's `pid`, and each server's is in `<folder>/<server>.pid`.
-#
-# It's a network being built, so a client says which user it acts as: ONE_AS=<name> before a command acts as that
-# user, and ONE_SUBJECT=groups/<name> or ONE_SUBJECT=network has it run for a group or the network. Its first owner is
-# the user `owner`, whose device its client is, and `owner`, `alice` and `bob` have their encryption set up on it.
-# Another device signs in at its address by the code it shows, which `one sign-in approve` approves as whoever ONE_AS
-# names.
-#
-# Its edge runs here too (`core/edge/`), as every network has one: its Workers in `wrangler dev`, bundled as they're
-# deployed (`bun edge.js dev`), with a bucket in
-# the machine's S3 store, which every network here shares, in `~/.local/state/one-networks`. Servers keep their blobs in that bucket directly, people sign in at its address, and
-# whoever holds a sharing link has a way in.
-#
-# --standby starts a second server, which takes over when the first stops. Each server is called after its folder,
-#   `server` and `standby`, as two machines would be called what each is.
-# --standby-from <checkout> is --standby, with the second server running that checkout's build (a `git worktree` of an
-#   older commit, or of this one with `core/protocol.json` changed) in place of this one's: a server of another build or
-#   protocol, as a network has while it's updated.
-# --owner <name> starts a network people sign in to instead: that user is its first owner, it says
-#   where they join, with a passkey, and nobody acts as anyone by saying so.
-# --live-edge runs the edge's Workers from their source, which `wrangler dev` builds again as each is saved, to work on
-#   the edge (`core/edge/`, an app's `edge/`) without starting again.
-#
-# --like <one|ptc> also deploys, for the network, every app that live network runs from another repo than this one
-# (`one apps`, `ptc apps`: each app's `from`), at the commit it runs there, fetched with git as whoever runs this is
-# signed in to those repos, and as trusted as there, with none of its data. Then it lists what doesn't run (`NOT
-# RUNNING`) and what couldn't be fetched (`NOT DEPLOYED`): what a change to the platform breaks for apps not in this repo.
-#
-# Where there's no desktop, as under `xvfb-run`, start the app inside `dbus-run-session`: GTK otherwise waits half a
-# minute for a desktop that isn't there.
 set -euo pipefail
-set -m # What's started is a job with a process group of its own, so all of it is stopped at once.
+set -m
 
 root=$(cd "$(dirname "$0")/.." && pwd)
-usage="tooling/network [start|stop|restart|pages|google|allow|device|freeze|unfreeze|gap] <folder> [<server> | <seconds>] [--standby | --standby-from <checkout>] [--owner <name>] [--live-edge] [--like one|ptc]"
+usage="tooling/network [start|stop|restart|pages|google|allow|device|gap] <folder> [<arg>] [--owner <name>] [--live-edge]"
 action=
-case ${1-} in start | stop | restart | pages | google | allow | device | freeze | unfreeze | gap) action=$1 && shift ;; esac
+case ${1-} in start | stop | restart | pages | google | allow | device | gap) action=$1 && shift ;; esac
 original=("$@")
-positional=() standby= standby_from= owner= live=() like=
+positional=() owner= live=()
 while (($#)); do
   case $1 in
-    --standby) standby=yes ;;
-    --standby-from) standby=yes standby_from=$(cd "${2-}" && pwd) && shift ;;
     --owner) owner=${2-} && shift ;;
     --live-edge) live=(--live) ;;
-    --like) like=${2-} && shift ;;
     -*) echo "$usage" >&2 && exit 1 ;;
     *) positional+=("$1") ;;
   esac
   shift
 done
 folder=${positional[0]-} named=${positional[1]-} third=${positional[2]-}
-# People sign in at an address, and a standby is let in by a client, which there is someone's signed-in device.
-[[ -n $folder && ${#positional[@]} -le 3 && (-z $owner || -z $standby) ]] || { echo "$usage" >&2 && exit 1; }
+[[ -n $folder && ${#positional[@]} -le 3 ]] || { echo "$usage" >&2 && exit 1; }
 mkdir -p "$folder"
 folder=$(cd "$folder" && pwd)
-# What a `pg_ctl`-like command runs here is the foreground form, in the background, so it's the one thing there is.
+
 running() { [[ -s $folder/pid ]] && kill -0 "$(cat "$folder/pid")" 2>/dev/null; }
-# systemd's transient scope of a network, named for its folder, holds everything it started, so a stop that finds
-# a PID file left by a `kill -9` can end what was left.
 unit=one-network-$(printf %s "$folder" | cksum | cut -d' ' -f1)
 
 stop() {
   if running; then
     pid=$(cat "$folder/pid")
     kill "$pid"
-    # What's started is stopped by its own handler, which takes a few seconds: waits for the process itself.
     timeout 60 tail -f --pid="$pid" /dev/null || echo "It didn't stop in 60 s: ending what's left of it." >&2
   fi
   command -v systemctl >/dev/null && systemctl --user stop "$unit.scope" 2>/dev/null || true
@@ -126,15 +54,12 @@ start() {
     return 0
   fi
   running && { echo "A network is starting in $folder: $folder/network.log says what it's doing." >&2 && return 1; }
-  # What a `kill -9` of its process left, which holds its ports.
   command -v systemctl >/dev/null && systemctl --user stop "$unit.scope" 2>/dev/null || true
   rm -f "$folder/ready"
   : >"$folder/network.log"
-  # Not a job of its own (`set +m`), so `setsid` doesn't fork and `$!` is the network's own PID.
   set +m
   setsid "$0" "${original[@]}" </dev/null >"$folder/network.log" 2>&1 &
   set -m
-  # It's READY, or its process ends, which says why: the last of what it said, where it stopped.
   if grep -q -m1 '^READY ' <(tail -F --pid=$! -n +1 "$folder/network.log" 2>/dev/null); then
     sed -n '/^READY /,$p' "$folder/network.log"
   else
@@ -142,6 +67,23 @@ start() {
     tail -n 40 "$folder/network.log" >&2
     return 1
   fi
+}
+
+approve_device() {
+  local address=$1 home=$2 one=$3
+  mkdir -p "$home"
+  jq -n --arg address "$address" '{$address}' >"$home/network"
+  ONE_HOME=$home "$one" sign-in devices >"$home/sign-in.log" 2>&1 &
+  local signing=$!
+  local code='[0-9A-Z]{4}-[0-9A-Z]{4}'
+  if grep -q -m1 -E "$code" <(tail -F --pid=$signing -n +1 "$home/sign-in.log"); then
+    local shown
+    shown=$(grep -o -m1 -E "$code" "$home/sign-in.log")
+    curl -fsS -X POST "$address/sign-in/ask" -H "content-type: application/json" \
+      -d "$(jq -nc --arg code "$shown" '{ask:"approve",who:"users/owner",code:$code}')" >/dev/null
+    kill -USR1 "$signing"
+  fi
+  wait "$signing" || { cat "$home/sign-in.log" >&2 && return 1; }
 }
 
 case $action in
@@ -152,7 +94,6 @@ case $action in
     cd "$root/core/edge" && bun edge.js pages --port "$edge_port" && echo "The pages of $folder's edge are built again." && exit 0
     exit 1 ;;
   google)
-    # The network's emulated Google (`tooling/emulate`): its apps installed, its people signed in, its Chat app set up.
     running || { echo "No network is running in $folder." >&2 && exit 1; }
     command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
     cd "$root/tooling/emulate" && exec bun setup.ts "$folder" "$root/target/debug/one" ;;
@@ -163,31 +104,11 @@ case $action in
   device)
     running || { echo "No network is running in $folder." >&2 && exit 1; }
     [[ -n $named ]] || { echo "$usage" >&2 && exit 1; }
-    home=$folder/devices/$named one=$root/target/debug/one
-    mkdir -p "$home"
-    jq '{address}' "$folder/client/network" >"$home/network"
-    ONE_HOME=$home "$one" sign-in devices >"$home/sign-in.log" 2>&1 &
-    signing=$!
-    code='[0-9A-Z]{4}-[0-9A-Z]{4}'
-    grep -q -m1 -E "$code" <(tail -F --pid=$signing -n +1 "$home/sign-in.log") ||
-      { cat "$home/sign-in.log" >&2 && exit 1; }
-    ONE_AS=owner ONE_HOME=$folder/only-server "$one" sign-in approve --code "$(grep -o -m1 -E "$code" "$home/sign-in.log")" >/dev/null
-    kill -USR1 $signing
-    wait $signing || { cat "$home/sign-in.log" >&2 && exit 1; }
+    address=$(jq -r .address "$folder/client/network")
+    home=$folder/devices/$named
+    approve_device "$address" "$home" "$root/target/debug/one"
     echo "$named is a device of owner's: export ONE_HOME=$home" && exit 0 ;;
-  freeze | unfreeze)
-    # A server, `server` if none is named, is made a fault of (`freeze` and `gap`, at the top), as a person's network
-    # meets one: stopped as a machine asleep is, which nothing below gives up on, so only a deadline does.
-    running || { echo "No network is running in $folder." >&2 && exit 1; }
-    server=${named:-server}
-    [[ -s $folder/$server.pid ]] || { echo "$folder has no server called $server." >&2 && exit 1; }
-    case $action in
-      freeze) kill -STOP "$(cat "$folder/$server.pid")" ;;
-      unfreeze) kill -CONT "$(cat "$folder/$server.pid")" ;;
-    esac
-    echo "$server: $action" && exit 0 ;;
   gap)
-    # The edge goes away as a deploy of it makes it: its connections are reset and new ones refused, for `seconds`.
     running || { echo "No network is running in $folder." >&2 && exit 1; }
     echo "${named:-10}" >"$folder/gap" && kill -USR1 "$(cat "$folder/gateway.pid")"
     echo "The edge is gone for ${named:-10} s." && exit 0 ;;
@@ -196,45 +117,30 @@ case $action in
   restart) stop && start && exit 0 || exit 1 ;;
 esac
 
-# Where systemd runs the user's processes, as on a Linux machine many agents share, an agent's own are in a slice
-# weighted far below the renderer's runs, so a network started there, which answers within deadlines as any server does
-# (a database reads its log from the bucket through the edge in 2 s, or is refused: "Sign-In couldn't be reached just
-# now"), got too little of the CPU to meet them. It runs in a slice of its own, beside theirs, as the machine's servers do.
 if command -v systemd-run >/dev/null && ! grep -q /networks.slice/ /proc/self/cgroup; then
   exec systemd-run --user --scope --quiet --slice=networks.slice --unit="$unit" -- "$0" "${original[@]}"
 fi
-# The tools this needs are the ones `mise.toml` names.
 command -v bun >/dev/null || exec mise exec -C "$root" -- "$0" "${original[@]}"
-# A network's servers are Linux's, which `one serve run` runs them on.
-[[ $(uname) == Linux ]] || { echo "A network's servers run on Linux: start one on a Linux machine, and reach it at its address." >&2 && exit 1; }
 
-# As `pg_ctl` does, the folder holds the PID of what's running in it, whatever started it (`setsid` forks, for one).
 if running; then
   echo "A network is already running in $folder: tooling/network stop $folder stops it." >&2 && exit 1
 fi
 rm -f "$folder/ready"
 echo $$ >"$folder/pid"
 started=() names=()
-# Stopped in the order they were started, last first: a server hands its leases on to the bucket as it stops, which the
-# edge it goes through must still answer, or each hand-over waits out its deadline (8 s of every stop).
 stopping() {
   local at
   for ((at = ${#started[@]} - 1; at >= 0; at--)); do
     kill -- "-${started[at]}" 2>/dev/null || true
     wait "${started[at]}" 2>/dev/null || true
   done
-  rm -rf "$sockets" "$folder/pid" "$folder/ready"
+  rm -f "$folder/pid" "$folder/ready"
 }
-# A Unix socket's path is at most 108 bytes (`sun_path`), which a folder inside a worktree's own is over: the server's
-# notifications are heard at one in a short folder of their own.
-sockets=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/network.XXXXXX")
 trap stopping EXIT
 trap exit TERM INT HUP
 one=$root/target/debug/one
 
 say() { echo "[$SECONDS s] $1"; }
-# What a step prints is kept in `setup.log`, and shown only if the step fails, with what to do, as the first thing
-# that fails stops it. `SECONDS` is bash's own clock, which says how long each part of a start took.
 step() {
   local label=$1 dir=$2
   shift 2
@@ -247,76 +153,42 @@ step() {
   }
 }
 : >"$folder/setup.log"
-# Where the build was copied from, which `tooling/copy-build` may have been run for before (a `cargo build` that fails with
-# E0460 is traced to it).
 [[ ! -e $root/target/copied-from ]] || cat "$root/target/copied-from" >>"$folder/setup.log"
 [[ -e $root/target/debug ]] || step "copies the build of a worktree beside this one" "$root" "$root/tooling/copy-build"
-# What's installed or built here depends on none of the rest, so it's all done at once, and the network goes on once
-# every step has.
+
 installing=()
 parallel() {
   step "$@" &
   installing+=($!)
 }
-# The UI library's packages, which the edge builds it with as it starts (`core/edge/edge.js`).
-parallel "installs the UI library's packages" "$root/core/ui" bun install --frozen-lockfile
-# What changed of `one`, and of the runtime's server and the programs beside it.
-parallel "builds one and the runtime" "$root" cargo build -p one -p runtime
-
-# The other checkout's build and dependencies, as this one's are made.
-if [[ -n $standby_from ]]; then
-  (
-    [[ -e $standby_from/target ]] || step "copies the build into the standby's checkout" "$standby_from" "$root/tooling/copy-build"
-    step "builds the standby's checkout" "$standby_from" cargo build -p one -p runtime
-  ) &
-  installing+=($!)
-fi
+parallel "installs and builds the UI library" "$root/core/ui" bash -c 'bun install --frozen-lockfile && bun build.js'
+parallel "builds one" "$root" cargo build -p one
 parallel "installs the edge's packages" "$root/core/edge" bun install --frozen-lockfile
+parallel "installs app build tools" "$root/core/runtime/bundle" bun install --frozen-lockfile --production
+parallel "installs route checker tools" "$root/core/runtime/check" bun install --frozen-lockfile --production
 parallel "installs the emulators' packages" "$root/tooling/emulate" bun install --frozen-lockfile
-# Each app's edge function's packages too, in its own folder, which `bun edge.js dev` copies with them: the ones
-# `tooling/copy-build` copied from a worktree beside this one may be another commit's.
 for edge in "$root"/apps/*/edge/; do parallel "installs the packages of ${edge#"$root/"}" "$edge" bun install --frozen-lockfile; done
 for job in "${installing[@]}"; do wait "$job" || exit 1; done
 
-# Waits for a line in a log that the job just started is still writing. Fails if the job ends without it.
-# GNU's tail follows a file for as long as a process runs, which on a Mac is Homebrew's coreutils' `gtail`.
 tail=$(command -v gtail || command -v tail)
-wait_for() { grep -q -m1 -E "$1" <("$tail" -F --pid="${started[-1]}" -n +1 "$2"); }
-# A port below the ones the OS gives outgoing connections (32768 and up on Linux, 49152 on a Mac), which the edge binds
-# seconds after it's chosen: an ephemeral one was taken by then in 1 start in 15 ("Address already in use").
 free_port() {
   bun -e 'for (;;) try { const server = Bun.serve({ port: 20000 + Math.floor(Math.random() * 12000), fetch: () => new Response() }); console.log(server.port); server.stop(); break } catch {}'
 }
 random() { od -An -tx1 -N"$1" /dev/urandom | tr -d ' \n'; }
-
-# Waits until `$2` answers, however long the process `$1` that serves it takes to start on a busy machine, and stops
-# if that process exits first, saying where its log `$3` is.
 answers() {
   until curl -s -o /dev/null "$2"; do
     kill -0 "$1" 2>/dev/null || { echo "FAILED: it stopped as it started; the end of $3:" >&2 && tail -n 30 "$3" >&2 && exit 1; }
     sleep 1
   done
 }
-# The network's bucket is one of the machine's bucket store: an S3 store (rustfs) that every network started here
-# keeps its bucket in, as an R2 account holds many, started by the first network that needs it and stopped once the
-# last of them has, with its data in a folder of its own. A network's bucket is named in its folder's `edge.env`, made
-# up once, so a new network in a folder used before has a new one; and one whose folder has gone, or names another, is
-# removed. Its edge and its servers are given the store's keys. They're kept with
-# its port, so started again it's at the same address, which a server installed with `one serve on` still reaches.
-[[ ! -d $folder/bucket ]] || { echo "$folder keeps its bucket in the folder, as a network did before it was one of the machine's bucket store's: start it in a new folder." >&2 && exit 1; }
+
+[[ ! -d $folder/bucket ]] || { echo "$folder keeps its bucket in the folder; start in a new folder." >&2 && exit 1; }
 [[ -s $folder/edge.env ]] || (umask 077 && echo "name=network-$(random 8) gateway=$(free_port)" >"$folder/edge.env")
-# The network's address, `gateway`, is the port of `tooling/gateway.ts`, which passes each connection on to the edge, on
-# `edge_port`, so the edge can be made to go away for a while (`tooling/network gap`).
 grep -q edge_port "$folder/edge.env" || echo "edge_port=$(free_port)" >>"$folder/edge.env"
-# The ports the edge reaches its server's origin and the network's relay at, as a deployed network's reaches its
-# tunnels (`core/edge/origin.ts`, `core/edge/relay/relay.ts`), and the tunnels' tokens, which nothing runs here.
-grep -q origin_port "$folder/edge.env" || echo "origin_port=$(free_port) tunnel=$(random 32)" >>"$folder/edge.env"
-grep -q relay_port "$folder/edge.env" || echo "relay_port=$(free_port) relay_tunnel=$(random 32)" >>"$folder/edge.env"
 source "$folder/edge.env"
+
 store=${XDG_STATE_HOME:-$HOME/.local/state}/one-networks
 mkdir -p "$store/networks" "$store/bucket"
-# Each of a network's processes holds this lock, shared, from its start, so the store is stopped once none of any
-# network's is left: what started it waits to hold the lock alone.
 exec {using}>>"$store/using"
 flock -s "$using"
 {
@@ -330,14 +202,9 @@ flock -s "$using"
   [[ -s $store/keys ]] || (umask 077 && echo "access=$(random 8) secret=$(random 24)" >"$store/keys")
   source "$store/keys"
   if ! { [[ -s $store/address ]] && curl -s -o /dev/null "http://$(cat "$store/address")/"; }; then
-    # At the address it had, where its port is still free, so a network started before it was stopped reaches it again.
     port=$(cut -d: -f2 "$store/address" 2>/dev/null || true)
     if [[ -z $port ]] || (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then port=$(free_port); fi
     echo "127.0.0.1:$port" >"$store/address" && rm -f "$store/pid"
-    # A bucket on one folder has nothing to heal from, and nothing here asks what it holds, so its scanner and
-    # healing don't run: they read the folder over and over even when nothing is asked of it, and on a busy machine
-    # their listings time out and start again.
-    # In a scope of its own: in the first network's, its `stop` (`systemctl stop`) would end the store the others use.
     store_unit=one-networks-store-$(printf %s "$store" | cksum | cut -d' ' -f1)
     in_scope=()
     if command -v systemd-run >/dev/null; then
@@ -352,51 +219,40 @@ flock -s "$using"
   fi
 } 9>"$store/lock"
 bucket=$(cat "$store/address")
-# The store isn't this network's child, so a job that ends with it (`tail --pid`) is how the loop at the end hears it's
-# gone. It logs nothing as it's stopped, so the job says what systemd logged for the scope it ran in, as `systemctl status`
-# does: who stopped it (a checkout from before the store had a scope of its own stops it with the network that started
-# it), or the OOM killer.
 store_pid=$(cat "$store/pid")
 store_scope=$(sed -n 's|.*/||p' "/proc/$store_pid/cgroup" 2>/dev/null || true)
 ( "$tail" -f --pid="$store_pid" /dev/null
   [[ -z $store_scope ]] || journalctl --user -u "$store_scope" -n 4 --no-pager >&2 ) &
 started+=($!) names+=(bucket)
 ln -sfn "$store/bucket.log" "$folder/bucket.log"
-# What GreptimeDB's container reaches the store at: a Podman container has no host loopback, so the store listens on
-# the machine's own address too, and answers only a request signed with its keys.
-container_host=$(hostname -I | cut -d' ' -f1)
-# While the edge starts: the first server is the first to use it.
-(cd "$root/core/edge" && ACCESS=$access SECRET=$secret BUCKETS="http://$bucket/$name http://$bucket/$name-greptimedb" exec bun -e '
+
+step "creates the network's bucket" "$root/core/edge" env ACCESS="$access" SECRET="$secret" BUCKETS="http://$bucket/$name http://$bucket/$name-greptimedb" bun -e '
   import { AwsClient } from "aws4fetch";
   const { ACCESS: accessKeyId, SECRET: secretAccessKey, BUCKETS } = process.env;
   const aws = new AwsClient({ accessKeyId, secretAccessKey, service: "s3", region: "auto" });
   for (const bucket of BUCKETS.split(" ")) {
     const response = await aws.fetch(bucket, { method: "PUT" });
     if (!response.ok && response.status !== 409) throw new Error(`the bucket answered ${response.status}`);
-  }') &
-making_bucket=$!
-# `wrangler dev` gives the edge its secrets from the environment.
+  }'
+
+# Build and upload local repo apps directly into the bucket (no build sandbox needed).
+step "builds and deploys local apps into the bucket" "$root" env BUCKET="http://$bucket/$name" ACCESS_KEY_ID="$access" SECRET_ACCESS_KEY="$secret" bun "$root/tooling/local-deploy.ts" "$root"
+
 (cd "$root/core/edge" && BUCKET=http://$bucket/$name ACCESS_KEY_ID=$access SECRET_ACCESS_KEY=$secret \
-  TUNNEL_TOKEN=$tunnel RELAY_TOKEN=$relay_tunnel WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
-  --var "ORIGIN:http://127.0.0.1:$origin_port" --var "RELAY_ORIGIN:http://127.0.0.1:$relay_port" \
+  WRANGLER_SEND_METRICS=false exec bun edge.js dev "${live[@]}" --port "$edge_port" \
   --inspector-port "$(free_port)" --persist-to "$folder/edge") >"$folder/edge.log" 2>&1 &
 started+=($!) names+=(edge)
 edge=$!
 (cd "$root/tooling" && exec bun gateway.ts "$gateway" "$edge_port" "$folder") >"$folder/gateway.log" 2>&1 &
 started+=($!) names+=(gateway)
 echo $! >"$folder/gateway.pid"
-# The outside services its apps reach (Google, GitHub, AI models) are emulators here, started beside the edge, which
-# its server sends their requests to (`outside.json`, `tooling/emulate`).
 rm -f "$folder/outside.json"
 (cd "$root/tooling/emulate" && exec bun start.ts "$folder" "$gateway") >"$folder/emulate.log" 2>&1 &
 started+=($!) names+=(emulate)
 emulate=$!
-# A passkey is for a name, which on one machine is `localhost`.
-at_address=(--address "http://localhost:$gateway")
 
+address="http://localhost:$gateway"
 say "starts the edge"
-# Wrangler says so when its Workers answer, and the gateway when it's listening: each waited for in its log, as
-# the processes that write them are.
 for ready in "$edge edge.log Ready on" "$(cat "$folder/gateway.pid") gateway.log READY"; do
   read -r pid log pattern <<<"$ready"
   grep -q -m1 "$pattern" <("$tail" -F --pid="$pid" -n +1 "$folder/$log") ||
@@ -406,113 +262,31 @@ say "the edge answers"
 grep -q -m1 "^READY " <("$tail" -F --pid="$emulate" -n +1 "$folder/emulate.log") || { cat "$folder/emulate.log" >&2 && exit 1; }
 say "the emulators are running"
 
-# Starts a server, and returns once it's running and the network is set up: a new network's first server sets it up,
-# as the first owner's, with this checkout's apps.
-start() {
-  # The standby of another checkout runs its build.
-  local from=$root program=$one
-  [[ $1 == standby && -n $standby_from ]] && from=$standby_from program=$standby_from/target/debug/one
-  # The first server is the one the edge reaches (`origin_port`), as the one a deployed network's tunnel picks, and
-  # its relay's port, where it runs the network's relay (`relay_port`).
-  local origin=0 relay=0
-  [[ $1 == server ]] && origin=$origin_port relay=$relay_port
-  # Its build is this checkout's runtime, run by `one serve run` from `v8/serve`, as an installed build's is, which
-  # writes its PID, where a fault is made (`freeze` and `gap`, at the top). It's in the home of the `one` on its
-  # machine, `<server>-device`, whose `server/home` is the server's own, and whose record names it.
-  local device=$folder/$1-device build version
-  build=$("$from/tooling/version") version=$("$program" --version | cut -d' ' -f2)
-  mkdir -p "$device/server/builds/$build/v8" "$folder/$1" "$folder/only-$1" "$folder/client"
-  ln -sfn "../../$1" "$device/server/home"
-  jq -n --arg address "${at_address[1]}" '{$address}' >"$device/network"
-  { jq --arg build "$build" --arg program "$version" '.current = {$build, $program}' "$device/server/state.json" ||
-    jq -n --arg build "$build" --arg program "$version" \
-      '{server_membership: "active", server_update_status: "up_to_date", current: {$build, $program}}'; } \
-    2>/dev/null >"$device/server/state.next" && mv "$device/server/state.next" "$device/server/state.json"
-  # It's called what its folder is, as two machines would be, and the client `only-<server>` asks it alone, where it
-  # writes it's reached (`--servers`). The first owner's, a network being built's `owner`, the network is set up for.
-  local serving=(--name "$1" --owner "${owner:-owner}" --owners "users/${owner:-owner}" --servers "$folder/only-$1/servers")
-  [[ -z $owner ]] && serving+=(--development)
-  {
-    echo '#!/usr/bin/env bash'
-    printf 'echo $$ >%q\n' "$folder/$1.pid"
-    printf 'exec %q --runtime %q --ui %q ' "$from/target/debug/serve" "$from/core/runtime" "$from/core/ui/dist"
-    printf '%q ' "${serving[@]}"
-    echo
-  } >"$device/server/builds/$build/v8/serve"
-  chmod +x "$device/server/builds/$build/v8/serve"
-  # A client of the network asks its address which servers to reach.
-  [[ -e $folder/client/network ]] || jq -n --arg address "${at_address[1]}" '{$address}' >"$folder/client/network"
-  # What a live server's env file holds (read by `one serve run` as each build starts, `clients/cli/src/serving/daemon.rs`): the tunnels' tokens and the
-  # bucket's keys, and the apps' keys: the Chat app's service account, a key that only has to be one, since the
-  # emulator lets any signature in, and the Google client, the emulator's.
-  [[ -f $folder/chat-app.json ]] || jq -n --arg key "$(openssl genrsa 2048 2>/dev/null)" \
-    '{type: "service_account", client_email: "chat-app@emulated.iam.gserviceaccount.com", private_key: $key}' >"$folder/chat-app.json"
-  local env=(ONE_HOME="$device" ONE_SUBJECT=network ONE_PROGRAM="$program" ONE_ORIGIN_PORT=$origin ONE_RELAY_PORT=$relay
-    ONE_OUTSIDE="$folder/outside.json" TUNNEL_TOKEN="$tunnel" RELAY_TOKEN="$relay_tunnel"
-    BUCKET="http://$bucket/$name" ACCESS_KEY_ID="$access" SECRET_ACCESS_KEY="$secret"
-    GREPTIMEDB_BUCKET="http://$container_host:${bucket##*:}/$name-greptimedb" GREPTIMEDB_ACCESS_KEY_ID="$access" GREPTIMEDB_SECRET_ACCESS_KEY="$secret"
-    GOOGLE_CHAT_APP_CREDENTIALS="$(cat "$folder/chat-app.json")"
-    GOOGLE_ACCOUNT_CLIENT_ID=emulated.apps.googleusercontent.com GOOGLE_ACCOUNT_CLIENT_SECRET=GOCSPX-emulated)
-  # It's run by `one serve run`, as a machine's system runs an installed one (`clients/cli/src/serving/daemon.rs`), so
-  # what the two say to each other on its input and output is what every live server's start runs. It's running once
-  # `one` tells systemd so (`sd_notify`'s READY=1, which a `Type=notify` unit waits for), heard here as systemd hears
-  # it, on a socket of the network's, in its log.
-    ( { python3 -c "$notified" "$sockets/$1" & } &&
-    exec env "${env[@]}" NOTIFY_SOCKET="$sockets/$1" "$program" serve run) >"$folder/$1.log" 2>&1 &
-  started+=($!) names+=("$1")
-  wait_for "^READY=1" "$folder/$1.log" || { tail -n 30 "$folder/$1.log" >&2 && exit 1; }
-  wait_for "^The network is set up|^The network isn't set up" "$folder/$1.log"
-  ! grep -q -m1 "^The network isn't set up" "$folder/$1.log" || { grep -m1 "^The network isn't set up" "$folder/$1.log" >&2 && exit 1; }
-}
-# What a program systemd runs tells it (`sd_notify`), each message a line.
-notified='
-import socket, sys
-heard = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-heard.bind(sys.argv[1])
-while True:
-    print(heard.recv(4096).decode(), flush=True)
-'
-wait "$making_bucket" || { echo "FAILED: the network's bucket wasn't made" >&2 && exit 1; }
-say "starts the server"
-start server
-say "the server is running"
+mkdir -p "$folder/client"
+[[ -e $folder/client/network ]] || jq -n --arg address "$address" '{$address}' >"$folder/client/network"
 
-# Its client is its first owner's device, signed in at its address by a code as any device is, so it's someone's
-# however it reaches the network: `ONE_AS` says who it acts as to a server alone, and a device whose servers don't
-# answer asks the address for its token. It's approved from a client that asks the server alone, which needs none.
-if [[ -z $owner && $(jq -r .who "$folder/client/network") == null ]]; then
-  jq '{address}' "$folder/client/network" >"$folder/client/network.new" && mv "$folder/client/network.new" "$folder/client/network"
-  ONE_HOME=$folder/client "$one" sign-in devices >"$folder/client.log" 2>&1 &
-  signing=$!
-  code='[0-9A-Z]{4}-[0-9A-Z]{4}'
-  if grep -q -m1 -E "$code" <("$tail" -F --pid=$signing -n +1 "$folder/client.log"); then
-    ONE_AS=owner ONE_HOME=$folder/only-server "$one" sign-in approve --code "$(grep -o -m1 -E "$code" "$folder/client.log")" >/dev/null
-    # It's told it's approved, as a push tells a phone, and asks at once, where it asks every 5 s otherwise.
-    kill -USR1 $signing
-  fi
-  wait $signing || { cat "$folder/client.log" >&2 && exit 1; }
+# Bootstrap first owner in Sign-In D1 and sign in the local client device with no hand edits.
+join_link=
+first_owner="${owner:-owner}"
+owner_reply=$(curl -fsS -X POST "$address/sign-in/ask" -H "content-type: application/json" \
+  -d "$(jq -nc --arg who "users/$first_owner" '{ask:"owner",who:$who}')")
+join_link=$(jq -r '.link // ""' <<<"$owner_reply")
+
+if [[ -z $owner && $(jq -r '.who // ""' "$folder/client/network") == "" ]]; then
+  say "signs in the local client as owner"
+  approve_device "$address" "$folder/client" "$one"
 fi
-# A standby of another checkout joins last, as one of another build does a network whose people already have their keys:
-# one of a protocol the others don't speak can't be handed any (`core/protocol.json`).
-[[ -z $standby || -n $standby_from ]] || start standby
 
-# In a network being built, its people's encryption is set up as each one's first device sets it up: their key is
-# made on the client's device, which holds it from then on, as the app run from that home does, and their Vault is
-# opened by every server, as their passkey would hand it over (`tooling/keys.ts`), once a server has listed it by
-# being asked for it. So the Vault and what's kept encrypted open at once, with no setup screen. A user not set up
-# here is set up as a person is, with Unlock with Passkey.
-ready() {
-  export ONE_AS=$1 ONE_HOME=$folder/client
-  ONE_PROGRAM=$one bun "$root/tooling/keys.ts" setup >/dev/null
-}
-say "sets up its people's encryption"
 if [[ -z $owner ]]; then
+  ready() {
+    export ONE_AS=$1 ONE_HOME=$folder/client
+    ONE_PROGRAM=$one bun "$root/tooling/keys.ts" setup >/dev/null
+  }
   users=(owner alice bob)
-  # Their browser, made last, says it was done: a network started again in its folder has it all.
   if [[ ! -s $folder/browser.json ]]; then
+    say "sets up its people's encryption"
+    readying=()
     for user in "${users[@]}"; do ready "$user" & readying+=($!); done
-    # A browser signed in as its first owner, with no passkey (`one sign-in browser`): Playwright's storage state, which a
-    # test browser loads to open the network's address signed in.
     ONE_AS=owner ONE_HOME=$folder/client "$one" sign-in browser >"$folder/browser.json.new" &
     readying+=($!)
     for job in "${readying[@]}"; do wait "$job"; done
@@ -520,46 +294,14 @@ if [[ -z $owner ]]; then
   fi
 fi
 
-[[ -z $standby_from ]] || start standby
-
-# The apps a live network runs from other repos, at their commits: a repo's commit is fetched by its hash, as `git fetch`
-# does from any remote, into a folder of this network's, which the server reads the app from.
-if [[ -n $like ]]; then
-  say "deploys the apps $like runs from other repos"
-  command -v "$like" >/dev/null || { echo "FAILED: there is no \`$like\` here to list the apps it runs." >&2 && exit 1; }
-  live_apps=$(env -u ONE_HOME -u ONE_AS -u ONE_SUBJECT -u ONE_SERVER "$like" apps | jq -c '.apps[] | select(.for == "network") | {name, from}')
-  mkdir -p "$folder/like"
-  deploying=() failed=()
-  while read -r app <&3; do
-    name=$(jq -r .name <<<"$app")
-    [[ ! -d $root/apps/$name ]] || continue
-    source=$(jq -r .from.source <<<"$app") commit=$(jq -r .from.commit <<<"$app") path=$(jq -r .from.path <<<"$app")
-    repo=$folder/like/$name
-    rm -rf "$repo" && git init -q "$repo" &&
-      git -C "$repo" fetch -q --depth 1 "$source" "$commit" >>"$folder/setup.log" 2>&1 &&
-      git -C "$repo" checkout -q --detach FETCH_HEAD >>"$folder/setup.log" 2>&1 || { failed+=("$name: couldn't fetch ${commit:0:8} of $source, see setup.log") && continue; }
-    ONE_AS=owner ONE_HOME=$folder/only-server ONE_SUBJECT=network "$one" deploy --name "$name" \
-      --from "$(jq -nc --arg source "$repo" --arg commit "$commit" --arg path "$path" '{$source, $commit, $path}')" >/dev/null 2>"$folder/like/$name.log" &
-    deploying+=("$name:$!")
-  done 3<<<"$live_apps"
-  for job in "${deploying[@]}"; do
-    wait "${job#*:}" || failed+=("${job%%:*}: its deploy was refused, see like/${job%%:*}.log")
-  done
-  for line in "${failed[@]}"; do echo "NOT DEPLOYED $line" >&2; done
-  ONE_AS=owner ONE_HOME=$folder/only-server ONE_SUBJECT=network "$one" apps |
-    jq -r '.apps[] | select(.platform.state != "runs") | "NOT RUNNING \(.name): \(.platform.state), \(.platform.why)"' >&2
-fi
-# The emulators begin empty at each start, so a network that had Google set up has it set up again.
 [[ ! -e $folder/google ]] || step "sets its emulated Google up again" "$root/tooling/emulate" bun setup.ts "$folder" "$one"
 say "ready"
-# The program as whoever started this would type it.
 one=${one#"$PWD/"}
-# Said whole at once, so whoever waits for READY has the rest of it with it.
 said=$(
 [[ -z $owner ]] || cat <<SAID
 
-A network is running in $folder, at ${at_address[1]}.
-$(grep -o -m1 "users/$owner joins at.*" "$folder/server.log")
+A network is running in $folder, at $address.
+${join_link:+users/$owner joins at $join_link}
 
 Its client's home is $folder/client, which is nobody's device until they sign in on it:
 
@@ -575,22 +317,21 @@ A network is running in $folder. Its client's home is $folder/client:
 
     export ONE_HOME=$folder/client ONE_AS=owner
     $one                                             opens the app, as the network's first owner
-    $one permissions group --name family               calls a tool
-    ONE_AS=alice $one permissions group --name work    calls one as another user
+    $one apps                                        lists every deployed app
+    $one permissions group --name family             calls a tool
+    ONE_AS=alice $one permissions group --name work  calls one as another user
     $one --help                                      lists every tool
     $one mcp                                         is the same tools as MCP over stdio
 
 ${users[*]} have their encryption set up, with their keys on this client's device.
-$folder/browser.json signs a browser in as owner at ${at_address[1]} (Playwright's storageState).
+$folder/browser.json signs a browser in as owner at $address (Playwright's storageState).
 
-Its address is ${at_address[1]}.
+Its address is $address.
 
 What each part says is in $folder/*.log. tooling/network stop $folder stops it.
 SAID
 )
-printf 'READY %s\n%s\n' "${at_address[1]}" "$said" | tee "$folder/ready"
-# If any of what it started stops, the rest does, saying which, so nobody waits on a network that isn't there.
-# `wait -n` also returns for a job that isn't one of them, so it waits again until one of them is gone.
+printf 'READY %s\n%s\n' "$address" "$said" | tee "$folder/ready"
 while :; do
   wait -n || true
   for at in "${!started[@]}"; do

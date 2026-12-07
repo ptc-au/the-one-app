@@ -2,14 +2,11 @@
   "relay": "relay",
   "ping": "relay",
   "presence": "relay",
-  "network": "network",
-  "presigner": "network",
   "mcp": "mcp",
   "llms.txt": "mcp",
   "skills": "mcp",
   "apps": "mcp",
   "link": "mcp",
   "webhooks": "mcp",
-  "vault": "vault",
-  "encryption": "encryption"
+  "vault": "vault"
 }

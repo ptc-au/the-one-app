@@ -289,12 +289,6 @@ const full = logged({
 await Bun.write(`${built}/edge.jsonc`, JSON.stringify(full, null, 2));
 const edgeConfig = relative(here, `${built}/edge.jsonc`);
 const partConfigs = workers.map(({ part }) => relative(here, `${part}/wrangler.jsonc`));
-// The network's Cloudflare server, a Worker of its own (`server/worker.ts`), only deployed: a local network's servers
-// are its developer's own. Its containers' images are the deploy's to name (`deployer/deploy.ts`).
-const serverWorker = (await import(`${here}/server/wrangler.jsonc`)).default;
-const server = logged({ ...serverWorker, main: relative(built, `${here}/server/${serverWorker.main}`) });
-await Bun.write(`${built}/server.jsonc`, JSON.stringify(server, null, 2));
-const serverConfig = relative(here, `${built}/server.jsonc`);
 // The network's deployer (`deployer/`), which the edge deploys itself from, only deployed.
 const deployerWorker = (await import(`${here}/deployer/wrangler.jsonc`)).default;
 const deployer = logged({ ...deployerWorker, main: relative(built, `${here}/deployer/${deployerWorker.main}`) });
@@ -380,7 +374,7 @@ const ship = async (/** @type {string} */ config, /** @type {any} */ worker, /**
   for (const file of [...new Glob("**/*").scanSync(`${at}/bundle`)].sort()) hash.update(file).update(await Bun.file(`${at}/bundle/${file}`).bytes());
   listed.push({ name: worker.name, kind, tag: hash.digest("hex").slice(0, 24), d1, containers: Boolean(shipped.containers) });
 };
-for (const worker of [...all, [serverConfig, server, "server", built], [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
+for (const worker of [...all, [deployerConfig, deployer, "deployer", built]]) await ship(...worker);
 await Bun.write(`${out}/workers.json`, JSON.stringify({ version, releases: RELEASES, workers: listed }, null, 2));
 if (what === "build") process.exit(0);
 

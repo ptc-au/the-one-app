@@ -5,9 +5,8 @@
 // than one owner lists a name, the broadest is the one: the network's, a group's, then a user's (`listed.rs`).
 import { DurableObject } from "cloudflare:workers";
 import { unzipSync } from "fflate";
-import CORE_TOOLS from "../../runtime/src/serve/tools.json";
+import CORE_TOOLS from "../mcp/tools.json";
 import { list, read as readBucket } from "../bucket.ts";
-import { readBlob } from "../network.ts";
 import { build, kept, listing, type Listing } from "./code.ts";
 import { describe } from "../actor/actor.ts";
 import type { Route } from "../mcp/shape.ts";
@@ -65,7 +64,6 @@ const skillFile = (path: string) => path === "SKILL.md" || path.startsWith("skil
 export class Deploy extends DurableObject<Env> {
   #refreshing?: Promise<Indexed[]>;
   #fresh?: { at: number; rows: Indexed[] };
-  #onWorkers?: { at: number; names: string[] };
   /** Serializes sandbox builds inside this Durable Object instead of module scope. */
   #turn: Promise<unknown> = Promise.resolve();
 
@@ -117,10 +115,8 @@ export class Deploy extends DurableObject<Env> {
     return this.#refreshing;
   }
 
-  /** A deploy, or a move to Workers, changed what the bucket lists: it's read again at the next ask. */
   changed() {
     this.#fresh = undefined;
-    this.#onWorkers = undefined;
   }
 
   async #follow(): Promise<Indexed[]> {
@@ -193,6 +189,10 @@ export class Deploy extends DurableObject<Env> {
    */
   async alarm(): Promise<void> {
     const version = this.env.VERSION;
+    if (!this.env.SANDBOXES) {
+      await this.ctx.storage.put("core", version);
+      return;
+    }
     if ((await this.ctx.storage.get("core")) === version) return;
     // A build with no commit of the core's (a local network's) has none to take them to.
     const short = version.split("+")[1]?.split(".")[1];
@@ -275,11 +275,11 @@ export class Deploy extends DurableObject<Env> {
     }
   }
 
-  /** What the app's build says of it, for each app the network has deployed, as `refresh` has them, and which of them run on Workers. */
+  /** Returns every deployed app's metadata. All apps run on Workers. */
   async apps(): Promise<{ apps: Built[]; workers: string[] }> {
     await this.refresh();
     const apps = this.ctx.storage.sql.exec("select built from built order by name").toArray().map((r) => JSON.parse(r.built as string) as Built);
-    return { apps, workers: await this.#workers() };
+    return { apps, workers: apps.map((a) => a.name) };
   }
 
   /** What `name`'s build says of it, or null where no such app is deployed. */
@@ -291,19 +291,9 @@ export class Deploy extends DurableObject<Env> {
 
   /** The app a tool's name is of, and the rest of its name: the longest app name it starts with. */
   async of(name: string): Promise<{ app: Built; tool: string; workers: boolean } | null> {
-    const { apps, workers } = await this.apps();
+    const { apps } = await this.apps();
     const app = apps.filter((a) => name.length > a.name.length + 1 && name.startsWith(a.name) && name[a.name.length] === "_").sort((a, b) => b.name.length - a.name.length)[0];
-    return app ? { app, tool: name.slice(app.name.length + 1), workers: workers.includes(app.name) } : null;
-  }
-
-  /** The apps whose Actors run on Workers (`network/workers`, which a server's `apps_move_data` writes), as read lately. */
-  async #workers(): Promise<string[]> {
-    if (this.#onWorkers && Date.now() - this.#onWorkers.at < FRESH) return this.#onWorkers.names;
-    const kept = await readBlob(this.env, "network/workers");
-    const listed = kept ? (JSON.parse(kept.text) as string[] | Record<string, unknown>) : [];
-    const names = Array.isArray(listed) ? listed : Object.keys(listed);
-    this.#onWorkers = { at: Date.now(), names };
-    return names;
+    return app ? { app, tool: name.slice(app.name.length + 1), workers: true } : null;
   }
 
   /** An app's source's skill files, as its source has them. */

@@ -78,3 +78,13 @@ export async function verifiedKey(request: Request, body: string | Uint8Array): 
   const message = typeof body === "string" ? head + body : joined(utf8.encode(head), body);
   return (await signedBy(key, request.headers.get("one-signature"), message)) ? key : null;
 }
+
+const TRACE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/;
+
+/** Emits a child telemetry span under `parent` (`traceparent`) for the logpush pipeline. */
+export function step(parent: string | undefined, name: string, start: number, attributes: Record<string, string | number | boolean> = {}, error?: string) {
+  const trace = TRACE.exec(parent ?? "")?.[1];
+  if (!trace) return;
+  const traceparent = `00-${trace}-${hex.encode(crypto.getRandomValues(new Uint8Array(8)))}-01`;
+  console.log(JSON.stringify({ telemetry: { name, traceparent, parent, start, end: Date.now(), attributes, ...(error && { error }) } }));
+}

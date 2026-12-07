@@ -10,13 +10,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use data_encoding::BASE64URL_NOPAD;
-use iroh::{EndpointAddr, EndpointId, SecretKey};
+use iroh::SecretKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::time::sleep;
 
 use crate::poll::{Heard, heard};
-use crate::{Client, build, device_info, hex, web, name, cache::write, status::nobody, state::{State, Connection}, transport::{CONNECT, Link, accept}};
+use crate::{Client, build, device_info, hex, web, name, cache::write, status::nobody, state::{State, Connection}, transport::{CONNECT, Link}};
 
 /// A network's address, and the token this machine shows there: what says it's one of the network's own.
 #[derive(Clone, Deserialize)]
@@ -46,40 +46,6 @@ impl Network {
     pub(crate) fn shown(&self, device: &SecretKey, attestation: &str, tools: bool) -> Self {
         let tools = if tools { "tools" } else { "none" };
         Self { address: self.address.clone(), token: format!("{}.{}.{attestation}.{tools}", self.token, device.public()) }
-    }
-
-    /// The servers acting for `of`, a user's or a group's prefix, as the presigner at the address says: the ones on their
-    /// list and then the ones acting for the network, which act for everyone. Each is its key, reached through the
-    /// relay there until a straighter path is found.
-    pub(crate) async fn servers(&self, key: &SecretKey, of: &str) -> Result<Vec<EndpointAddr>> {
-        let url = format!("{}/presigner/servers", self.address.trim_end_matches('/'));
-        let (status, response) =
-            ask(self, key, "/presigner/servers", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("of", of)])), &|_| {}).await?;
-        if !status.is_success() {
-            bail!("{}", response["detail"].as_str().unwrap_or("the presigner refused"))
-        }
-        let relays = crate::transport::relays(&self.address)?;
-        let keys = response["servers"].as_array().context("the presigner listed no servers")?;
-        keys.iter()
-            .map(|key| {
-                let key: EndpointId = key.as_str().unwrap_or_default().parse().context("that isn't a server's key")?;
-                Ok(relays.iter().cloned().fold(EndpointAddr::new(key), EndpointAddr::with_relay_url))
-            })
-            .collect()
-    }
-
-    /// Which of `servers`, by their keys, the relay at the address says are ready (`server_ready`: on, joined and keeping
-    /// up with its heartbeats), as `/presence` says of them: a server that's stuck still answers a handshake, which
-    /// only the relay's heartbeat tells apart from one that's keeping up.
-    pub(crate) async fn ready(&self, key: &SecretKey, servers: &[EndpointId]) -> Result<Vec<EndpointId>> {
-        let url = format!("{}/presence", self.address.trim_end_matches('/'));
-        let keys = servers.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
-        let (status, response) =
-            ask(self, key, "/presence", "", || Ok(web()?.get(&url).timeout(CONNECT).query(&[("keys", keys.as_str())])), &|_| {}).await?;
-        if !status.is_success() {
-            bail!("{}", response["detail"].as_str().unwrap_or("the relay refused"))
-        }
-        Ok(servers.iter().filter(|server| response["presence"][server.to_string()]["server_ready"] == true).copied().collect())
     }
 
     /// The latest build of each name the network's update has (`one/macos-aarch64`, `one-cli/linux-x86_64`), as its
@@ -293,9 +259,9 @@ async fn ask_edge(url: &str, key: &SecretKey, content_type: &str, body: String) 
     ask_edge_within(url, key, content_type, body, Some(CONNECT * 3), &|_| {}).await
 }
 
-/// Asks as `ask_edge` does, waiting up to `wait` for the answer, or for as long as it takes, and handing `progress` what
-/// the edge says meanwhile of what it's doing for it, as MCP's progress notifications say it (`message`).
-async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: String, wait: Option<Duration>, progress: &(dyn Fn(&str) + Sync)) -> Result<(bool, Value)> {
+/// Asks as `ask_edge` does, waiting up to `wait` for the answer, or for as long as it takes, and handing `progress`
+/// each streamed `notifications/progress` payload.
+async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: String, wait: Option<Duration>, progress: &(dyn Fn(&[u8]) + Sync)) -> Result<(bool, Value)> {
     let parsed: reqwest::Url = url.parse().with_context(|| format!("{url} isn't an address"))?;
     let network = Network { address: parsed.origin().ascii_serialization(), token: String::new() };
     let request = || {
@@ -312,21 +278,6 @@ async fn ask_edge_within(url: &str, key: &SecretKey, content_type: &str, body: S
 
 /// How far this device's clock is from the edge's, in milliseconds, as the edge last said (`ask`).
 static SKEW: AtomicI64 = AtomicI64::new(0);
-
-impl Network {
-    /// Whether the endpoint whose key is `endpoint`, showing `token`, is one of the network's own, as its edge says
-    /// (`/relay/admits`), asked by `key`, one of the network's servers: the device it runs for, which is itself for a
-    /// server, or `None` where it isn't.
-    pub async fn admits(&self, key: &SecretKey, endpoint: &str, token: Option<&str>) -> Result<Option<String>> {
-        let url = format!("{}/relay/admits", self.address.trim_end_matches('/'));
-        let body = serde_json::json!({ "key": endpoint, "token": token }).to_string();
-        let (status, response) = ask(self, key, "/relay/admits", &body, || Ok(web()?.post(&url).timeout(CONNECT).body(body.clone())), &|_| {}).await?;
-        if !status.is_success() {
-            bail!("{}", response["detail"].as_str().unwrap_or("the edge refused"))
-        }
-        Ok(response["device"].as_str().map(str::to_owned))
-    }
-}
 
 impl Network {
     /// Who this device's person is, the keys of their apps and the grants they made, as the network's edge lists them
@@ -365,7 +316,7 @@ async fn ask(
     path: &str,
     body: &str,
     request: impl Fn() -> Result<reqwest::RequestBuilder>,
-    progress: &(dyn Fn(&str) + Sync),
+    progress: &(dyn Fn(&[u8]) + Sync),
 ) -> Result<(reqwest::StatusCode, Value)> {
     let mut again = true;
     loop {
@@ -387,13 +338,15 @@ async fn ask(
     }
 }
 
-/// What the edge answered: its JSON, or where it answers as a stream of server-sent events, as MCP's streamable HTTP has
-/// it for a call that takes a while, its progress notifications, each with a `message` handed to `progress`, and then its
-/// answer.
-async fn answer(mut sent: reqwest::Response, progress: &(dyn Fn(&str) + Sync)) -> Result<Value> {
+/// Decodes the edge's response: empty/202/204 for notifications, JSON, or an SSE stream of progress events + final result.
+async fn answer(mut sent: reqwest::Response, progress: &(dyn Fn(&[u8]) + Sync)) -> Result<Value> {
     let streamed = sent.headers().get(reqwest::header::CONTENT_TYPE).is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream"));
     if !streamed {
-        return Ok(sent.json().await?);
+        let bytes = sent.bytes().await?;
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        return Ok(serde_json::from_slice(&bytes)?);
     }
     let mut read = Vec::new();
     while let Some(chunk) = sent.chunk().await? {
@@ -406,9 +359,7 @@ async fn answer(mut sent: reqwest::Response, progress: &(dyn Fn(&str) + Sync)) -
             if message["method"] != "notifications/progress" {
                 return Ok(message);
             }
-            if let Some(said) = message["params"]["message"].as_str() {
-                progress(said);
-            }
+            progress(data.as_bytes());
         }
     }
     bail!("The edge's answer ended before it was said")
@@ -625,31 +576,15 @@ impl Client {
         Ok(serde_json::to_vec(&response)?)
     }
 
-    /// Asks its network's edge `message`, signed by this device's key, as it would ask a server, for when none answers
-    /// over iroh, as when the machine every server ran on is off or its network dropped: the edge holds it until a
-    /// server takes it, for as long as this waits (`forward` in `core/edge/origin.ts`), which is till the request's own
-    /// timeout ends it (`rpc`), and wakes the network's Cloudflare server for it, which then answers it. Unanswered
-    /// (`unanswered`) where the edge couldn't be asked, as a device that's offline is, or this network has no edge.
-    pub(crate) async fn held(&self, message: &[u8]) -> Result<Vec<u8>> {
+    /// Sends an MCP JSON-RPC request or notification directly to the network's edge at `/mcp`, signed by this device's key.
+    pub(crate) async fn held(&self, message: &[u8], notified: &(dyn Fn(&[u8]) + Sync)) -> Result<Vec<u8>> {
         let Some(address) = self.address.as_deref() else { return Err(crate::rpc::unanswered().into()) };
         let url = format!("{}/mcp", address.trim_end_matches('/'));
-        let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None, &|_| {
-                self.connection_moved(Connection::Waking);
-            })
+        let (_, response) = ask_edge_within(&url, &self.key, "application/json", String::from_utf8(message.to_vec())?, None, notified)
             .await
             .map_err(|_| crate::rpc::unanswered())?;
-        let says = |reason: &str| response["error"]["data"]["details"].as_array().is_some_and(|details| details.iter().any(|detail| detail["reason"] == reason));
-        // The edge reached, and says none of the network's servers is on or on its way (`NETWORK_ASLEEP`, only for a
-        // request in the background, which it neither holds nor wakes one for), or that none answered, as while one
-        // restarts, which is asked again.
-        if says("NETWORK_ASLEEP") {
-            return Err(crate::rpc::asleep().into());
-        }
-        if says("NETWORK_WAKING") {
-            return Err(crate::rpc::waking().into());
-        }
-        if says("NO_SERVER_ANSWERED") {
-            return Err(crate::rpc::unanswered().into());
+        if response.is_null() {
+            return Ok(Vec::new());
         }
         Ok(serde_json::to_vec(&response)?)
     }
@@ -682,14 +617,13 @@ impl Client {
         let _one = self.admitting.lock().await;
         let Some(mut config) = self.config().filter(|_| self.state.borrow().same_session(from)) else { return AGAIN };
         let failed = match config.admit(&self.key, &self.home, self.terminal(), background).await {
-            Ok(true) => match self.relink(&config).await {
+            Ok(true) => match self.relink(&config) {
                 Ok(()) => {
-                    // Its address answered, which says nothing of whether its servers talk with it.
+                    // Its address answered, which says nothing of whether its edge talks with this version.
                     self.moved(|now| match now.connection() {
                         Connection::Behind(why) => now.with(Connection::Behind(why)),
                         _ => Some(State::SignedIn { connection: Connection::Online }),
                     });
-                    self.rewatch().await;
                     return config.left();
                 }
                 Err(error) => error,
@@ -720,34 +654,14 @@ impl Client {
         AGAIN
     }
 
-    /// Makes the run's endpoint again to show the token `config` now has, since iroh shows a relay the token an
-    /// endpoint was made with. The new one has a key of its own too, as the old one is still there. The old endpoint
-    /// stays until the next renewal, so what was asked over it finishes, and what's asked from now on is asked from
-    /// the new one, whose run the device now attests to. The one it replaced goes now: a device renews each time it's
-    /// back online, and one going offline and back every few seconds (Andre's Mac, 2 Dec) kept every endpoint it
-    /// made, with their sockets, until it could open no more files.
-    async fn relink(&self, config: &NetworkConfig) -> Result<()> {
+    /// Rotates the run's ephemeral key and token after renewal, notifying the `/relay/link` task to reconnect.
+    fn relink(&self, config: &NetworkConfig) -> Result<()> {
         let token = config.token.clone().context("this device was given no token")?;
         let network = Network { address: config.address.clone(), token };
-        let new = Link::run(&self.key, Some(network), config.who.clone(), !self.tools.is_empty()).await?;
-        accept(new.endpoint.clone(), self.me.clone());
-        if self.asleep.load(Ordering::Relaxed) {
-            new.stop_relay().await;
-        }
-        let old = std::mem::replace(&mut *self.link.write().expect("no renewal panics"), new).endpoint;
+        let new = Link::run(&self.key, Some(network), config.who.clone(), !self.tools.is_empty());
+        *self.link.write().expect("no renewal panics") = new;
         self.relinked.notify_one();
-        self.reach.lock().await.open = None;
-        if let Some(before) = self.retired.lock().expect("no renewal panics").replace(old) {
-            tokio::spawn(async move { before.close().await });
-        }
         Ok(())
-    }
-
-    /// Says again that this client is watching, if it is, as servers reach it where its run now is (`relink`).
-    async fn rewatch(&self) {
-        if self.watching.load(Ordering::Relaxed) {
-            self.watch(true).await;
-        }
     }
 
     /// Whose device this is, while it's in its network: the user it signed in as.

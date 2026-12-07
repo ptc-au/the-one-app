@@ -35,26 +35,6 @@ pub fn listed_tool(app: &str, tool: &Value) -> Value {
     listed
 }
 
-/// A screen as `tools/list` lists it: an MCP Apps tool, drawn in the router page, at its path.
-pub fn listed_route(app: &str, route: &crate::apps::Route, build: &str) -> Value {
-    let mut args = route.args.clone().unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
-    if !args["properties"].is_object() {
-        args["properties"] = json!({});
-    }
-    args["properties"]["show"] = json!({
-        "type": "boolean",
-        "description": "Whether the person sees this call's screen in the chat. Set it true when they asked to see it or must act in it (a sign-in, a form to fill in); leave it out when you call it for yourself.",
-    });
-    let router = router(build);
-    json!({
-        "name": format!("{app}_{}", route.tool()),
-        "description": route.description,
-        "inputSchema": args,
-        "annotations": { "readOnlyHint": true, "idempotentHint": false },
-        "_meta": { "app": app, "ui": { "resourceUri": router }, "openai/outputTemplate": router, "path": route.path() },
-    })
-}
-
 /// What a tool answered, as MCP's `tools/call` result: an object is its `structuredContent` and its JSON as text,
 /// an answer of only `text` is that text, and a file (`$file`) is an image or a resource inside the answer.
 pub fn answered(answer: Value) -> Value {

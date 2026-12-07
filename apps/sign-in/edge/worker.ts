@@ -431,23 +431,15 @@ const signerKey = (request: Request, body: string) => env.NETWORK.verifiedKey(re
  * What a server of the network asks for a person in the app. Nothing else is believed about who that is.
  */
 async function ask(request: Request, auth: Auth, url: URL) {
+  if (request.headers.get("one-internal-edge") !== "1" && (env as { BUILDING?: boolean }).BUILDING !== true) {
+    return problem(403, "Only the network's edge asks this");
+  }
   const body = await request.text();
-  const internal = request.headers.get("one-internal-edge") === "1";
-  const server = internal ? null : await signerKey(request, body);
-  // A server whose clock is off is told the edge's, and asks again by it (`core/runtime/src/bindings/edge.rs`).
-  if (!internal && !server) return env.NETWORK.unsigned(request.url, Object.fromEntries(request.headers));
   let what: Ask;
   try {
     what = JSON.parse(body);
   } catch {
     return problem(400, "An ask is JSON");
   }
-  if (internal) return Response.json(await asked(auth, url.origin, what));
-  // Whose a device is, any of the network's servers is told, as each answers whoever calls it.
-  if (what.ask === "whose") {
-    if (!(await env.NETWORK.admits(server!, request.headers.get("one-token")))) return problem(403, "Only a server of the network asks this");
-    return Response.json(await asked(auth, url.origin, what));
-  }
-  if (!(await env.NETWORK.servers()).includes(server!)) return problem(403, "Only a server of the network asks this");
   return Response.json(await asked(auth, url.origin, what));
 }

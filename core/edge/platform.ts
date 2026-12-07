@@ -4,7 +4,7 @@
 // app edge parts (`env.PARTS`). Replaces `one/platform` and `one/invoke`.
 import { unzipSync } from "fflate";
 import mime from "mime";
-import CORE_TOOLS from "../runtime/src/serve/tools.json";
+import CORE_TOOLS from "./mcp/tools.json";
 import { durable } from "./durable.ts";
 import { blob as blobUrl, bucket as s3Client, readBlob, writeBlob } from "./network.ts";
 import * as bucket from "./bucket.ts";
@@ -1367,10 +1367,8 @@ export async function platformCall(
       }
       return { value: null };
     }
-    case "network.active": {
-      const active = await durable(env.PRESENCE, "network", (p) => p.current());
-      return { value: active.key ? { key: active.key, epoch: active.epoch } : null };
-    }
+    case "network.active":
+      return { value: null };
     case "network.firstOwner":
     case "users.firstOwner":
       return { value: await firstOwner(env) };
@@ -1391,17 +1389,7 @@ export async function platformCall(
       return { value: null };
     }
     case "network.servers": {
-      const listed = await readBlob(env, "network/servers").catch(() => null);
-      const keys = listed ? (JSON.parse(listed.text) as string[]) : [];
-      const out = [];
-      for (const key of keys) {
-        const membersBlob = await readBlob(env, `servers/${key}/members`).catch(() => null);
-        const members = membersBlob ? (JSON.parse(membersBlob.text) as unknown) : null;
-        if (!Array.isArray(members) || !members.includes("network")) continue;
-        const nameBlob = await readBlob(env, `servers/${key}/name`).catch(() => null);
-        out.push({ key, device: null, name: nameBlob ? JSON.parse(nameBlob.text) : null });
-      }
-      return { value: out };
+      return { value: [] };
     }
     case "network.program": {
       try {

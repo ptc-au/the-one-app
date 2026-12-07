@@ -72,24 +72,16 @@ if [[ -z ${ONE_RELEASE_SCOPE:-} ]] && command -v systemd-run >/dev/null; then
   exec env ONE_RELEASE_SCOPE=1 SCCACHE_SERVER_PORT=4227 systemd-run --user --scope --quiet --slice=release.slice nice -n 10 "$0" "$@"
 fi
 
-usage="tooling/release [server] [edge] [client] [--dry-run], or tooling/release <name>..."
+usage="tooling/release [edge] [client] [--dry-run], or tooling/release <name>..."
 dry= wanted=()
 for arg in "$@"; do
   case $arg in
     --dry-run) dry=yes ;;
-    server | edge | client | server/* | one/* | one-cli/*) wanted+=("$arg") ;;
+    edge | client | one/* | one-cli/*) wanted+=("$arg") ;;
     *) echo "$usage" >&2 && exit 1 ;;
   esac
 done
-((${#wanted[@]})) || wanted=(server edge client)
-# A release of servers has the edge at its build too, as its deploy is what puts the build's image in the Cloudflare server
-# (`core/edge/deployer/deploy.ts`): without it the image kept the build before, and each cold start restarted onto the network's.
-# Only the run asked for it adds the edge: the server and edge parts it runs again as itself inherit `edge_with_server`,
-# where each adding it again ran the release again without end (7 Dec, 29,000 processes and the host out of memory).
-if [[ -z ${edge_with_server:-} && " ${wanted[*]} " == *" server"* ]]; then
-  export edge_with_server=yes
-  [[ " ${wanted[*]} " == *" edge "* ]] || wanted+=(edge)
-fi
+((${#wanted[@]})) || wanted=(edge client)
 
 # Every build is published with the platform's Ed25519 signature of its name, build and SHA-256, by BUILD_SIGNING_KEY,
 # a PKCS#8 DER in base64 (resolved via `.env.schema` with `varlock`), whose public half, `key`, is built into `one`,
@@ -129,25 +121,25 @@ publish() {
     const count = (build) => Number(/\+(\d+)\./.exec(build)?.[1] ?? 0);
     const key = createPrivateKey({ key: Buffer.from(BUILD_SIGNING_KEY, "base64"), format: "der", type: "pkcs8" });
     const files = process.argv.slice(1).flatMap((out) => readdirSync(out).filter((file) => /\.(gz|exe)$/.test(file)).map((file) => `${out}/${file}`));
-    const tag = `${files.some((path) => /\/server-[^/]*$/.test(path)) ? "server" : files.some((path) => /\/edge\.[^/]*$/.test(path)) ? "edge" : "client"}-v${BUILD}`;
+    const tag = `${files.some((path) => /\/edge\.[^/]*$/.test(path)) ? "edge" : "client"}-v${BUILD}`;
     const at = `https://github.com/${REPO}/releases/download/${encodeURIComponent(tag)}`;
     const builds = await Promise.all(files.map(async (path) => {
       const bytes = await Bun.file(path).bytes();
       const file = path.split("/").pop();
-      const [, what, kind] = file.match(/^(edge|server-runtime|server-code|one-setup|one-cli|one)-?(.*?)(\.tar\.gz|\.gz|\.exe)$/);
+      const [, what, kind] = file.match(/^(edge|one-setup|one-cli|one)-?(.*?)(\.tar\.gz|\.gz|\.exe)$/);
       const said = async (ext) => { const one = Bun.file(path.replace(/(\.tar\.gz|\.gz|\.exe)$/, ext)); return (await one.exists()) ? (await one.text()).trim() : undefined; };
       const bundle = JSON.parse((await said(".bundle")) ?? "null") ?? undefined;
       const name = kind ? `${what}/${kind}` : what;
       const sha256 = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
       const signature = sign(null, Buffer.from(`${name} ${BUILD} ${sha256}`), key).toString("base64");
-      return { path, file, what, kind, build: BUILD, inputs: await said(".inputs"), serves: await said(".serves"), bundle, sha256, signature, size: bytes.length };
+      return { path, file, what, kind, build: BUILD, inputs: await said(".inputs"), bundle, sha256, signature, size: bytes.length };
     }));
     const TARGETS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64", "android-aarch64"];
     // The newest 100 releases, drafts too, by the API, which lists them newest first.
     const releases = () => JSON.parse(api(`repos/${REPO}/releases?per_page=100`));
     const asset = (one) => JSON.parse(api("-H", "Accept: application/octet-stream", `repos/${REPO}/releases/assets/${one.id}`));
-    // The newest published server and client releases.
-    const newest = (all) => ["server-v", "client-v", "edge-v"].map((prefix) =>
+    // The newest published client and edge releases.
+    const newest = (all) => ["client-v", "edge-v"].map((prefix) =>
       all.filter((one) => !one.draft && one.tag_name.startsWith(prefix)).sort((a, b) => count(b.tag_name) - count(a.tag_name))[0]).filter(Boolean);
     const read = (from) => {
       const lists = Object.fromEntries(TARGETS.map((target) => [target, null]));
@@ -156,8 +148,7 @@ publish() {
         if (!listed) continue;
         const list = (lists[target] ??= {});
         for (const [what, entry] of Object.entries(asset(listed))) {
-          // Servers run on Linux only, so drop any server entries from non-Linux target lists.
-          if (!target.startsWith("linux-") && (what === "server-runtime" || what === "server-code")) continue;
+          if (what === "server-runtime" || what === "server-code") continue;
           if (!list[what] || count(entry.build) > count(list[what].build)) list[what] = entry;
         }
       }
@@ -166,18 +157,16 @@ publish() {
     // What this release adds to the lists `lists`: each build newer than the one it has, by the count in its name.
     const merged = (lists) => {
       const mine = new Set();
-      for (const { file, what, kind, build, inputs, serves, bundle, sha256, signature, size } of builds) {
+      for (const { file, what, kind, build, inputs, bundle, sha256, signature, size } of builds) {
         const targets = kind
           ? [kind]
-          : TARGETS.filter((target) => (what !== "server-code" || target.startsWith("linux-")) && (lists[target] || builds.some((other) => other.kind === target)));
+          : TARGETS.filter((target) => lists[target] || builds.some((other) => other.kind === target));
         for (const target of targets) {
           const list = (lists[target] ??= {});
           const was = list[what];
           if (was && count(was.build) > count(build)) continue;
           mine.add(file);
-          list[what] = { build, sha256, size, signature, ...(inputs && { inputs }), ...(serves && { serves }), ...(bundle && { bundle }), link: { method: "GET", url: `${at}/${file}`, headers: {} } };
-          // Servers run on Linux only, so on any other kind of machine every `one` serves as well as the first.
-          if (serves) list[what].serving = !target.startsWith("linux-") ? "0.0.0" : was?.serves === serves ? (was.serving ?? was.build) : build;
+          list[what] = { build, sha256, size, signature, ...(inputs && { inputs }), ...(bundle && { bundle }), link: { method: "GET", url: `${at}/${file}`, headers: {} } };
         }
       }
       return mine;
@@ -226,16 +215,13 @@ publish() {
       }
       const began = Date.now();
       api("-X", "PATCH", `repos/${REPO}/releases/${draft.id}`, "-F", "draft=false", "-f", "make_latest=true");
-      const raced = releases().filter((one) => !one.draft && one.id !== draft.id && !from.some(({ id }) => id === one.id) && /^(server|client|edge)-v/.test(one.tag_name) && Date.parse(one.published_at) >= began - 5000);
+      const raced = releases().filter((one) => !one.draft && one.id !== draft.id && !from.some(({ id }) => id === one.id) && /^(client|edge)-v/.test(one.tag_name) && Date.parse(one.published_at) >= began - 5000);
       if (raced.length) console.error(`${raced.map(({ tag_name }) => tag_name).join(", ")} published in the same seconds, so the latest may lack the builds of one of them: the next release of either carries both`);
     } finally {
       rmSync(out, { recursive: true, force: true });
     }
     console.log(`Published ${tag}: ${[...mine].join(", ")}`);
   ' "$@"
-  # The network server's image for the release's runtime, where it's new (`tooling/server-image`), before the edges
-  # hear of it, as their deploys copy it: from here, or by GitHub's Actions where it can't be built or pushed here.
-  [[ $part != server ]] || tooling/server-image || gh workflow run server-image.yml -R "$repo" || echo "The network server's image wasn't published: run tooling/server-image" >&2
   tell_edges
 }
 
@@ -259,32 +245,7 @@ tell_edges() {
   done
 }
 
-# Ends once the network has taken a server build with the changes of the one with the count `$1`, as `one builds` says:
-# every server that's on runs it, and the network's update is done. Its update starts as its edge hears of a build
-# (`tell_edges`), and goes through the servers one at a time, a few seconds each, with nothing to subscribe to from here,
-# so `one builds` is asked every 10 s. A server that's off (a laptop asleep, `connected` is false) isn't waited for: it
-# catches up once it's back (`core/edge/server/decide.ts`). It fails, saying which servers aren't on it and why, at the
-# deadline, which is a server that went back (`went_back`) or didn't answer.
-live() {
-  local want=$1 begun=$SECONDS deadline=$((SECONDS + ${ONE_RELEASE_LIVE_SECONDS:-1500})) said behind
-  until said=$(one builds 2>/dev/null) && behind=$(jq -r --argjson want "$want" '
-      def count: try (capture("\\+(?<n>[0-9]+)\\.").n | tonumber) catch 0;
-      ([.servers[] | select(.connected == true and (.build | count) < $want)
-        | "\(.name) is on \(.build)\(if .went_back then ", went back: \(.went_back | .why? // .)" else "" end)"][]),
-      (select(.network.network_update_status != "up_to_date") | "the network update is \(.network.network_update_status)")' <<<"$said") &&
-    [[ -z $behind ]]; do
-    if ((SECONDS >= deadline)); then
-      echo "Not live after $(((SECONDS - begun) / 60)) minutes: $(tr '\n' ';' <<<"${behind:-no answer from \`one builds\`}")" >&2
-      return 1
-    fi
-    sleep 10
-  done
-  echo "Live after $(((SECONDS - begun) / 60)) min $(((SECONDS - begun) % 60)) s: every server that's on runs a build with $build's changes (\`one builds\`)."
-}
-
-# Ends once the network's edge runs a build with the changes of the one with the count `$1`, as `one builds` says: the edge
-# deploys it itself once the servers are up to date (`core/edge/updater/rules.ts`), about 20 s when no server updates,
-# and fails, saying why, if its deploy did, or at the deadline.
+# Ends once the network's edge runs a build with the changes of the one with the count `$1`, as `one builds` says.
 live_edge() {
   local want=$1 begun=$SECONDS deadline=$((SECONDS + ${ONE_RELEASE_LIVE_SECONDS:-900})) said edge
   until said=$(one builds 2>/dev/null) && edge=$(jq -r --argjson want "$want" '
@@ -299,16 +260,14 @@ live_edge() {
   echo "Live after $(((SECONDS - begun) / 60)) min $(((SECONDS - begun) % 60)) s: the edge runs a build with $build's changes (\`one builds\`)."
 }
 
-# Servers, the edge and clients share nothing, so each is its own release, with its own checkout (below), and one that
-# asks for more than one runs them at once, each publishing its own, so a server release never waits on the clients, and
-# an edge release (about 20 s once published) never waits on a server.
-want_servers=() want_edges=() want_clients=()
+# The edge and clients share nothing, so each is its own release, with its own checkout (below).
+want_edges=() want_clients=()
 for want in "${wanted[@]}"; do
-  case $want in server | server/*) want_servers+=("$want") ;; edge) want_edges+=("$want") ;; *) want_clients+=("$want") ;; esac
+  case $want in edge) want_edges+=("$want") ;; *) want_clients+=("$want") ;; esac
 done
-if (( (${#want_servers[@]} > 0) + (${#want_edges[@]} > 0) + (${#want_clients[@]} > 0) > 1 )); then
+if (( (${#want_edges[@]} > 0) + (${#want_clients[@]} > 0) > 1 )); then
   pids=()
-  for group in want_servers want_edges want_clients; do
+  for group in want_edges want_clients; do
     unset -n members
     declare -n members=$group
     ((${#members[@]})) || continue
@@ -320,7 +279,6 @@ if (( (${#want_servers[@]} > 0) + (${#want_edges[@]} > 0) + (${#want_clients[@]}
   exit $status
 fi
 part=client
-((${#want_servers[@]})) && part=server
 ((${#want_edges[@]})) && part=edge
 
 # Each line says how many seconds into the release it is, so where a release's time goes is in what it printed.
@@ -339,9 +297,7 @@ getting_dev_builds() {
     { home=$(grep -lFm1 "\"address\":\"$(git -C "$network" show origin/main:app/address)\"" "$HOME"/.local/share/*/network "$HOME"/*/client/network 2>/dev/null | head -1 | xargs dirname) &&
     ONE_HOME=$home one software-update dev_builds | jq -c --argjson builds "$(ONE_HOME=$home one builds)" '
       [.devices[] | . as $device
-       | {name, on, target: ([$builds.devices[] | select(.device == $device.id) | .target][0]),
-          server: any($builds.servers[]; .device == $device.id)}] as $devices
-      | [$devices[] | select(.server | not)] + [$builds.servers[] | select(.target) | {name, on: true, target}]'
+       | {name, on, target: ([$builds.devices[] | select(.device == $device.id) | .target][0])}]'
     } 2>/dev/null || {
       # A network that doesn't answer, as PTC's servers asleep, can't say which devices get dev builds: every kind of machine does, which sign-off and local builds make cheap.
       echo "$(basename "$network") didn't say which devices get dev builds: it gets every kind of client" >&2
@@ -450,68 +406,10 @@ client_inputs() {
     sha256sum | cut -d' ' -f1
 }
 
-# What a server runs of a client, `one serve run`: the crate it's in (`clients/cli`) and what that's built with, and the
-# protocols it speaks. Kept with a `one` as its `serves`, so the network's servers restart for a new `one` only where
-# this changed (`core/runtime/src/serve/builds.rs`), not for each change to the app around it.
-serve_inputs() {
-  { echo "$key" && tooling/input-hash clients/cli "$(triple "$1")" && sha256sum core/protocol.json; } | sha256sum | cut -d' ' -f1
-}
-
-# What the network's edge is built from (`bun edge.js build`), as a SHA-256 of the commit checked out: the edge, the web
-# client and the apps' edge functions, the UI library and the protocols, without their checks, with the web client's
-# renderer by what it's built from. An edge built from the same as the published one is that one, so a change to
-# nothing it's made of deploys nothing.
+# What the network's edge is built from (`bun edge.js build`), as a SHA-256 of the commit checked out.
 edge_inputs() {
   { echo "$key" && git ls-files -s -- core/edge core/ui core/protocol.json core/runtime/js/one.js clients/web clients/app/page clients/app/tauri.conf.json ':(glob)apps/*/edge/**' ':(exclude,glob)core/**/checks/**' ':(exclude,glob)**/*.md' &&
     tooling/input-hash clients/web/renderer wasm32-unknown-unknown; } | sha256sum | cut -d' ' -f1
-}
-
-# What a kind of machine's server is made of, which differs by its kind: the archive its Bun comes in.
-kind_files() {
-  case $1 in
-    linux-x86_64) bunzip=bun-linux-x64-baseline.zip bunarch=x64 ;;
-    linux-aarch64) bunzip=bun-linux-aarch64.zip bunarch=arm64 ;;
-    *) echo "There's no server for $1: a network's servers run on Linux" >&2 && exit 1 ;;
-  esac
-}
-
-# The Bun a kind of machine's server builds apps with, by where it's downloaded from and its SHA-256.
-bun_line() {
-  local bunzip bunarch
-  kind_files "$1"
-  echo "https://github.com/oven-sh/bun/releases/download/bun-v$bun/$bunzip $(awk -v z="$bunzip" '$2 == z { print $1 }' <<<"$bun_sums")"
-}
-
-# What each kind of machine's server is built from (`inputs_of`, its runtime's) and what its code is (`code_inputs`),
-# as SHA-256s of the commit checked out, for the kinds `$@`. A runtime is its Bun, `assemble`, which puts it together,
-# and the runtime's binaries, by what they're built from (`tooling/input-hash`). `server-code` is that, for every
-# kind, and the files a server's code is made of: the UI library's, the runtime's bundler, route lister and code mode,
-# less their checks; the edge is a part of its own (`edge_inputs`). So a server build that would be built from the same as the one published is that
-# one: published again, it restarted every server for nothing (5 Dec: 47 of 106 releases changed nothing a server runs).
-server_inputs() {
-  local kind runtime_inputs
-  [[ ${inputs_at:-} != "$(git rev-parse HEAD) $*" ]] || return 0
-  bun=$(bun --version)
-  bun_sums=$(curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v$bun/SHASUMS256.txt")
-  declare -gA inputs_of=()
-  for kind; do
-    runtime_inputs=$({
-      echo "$kind $key" && bun_line "$kind" &&
-        sed -n '/^assemble() {$/,/^}$/p' tooling/release
-    } | sha256sum | cut -d' ' -f1) &&
-    inputs_of[$kind]=$({
-      # The runtime's binaries, the packages of the tools it ships (`tooling/input-hash` skips a folder with a `package.json`,
-      # and the UI library's builder isn't in the crate), and the protocols its binaries have built in.
-      echo "$runtime_inputs" && tooling/input-hash core/runtime/ "$(triple "$kind")" &&
-        git ls-files -s -- core/runtime/bundle/package.json core/runtime/bundle/bun.lock core/runtime/check/package.json core/runtime/check/bun.lock \
-          core/ui/package.json core/ui/bun.lock core/protocol.json
-    } | sha256sum | cut -d' ' -f1) || { echo "What the server for $kind is built from wasn't worked out, so nothing was released" >&2 && exit 1; }
-  done
-  code_inputs=$({
-    for kind in $(printf '%s\n' "$@" | sort); do echo "$kind ${inputs_of[$kind]}"; done &&
-      git ls-files -s -- core ':(exclude,glob)core/edge/**' ':(exclude,glob)core/**/checks/**'
-  } | sha256sum | cut -d' ' -f1) || { echo "What the server's code is built from wasn't worked out, so nothing was released" >&2 && exit 1; }
-  inputs_at="$(git rev-parse HEAD) $*"
 }
 
 # Whether a client is the network's latest already: built from what it would be now.
@@ -553,7 +451,6 @@ survey() {
   names=()
   for want in "${wanted[@]}"; do
     case $want in
-      server) names+=($(jq -r '.servers[].target | select(startswith("linux-")) | "server/" + .' <<<"$builds")) ;;
       edge) names+=(edge) ;;
       client) names+=($(jq -r '.devices[].target | select(startswith("linux-")) | "one/" + ., "one-cli/" + .' <<<"$getting")
         $(jq -r '.devices[].target | select(startswith("macos-")) | "one/" + .' <<<"$getting")
@@ -563,19 +460,14 @@ survey() {
   done
   names=($(printf '%s\n' "${names[@]}" | sort -u))
 
-  # A release only while every server, the edge and every device that talks with a server now speaks a protocol it
-  # does (`core/protocol.json`), so one that drops an old protocol waits until every part has the newer build. A part
-  # that says none speaks none (`core/runtime/src/serve/builds.rs`), and a device the edge has never heard from (no `connected`)
-  # talks with none: what one said of itself is kept after it's gone.
+  # A release only proceeds while the edge and every active device share a supported protocol version.
   behind=$(jq -r --argjson mine "$(cat core/protocol.json)" '
     def overlaps($b): . != null and $b != null and .oldest <= $b.newest and $b.oldest <= .newest;
     def talks: overlaps($mine);
     def named: if . == null then "none" elif .oldest == .newest then "\(.oldest)" else "\(.oldest) to \(.newest)" end;
-    [.servers[] | .protocol] as $servers
-    | [(.servers[] | select(.protocol | talks | not) | "\(.name) (protocol \(.protocol | named))"),
-     (select(.edge != null and (.edge_protocol | talks | not)) | "the edge (protocol \(.edge_protocol | named))"),
+    [(select(.edge != null and (.edge_protocol | talks | not)) | "the edge (protocol \(.edge_protocol | named))"),
      (.devices[] | .protocol as $its
-       | select(.connected != null and ($its | talks | not) and any($servers[]; . as $server | $its | overlaps($server)))
+       | select(.connected == true and ($its | talks | not))
        | "\(.name) (protocol \(.protocol | named), on \(.build))")]
     | join(", ")' <<<"$builds")
   [[ -z $behind ]] || { echo "$build speaks protocol $(jq -r 'if .oldest == .newest then "\(.oldest)" else "\(.oldest) to \(.newest)" end' core/protocol.json), which $behind, doesn't: keep the protocol they speak until they have the newer build." >&2 && exit 1; }
@@ -586,31 +478,22 @@ survey() {
     while IFS= read -r line; do notes+=("$line"); done < <(jq -r '.skipped[] | select(.target | test("^(linux|macos|windows|ios)-")) | "\(.target)  skipped, dev builds are off for \(.names | join(", ")) (Software Update)"' <<<"$getting")
   fi
   # Which are built here, and which are published already.
-  ! printf '%s\n' "${names[@]}" | grep -q '^server/' || server_inputs $(printf '%s\n' "${names[@]}" | sed -n 's|^server/||p')
   for name in "${names[@]}"; do
     kind=${name#*/}
-    # A server is published as its code, which is the same for every kind, and its kind's runtime, which a kind of
-    # machine new to the network has none of yet.
-    latest=$(jq -r --arg n "${name/#server\/*/server-code}" '.latest[$n].build // ""' <<<"$builds")
+    latest=$(jq -r --arg n "$name" '.latest[$n].build // ""' <<<"$builds")
     if [[ $name == edge ]]; then
-      # The edge is built on Linux, from what `edge_inputs` says, and left as it is where the published one is built from the same.
       if [[ -n $latest ]] && covers "$latest"; then
         if [[ $latest == "$build" ]]; then notes+=("$name  $build is published already"); else notes+=("$name  $latest is published, which has $build's changes"); fi
-      elif [[ -z ${edge_with_server:-} && -n $latest ]] && jq -e --arg i "$(edge_inputs)" '.latest.edge.inputs == $i' <<<"$builds" >/dev/null; then
+      elif [[ -n $latest ]] && jq -e --arg i "$(edge_inputs)" '.latest.edge.inputs == $i' <<<"$builds" >/dev/null; then
         notes+=("$name  built from the same as $latest, which stays the latest")
       elif [[ $here == linux-* ]]; then mine+=("$name")
       else echo "$name isn't built on $here: build it on a Linux machine with tooling/release edge" >&2 && exit 1; fi
       continue
     fi
-    if [[ -n $latest ]] && covers "$latest" &&
-      { [[ $name != server/* ]] || jq -e --arg n "server-runtime/$kind" '.latest[$n]' <<<"$builds" >/dev/null; }; then
+    if [[ -n $latest ]] && covers "$latest"; then
       if [[ $latest == "$build" ]]; then notes+=("$name  $build is published already"); else notes+=("$name  $latest is published, which has $build's changes"); fi
-    elif [[ $name == server/* ]] && jq -e --arg i "$code_inputs" '.latest["server-code"].inputs == $i' <<<"$builds" >/dev/null &&
-      jq -e --arg n "server-runtime/$kind" '.latest[$n]' <<<"$builds" >/dev/null; then
-      notes+=("$name  built from the same as $latest, which stays the latest")
-    elif [[ $name == server/* || $kind == "$here" || ($here == linux-* && ($kind == windows-* || $kind == android-* || $name == one/macos-*)) ]]; then
-      # A client's inputs name the Rust that builds it, which is this machine's, and GitHub's for a Mac's.
-      if [[ $name != server/* ]] && was=$(unchanged "$name"); then
+    elif [[ $kind == "$here" || ($here == linux-* && ($kind == windows-* || $kind == android-* || $name == one/macos-*)) ]]; then
+      if was=$(unchanged "$name"); then
         notes+=("$name  built from the same as $was, which stays the latest")
       else
         mine+=("$name")
@@ -627,7 +510,6 @@ covered() {
   printf '%s\n' "${notes[@]}"
   unlock
   # The build that covers it is the one to wait for.
-  [[ $part != server || -n $dry ]] || live "$(count "$(jq -r '.latest["server-code"].build // ""' <<<"$builds")")"
   [[ $part != edge || -n $dry ]] || live_edge "$(count "$(jq -r '.latest.edge.build // ""' <<<"$builds")")"
   exit
 }
@@ -673,8 +555,6 @@ done
 # Windows' installer is made with NSIS, as most Windows apps' are, and Linux has it as a package.
 [[ " ${mine[*]} " != *" one/windows-"* ]] || command -v makensis >/dev/null ||
   { echo "Windows' installer is made with makensis: sudo apt install nsis" >&2 && exit 1; }
-
-servers=($(printf '%s\n' "${mine[@]}" | sed -n 's|^server/||p'))
 
 # A Mac's `one`, gzipped in `$1`, signed in its app bundle, `clients/app/macos`: the app puts it in place around each build
 # before it runs it (`cli::serving::bundled`), seal and all, so the seal rcodesign makes must be the one there. Its files
@@ -725,8 +605,7 @@ client() {
           -DCOPYRIGHT="$(grep -m1 '^Copyright' LICENSE)" clients/app/installer.nsi && client_inputs "${name#*/}" >"${setup%.exe}.inputs"
     }; } &&
     gzip -9 -c "$exe" >"$out/$file.gz" && rm -r "$out/$file.d" && { [[ $name != one/macos-* ]] || mac_bundle_signed "$out/$file.gz"; } &&
-    client_inputs "${name#*/}" >"$out/$file.inputs" &&
-    serve_inputs "${name#*/}" >"$out/$file.serves"
+    client_inputs "${name#*/}" >"$out/$file.inputs"
 }
 # Android's app, an APK with no network in it, which each network's own is made from (`tooling/android-apk`), as Tauri
 # builds it, with Gradle (`clients/app/gen/android`), in this checkout's target folder.
@@ -747,7 +626,7 @@ mac_client() {
     tooling/on-mac mac-client.yml "$file.gz" "$out" \
       'export RUSTUP_TOOLCHAIN=$RUST && cargo build --release -p one && gzip -9 -c target/release/one >'"$file.gz" \
       -f rust="$(rustc -V | cut -d' ' -f2)" &&
-    mac_bundle_signed "$out/$file.gz" && client_inputs "${name#*/}" >"$out/$file.inputs" && serve_inputs "${name#*/}" >"$out/$file.serves"
+    mac_bundle_signed "$out/$file.gz" && client_inputs "${name#*/}" >"$out/$file.inputs"
 }
 
 # Runs what builds the files of the parts `$1` (their names without an extension, as `tooling/signoff` says) unless a
@@ -784,60 +663,6 @@ for name in "${mine[@]}"; do
   fi
 done
 
-cache=$target/release-cache
-mkdir -p "$cache"
-
-# Downloads a file once, into the cache, checked against its SHA-256.
-fetched() {
-  local file=$cache/$2
-  [[ -e $file ]] || { curl -fsSL -o "$file.part" "$1" && mv "$file.part" "$file"; }
-  [[ $(sha256sum "$file" | cut -d' ' -f1) == "$3" ]] || { echo "$1 isn't what it should be" >&2 && rm "$file" && exit 1; }
-  echo "$file"
-}
-
-# One kind of machine's server, `$1`, put together, packed as its runtime unless that's the one published, and, for the
-# kind the code is packed from, `$code_kind`, as that, which is the same for every kind. What a kind's runtime is built
-# from is its `runtime_of` and `inputs_of`.
-assemble() {
-  local kind=$1 bunzip bunarch release packs=()
-  kind_files "$kind"
-  echo "Building the server for $kind"
-  release=$target/release-builds/$kind
-  rm -rf "$release" && mkdir -p "$release/v8"
-  # What it ships with: the UI library's build, which it builds apps against and serves.
-  cp -R core/ui/dist "$release/ui"
-  (cd core/runtime && tar -c --exclude=node_modules bundle check) | tar -x -C "$release/v8"
-
-  if [[ -z ${runtime_of[$kind]} ]]; then
-    # The runtime's binaries for that machine, for glibc 2.35 or newer.
-    rustup target add "$(triple "$kind")" >/dev/null
-    cargo zigbuild --release --quiet --target "$(triple "$kind").2.35" -p runtime --bin serve
-    cp "$target/$(triple "$kind")/release/serve" "$release/v8/"
-    # The Bun the runtime runs (`v8/bun`) and its tools installed for that machine, so a server installs nothing at start.
-    read -r bun_url bun_sum <<<"$(bun_line "$kind")"
-    unzip -p "$(fetched "$bun_url" "$(basename "$bun_url")" "$bun_sum")" "${bunzip%.zip}/bun" >"$release/v8/bun"
-    chmod +x "$release/v8/bun"
-    for dir in v8/bundle v8/check ui/build; do
-      (cd "$release/$dir" && bun install --frozen-lockfile --production --os linux --cpu "$bunarch" >/dev/null)
-    done
-    echo "$build" >"$release/runtime"
-    echo "${inputs_of[$kind]}" >"$out/server-runtime-$kind.inputs"
-    # The tools' `node_modules` are for that machine (esbuild's binary), so they're here and not in the code.
-    {
-      (cd "$release" && printf '%s\0' ./runtime ./v8/serve ./v8/bun &&
-       find ./v8/bundle/node_modules ./v8/check/node_modules ./ui/build/node_modules \( -type f -o -type l \) -print0) |
-        tar -czf "$out/server-runtime-$kind.tar.gz" -C "$release" --null --no-recursion -T -
-    } &
-    packs+=($!)
-  fi
-  if [[ $kind == "$code_kind" ]]; then
-    echo "$code_inputs" >"$out/server-code.inputs"
-    tar -czf "$out/server-code.tar.gz" -C "$release" --exclude=node_modules ./ui ./v8/bundle ./v8/check &
-    packs+=($!)
-  fi
-  for pack in "${packs[@]}"; do wait "$pack" || { echo "The server for $kind wasn't packed." >&2 && exit 1; }; done
-}
-
 # The network's edge as this build has it (`bun edge.js build`), which each network's edge deploys of itself
 # (`core/edge/updater/rules.ts`): packed as its own part, `edge`, by the edge release.
 if [[ " ${mine[*]} " == *" edge "* ]]; then
@@ -847,40 +672,6 @@ if [[ " ${mine[*]} " == *" edge "* ]]; then
       tar -czf "$out/edge.tar.gz" -C "$out" ./edge && edge_inputs >"$out/edge.inputs"
   }
   signed edge built_edge || { echo "The edge wasn't built." >&2 && exit 1; }
-fi
-
-if ((${#servers[@]})); then
-  # The UI library, which a server ships with and builds apps against.
-  (cd core/ui && bun install --frozen-lockfile >/dev/null && bun build.js >/dev/null) &
-  ui=$!
-
-  # A kind's runtime is the one published where it's built from the same (`server_inputs`, which `survey` worked out),
-  # which is then left as it is, and otherwise a new one, this build's.
-  declare -A runtime_of=()
-  code_kind=
-  for kind in "${servers[@]}"; do
-    runtime_of[$kind]=$(jq -r --arg n "server-runtime/$kind" --arg i "${inputs_of[$kind]}" '.latest[$n] | select(.inputs == $i) | .build' <<<"$builds")
-    # The code is packed from the first kind whose runtime is built, or from the first.
-    [[ -n $code_kind || -n ${runtime_of[$kind]} ]] || code_kind=$kind
-  done
-  : "${code_kind:=${servers[0]}}"
-  wait "$ui" || { echo "The UI library wasn't built." >&2 && exit 1; }
-  echo "The UI library is built"
-
-  # Each kind is put together at once with the others; one whose runtime is the one published only for the code.
-  assembling=()
-  for kind in "${servers[@]}"; do
-    if [[ -n ${runtime_of[$kind]} ]]; then
-      echo "server-runtime/$kind  built from the same as ${runtime_of[$kind]}, which stays the latest"
-      [[ $kind == "$code_kind" ]] || continue
-    fi
-    parts=
-    [[ -n ${runtime_of[$kind]} ]] || parts="server-runtime-$kind"
-    [[ $kind != "$code_kind" ]] || parts="$parts server-code"
-    signed "${parts# }" assemble "$kind" > >(sed -u "s|^|$kind: |") 2>&1 &
-    assembling+=($!)
-  done
-  for assembled in "${assembling[@]}"; do wait "$assembled" || { echo "A server wasn't built." >&2 && exit 1; }; done
 fi
 
 # A client that wasn't built doesn't hold back the others: each kind of machine updates on its own, so what was built is
@@ -898,7 +689,6 @@ done
 published=yes
 unlock
 case $part in
-  server) live "$(count "$build")" ;;
   edge) live_edge "$(count "$build")" ;;
   *) echo "A device takes the clients by itself, or with \`one update\`." ;;
 esac

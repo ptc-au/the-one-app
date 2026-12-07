@@ -85,11 +85,7 @@ pub fn main() -> ExitCode {
 /// What isn't a tool: finding tools and running scripts with them, MCP, and what's about this device: its build,
 /// making it a server (`serving`), and updating it.
 const COMMANDS: &str = "Besides the tools:\n\n\
-                           {one} serve on       makes it a server of the network's, on a machine given its keys, which starts whenever it does\n\
-                           {one} serve on --address <address> --owner <name>\n\
-                                              makes it a new network's first server (core/edge/README.md)\n\
-                           {one} serve off      stops it being one, and removes it\n\
-                           {one} update         takes the latest build: this device's, or on a server the network's Update Now\n\
+                           {one} update         takes the latest build for this device\n\
                            {one} search <words> finds the tools for a task, each with its command\n\
                            {one} run <file>     runs a script that calls tools, as MCP's execute does\n\
                            {one} vault run --handle <handle> [--env NAME] -- <command>\n\
@@ -111,21 +107,14 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
         return Ok(printed(backups_client::restore(&args[1..]).await?));
     }
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
-    // A new network's first server, which has no network to sign in to yet.
-    if let ["serve", "on", "--address", address, "--owner", owner] = words.as_slice() {
-        return Ok(printed(serving::first(address, owner).await?));
-    }
     let service = match words.as_slice() {
-        ["serve", "run", ..] => "server",
+        ["serve", "run", ..] => "daemon",
         ["mcp", ..] => "mcp",
         _ => "cli",
     };
-    // A server's machine answers what's asked of the device it is, as a computer's app does: Remote Shell's runner
-    // and its meter.
-    // And the apps' functions that run on this device: where its server asks them, and the ones its own calls run (`runtime::serve::device`).
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    let device = runtime::serve::device::OnDevice::new(&client::home()?, None)?;
-    let tools = if service == "server" {
+    let device = runtime::device::OnDevice::new(&client::home()?, None)?;
+    let tools = if service == "daemon" {
         #[allow(unused_mut)]
         let mut tools = remote_shell_client::tools();
         // First, as it's asked only what One Core never asks, and Remote Shell's runner would take its names.
@@ -145,31 +134,15 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
     device.opened(client.clone());
     remote_shell_client::set(&client);
-    // A command whose network's server is waking up says so once, as it waits for it: the state may move out of it and
-    // into it again meanwhile, as one call is answered and another is still held.
-    if service == "cli" {
-        let mut state = client.state();
-        tokio::spawn(async move {
-            if state.wait_for(|state| state.connection() == Connection::Waking).await.is_ok() {
-                eprintln!("{}", Connection::Waking);
-            }
-        });
-    }
-    // A server's machine keeps its person's agent tools' files as its network says, as a computer's app does.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    if service == "server" {
+    if service == "daemon" {
         client::agent_files::keep(client.clone());
     }
-    // And sends the wake-ups its person subscribed it to, as a computer's app does.
     #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if service == "server" {
+    if service == "daemon" {
         client::events::send(client.clone());
     }
-    // A server runs whether or not its device is signed in, as a new network's first server's isn't until its owner
-    // has joined: the network knows a server by its own key. So is one given the network's keys, which lists itself
-    // (`serving::on`).
-    let server = matches!(words.as_slice(), ["serve", "run", ..]) || (words == ["serve", "on"] && serving::keyed_here()?);
-    if !server {
+    if service != "daemon" {
         signed_in(&client).await?;
     }
     let code = match words.as_slice() {
@@ -197,8 +170,6 @@ async fn run(args: Vec<String>) -> Result<ExitCode> {
             let result = client.request("tools/call", request).await?;
             printed(text(&result))
         }
-        ["serve", "on"] => printed(serving::on(&client).await?),
-        ["serve", "off"] => printed(serving::off(&client).await?),
         ["serve", "run", ..] => {
             serving::run(client.clone()).await?;
             ExitCode::SUCCESS

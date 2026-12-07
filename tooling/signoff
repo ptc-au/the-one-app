@@ -26,7 +26,7 @@ draft() {
   local id made
   id=$(found)
   [[ -n $id ]] || made=$(gh api -X POST "repos/$repo/releases" -f tag_name="$tag" -f target_commitish="$commit" -f name="$tag" -F draft=true \
-    -f body="Builds every network takes, and a new network's first server is installed from: \`one serve on --address <address> --owner <name>\` (core/edge/README.md). Each list, \`<target>.json\`, names the newest of each build, linked where it was published." --jq .id)
+    -f body="Edge and client builds for One App networks. Each list, \`<target>.json\`, names the newest build of each part, linked where it was published." --jq .id)
   if [[ -z $id ]]; then
     id=$(found)
     # The list may not have its own yet: it's the draft then.

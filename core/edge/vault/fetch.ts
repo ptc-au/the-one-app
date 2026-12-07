@@ -87,7 +87,7 @@ export type OpenedResult =
 export interface VaultFetchDeps {
   BUILDING?: boolean;
   NETWORK: {
-    servers(): Promise<string[]>;
+    servers?(): Promise<string[]>;
     verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;
     unsigned(url: string, headers: Record<string, string>): Promise<Response>;
     forward(message: string): Promise<{ answer: string } | null>;
@@ -591,7 +591,7 @@ export async function vaultFetch(request: Request, deps: VaultFetchDeps): Promis
   const callerKey = await deps.NETWORK.verifiedKey(request.url, reqHeaders, bodyText);
   if (!callerKey) return deps.NETWORK.unsigned(request.url, reqHeaders);
 
-  const servers = await deps.NETWORK.servers();
+  const servers = deps.NETWORK.servers ? await deps.NETWORK.servers() : [];
   const runtime: RuntimeKind = servers.includes(callerKey) ? "server" : "device";
   const deviceUser = runtime === "device" ? ((await deps.WHO.device(new URL(request.url).origin, callerKey))?.who ?? null) : null;
 

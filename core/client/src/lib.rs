@@ -24,8 +24,6 @@ pub mod events;
 /// How busy a computer or server is, which a phone isn't asked.
 #[cfg(any(target_os = "linux", target_os = "macos", windows))]
 pub mod load;
-#[cfg(feature = "relay")]
-pub mod relay;
 mod link;
 mod poll;
 mod resolve;
@@ -33,7 +31,6 @@ mod rpc;
 pub mod scanned;
 pub mod sealed;
 pub mod signed;
-pub mod serve;
 mod state;
 pub mod status;
 pub mod native;
@@ -57,7 +54,6 @@ use futures_util::future::BoxFuture;
 use iroh::SecretKey;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, broadcast, watch};
-use tokio::time::timeout;
 
 pub use resolve::{InputResolver, Input};
 pub use cache::{Changed, Subscription};
@@ -65,10 +61,10 @@ pub use state::{State, Connection};
 pub use auth::{Network, DeviceAuthorization, NotApproved};
 pub use poll::{Heard, heard};
 pub use wakes::{Arrived, Limits, Wake, Wakes};
-pub use transport::{ALPN, LIMIT, CONNECT, THERE, REFUSED, STOPPED, endpoint, address, relay, relays, RequestError, Reached, Unreached, notify};
+pub use transport::CONNECT;
 pub use rpc::{RpcError, progress_token, request_id, progress, progress_message};
 use auth::{NetworkConfig, sessions};
-use transport::{Reach, Link, accept};
+use transport::Link;
 use state::reconnecting;
 use telemetry::resource;
 
@@ -268,10 +264,6 @@ pub const WAITS: Duration = Duration::from_secs(30);
 /// now and then from machines whose every other connection worked (20 Nov). What must fail fast says so itself
 /// (`.timeout(CONNECT)`).
 const WEB_CONNECT: Duration = Duration::from_secs(15);
-
-/// How long a client that closes waits for a connection to a server still being made, before it ends without telling
-/// one what it kept, which it tells next time: `one serve run` waited 26 s to end once its server had stopped (2 Dec).
-const CLOSING: Duration = Duration::from_secs(1);
 
 fn hex(bytes: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(bytes)
@@ -488,11 +480,8 @@ pub struct Client {
     again: Arc<tokio::sync::Notify>,
     /// Said by whatever tells it its person approved it, so a device showing a code asks at once (`approved`).
     approval: Arc<tokio::sync::Notify>,
-    /// Its endpoint, its network and whose device it is, which are made again with each new token (`relink`).
+    /// Per-run link state, updated on token renewal (`relink`).
     link: std::sync::RwLock<Link>,
-    /// The endpoint the last `relink` replaced, open until its token ends or the next `relink`, whichever is first.
-    retired: std::sync::Mutex<Option<iroh::Endpoint>>,
-    reach: Mutex<Reach>,
     notifications: broadcast::Sender<(String, Value)>,
     /// What every request says of who it's from and for, where the environment says: `ONE_LINK` is a sharing link,
     /// whose holder asks, `ONE_AS` names a user to act as, which only a server of a network being built allows,
@@ -539,15 +528,6 @@ pub struct Client {
     waits: Option<Duration>,
     /// Whether its person is away from the device (`away`), where its program can tell, as a computer's idle time says.
     away: AtomicBool,
-    /// Whether the edge said the network's servers are all off (`NETWORK_ASLEEP`) and nothing its person did has asked
-    /// since (`Client::sleeping`): what's asked in the background is then answered so without asking, and the relay isn't
-    /// connected to.
-    asleep: AtomicBool,
-    /// When a request in the background was last let through while it's asleep (`rpc::PROBE`), which finds out that
-    /// the network is awake again without its person asking.
-    probed: std::sync::Mutex<Option<Instant>>,
-    /// Told when it wakes (`Client::awake`), which a call in the background held while asleep waits for.
-    woke: tokio::sync::Notify,
     /// Told when the run's link to the network's edge is made anew (`relink`), as its token ends: its WebSocket is of the old one (`link`).
     relinked: Arc<tokio::sync::Notify>,
     /// Whether a call in the background last found the network unreachable (`rpc::unavailable`), so losing and
@@ -565,14 +545,6 @@ impl Client {
     pub(crate) fn terminal(&self) -> Option<&'static str> {
         let service = self.resource.read().expect("no report panics").get("service.name").and_then(Value::as_str) != Some("app");
         service.then(command)
-    }
-
-    /// Which server this client asks now, by its key's first 12 hex digits, and how it reaches it (`direct` or
-    /// `relay`), for what it reports of a request: `None` where it reaches none, or it's reaching one now.
-    pub fn asking(&self) -> Option<String> {
-        let reach = self.reach.try_lock().ok()?;
-        let open = reach.open.as_ref().filter(|open| open.open())?;
-        Some(format!("{} {}", &open.connection().remote_id().to_string()[..12], open.path()))
     }
 
     /// Opens the client kept in `home`, which fills in of a tool's inputs what One Core does and what `resolvers` do,
@@ -616,27 +588,24 @@ impl Client {
                 None => (None, None, State::Opening { connection }),
             },
         };
-        let link = Link::run(&key, network, who, !tools.is_empty()).await?;
-        let says = [("as", "ONE_AS"), ("link", "ONE_LINK"), ("subject", "ONE_SUBJECT"), ("server", "ONE_SERVER")];
+        let link = Link::run(&key, network, who, !tools.is_empty());
+        let says = [("as", "ONE_AS"), ("link", "ONE_LINK"), ("subject", "ONE_SUBJECT")];
         let says = says.into_iter().filter_map(|(says, variable)| Some((says, env::var(variable).ok()?))).collect();
         let notifications = broadcast::channel(16).0;
-        let endpoint = link.endpoint.clone();
         let link = std::sync::RwLock::new(link);
         let watching = AtomicBool::new(false);
         let listed = std::sync::Mutex::default();
         let listing = Mutex::default();
-        let reach = Mutex::default();
         let resource = Arc::new(std::sync::RwLock::new(resource(service)));
         let address = config.map(|config| config.address);
         let session = fs::read(home.join("session")).ok().and_then(|kept| serde_json::from_slice(&kept).ok()).unwrap_or_default();
         let session = std::sync::Mutex::new(session);
         let client = Arc::new_cyclic(|me| Self {
             home, key, address, state: watch::Sender::new(state), admitting: Mutex::default(),
-            again: Arc::default(), approval: Arc::default(), link, retired: std::sync::Mutex::default(), reach, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
+            again: Arc::default(), approval: Arc::default(), link, notifications, says, watching, resolvers, tools, theirs: Mutex::default(), done: std::sync::Mutex::default(),
             listed, listing, tasks: std::sync::Mutex::default(), session, resource, telemetry: Arc::default(), sending: Mutex::default(), unanswered: std::sync::Mutex::default(), watched: std::sync::Mutex::default(), views: std::sync::Mutex::default(),
-            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), asleep: AtomicBool::new(false), probed: std::sync::Mutex::new(None), woke: tokio::sync::Notify::new(), relinked: Arc::default(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
+            waits: matches!(service, "app" | "widget").then_some(WAITS), away: AtomicBool::new(false), relinked: Arc::default(), background_offline: AtomicBool::new(false), me: me.clone(), runtime: tokio::runtime::Handle::current(),
         });
-        accept(endpoint, client.me.clone());
         client.panics();
         if let Some(was) = updated {
             client.report(json!({"name": "one.client.updated", "attributes": {"one.build.previous": was}}));
@@ -671,20 +640,13 @@ impl Client {
         self.notifications.subscribe()
     }
 
-    /// Ends the connection, if one was made, and tells the server. The goodbye leaves this machine at once. What
-    /// else closing an endpoint waits for is a server that was tried and never answered, which QUIC gives three
-    /// seconds, so that isn't waited for, nor is a connection still being made, past `CLOSING`.
+    /// Flushes any pending telemetry to the edge before shutting down.
     pub async fn close(&self) {
-        // What's left to tell is told first, to a server this run reached, or kept for next time (`send_reports`).
         if let Some(telemetry) = self.telemetry.get() {
             telemetry.flush();
         }
-        if timeout(CLOSING, self.reach.lock()).await.is_ok_and(|reach| reach.open.is_some()) {
+        if matches!(*self.state.borrow(), State::SignedIn { connection: Connection::Online }) {
             self.send_reports().await;
-        }
-        if let Ok(Some(open)) = timeout(CLOSING, self.reach.lock()).await.map(|mut reach| reach.open.take()) {
-            open.connection().close(0u32.into(), b"done");
-            let _ = timeout(Duration::from_millis(100), self.link().endpoint.close()).await;
         }
     }
 

@@ -14,7 +14,7 @@ declare global {
     interface Env {
       ASSETS: Fetcher;
       OWN: { read(name: string, range?: string): Promise<Response | null> };
-      NETWORK: { servers(): Promise<string[]>; forward(message: string): Promise<{ answer: string } | null> };
+      NETWORK: { forward(message: string): Promise<{ answer: string } | null> };
       WHO: { who(request: Request): Promise<Signed | { refused: Response }> };
     }
   }

@@ -2,11 +2,11 @@
 # client, the runtime, the clients, and the native code of the apps the One App ships with.
 [workspace]
 resolver = "3"
-members = ["core/client", "core/encryption", "core/runtime", "core/images", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/app/widgets", "clients/web/renderer", "apps/*/server/bin/*", "apps/*/client/native"]
+members = ["core/client", "core/encryption", "core/runtime", "core/images", "clients/cli", "clients/one", "clients/app", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/app/widgets", "clients/web/renderer", "apps/*/server/bin/*", "apps/*/client/native"]
 # What `cargo build` builds: all but the app and its widgets, which are libraries for a phone, built `staticlib` (and the app
 # `cdylib` too) as a phone's system takes them (`cargo tauri`), which writes 650 MB. `one`, which a computer runs, builds
 # the app as an `rlib`. The apps' runtime on V8 (`core/runtime`) is built as what `one` carries for a device's apps.
-default-members = ["core/client", "core/encryption", "clients/cli", "clients/cli/checks/record-wasm", "clients/one", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/web/renderer", "apps/*/server/bin/*", "apps/*/client/native"]
+default-members = ["core/client", "core/encryption", "clients/cli", "clients/one", "clients/app/renderer", "clients/app/renderer/icu4x/crates/*", "clients/web/renderer", "apps/*/server/bin/*", "apps/*/client/native"]
 # Programs of apps' that aren't Rust: Computer Use's helper app for a Mac is Swift (`tooling/mac-helper`). And Sandbox's
 # relay, removed on 4 Dec, whose builds a checkout that fetched them still holds there, ignored by git, where Cargo would
 # take the folder for a package with no manifest.
@@ -56,12 +56,6 @@ incremental = true
 # (`AccessibilityNodeInfo.setHeading`), so it moves between them; on accesskit_android 0.9.1's tag, with the AccessKit
 # it's built with there.
 [patch.crates-io]
-# deno_core 0.413 with two changes, until they're taken upstream: one word for iOS (`target_os = "macos"` is
-# `target_vendor = "apple"` in `uv_compat`, as an iPhone is as much Apple's as a Mac for its sockets and terminals), and
-# completed ops' results handed to the embedder where it takes them (`setOpResults`, `resolveOp` in `01_core.js`), which
-# the runtime settles one at a time, since V8 drops every queued microtask when it terminates JavaScript.
-# `third_party/deno_core` is the crate's own source less its examples and benchmarks.
-deno_core = { path = "third_party/deno_core" }
 accesskit = { git = "https://github.com/ptc-au/accesskit", rev = "688806ffef103203be0546844661724041a5505c" }
 accesskit_consumer = { git = "https://github.com/ptc-au/accesskit", rev = "688806ffef103203be0546844661724041a5505c" }
 accesskit_android = { git = "https://github.com/ptc-au/accesskit", rev = "688806ffef103203be0546844661724041a5505c" }

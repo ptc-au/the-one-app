@@ -68,17 +68,6 @@ pub(crate) async fn opens() {
     eprintln!("the client opened {} ms after the app started", app.started.elapsed().as_millis());
     #[cfg(not(mobile))]
     computer::opened();
-    // A move into or out of being a server that the machine went off during is settled as the app opens, whether or
-    // not the system still has the server to start (`cli::serving::settle`).
-    #[cfg(not(mobile))]
-    spawn({
-        let client = client.clone();
-        async move {
-            if let Err(error) = cli::serving::settle(&client).await {
-                eprintln!("{error:#}")
-            }
-        }
-    });
     let views = Views {
         client: client.clone(),
         subscriptions: Mutex::default(),
@@ -279,7 +268,7 @@ async fn open(home: std::path::PathBuf) -> anyhow::Result<Arc<Client>> {
         // The apps' functions that run on a device, where its server runs them (`runtime::serve::device`), with this
         // program's windows for the Inspector's.
         #[cfg(not(target_os = "android"))]
-        let device = runtime::serve::device::OnDevice::new(&home, Some(Arc::new(native::Inspector)))?;
+        let device = runtime::device::OnDevice::new(&home, Some(Arc::new(native::Inspector)))?;
         #[allow(unused_mut)]
         let mut tools = computer_use_client::tools();
         // First, as it's asked only what One Core never asks, and the app's own tools would take its names.

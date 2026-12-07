@@ -8,7 +8,6 @@ import { send, type Device, type Keys } from "./senders.ts";
 interface NotificationsEnv extends Keys {
   NETWORK: {
     verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;
-    servers(): Promise<string[]>;
   };
 }
 
@@ -21,10 +20,7 @@ export default {
     }
     const body = await request.text();
     if (request.headers.get("one-internal-edge") !== "1") {
-      const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
-      if (!server || !(await env.NETWORK.servers()).includes(server)) {
-        return problem(403, "Only a server acting for the network sends notifications");
-      }
+      return problem(403, "Only the network's edge sends notifications");
     }
     const { devices }: { devices: Device[] } = JSON.parse(body);
     return Response.json(await send(env, devices));

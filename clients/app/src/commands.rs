@@ -84,7 +84,7 @@ pub(crate) fn client() -> Result<Value, String> {
         "network": views.client.address(),
         "build": ::client::build(),
         "target": ::client::target(),
-        "server": cli::serving::server(),
+        "server": Value::Null,
         "push": notifications::push(),
         "settings": cfg!(target_os = "ios"),
         "computerUse": computer_use_client::phone(),
@@ -132,9 +132,7 @@ pub(crate) async fn update() -> Result<String, String> {
         return Ok(String::new());
     }
     let message = cli::serving::update(&views()?.client).await.map_err(|error| format!("{error:#}"))?;
-    if cli::serving::server().is_none() || cli::serving::replaced() {
-        app().shell.restart()
-    }
+    app().shell.restart();
     Ok(message)
 }
 

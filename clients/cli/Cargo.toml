@@ -7,17 +7,11 @@ license.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-# The server's record, written whole and kept through a power cut (`serving::here`).
-atomic-write-file = "0.3"
-# The env file its network's secrets manager writes beside its server, read as each build starts (`serving::daemon`).
-dotenvy = "0.15"
 client = { path = "../../core/client" }
 encryption = { path = "../../core/encryption" }
 data-encoding = "2"
 dirs = "7"
 flate2 = "1"
-# The server's key, which signs its asks of the presigner (`serving::switch`).
-iroh.workspace = true
 serde_json.workspace = true
 serde = { version = "1", features = ["derive"] }
 # Ctrl+C cancels the call it's waiting on.
@@ -33,14 +27,9 @@ remote_shell_client = { path = "../../apps/remote-shell/client/native" }
 libc = "0.2"
 rlimit = "0.11"
 
-# The network's relay, which a network server's program runs for it, on Linux, where a network's servers run
-# (`serving::relay`).
-[target.'cfg(target_os = "linux")'.dependencies]
-client = { path = "../../core/client", features = ["relay"] }
-
-# The apps' functions that run on a device, which a computer runs for its servers, on the runtime (`device_tools`).
+# The apps' functions that run on a device, which a computer runs for its network, on the runtime (`device_tools`).
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
-runtime = { path = "../../core/runtime", default-features = false }
+runtime = { path = "../../core/runtime" }
 
 # Whose a Mac's app bundle is, by its Info.plist (`serving::builds`).
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -49,12 +38,3 @@ plist = "1"
 # Built into the app, with its window: which build of `one` an update takes (`serving`).
 [features]
 window = []
-
-[dev-dependencies]
-stateright = "0.31"
-
-# Taking a build over beside the one running, in every order its two builds and their callers could give it
-# (`checks/takeover.rs`).
-[[test]]
-name = "takeover"
-path = "checks/takeover.rs"

@@ -620,11 +620,11 @@ const LATENCY_MS = 150
 const OPENS_WITHIN_MS = 300
 
 // Every app's tools, named as a client calls them (`<app>_<tool>`), and those a client answers from what it keeps as a
-// page opens: those that only read, One Core's by `readOnlyHint` (`core/runtime/src/serve/tools.json`) and an app's
+// page opens: those that only read, One Core's by `readOnlyHint` (`core/edge/mcp/tools.json`) and an app's
 // each `query` it exports (`apps/<app>/server/`).
 const { tools, kept } = (() => {
   const [tools, kept] = [new Set(), new Set()]
-  for (const tool of JSON.parse(readFileSync(join(root, "core/runtime/src/serve/tools.json"), "utf8"))) {
+  for (const tool of JSON.parse(readFileSync(join(root, "core/edge/mcp/tools.json"), "utf8"))) {
     tools.add(tool.name)
     if (tool.annotations?.readOnlyHint) kept.add(tool.name)
   }

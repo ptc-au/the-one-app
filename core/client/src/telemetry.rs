@@ -336,7 +336,7 @@ impl Client {
     pub(crate) async fn send_reports(&self) {
         let _one = self.sending.lock().await;
         // The kept exports are this run's to tell once it has moved them: other clients keep theirs anew.
-        let sending = self.home.join(format!("{}.{}", REPORTS, self.link().endpoint.id()));
+        let sending = self.home.join(format!("{}.{}", REPORTS, self.link().key.public()));
         if fs::rename(self.home.join(REPORTS), &sending).is_err() {
             return;
         }

@@ -21,7 +21,7 @@ fn takes_tasks() -> Value {
 pub async fn call(client: &Client, name: &str, inputs: Value, task: bool) -> Result<ExitCode> {
     let id = client::request_id();
     let params = json!({"name": name, "arguments": inputs, "_meta": takes_tasks()});
-    let said = std::cell::RefCell::new(None::<String>);
+    let said = std::sync::Mutex::new(None::<String>);
     let progress = |line: &[u8]| {
         if let Some(doing) = client::progress_message(line) {
             say(&said, &doing);
@@ -89,7 +89,7 @@ async fn get(client: &Client, id: &str) -> Result<Value> {
 /// Follows the task `id`, from how it was last seen, `task`, to its end, as often as it asks to be checked on:
 /// saying each stage, asking the person what it asks, and printing its answer. Ctrl+C cancels it.
 async fn followed(client: &Client, id: &str, mut task: Value) -> Result<ExitCode> {
-    let said = std::cell::RefCell::new(None::<String>);
+    let said = std::sync::Mutex::new(None::<String>);
     let mut asked = std::collections::HashSet::new();
     loop {
         if let Some(doing) = task["statusMessage"].as_str() {
@@ -136,10 +136,11 @@ async fn followed(client: &Client, id: &str, mut task: Value) -> Result<ExitCode
 }
 
 /// Says what a call is doing on stderr, once each time it changes.
-fn say(said: &std::cell::RefCell<Option<String>>, doing: &str) {
-    if said.borrow().as_deref() != Some(doing) {
+fn say(said: &std::sync::Mutex<Option<String>>, doing: &str) {
+    let mut said = said.lock().expect("no progress panics");
+    if said.as_deref() != Some(doing) {
         eprintln!("{doing}…");
-        *said.borrow_mut() = Some(doing.to_owned());
+        *said = Some(doing.to_owned());
     }
 }
 

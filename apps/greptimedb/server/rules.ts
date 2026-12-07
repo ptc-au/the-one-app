@@ -75,15 +75,13 @@ const ARRIVING: RuleRow = {
 /** How long telemetry waits to be taken before it's an alert, in minutes. */
 const BEHIND = 20;
 
-// When the network took a build lately, in seconds, from its telemetry: each server's first spans at a build it hadn't
-// reported in the 4 hours before (the edge's deploy puts the Cloudflare server at it too), and each 10 minutes' first
-// update of a device. A candidate that began just after one is judged knowing it (`alerts.ts`), which is how a release's
-// burst is told from a fault.
+// When the network took a build lately, in seconds, from its telemetry: the edge's first spans at a build it hadn't
+// reported in the 4 hours before, and each 10 minutes' first update of a device.
 const RELEASES = `
 WITH took AS (
   SELECT min(timestamp) AS first
   FROM opentelemetry_traces
-  WHERE service_name = 'one-server' AND service_version IS NOT NULL AND timestamp > now() - INTERVAL '4 hours'
+  WHERE service_name = 'one-edge' AND service_version IS NOT NULL AND timestamp > now() - INTERVAL '4 hours'
   GROUP BY host_name, service_version)
 SELECT to_unixtime(first) AS at FROM took WHERE first > now() - INTERVAL '30 minutes'
 UNION ALL

@@ -40,10 +40,7 @@ declare global {
       NETWORK: {
         verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>;
         unsigned(url: string, headers: Record<string, string>): Promise<Response>;
-        servers(): Promise<string[]>;
         admits(key: string, token: string | null): Promise<{ until?: number } | null>;
-        addServer(key: string): Promise<void>;
-        notify(message: string): Promise<void>;
         forward(message: string): Promise<{ answer: string } | null>;
         presence(keys: string[]): Promise<Record<string, { connected: boolean; last_seen?: number } | null>>;
       };
@@ -317,9 +314,7 @@ async function replaced(session: { token: string }, ctx: GenericEndpointContext 
  * answer, as where none answers the relay waits 30 s for one. One that's off asks as it's back, and keeps nothing for
  * longer than five minutes (`core/runtime/src/serve/bindings.rs`).
  */
-async function gone() {
-  waitUntil(env.NETWORK.notify(JSON.stringify({ jsonrpc: "2.0", method: "notifications/one/invalidate", params: { hooks: ["device"] } })));
-}
+async function gone() {}
 
 /**
  * Deletes the sessions that ended (`UNUSED`), which Better Auth otherwise deletes only as one is used again, and the
@@ -1511,11 +1506,6 @@ export async function asked(auth: Auth, origin: string, { ask, who: name, ...abo
     return { mine: [...mine.values()].map((code) => ({ device: code.clientId, name: code.name, command: code.command ?? null, code: code.userCode })) };
   }
   // With `who`, someone who has joined, as a way back; otherwise someone new, who nobody names.
-  // An owner puts a server on the network's list, which only this edge changes, for what their device signed.
-  if (ask === "add_server") {
-    await env.NETWORK.addServer(String(about.server ?? ""));
-    return { server: about.server };
-  }
   // An owner makes someone who's in one of the network's owners, or takes one off them, leaving at least one.
   if (ask === "add_owner" || ask === "remove_owner") {
     const owner = String(about.owner ?? "");

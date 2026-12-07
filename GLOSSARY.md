@@ -5,28 +5,18 @@ An app's own words are defined in that app's `SKILL.md`.
 - **the One App**: the product's name, spelled with a lowercase "the" everywhere, even at the start of a sentence or a
   title, as iPhone and eBay keep their first letter: "open the One App", "the PTC App". "One App" alone, "The One App"
   and "one app" are wrong. Only the App Store listing, "One App to rule them all", is a different name.
-- **Network**: one user's, one family's or one workplace's whole: its users, its bucket, its servers and its clients. A
-  trusted boundary, not a social network. It is an artifact.
+- **Network**: one user's, one family's or one workplace's whole: its users, its R2 bucket, its Cloudflare Workers edge, and its clients. A trusted boundary, not a social network. It is an artifact.
 - **User**: someone in the network, as relation tuples name them, `users/<username>`. How they sign in is not part of who they are.
 - **Username**: the name a user's addresses are under (`users/andre.vantonder`, `/git-repos/andre.vantonder/notes`), as
   GitHub's is: their email's name before the @ unless they choose another, which they or the network's owners change.
   Nobody else is given their old one. People see each other by name and email.
 - **Group**: an artifact whose members share other artifacts. Being in one is a relation tuple: the group, `member`, and
   a user or another group.
-- **Server**: a network-owned machine that runs the network's apps and answers its clients (a dedicated home/office
-  machine or a Cloudflare Container). Servers act for the whole network; there are no per-user or per-group servers
-  (personal devices bundle V8 to run their own local functions instead). It is an artifact, holding its key and how to
-  reach it, and is a subject.
-- **Active server**: the one server of a network that runs its work at a time: its calls, its Actors/databases, its
-  scheduled jobs and its iroh relay. The edge names it, with an epoch that goes up each time another becomes it, and
-  holds calls (`NETWORK_WAKING`) while it restarts onto an update; a standby takes over if it goes down.
-- **Client**: what a user or their agent uses, on a phone, a computer or in a browser, or as the CLI or MCP. It bundles
-  V8 to run device-placed functions locally, asks a server for the rest, caches answers, and keeps secrets safe on its
-  device.
+- **Client**: what a user or their agent uses, on a phone, a computer or in a browser, or as the CLI or MCP. Desktop clients and headless Linux daemons run device-placed functions locally (via QuickJS/native bindings), call the edge for the rest, cache answers, and keep secrets safe on the device.
 - **Artifact**: a set of blobs together in the bucket, with who may do what to them. Everything a network keeps is
   built on top of one: files, a database, a git repo. Avoid: space.
-- **Actor**: a single-threaded SQLite database and alarm holder (`core/runtime`) owned by one subject (a user, a group
-  or the network), leased in the bucket and run by one runtime at a time, following Cloudflare Durable Objects' model.
+- **Actor**: a single-threaded SQLite database and alarm holder (`core/edge/actor`) owned by one subject (a user, a group
+  or the network), backed by a Cloudflare Durable Object with SQLite storage and a Dynamic Worker facet running the app's code.
 - **App**: what you deploy and delete; it has zero or more app entrypoints. It's an artifact whose blobs are code,
   and provides any of: app entrypoints, widgets, tools (`query` and `mutation`), Actors, scheduled jobs, events, hooks,
   webhooks and an edge function. Its code comes from a git repo (in the network or an external git URL), built once into
@@ -65,22 +55,14 @@ An app's own words are defined in that app's `SKILL.md`.
 - **Widget**: what an app shows on a Home Screen page at a glance. The app returns a layout from a fixed list of parts,
   in a phone's own sizes, and each client draws it. So one widget shows in the client, on a phone's own home screen, and
   to an agent as text. A control in one calls a tool.
-- **Tool**: a named `query` or `mutation` an app defines, run in V8 on a server or on a device, where its bindings
-  are. Apps, agents and scheduled jobs all call the same tools. Avoid: action.
+- **Tool**: a named `query` or `mutation` an app defines, run in Cloudflare Workers (Dynamic Workers + Durable Object Actors) or on a device where its bindings are. Apps, agents and scheduled jobs all call the same tools. Avoid: action.
 - **Event**: a named signal an app emits (`env.EVENTS.emit`), delivered at least once to subscribers (`onEvent`).
 - **Grant**: a signed permission (such as `vault_use`) authorizing a specific call or background job to use a protected
   capability without a live tap on the user's device.
-- **Edge**: what of a network is always on and faces the internet, at the network's address: a Cloudflare Worker with
-  network membership and active-server lookup (`Network`, `Own`), server presence/holding, the updater, the web client's files, the network's front door (its MCP
-  endpoint, for its own devices, whoever signed in and a sharing link's holder, and `/llms.txt`), and each app's edge
-  function.
-- **Edge function**: a part of an app that runs at the network's address, for what comes in over the web: a page people
-  sign in on, a call from an outside service. One runs for the whole network, with storage of its own there, and whoever
-  sets up the edge puts it there with the edge's other pieces.
-- **One Core**: what every app stands on: blobs, Actors/databases, untrusted sandboxing, Vault/encryption, telemetry,
-  running apps in V8, and the interface they're written against. Small on purpose, and it works with no apps. Avoid:
-  the core.
-- **Package**: one piece built separately: the server, a client, or an app.
+- **Edge**: the network's always-on Cloudflare Workers runtime at the network's address: the MCP front door (`/mcp`, `/llms.txt`, `/skills`, `/apps`, `/link`, `/webhooks`), app Actors and Dynamic Workers, core services (Permissions, Encryption, Vault, Soft Delete), Deploy, Schedules, DeviceLink WebSockets (`/relay/link`), the updater and deployer, the web client's static assets, and each app's edge Worker.
+- **Edge function**: a part of an app that runs as its own Cloudflare Worker bound to the edge, for web routes or external callbacks (such as sign-in, software-update, notifications, privacy, containers, or telemetry).
+- **One Core**: the platform layer every app stands on: blobs, Actors/databases, Dynamic Worker isolation, Vault/encryption, telemetry, and the JS interface apps are written against (`one`). Small on purpose, and it works with no apps. Avoid: the core.
+- **Package**: one piece built and released separately: the edge, a client, or an app.
 - **App hook**: a moment an app can be called at (`onHook`), such as a lifecycle event or telemetry export. Each states
   whether an app observes it, mutates it, validates it, or collects it, where one that can't answer is left out. One
   Core offers some, and an app offers its own (`<app>.<hook>`).
@@ -90,11 +72,8 @@ An app's own words are defined in that app's `SKILL.md`.
   made for whoever it runs for, together. People see it as Recently Deleted, the app's name.
 - **Sharing link**: a subject that is whoever holds it, without signing in. Making one writes a relation tuple naming it.
 - **Gateway**: sends each request at the network's address where its path says.
-- **Relay**: n0's `iroh-relay`, run by the active network server to pass encrypted traffic between servers and clients
-  when they can't reach each other directly. It can't read the traffic.
-- **Network update**: how a network takes each build published to it, by itself: download, check, restart in place while
-  the edge holds calls (`NETWORK_WAKING`). People see it as Software Update. Avoid: rollout, release (for what servers
-  do; a release is what's published).
+- **Device link**: the persistent WebSocket (`/relay/link`, `DeviceLink` Durable Object) that desktop apps and headless Linux daemons hold open to the edge so Workers can call device-local tools (`remote-shell`, `computer-use`, `apple-*`, etc.).
+- **Network update**: how a network's edge deploys each published edge release automatically (`core/edge/updater/` + `core/edge/deployer/`), and how clients self-update from the network's update feed. People see it as Software Update. Avoid: rollout, release (a release is what's published).
 - **Scheduled job**: a tool call made by the clock (`schedule`).
 - **Skill**: text for agents on when and how to use an app's tools, which an agent reads when it needs it. An app
   provides one as a file, and One Core has some of its own: building apps, adding them and the UI library.

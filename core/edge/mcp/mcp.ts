@@ -10,8 +10,6 @@
 import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
-import type { Request as Asked } from "../server/decide.ts";
-import type { Forwarded } from "../origin.ts";
 import { keepDevice, networkApp, readBlob } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
@@ -195,8 +193,8 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
     if (asked && page) return router(env, asked, new URL(request.url).origin, page);
     const by = caller(request, body, { device });
     const user = async () => (await env.WHO?.device(new URL(request.url).origin, device))?.who;
-    const answer = await forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by, user });
-    return (await alerts(env, new URL(request.url).origin, body, device, answer)) ?? answer;
+    const answer = await forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by, user, web: false });
+    return answer;
   }
   // A browser or an assistant someone let in. One that's since become nobody's signs in, or is let in, again.
   const who = await signedIn(request, env);
@@ -241,28 +239,6 @@ function caller(request: Request, body: string, who: { device: string; user?: st
   );
   console.log(JSON.stringify({ telemetry: { attributes: by } }));
   return by;
-}
-
-/**
- * A device's poll for the network's alerts (`events/poll` of `greptimedb.alert_firing` or `greptimedb.alert_resolved`)
- * that no server answered, answered by the edge with the alerts it raised itself since the device last asked
- * (`Presence.polled`): a network with no server can still tell its people it has none. Only a device the network's
- * sign-in knows as someone's is answered. `null` for any other call, and for one a server answered.
- */
-async function alerts(env: Env, origin: string, body: string, device: string, answer: Response): Promise<Response | null> {
-  if (answer.status !== 503) return null;
-  let call: { id?: unknown; method?: unknown; params?: { name?: unknown; arguments?: unknown } };
-  try {
-    call = JSON.parse(body);
-  } catch {
-    return null;
-  }
-  const name = call.params?.name;
-  if (call.method !== "events/poll" || (name !== "greptimedb.alert_firing" && name !== "greptimedb.alert_resolved")) return null;
-  if (!env.WHO || !(await env.WHO.device(origin, device))) return null;
-  const given = typeof call.params?.arguments === "object" && call.params.arguments !== null ? (call.params.arguments as Record<string, unknown>) : {};
-  const events = await durable(env.PRESENCE, "network", (presence) => presence.polled(device, name, given));
-  return Response.json({ jsonrpc: "2.0", id: call.id ?? null, result: { resultType: "complete", events, truncated: false, hasMore: false, nextPollMs: 1000 } });
 }
 
 /**
@@ -524,10 +500,10 @@ type Call = { id?: unknown; method?: unknown; params?: { _meta?: Record<string, 
 async function forward(
   env: Env,
   message: string,
-  from: { device: string } | { link: string } | { webhook: string },
+  from: { device: string } | { link: string },
   headers?: Headers,
   mode?: string,
-  client?: { signal?: AbortSignal; ctx?: ExecutionContext; hold?: number; request?: Asked; by?: Record<string, string>; user?: () => Promise<string | undefined> },
+  client?: { signal?: AbortSignal; ctx?: ExecutionContext; by?: Record<string, string>; user?: () => Promise<string | undefined>; web?: boolean },
 ) {
   let call: Call;
   try {
@@ -540,6 +516,11 @@ async function forward(
   if (call.method === "one/token" && "device" in from) return issued(env, call, from.device, client);
   if (call.method === "one/platform" && "device" in from) return platformed(env, call, from.device, client);
   const meta = call.params?._meta ?? {};
+  // Local dev networks (`BUILDING`) allow acting as any user via `_meta.as` (`ONE_AS`).
+  if (env.BUILDING === true && "device" in from && typeof meta.as === "string" && /^[a-z0-9][a-z0-9._-]*$/.test(meta.as)) {
+    const asUser = `users/${meta.as}`;
+    client = { ...client, user: async () => asUser };
+  }
   const modern = headers && (VERSION in meta || (headers.get("mcp-protocol-version") ?? "") >= "2026-07-28");
   if ("device" in from) {
     const refused = updating(call) ? undefined : await tooOld(env, headers?.get("host"), call.id, meta.version, modern);
@@ -575,27 +556,17 @@ async function forward(
     return new Response(null, { status: 202 });
   }
   if (notification) return new Response(null, { status: 202 });
-  const background = "device" in from && meta.background === true;
-  const held = { waiting: false };
-  const forwarded: Promise<Forwarded> = fronted(env, call, from as { device: string } | { link: string }, { ...meta, ...(mode && { mode }) }, traceparent, client, message).then((answer) => ({
-    answer: answer ?? JSON.stringify(shape.error(call.id, -32601, `Method not found: ${call.method}`)),
-  }));
-  // A request with a progress token from a client that takes a stream is told every second that it's still running,
-  // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
-  // its answer, however long it runs. One answered sooner is answered as any other.
+  const forwarded = fronted(env, call, from, { ...meta, ...(mode && { mode }) }, traceparent, client, message).then(
+    (answer) => answer ?? JSON.stringify(shape.error(call.id, -32601, `Method not found: ${call.method}`)),
+  );
   const token = meta.progressToken;
   const streams = "id" in call && (typeof token === "string" || typeof token === "number") && headers?.get("accept")?.includes("text/event-stream");
-  if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(env, forwarded, held, call.id, token);
-  const reached = await forwarded;
-  if (!("answer" in reached)) {
-    return refuse(503, reached.why, Code.UNAVAILABLE, await unanswered(env, background));
-  }
-  // A notification has no answer.
-  if (reached.answer === "") return new Response(null, { status: 202 });
-  // From MCP's 2026-07-28, a version or method a server doesn't have is said in the status too.
-  const error = modern ? (JSON.parse(reached.answer) as { error?: RpcError }).error : undefined;
+  if (streams && (await Promise.race([forwarded.then(() => false), scheduler.wait(PROGRESS).then(() => true)]))) return streamed(forwarded, token);
+  const answer = await forwarded;
+  if (answer === "") return new Response(null, { status: 202 });
+  const error = modern ? (JSON.parse(answer) as { error?: RpcError }).error : undefined;
   const at = is(error, Code.FAILED_PRECONDITION, "UNSUPPORTED_PROTOCOL_VERSION") ? 400 : error?.code === -32601 ? 404 : 200;
-  return new Response(reached.answer, { status: at, headers: { "content-type": "application/json" } });
+  return new Response(answer, { status: at, headers: { "content-type": "application/json" } });
 }
 
 /**
@@ -642,21 +613,15 @@ async function platformed(env: Env, call: Call, device: string, client?: { user?
  * The answer the edge gives to `call` itself, where `front.ts` has one, or `null` where a server is to answer: who it's from is a device its person is
  * known by here (`client.user`), or a sharing link's holder. What fails is the call's failure, as a server's would be.
  */
-async function fronted(env: Env, call: Call, from: { device: string } | { link: string }, meta: Record<string, unknown>, traceparent: string | undefined, client?: { signal?: AbortSignal; ctx?: ExecutionContext; user?: () => Promise<string | undefined> }, message?: string): Promise<string | null> {
+async function fronted(env: Env, call: Call, from: { device: string } | { link: string }, meta: Record<string, unknown>, traceparent: string | undefined, client?: { signal?: AbortSignal; ctx?: ExecutionContext; user?: () => Promise<string | undefined>; web?: boolean }, message?: string): Promise<string | null> {
   if (typeof call.method !== "string" || !FRONTED.includes(call.method)) return null;
   // A device that's nobody's is told so, as it asks to be let in (`nobodys`).
   const user = "device" in from ? ((await client?.user?.()) ?? null) : null;
   const source = "device" in from ? { device: from.device, user } : { link: from.link };
-  return front(env, { call: { id: call.id, method: call.method, params: call.params }, from: source, meta, traceparent, signal: client?.signal, ctx: client?.ctx, message }).catch((error: Error) => {
+  return front(env, { call: { id: call.id, method: call.method, params: call.params }, from: source, meta, traceparent, signal: client?.signal, ctx: client?.ctx, message, web: client?.web }).catch((error: Error) => {
     console.log(JSON.stringify({ front: "the edge couldn't answer", method: call.method, error: String(error?.stack ?? error) }));
     return JSON.stringify(shape.error(call.id, -32603, `The network's edge couldn't answer: ${error?.message ?? error}`));
   });
-}
-
-/** Why none of the network's servers answered, as a client is told (`NETWORK_ASLEEP`, `NETWORK_WAKING`, `NO_SERVER_ANSWERED`). */
-async function unanswered(env: Env, background: boolean) {
-  const seen = await durable(env.PRESENCE, "network", (presence) => presence.sleeping()).catch(() => null);
-  return seen === "waking" ? "NETWORK_WAKING" : seen === "asleep" && background ? "NETWORK_ASLEEP" : "NO_SERVER_ANSWERED";
 }
 
 /** Stamps a client's `notifications/one/measured` records with the verified owner and device and sends them to the telemetry pipeline. */
@@ -765,19 +730,17 @@ async function pipelineMeasured(
  * the answer. While no server has taken the call (`held`), each says in its `message` that the server is waking up,
  * which a client shows. Whoever asked closing it stops the telling, and the servers are told it went (`forward`).
  */
-function streamed(env: Env, forwarded: Promise<Forwarded>, held: { waiting: boolean }, id: unknown, token: string | number) {
+function streamed(forwarded: Promise<string>, token: string | number) {
   let ran = 1;
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
   const stream = writable.getWriter();
   const send = (message: string) => stream.write(new TextEncoder().encode(`event: message\ndata: ${message}\n\n`));
-  const progress = () => send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: ran++, ...(held.waiting && { message: "Waking up the server…" }) } }));
-  // A stream that can't be written to has ended, and the write of the answer below says so.
+  const progress = () => send(JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progressToken: token, progress: ran++ } }));
   const telling = setInterval(() => progress().catch(() => clearInterval(telling)), PROGRESS);
   (async () => {
     try {
       await progress();
-      const reached = await forwarded;
-      await send("answer" in reached ? reached.answer : JSON.stringify({ jsonrpc: "2.0", id, error: { code: -32000, message: reached.why, data: status(Code.UNAVAILABLE, await unanswered(env, false), reached.why) } }));
+      await send(await forwarded);
     } finally {
       clearInterval(telling);
       await stream.close();

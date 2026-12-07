@@ -4,10 +4,37 @@
 //! contents (a Chrome profile) are, as they are kept in the bucket.
 use super::{Device, refused};
 use crate::bindings::{PlatformAnswer, PlatformCall};
-use crate::database::bucket::Codec;
+use anyhow::Result;
 use base64::Engine as _;
+use encryption::cipher;
 use serde_json::Value;
 use std::sync::Arc;
+
+enum Codec {
+    Encrypted { keys: Arc<Vec<cipher::Key>>, prefix: String, keyed: String },
+}
+
+impl Codec {
+    fn seal(&self, name: &str, data: &[u8]) -> Result<Vec<u8>> {
+        let Self::Encrypted { keys, .. } = self;
+        cipher::encrypt(keys, &self.keyed(name), data)
+    }
+
+    fn open(&self, name: &str, blob: &[u8]) -> Result<Vec<u8>> {
+        let Self::Encrypted { keys, .. } = self;
+        cipher::decrypt(keys, &self.keyed(name), blob)
+    }
+
+    fn keyed(&self, name: &str) -> String {
+        let Self::Encrypted { prefix, keyed, .. } = self;
+        if prefix != keyed
+            && let Some(rest) = name.strip_prefix(prefix.as_str())
+        {
+            return format!("{keyed}{rest}");
+        }
+        name.to_string()
+    }
+}
 
 /// The artifact whose keys encrypt what's in `artifact`: a Vault item's contents, or what the Vault keeps beside them, are
 /// encrypted with the keys of the owner's `made/vault/items`. What's in any other isn't encrypted.

@@ -56,7 +56,6 @@
   ],
   "worker_loaders": [{ "binding": "LOADER" }],
   "artifacts": [{ "binding": "ARTIFACTS", "namespace": "one" }],
-  // Its secrets, which only it holds: BUCKET is the bucket's S3 address with the bucket's name as its path, and
-  // TUNNEL_TOKEN and RELAY_TOKEN the network's tunnels', which `deployer/deploy.ts` gives it (`origin.ts`, `relay/relay.ts`). `wrangler dev` takes them from its environment.
-  "secrets": { "required": ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY", "TUNNEL_TOKEN", "RELAY_TOKEN"] }
+  // Bucket S3 endpoint and credentials. `wrangler dev` takes them from its environment.
+  "secrets": { "required": ["BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"] }
 }

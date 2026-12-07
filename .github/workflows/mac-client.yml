@@ -32,12 +32,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version: 1.4.4
-      # Only the registry: a `target` restored from a partly matching cache had v8's build script as run but not the
-      # `rusty_v8` library it downloads into its OUT_DIR, so every build of `one` on GitHub failed once it ran V8 (5 Dec,
-      # `could not find native static library rusty_v8`). sccache keeps the compiles.
       - uses: Swatinem/rust-cache@v2
-        with:
-          cache-targets: false
       # The workspace's own crates, which cargo builds again in each new checkout, from the last build of the same.
       - uses: mozilla-actions/sccache-action@v0.0.9
       - run: cargo build --release -p one

@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iroh::SecretKey;
 
-use crate::{Client, build, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code, is, nobody}, transport::RequestError};
+use crate::{Client, build, PROTOCOL, telemetry, resolve, state::{State, Connection}, status::{Status, code, is, nobody}};
 
 /// An error a server returned in its JSON-RPC answer: what a person reads of it, and all of it (its `code`, `message`
 /// and `data`, the `google.rpc.Status` it is), which a page is answered as it is. The server already recorded its own
@@ -136,104 +136,32 @@ macro_rules! offline {
 }
 pub(crate) const OFFLINE: &str = offline!();
 
-/// What a person is told when their network can't be reached: what went wrong (`OFFLINE`), and what to do about it. A
-/// device can't always tell whether it's offline or none of its servers answers (`Client::offline`), so it's one
-/// sentence, which `Connection::Offline` says too.
-pub(crate) const UNANSWERED: &str = concat!(offline!(), ". Make sure this device is online and one of its servers is on, then try again.");
+/// What a person is told when their network can't be reached: what went wrong (`OFFLINE`), and what to do about it.
+pub(crate) const UNANSWERED: &str = concat!(offline!(), ". Make sure this device is online, then try again.");
 
-/// What a request is answered where no server answered it (`UNANSWERED`): `UNAVAILABLE`, so what asked it asks again,
-/// as a page's `call` does.
+/// What a request is answered where the edge couldn't be reached (`UNANSWERED`): `UNAVAILABLE`, so callers can retry.
 pub(crate) fn unanswered() -> Status {
     Status::new(code::UNAVAILABLE, "NETWORK_UNREACHABLE", UNANSWERED)
 }
 
-/// What a request in the background (`background`) is answered where the edge answered and none of the network's servers
-/// is on: the network is asleep, which the next thing its person does wakes (`NETWORK_ASLEEP`, `core/edge/mcp/mcp.ts`).
-/// The device isn't offline, as it reached the edge.
-pub(crate) fn asleep() -> Status {
-    Status::new(code::UNAVAILABLE, "NETWORK_ASLEEP", "Your network is asleep. It wakes when you next use it.")
-}
-
-/// What a window says over its page while a server is on its way (`waking`), and what a call says that found it so.
-pub(crate) const WAKING: &str = "Waking up the server…";
-
-/// What a request is answered where the edge answered and none of the network's servers is on yet, but one is on its way,
-/// as one restarting onto an update, or the Cloudflare server that starts for what a person does (`NETWORK_WAKING`,
-/// `core/edge/mcp/mcp.ts`): `UNAVAILABLE`, so what asked it asks again, as a page's `call` does. The device isn't
-/// offline, as it reached the edge.
-pub(crate) fn waking() -> Status {
-    Status::new(code::UNAVAILABLE, "NETWORK_WAKING", WAKING)
-}
-
-/// Whether `why` is that a server is on its way (`waking`).
-fn is_waking(why: &anyhow::Error) -> bool {
-    why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_WAKING"))
-}
-
-/// Whether `why` is that the network is asleep (`asleep`).
-fn is_asleep(why: &anyhow::Error) -> bool {
-    why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_ASLEEP"))
-}
-
-/// Whether `why` is that no server could be reached (`unanswered`).
-fn unreached(why: &anyhow::Error) -> bool {
-    why.downcast_ref::<Status>().is_some_and(|status| status.details.iter().any(|detail| detail["reason"] == "NETWORK_UNREACHABLE"))
-}
-
-/// Whether `why` is that the network isn't reachable right now (asleep, waking, no server answered, or the server
-/// went away mid-call): a state of the connection, not a failure of what was asked.
+/// Whether `why` is that the network isn't reachable right now: a state of the connection, not a failure of what was asked.
 pub(crate) fn unavailable(why: &anyhow::Error) -> bool {
     why.downcast_ref::<Status>().is_some_and(|status| status.code == code::UNAVAILABLE)
 }
 
-/// Whether `request` is asked in the background (`_meta.background`), as a device's own checks every so often and a page's
-/// refresh on a timer are: it neither wakes the network's sleeping Cloudflare server (`held`) nor keeps it awake
-/// as what it asks about changes only through calls that do.
+/// Whether `request` is asked in the background (`_meta.background`), as periodic checks and background refreshes are.
 pub(crate) fn background(request: &Value) -> bool {
     request["params"]["_meta"]["background"] == true
 }
 
-/// Whether the edge's front door takes `request`: MCP's own methods, but not a server's (`events/*`, `one/*`) or one
-/// for a server it names.
-fn fronted(request: &Value) -> bool {
-    !request["params"]["_meta"]["server"].is_string()
-        && matches!(
-            request["method"].as_str(),
-            Some("initialize" | "server/discover" | "tools/list" | "tools/call" | "tasks/get" | "tasks/update" | "tasks/cancel" | "resources/list" | "resources/read")
-        )
-}
-
 impl Client {
-    /// The edge said the network is asleep: nothing asked in the background is asked of it until its person asks
-    /// something, and the relay isn't connected to meanwhile, as iroh would try it again every few seconds, which the
-    /// edge answers each time without a server (PTC, 5 Dec: ~320 requests a minute from every client, against ~5 when it's
-    /// on). What its person asks wakes the network (`held`) and connects to the relay again (`awake`).
-    async fn sleeping(&self) {
-        if !self.asleep.swap(true, Ordering::Relaxed) {
-            self.link().stop_relay().await;
-        }
-    }
-
-    /// Its person asked something: the relay is connected to again, if it was left (`sleeping`).
-    async fn awake(&self) {
-        if self.asleep.swap(false, Ordering::Relaxed) {
-            self.woke.notify_waiters();
-            self.link().start_relay().await;
-        }
-    }
-
-    /// Says whether this device's person is away from it, as its program tells: while they are, every request it asks
-    /// is in the background (`background`), which neither wakes the network's sleeping Cloudflare server nor keeps it
-    /// awake (PTC, 5 Dec: Macs nobody had touched for hours reloaded their pages onto every release overnight, and read
-    /// every widget again, which kept its server up). An agent's client has no person, so is never away.
+    /// Records whether this device's user is away, so background requests are marked accordingly.
     pub fn away(&self, away: bool) {
         self.away.store(away, Ordering::Relaxed);
     }
 }
 
-/// How often a request in the background is let through while the network is asleep (`Client::sleeping`), to find out
-/// whether it still is. The edge answers it without a server (PTC, 5 Dec: ~320 requests a minute when every client
-/// retried, against 4 here).
+/// How often a held background request retries while offline when not actively watching.
 const PROBE: Duration = Duration::from_secs(15);
 
 /// The largest call a device signs, in bytes (`Client::say`).
@@ -304,20 +232,15 @@ impl Client {
         self.ask_notified(message, |_| {}).await
     }
 
-    /// Asks as `ask` does, handing `notified` each notification the server sends about the request while it runs,
-    /// as MCP's progress notifications. A request is asked for them with a `progressToken` of its own where it
-    /// carries none, since they're what keeps a long one from being taken for a server that went away.
-    pub async fn ask_notified(&self, message: &[u8], notified: impl Fn(&[u8])) -> Result<Vec<u8>> {
-        // A call in the background that finds the network unreachable (asleep, waking, offline, or a server that went
-        // away mid-call) is held until the network answers again, not failed: reachability is a state of the
-        // connection, not an error per poll. The client's own `ping` probe isn't held, as it's what reconnects.
+    /// Sends one JSON-RPC message to the network's edge and returns its answer, handing `notified` any streamed
+    /// progress notifications while it runs.
+    pub async fn ask_notified(&self, message: &[u8], notified: impl Fn(&[u8]) + Sync) -> Result<Vec<u8>> {
         let held = serde_json::from_slice::<Value>(message).is_ok_and(|request| {
             request.get("id").is_some()
                 && (background(&request) || self.away.load(Ordering::Relaxed))
                 && request["method"] != "ping"
         });
         let mut state = self.state();
-        let mut stopped = false;
         loop {
             match self.ask_once(message, &notified).await {
                 Err(why) if held && unavailable(&why) => {
@@ -327,52 +250,31 @@ impl Client {
                             "attributes": {"state": "lost", "why": format!("{why:#}")},
                         }));
                     }
-                    self.wait_reachable(&why, &mut state, &mut stopped).await;
+                    self.wait_reachable(&mut state).await;
                 }
                 answered => return answered,
             }
         }
     }
 
-    /// Waits for the network to be reachable again after a background call hit `why` (`unavailable`): on the wake
-    /// signal while asleep (with a probe every `PROBE`), on the client's connection state while offline or waking
-    /// (driven by `reconnecting` when watching), or once immediately if a server stopped mid-call while online.
-    async fn wait_reachable(&self, why: &anyhow::Error, state: &mut tokio::sync::watch::Receiver<State>, stopped: &mut bool) {
-        if is_asleep(why) {
-            *stopped = false;
-            let woke = self.woke.notified();
-            tokio::pin!(woke);
-            woke.as_mut().enable();
-            if self.asleep.load(Ordering::Relaxed) {
-                let _ = tokio::time::timeout(PROBE, woke).await;
-            }
-            return;
-        }
+    /// Waits for the network to become reachable again after a background call failed with `UNAVAILABLE`.
+    async fn wait_reachable(&self, state: &mut tokio::sync::watch::Receiver<State>) {
         if !state.borrow_and_update().connection().answers() {
-            *stopped = false;
             let back = state.wait_for(|now| now.connection().answers());
             if self.watching.load(Ordering::Relaxed) {
-                let _ = tokio::select! {
-                    _ = back => {}
-                    _ = self.woke.notified() => {}
-                };
+                let _ = back.await;
             } else {
                 let _ = tokio::select! {
                     _ = back => {}
-                    _ = self.woke.notified() => {}
                     _ = tokio::time::sleep(PROBE) => {}
                 };
             }
             return;
         }
-        // `SERVER_STOPPED` while still `Online`: retry once right away in case another server is up; if it happens
-        // again, wait for `woke` or `PROBE` rather than spinning.
-        if std::mem::replace(stopped, true) {
-            let _ = tokio::time::timeout(PROBE, self.woke.notified()).await;
-        }
+        tokio::time::sleep(PROBE).await;
     }
 
-    async fn ask_once(&self, message: &[u8], notified: &impl Fn(&[u8])) -> Result<Vec<u8>> {
+    async fn ask_once(&self, message: &[u8], notified: &(dyn Fn(&[u8]) + Sync)) -> Result<Vec<u8>> {
         // Only a device that's in asks its servers, and behind them, nothing they'd refuse it for that. One that's
         // opening is asked once it's in or isn't, unless its network doesn't answer, which leaves it unable to say
         // which.
@@ -390,7 +292,7 @@ impl Client {
         // A request is read once on its way out: for what this device fills in of it, what it says of itself, and
         // the span it is of a trace (`span`).
         #[allow(clippy::type_complexity)]
-        let (message, lists, reads, span, said, write): (std::borrow::Cow<[u8]>, bool, bool, Option<opentelemetry_sdk::trace::Span>, Option<Value>, Option<String>) =
+        let (message, lists, _reads, span, said, write): (std::borrow::Cow<[u8]>, bool, bool, Option<opentelemetry_sdk::trace::Span>, Option<Value>, Option<String>) =
             match serde_json::from_slice::<Value>(message) {
                 Ok(mut request) if request["method"].is_string() => {
                     if request.get("id").is_some() && request["params"]["_meta"]["progressToken"].is_null() {
@@ -422,90 +324,12 @@ impl Client {
                 }
                 _ => (message.into(), false, false, None, None, None),
             };
-        // The network is asleep (`sleeping`): what's asked in the background isn't asked, and what its person asks wakes it.
-        if let Some(request) = said.as_ref().filter(|_| self.asleep.load(Ordering::Relaxed)) {
-            if background(request) {
-                // One in every `PROBE` goes to the edge, which answers it without waking a server, so a network that
-                // comes back (a switch, a restart) is found by the device itself, as a sleeping one stays so.
-                let mut probed = self.probed.lock().expect("no ask panics");
-                if probed.is_some_and(|at| at.elapsed() < PROBE) {
-                    return Err(asleep().into());
-                }
-                *probed = Some(std::time::Instant::now());
-            } else if request.get("id").is_some() {
-                self.awake().await;
-            }
-        }
-        let reached = std::sync::Mutex::new("none");
-        // When a connection to a server was had, which a span's event says: the wait before it is connecting.
-        let connected = std::sync::Mutex::new(None);
         let began = std::time::Instant::now();
-        // A server that went away after it was asked is asked again elsewhere only for what only reads: anything
-        // else it may have done.
-        let request = async {
-            // The edge's front door answers what it can itself, and hands a server the rest, so a call is asked of it
-            // first. A device it can't reach asks a server over iroh, as one on the same network as its server does.
-            if let Some(request) = said.as_ref().filter(|request| fronted(request)) {
-                match self.held(request.to_string().as_bytes()).await {
-                    Ok(response) => {
-                        *reached.lock().expect("no ask panics") = "edge";
-                        return Ok(response);
-                    }
-                    Err(why) if is_asleep(&why) || is_waking(&why) => return Err(why),
-                    Err(_) => {}
-                }
-            }
-            let mut stopped = false;
-            for _ in 0..2 {
-                let open = match self.reached().await {
-                    Ok(open) => open,
-                    // No server answers over iroh, as when the machine they run on is off or its network dropped: the
-                    // edge holds the request and wakes the network's Cloudflare server, which answers it. Not one for a server it
-                    // names, which nothing else answers, nor one asked in the background (`background`), which nobody
-                    // waits on, so a sleeping Cloudflare server isn't woken for it: the edge is asked all the same, and says whether
-                    // the network is asleep (`asleep`), which the device being offline can't (`held`). The device's relay
-                    // connection says nothing here, as the relay is run by one of those servers (`Client::offline`).
-                    Err(why) if unreached(&why) && said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {
-                        *reached.lock().expect("no ask panics") = "edge";
-                        let held = said.as_ref().map_or_else(|| message.to_vec(), |request| request.to_string().into_bytes());
-                        return self.held(&held).await;
-                    }
-                    Err(why) => return Err(why),
-                };
-                *reached.lock().expect("no ask panics") = open.path();
-                connected.lock().expect("no ask panics").get_or_insert_with(std::time::SystemTime::now);
-                let asked = match (&said, reads, &write) {
-                    (Some(request), ..) => open.ask(&open.said(request), &notified).await,
-                    (None, ..) => open.ask(&message, &notified).await,
-                };
-                match asked {
-                    Ok(response) => return Ok(response),
-                    Err(RequestError::Unreachable) => {}
-                    // The edge reaches the network's active server, which the device can't tell from the others.
-                    Err(RequestError::Refused) if said.as_ref().is_none_or(|request| !request["params"]["_meta"]["server"].is_string()) => {
-                        *reached.lock().expect("no ask panics") = "edge";
-                        let held = said.as_ref().map_or_else(|| message.to_vec(), |request| request.to_string().into_bytes());
-                        return self.held(&held).await;
-                    }
-                    Err(RequestError::Refused) => {}
-                    Err(RequestError::Stopped) if reads => stopped = true,
-                    Err(RequestError::Stopped) => bail!(
-                        "The server went away before it answered, as one does while it restarts, so this may or may \
-                         not have been done. Look before trying again."
-                    ),
-                }
-            }
-            // Neither ran it, so it's asked again by what asked it (`UNAVAILABLE`), as a page's `call` does.
-            Err(anyhow::Error::from(match stopped {
-                true => Status::new(code::UNAVAILABLE, "SERVER_STOPPED", "The server went away before it answered, as one does while it restarts. Try again in a moment."),
-                false => unanswered(),
-            }))
-        };
-        // And gives up then: the request ends, and the server it was asked is told it's no longer waited for.
+        let request = async { self.held(&message, notified).await };
         let waited = said.as_ref().and_then(|said| said["params"]["_meta"]["timeout"].as_u64()).map(Duration::from_millis);
         let asked = match waited {
             Some(waited) => tokio::time::timeout(waited, request).await.unwrap_or_else(|_| {
-                Err(Status::new(code::DEADLINE_EXCEEDED, "CLIENT_TIMEOUT", "The server didn't answer in time. Try again in a moment.").into())
+                Err(Status::new(code::DEADLINE_EXCEEDED, "CLIENT_TIMEOUT", "The network didn't answer in time. Try again in a moment.").into())
             }),
             None => request.await,
         };
@@ -518,27 +342,10 @@ impl Client {
             (Ok(response), None) => Ok(self.task_opened(said.as_ref(), response)),
             (response, _) => response,
         };
-        // Refused for being behind, it's behind; answered what only a server it talks with answers, it isn't. It's
-        // offline when no server could be reached, not when one call wasn't answered: a server that went away while it
-        // ran one (`SERVER_STOPPED`) leaves a client that was online so, as the next call reaches another.
-        if response.as_ref().is_err_and(is_asleep) {
-            self.sleeping().await;
-        } else if response.is_ok() {
-            // Answered by a server: the network is awake, whoever asked.
-            self.awake().await;
-            if self.background_offline.swap(false, Ordering::Relaxed) {
-                self.report(json!({"name": "one.client.background", "attributes": {"state": "back"}}));
-            }
+        if response.is_ok() && self.background_offline.swap(false, Ordering::Relaxed) {
+            self.report(json!({"name": "one.client.background", "attributes": {"state": "back"}}));
         }
         self.moved(|now| match &response {
-            // The edge answered that the network is asleep: the device reached it, so it's online.
-            Err(why) if is_asleep(why) => now.with(match now.connection() {
-                Connection::Behind(why) => Connection::Behind(why),
-                _ => Connection::Online,
-            }),
-            // The edge answered that a server is on its way: the device reached it, so it isn't offline, and it asks again.
-            Err(why) if is_waking(why) => now.with(Connection::Waking),
-            Err(why) if !unreached(why) && now.connection().answers() => None,
             Err(_) => now.with(Connection::Offline),
             Ok(response) if !updates(&message) => now.with(left_behind(response).map_or(Connection::Online, Connection::Behind)),
             Ok(_) => now.with(match now.connection() {
@@ -548,10 +355,7 @@ impl Client {
         });
         if let Some(mut span) = span {
             use opentelemetry::trace::{Span, Status};
-            let path = *reached.lock().expect("no ask panics");
-            if let Some(at) = connected.lock().expect("no ask panics").take() {
-                span.add_event_with_timestamp("connected", at, vec![opentelemetry::KeyValue::new("one.reached", path)]);
-            }
+            let path = if response.is_ok() { "edge" } else { "none" };
             let refused = match &response {
                 Err(why) => Some(why.to_string()),
                 Ok(response) => refused(response),
@@ -569,9 +373,6 @@ impl Client {
                     span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "offline"));
                     measured.push(opentelemetry::KeyValue::new("error.type", "offline"));
                 }
-                // Unreachability for a background call, or the network asleep/waking, is a state, not an error.
-                Some(_) if response.as_ref().is_err_and(is_asleep) => span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "asleep")),
-                Some(_) if response.as_ref().is_err_and(is_waking) => span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "waking")),
                 Some(_) if said.as_ref().is_some_and(background) && response.as_ref().is_err_and(unavailable) => {
                     span.set_attribute(opentelemetry::KeyValue::new("one.outcome", "offline"));
                 }
@@ -734,7 +535,7 @@ impl Client {
         id: u64,
         method: &str,
         params: Value,
-        notified: impl Fn(&[u8]),
+        notified: impl Fn(&[u8]) + Sync,
     ) -> Result<Value> {
         let message = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
         let response = self.ask_notified(message.to_string().as_bytes(), notified).await?;

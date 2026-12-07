@@ -17,7 +17,7 @@ interface Env {
   SANDBOX: DurableObjectNamespace<Sandbox>;
   /** The hash of the image each class of this part runs, where it's deployed (`edge.js`). */
   IMAGES?: { Sandbox: string };
-  NETWORK: { verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null>; servers(): Promise<string[]> };
+  NETWORK: { verifiedKey(url: string, headers: Record<string, string>, body: string): Promise<string | null> };
 }
 
 /** What a command printed and how it ended, while it runs: `exit` is null until it ends. */
@@ -223,8 +223,7 @@ export default {
     if (request.method !== "POST" || what === pathname) return problem(404, "Sandboxes are asked at /containers/<what>, by a POST");
     const body = await request.text();
     if (request.headers.get("one-internal-edge") !== "1") {
-      const server = await env.NETWORK.verifiedKey(request.url, Object.fromEntries(request.headers), body);
-      if (!server || !(await env.NETWORK.servers()).includes(server)) return problem(403, "Only a server acting for the network runs sandboxes");
+      return problem(403, "Only the network's edge runs sandboxes");
     }
     const { id, ...a } = JSON.parse(body) as { id: string } & Ask;
     if (typeof id !== "string" || id === "") return problem(400, "Say which sandbox, by `id`");

@@ -4,7 +4,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Cron } from "croner";
 import { durable } from "../durable.ts";
 import type { Answer } from "../actor/actor.ts";
-import { step } from "../origin.ts";
+import { step } from "../ask.ts";
 import { hex } from "../ask.ts";
 import type { Built } from "../deploy/deploy.ts";
 import { service } from "../service.ts";

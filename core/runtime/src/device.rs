@@ -7,6 +7,8 @@
 //! `start /b …`) doesn't hold the call open and runs on after it. Only where the command itself outlives its timeout
 //! is its process group stopped, and on Windows, which has none, its tree.
 mod blobs;
+pub mod host;
+pub use host::OnDevice;
 
 use crate::bindings::{PlatformAnswer, PlatformCall};
 use client::native::Native;

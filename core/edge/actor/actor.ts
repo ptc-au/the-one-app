@@ -10,7 +10,6 @@
 // folder (`<subject>/own/<app>/workers/snapshot`), where Backups finds it with everything else; `restore` puts it back.
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
 import { durable } from "../durable.ts";
-import { forward } from "../origin.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
 import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
@@ -79,32 +78,19 @@ const dynamic = (modules: Record<string, string | { wasm: ArrayBuffer }>): Worke
   globalOutbound: null,
 });
 
-/** The app's server code as its deploy kept it in the bucket (`deploy/code.ts`), else as a server built it (`one/built`). */
-async function builtModules(env: Env, app: string, whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
+/** Loads the app's compiled server code from `build.zip` in the bucket. */
+async function builtModules(env: Env, app: string): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
   const owner = await ownerOf(env, app);
   const code = owner ? (await listing(env, owner, app))?.code : undefined;
   const files = owner && code ? await build(env, owner, app, code) : null;
-  if (files) return moduled(files);
-  const { files: served } = (await asked(env, "one/built", {}, whose)) as { files: Record<string, string> };
-  return moduled(Object.fromEntries(Object.entries(served).map(([path, base64]) => [path, Uint8Array.fromBase64(base64)])));
+  if (!files) throw new Error(`${app} has no build kept in the bucket`);
+  return moduled(files);
 }
 
 /** What the app `app`'s build `code` lists of itself, its manifest, tools and triggers, or why its code doesn't load. */
 export async function describe(env: Env, app: string, code: string, files: Record<string, Uint8Array>): Promise<{ app: Record<string, any>; tools: unknown[]; triggers: unknown[] }> {
   const worker = env.LOADER.get(`${app}@${code}@${env.VERSION}`, async () => dynamic(moduled(files)));
   return (worker.getEntrypoint("Describer") as unknown as { describe(): Promise<any> }).describe();
-}
-
-/** The answer to a JSON-RPC request passed to one of the network's servers, or its error as an `Error`. */
-export async function asked(env: Env, method: string, params: Record<string, unknown>, whose: Whose) {
-  const meta: Record<string, unknown> = { actor: whose.actor, subject: whose.subject };
-  if (whose.caller?.device) meta.device = whose.caller.device;
-  if (whose.caller?.client?.signed) meta["one/signed"] = whose.caller.client.signed;
-  const forwarded = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, app: whose.app, _meta: meta } }));
-  if ("why" in forwarded) throw new Error(JSON.stringify({ name: "StatusError", code: "UNAVAILABLE", reason: "NO_SERVER", message: forwarded.why }));
-  const answer = JSON.parse(forwarded.answer) as { result?: Record<string, unknown>; error?: { message: string } };
-  if (answer.error) throw new Error(answer.error.message);
-  return answer.result!;
 }
 
 const actorOf = (caller: Caller) => caller?.user ?? caller?.link ?? null;
@@ -266,7 +252,7 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       // with `device` bound, avoiding re-entering the same AppActor DO.
       const whose: Whose = { ...this.ctx.props, device };
       const id = `${built.name}@${built.code}@${this.env.VERSION}`;
-      const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, built.name, whose)));
+      const worker = this.env.LOADER.get(id, async () => dynamic(await builtModules(this.env, built.name)));
       const address = this.env.ADDRESS ?? (await durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null));
       const platform = (this.ctx.exports as unknown as { Platform(options: { props: Whose }): Fetcher }).Platform({ props: whose });
       const runner = worker.getEntrypoint("Runner") as unknown as {
@@ -664,16 +650,14 @@ export class AppActor extends DurableObject<Env> {
     return this.ctx.facets.get(FACET_NAME, () => ({ class: worker.getDurableObjectClass("App") })) as unknown as Facet;
   }
 
-  /** The values of the environment names the app's manifest declares, read from `Presence.environment()` or the Worker's own secrets. */
+  /** The values of the environment names the app's manifest declares, read from the Worker's own secrets and vars. */
   async #env(facet: Facet): Promise<Record<string, string>> {
     const keys = (this.#envKeys ??= await facet.envKeys());
     if (keys.length === 0) return {};
-    const all = await durable(this.env.PRESENCE, "network", (presence) => presence.environment());
     const self = this.env as unknown as Record<string, unknown>;
     const out: Record<string, string> = {};
     for (const key of keys) {
-      if (typeof all[key] === "string") out[key] = all[key];
-      else if (typeof self[key] === "string") out[key] = self[key];
+      if (typeof self[key] === "string") out[key] = self[key];
     }
     return out;
   }
@@ -682,7 +666,7 @@ export class AppActor extends DurableObject<Env> {
    * whose build isn't kept yet): its bundle's modules, beside `one`, which a module imports by a name resolved from its own
    * folder (`server/`'s files are at the root, as `index.js`). */
   #built(app: string, whose: Whose): Promise<Record<string, string | { wasm: ArrayBuffer }>> {
-    return builtModules(this.env, app, whose);
+    return builtModules(this.env, app);
   }
 }
 
