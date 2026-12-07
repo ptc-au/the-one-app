@@ -467,7 +467,7 @@ survey() {
     def named: if . == null then "none" elif .oldest == .newest then "\(.oldest)" else "\(.oldest) to \(.newest)" end;
     [(select(.edge != null and (.edge_protocol | talks | not)) | "the edge (protocol \(.edge_protocol | named))"),
      (.devices[] | .protocol as $its
-       | select(.connected == true and ($its | talks | not))
+       | select(.connected == true and $its != null and ($its | talks | not) and ($its | overlaps(.edge_protocol)))
        | "\(.name) (protocol \(.protocol | named), on \(.build))")]
     | join(", ")' <<<"$builds")
   [[ -z $behind ]] || { echo "$build speaks protocol $(jq -r 'if .oldest == .newest then "\(.oldest)" else "\(.oldest) to \(.newest)" end' core/protocol.json), which $behind, doesn't: keep the protocol they speak until they have the newer build." >&2 && exit 1; }
