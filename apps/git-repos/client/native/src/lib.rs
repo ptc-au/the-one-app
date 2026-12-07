@@ -2,17 +2,20 @@
 //! <remote> <repo>` for `git clone one::users/alice/made/git-repos/notes`, and every fetch and push after. Where
 //! a network's own program is `ptc` (`client::command`), they're `git-remote-ptc` and `ptc::`.
 //!
-//! It runs git's own HTTP transport (`git remote-http`) at an address on this machine that only it answers, for as
-//! long as that runs, and carries each request git makes there to a server as one call of the tool `git-repos_git`,
-//! signed as everything this device asks is. So git speaks git, the device's sign-in is the only one, and a repo is
-//! reached wherever this device reaches its network. What's too large for a call goes through the bucket, as any
-//! large file does.
+//! It asks `git-repos_token` for the repo's Cloudflare Artifacts remote URL and a short-lived repo-scoped token
+//! minted for whoever the network allows (Permissions):
+//! - Editors on regular repos talk directly to Artifacts' Git endpoint via `git remote-http` with Bearer auth,
+//!   notifying `git-repos_pushed` after a push so README descriptions and auto-deploys run.
+//! - Viewers (read-only) and GitHub-synced repos stream clones/fetches directly from Artifacts' Git endpoint, and
+//!   route `git-receive-pack` through `git-repos_git` so viewer pull requests (`refs/pull/<name>`) and GitHub
+//!   pre-receive validation still work.
 
 use std::convert::Infallible;
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::process::ExitCode;
+use std::process::{ExitCode, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::{env, fs};
 
 use anyhow::{Context, Result, bail};
@@ -21,6 +24,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{Request, Response, StatusCode};
 use serde_json::{Value, json};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use client::Client;
 
@@ -29,8 +33,44 @@ pub fn helper_name() -> String {
     format!("git-remote-{}", client::command())
 }
 
-/// Larger than this, what git sends goes through the bucket, as the server sends what's larger back.
+/// Larger than this, what git sends to `git-repos_git` goes through the bucket.
 const INLINE: usize = 4 << 20;
+
+/// Repo access returned by `git-repos_token`.
+struct Access {
+    repo: String,
+    remote: String,
+    token: String,
+    direct: bool,
+}
+
+async fn call_tool(client: &Client, tool: &str, args: Value) -> Result<Value> {
+    let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                         "params": {"name": tool, "arguments": args}});
+    let response = client.ask(request.to_string().as_bytes()).await?;
+    let response: Value = serde_json::from_slice(&response)?;
+    if let Some(why) = response["error"]["message"].as_str() {
+        bail!("{why}");
+    }
+    let result = &response["result"];
+    if result["isError"] == true {
+        let why = result["content"][0]["text"].as_str().unwrap_or("refused");
+        bail!("{why}");
+    }
+    Ok(result.clone())
+}
+
+async fn mint_token(client: &Client, repo: &str) -> Result<Access> {
+    let result = call_tool(client, "git-repos_token", json!({"repo": repo})).await?;
+    let text = result["content"][0]["text"].as_str().context("git-repos_token returned no text")?;
+    let parsed: Value = serde_json::from_str(text)?;
+    Ok(Access {
+        repo: parsed["repo"].as_str().context("missing repo")?.to_owned(),
+        remote: parsed["remote"].as_str().context("missing remote")?.to_owned(),
+        token: parsed["token"].as_str().context("missing token")?.to_owned(),
+        direct: parsed["direct"].as_bool().unwrap_or(false),
+    })
+}
 
 /// Runs as git's remote helper on `client`, with what git gave it: the remote's name and the repo.
 pub async fn helper(client: Arc<Client>, args: &[String]) -> Result<ExitCode> {
@@ -38,10 +78,89 @@ pub async fn helper(client: Arc<Client>, args: &[String]) -> Result<ExitCode> {
         bail!("{} is run by git, for addresses like {}::users/alice/made/git-repos/notes", helper_name(), client::command())
     };
     let repo = repo.trim_start_matches(&format!("{}::", client::command())).trim_matches('/').to_owned();
+    let access = match mint_token(&client, &repo).await {
+        Ok(access) => access,
+        Err(why) => {
+            eprintln!("{why:#}");
+            client.close().await;
+            return Ok(ExitCode::from(128));
+        }
+    };
+
+    let code = if access.direct {
+        run_direct(&client, remote, &access).await?
+    } else {
+        run_proxied(&client, remote, &access).await?
+    };
+    client.close().await;
+    Ok(ExitCode::from(code))
+}
+
+/// Runs `git remote-http` directly against the repo's Cloudflare Artifacts Git endpoint using its Bearer token.
+async fn run_direct(client: &Client, remote: &str, access: &Access) -> Result<u8> {
+    let count: usize = env::var("GIT_CONFIG_COUNT").ok().and_then(|c| c.parse().ok()).unwrap_or(0);
+    let mut child = tokio::process::Command::new("git")
+        .args(["remote-http", remote, &access.remote])
+        .stdin(Stdio::piped())
+        .env("GIT_CONFIG_COUNT", (count + 1).to_string())
+        .env(format!("GIT_CONFIG_KEY_{count}"), "http.extraHeader")
+        .env(format!("GIT_CONFIG_VALUE_{count}"), format!("Authorization: Bearer {}", access.token))
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .spawn()
+        .context("couldn't run git's HTTP transport")?;
+
+    let pushed = Arc::new(AtomicBool::new(false));
+    let pushed_flag = pushed.clone();
+    let mut child_stdin = child.stdin.take().context("child stdin missing")?;
+    let pump = tokio::spawn(async move {
+        let mut reader = BufReader::new(tokio::io::stdin());
+        let mut line = String::new();
+        while let Ok(n) = reader.read_line(&mut line).await {
+            if n == 0 {
+                break;
+            }
+            if line.starts_with("list for-push") || line.starts_with("push ") {
+                pushed_flag.store(true, Ordering::Relaxed);
+            }
+            if child_stdin.write_all(line.as_bytes()).await.is_err() {
+                break;
+            }
+            let _ = child_stdin.flush().await;
+            line.clear();
+        }
+        let _ = child_stdin.shutdown().await;
+    });
+
+    let status = child.wait().await.context("git remote-http failed")?;
+    pump.abort();
+    if status.success() && pushed.load(Ordering::Relaxed) {
+        if let Ok(res) = call_tool(client, "git-repos_pushed", json!({"repo": access.repo})).await {
+            if let Some(text) = res["content"][0]["text"].as_str() {
+                if let Ok(parsed) = serde_json::from_str::<Value>(text) {
+                    if let Some(lines) = parsed["said"].as_array() {
+                        for line in lines.iter().filter_map(Value::as_str) {
+                            eprintln!("remote: {line}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(status.code().unwrap_or(128).clamp(0, 255) as u8)
+}
+
+/// Runs `git remote-http` through a localhost shim that streams fetches directly from Artifacts and sends pushes to `git-repos_git`.
+async fn run_proxied(client: &Arc<Client>, remote: &str, access: &Access) -> Result<u8> {
     let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
     let port = listener.local_addr()?.port();
     let secret = iroh::SecretKey::generate().public().to_string();
-    let carried = Arc::new(Carried { client: client.clone(), repo: repo.clone(), secret: secret.clone() });
+    let carried = Arc::new(Carried {
+        client: client.clone(),
+        repo: access.repo.clone(),
+        remote: access.remote.clone(),
+        token: access.token.clone(),
+        secret: secret.clone(),
+    });
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let carried = carried.clone();
@@ -55,28 +174,23 @@ pub async fn helper(client: Arc<Client>, args: &[String]) -> Result<ExitCode> {
             );
         }
     });
-    // Git is told, in its environment where nothing else on the machine reads it, the header that says a request
-    // is from it, and to go to this machine straight, whatever proxy it's set up with.
     let count: usize = env::var("GIT_CONFIG_COUNT").ok().and_then(|count| count.parse().ok()).unwrap_or(0);
     let status = tokio::process::Command::new("git")
-        .args(["remote-http", remote, &format!("http://127.0.0.1:{port}/{repo}")])
+        .args(["remote-http", remote, &format!("http://127.0.0.1:{port}/{}", access.repo)])
         .env("GIT_CONFIG_COUNT", (count + 2).to_string())
         .env(format!("GIT_CONFIG_KEY_{count}"), "http.extraHeader")
         .env(format!("GIT_CONFIG_VALUE_{count}"), format!("One-Secret: {secret}"))
         .env(format!("GIT_CONFIG_KEY_{}", count + 1), "http.proxy")
         .env(format!("GIT_CONFIG_VALUE_{}", count + 1), "")
-        // A partial clone's transport would fetch a missing object through this helper, which would ask again.
         .env("GIT_NO_LAZY_FETCH", "1")
         .status()
         .await
         .context("couldn't run git's HTTP transport")?;
-    client.close().await;
-    Ok(ExitCode::from(status.code().unwrap_or(128).clamp(0, 255) as u8))
+    Ok(status.code().unwrap_or(128).clamp(0, 255) as u8)
 }
 
 /// Puts `git-remote-one` beside `one` where `one` is found on the PATH, so git finds it (`git-remote-ptc` beside
-/// `ptc`): the same program, which knows it's the helper by the name it's run as. A folder this can't write in, as a system's, is left to whoever
-/// installed `one` there, so this says nothing if it can't.
+/// `ptc`): the same program, which knows it's the helper by the name it's run as.
 pub fn beside() {
     let Ok(me) = env::current_exe().and_then(fs::canonicalize) else { return };
     let Some(path) = env::var_os("PATH") else { return };
@@ -90,7 +204,6 @@ pub fn beside() {
     }
 }
 
-/// A symbolic link to `one`, which follows it as it's updated.
 #[cfg(unix)]
 fn link(_one: &Path, helper: &Path) {
     if fs::symlink_metadata(helper).is_err() {
@@ -98,9 +211,6 @@ fn link(_one: &Path, helper: &Path) {
     }
 }
 
-/// A hard link to `one.exe`: Windows lets only an administrator make a symbolic link. A hard link is the program as
-/// it was when it was linked, so one that an update replaced since is linked again; while git runs the old one,
-/// Windows keeps it, and it's linked the next time.
 #[cfg(windows)]
 fn link(one: &Path, helper: &Path) {
     let same = match (fs::metadata(one), fs::metadata(helper)) {
@@ -112,10 +222,11 @@ fn link(one: &Path, helper: &Path) {
     }
 }
 
-/// What carries git's requests for one repo.
 struct Carried {
     client: Arc<Client>,
     repo: String,
+    remote: String,
+    token: String,
     secret: String,
 }
 
@@ -126,7 +237,6 @@ impl Carried {
                 .header("content-type", kind)
                 .header("cache-control", "no-cache")
                 .body(Full::new(body.into())),
-            // Git shows the text of only some refusals, so this says each on git's own way to its person.
             Err((status, why)) => {
                 eprintln!("{why:#}");
                 Response::builder().status(status).body(Full::new(Bytes::new()))
@@ -144,31 +254,59 @@ impl Carried {
         let Some(path) = wanted.strip_prefix(&format!("/{}/", self.repo)).map(str::to_owned) else {
             return Err((StatusCode::NOT_FOUND, anyhow::anyhow!("{wanted} isn't this repo's")));
         };
-        let mut inputs = json!({"repo": self.repo, "path": path});
-        for (input, header) in [("protocol", header("git-protocol")), ("encoding", header("content-encoding"))] {
-            if let Some(value) = header {
-                inputs[input] = json!(value);
-            }
-        }
         let gone = |error: anyhow::Error| (StatusCode::BAD_GATEWAY, error);
+        let protocol = header("git-protocol");
+        let encoding = header("content-encoding");
+        let is_post = request.method() == hyper::Method::POST;
         let body = request.into_body().collect().await.map_err(|error| gone(error.into()))?.to_bytes();
+
+        // Clones and fetches go straight to Cloudflare Artifacts' Git endpoint with the read token.
+        let is_read = path == "info/refs?service=git-upload-pack" || path == "git-upload-pack";
+        if is_read {
+            let web = client::web().map_err(gone)?;
+            let url = format!("{}/{path}", self.remote);
+            let mut req = if is_post { web.post(&url).body(body) } else { web.get(&url) };
+            req = req.header("authorization", format!("Bearer {}", self.token));
+            if let Some(p) = protocol {
+                req = req.header("git-protocol", p);
+            }
+            if let Some(e) = encoding {
+                req = req.header("content-encoding", e);
+            }
+            if is_post {
+                req = req.header("content-type", "application/x-git-upload-pack-request");
+            }
+            let resp = req.send().await.map_err(|e| gone(e.into()))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let msg = resp.text().await.unwrap_or_default();
+                return Err((StatusCode::BAD_GATEWAY, anyhow::anyhow!("Artifacts answered {status}: {msg}")));
+            }
+            let kind = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/octet-stream")
+                .to_owned();
+            let bytes = resp.bytes().await.map_err(|e| gone(e.into()))?;
+            return Ok((kind, bytes.to_vec()));
+        }
+
+        // Pushes transit `git-repos_git` for viewer PR rules and GitHub Sync pre-receive checks.
+        let mut inputs = json!({"repo": self.repo, "path": path});
+        if let Some(p) = protocol {
+            inputs["protocol"] = json!(p);
+        }
+        if let Some(e) = encoding {
+            inputs["encoding"] = json!(e);
+        }
         if body.len() > INLINE {
             inputs["upload"] = json!(self.client.upload("git-repos", body.to_vec()).await.map_err(gone)?);
         } else if !body.is_empty() {
             inputs["body"] = json!(BASE64.encode(&body));
         }
-        let request = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                           "params": {"name": "git-repos_git", "arguments": inputs}});
-        let response = self.client.ask(request.to_string().as_bytes()).await.map_err(gone)?;
-        let response: Value = serde_json::from_slice(&response).map_err(|error| gone(error.into()))?;
-        let result = &response["result"];
+        let result = call_tool(&self.client, "git-repos_git", inputs).await.map_err(|e| (StatusCode::FORBIDDEN, e))?;
         let part = &result["content"][0];
-        if let Some(why) = response["error"]["message"].as_str() {
-            return Err((StatusCode::FORBIDDEN, anyhow::anyhow!("{why}")));
-        }
-        if result["isError"] == true {
-            return Err((StatusCode::FORBIDDEN, anyhow::anyhow!("{}", part["text"].as_str().unwrap_or("refused"))));
-        }
         match part["type"].as_str() {
             Some("resource") => {
                 let kind = part["resource"]["mimeType"].as_str().unwrap_or("application/octet-stream").to_owned();

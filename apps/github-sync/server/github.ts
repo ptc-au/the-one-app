@@ -1,16 +1,13 @@
 // GitHub, as its GitHub App reaches it: its REST API with an installation's token, and git's smart HTTP protocol with the
-// same token, as `actions/checkout` sends it (an `Authorization` header, never in a command line or a URL).
+// same token — pure Workers `fetch`, with no sandbox or local git binary.
 //
-// A push goes straight to GitHub's `git-receive-pack` with the pack git sent the network, as a proxy passes it on: thin
-// against what the network has, which GitHub has too, since everything the network has of a synced repo came from GitHub or
-// went there first. A sync fetches GitHub into a bare mirror of it on the server that runs it, in the app's folder: a cache,
-// fetched each time it's used.
+// - Network to GitHub: pushes go straight to GitHub's `git-receive-pack` with the pack git sent the network.
+// - GitHub to Network: `uploadPack` fetches only the missing objects from GitHub's `git-upload-pack` (using Artifacts'
+//   existing ref SHAs as `have`s) and hands the resulting packfile straight to Artifacts' `git-receive-pack`.
 import { RefusedError, type Env } from "one";
 
 const API = "https://api.github.com";
 export const ZERO = "0".repeat(40);
-/** How long git is given: a first fetch of a large repo takes minutes. */
-const TIMEOUT = 600_000;
 
 type Net = Env<"FETCH">;
 type Auth = { bearer: string } | { token: string } | null;
@@ -38,11 +35,12 @@ export const pkt = (line: string | Uint8Array) => {
 export function pktLines(data: Uint8Array): Uint8Array[] {
   const out: Uint8Array[] = [];
   let at = 0;
-  while (at < data.length) {
+  while (at + 4 <= data.length) {
     const size = reading.decode(data.subarray(at, at + 4));
     at += 4;
-    if (size === "0000") continue;
+    if (size === "0000" || size === "0001" || size === "0002") continue;
     const length = Number.parseInt(size, 16) - 4;
+    if (!Number.isInteger(length) || length < 0 || at + length > data.length) break;
     out.push(data.subarray(at, at + length));
     at += length;
   }
@@ -56,7 +54,6 @@ const headers = (auth: Auth) => ({
   ...(auth && "bearer" in auth ? { authorization: `Bearer ${auth.bearer}` } : auth ? { authorization: `token ${auth.token}` } : {}),
 });
 
-// What a person reads where GitHub answered no, before the HTTP line, which is for agents.
 const trouble = (status: number) =>
   status === 401 || status === 403
     ? "GitHub refused the network's GitHub App."
@@ -91,8 +88,6 @@ export function convert(env: Net, code: string) {
   return request<{ id: number; slug: string; pem: string; owner: { login: string } }>(env, "POST", `/app-manifests/${code}/conversions`, null, null);
 }
 
-// What the app's JSON Web Token says, as GitHub asks for it, signed with its key (RS256): issued a minute ago, for clocks
-// that differ, and good for nine more.
 export function claims(appId: number) {
   const now = Math.floor(Date.now() / 1000);
   return { iat: now - 60, exp: now + 540, iss: appId };
@@ -135,17 +130,12 @@ export async function subject(env: Net, tok: string, full: string, sha: string) 
   return commit.message.split("\n")[0]!;
 }
 
-/**
- * Whether GitHub's refs of `full` are other than they were when `etag` was given, as a conditional request asks
- * (`If-None-Match`, which GitHub answers 304 without counting it against the app's rate limit): `"unchanged"`, or the
- * etag to ask with next. Without an `etag`, they've moved.
- */
+/** Whether GitHub's refs of `full` changed since `etag` (`If-None-Match`). */
 export async function moved(env: Net, tok: string, full: string, etag: string | null): Promise<"unchanged" | { etag: string | null }> {
   const path = `/repos/${full}/git/matching-refs/`;
   const response = await env.FETCH(API + path, { headers: { ...headers({ token: tok }), ...(etag ? { "if-none-match": etag } : {}) } });
   if (response.status === 304) return "unchanged";
   if (response.status === 200) return { etag: response.headers.get("etag") };
-  // An empty repo has no refs to list, and has nothing to say it hasn't moved.
   if (response.status === 409) return { etag: null };
   return refused("GET", path, response.status, await response.text());
 }
@@ -153,21 +143,58 @@ export async function moved(env: Net, tok: string, full: string, etag: string | 
 const gitHeaders = (tok: string) => ({ authorization: `Basic ${btoa(`x-access-token:${tok}`)}`, "user-agent": "git/one-github-sync" });
 const url = (full: string) => `https://github.com/${full}.git`;
 
-/** The refs a push is told first, each sha by its name, from what was told. */
+/** Parses a smart-HTTP `info/refs` advertisement into `ref -> sha` (skipping `HEAD` and peeled `^{}`). */
 export function advertisement(told: Uint8Array): Record<string, string> {
   const refs: Record<string, string> = {};
   for (const line of pktLines(told)) {
     const [sha, ref] = reading.decode(line).replace(/\n$/, "").split("\0")[0]!.split(/ (.*)/s);
-    if (sha && ref && /^[0-9a-f]{40}$/.test(sha) && sha !== ZERO) refs[ref] = sha;
+    if (sha && ref && /^[0-9a-f]{40}$/.test(sha) && sha !== ZERO && !ref.endsWith("^{}")) refs[ref] = sha;
   }
   return refs;
 }
 
-/** GitHub's refs of `full`, each sha by its name, as a push is told them first (git's smart HTTP protocol). */
-export async function advertised(env: Net, tok: string, full: string) {
-  const response = await env.FETCH(`${url(full)}/info/refs?service=git-receive-pack`, { headers: gitHeaders(tok) });
+/** GitHub's advertised refs of `full` (`git-upload-pack` or `git-receive-pack`). */
+export async function advertised(env: Net, tok: string, full: string, service: "git-receive-pack" | "git-upload-pack" = "git-receive-pack") {
+  const response = await env.FETCH(`${url(full)}/info/refs?service=${service}`, { headers: gitHeaders(tok) });
   if (response.status !== 200) throw new Error(`${trouble(response.status)}\n\nGitHub answered ${response.status} for ${full}'s refs`);
   return advertisement(new Uint8Array(await response.arrayBuffer()));
+}
+
+/**
+ * Fetches a Git packfile from GitHub's `git-upload-pack` (protocol v1) containing objects reachable from `wants`
+ * and excluding `haves`, directly in a Worker without a sandbox or git binary.
+ */
+export async function uploadPack(env: Net, tok: string, full: string, wants: readonly string[], haves: readonly string[]): Promise<Uint8Array> {
+  if (wants.length === 0) return new Uint8Array();
+  const caps = "ofs-delta side-band-64k no-progress agent=one-github-sync";
+  const body = concat([
+    ...wants.map((sha, i) => pkt(`want ${sha}${i === 0 ? ` ${caps}` : ""}\n`)),
+    text.encode("0000"),
+    ...haves.map((sha) => pkt(`have ${sha}\n`)),
+    pkt("done\n"),
+  ]);
+  const response = await env.FETCH(`${url(full)}/git-upload-pack`, {
+    method: "POST",
+    headers: {
+      ...gitHeaders(tok),
+      "content-type": "application/x-git-upload-pack-request",
+      accept: "application/x-git-upload-pack-result",
+    },
+    body,
+  });
+  const answer = new Uint8Array(await response.arrayBuffer());
+  if (response.status !== 200) {
+    throw new Error(`${trouble(response.status)}\n\nGitHub git-upload-pack answered ${response.status} for ${full}: ${reading.decode(answer).slice(0, 300)}`);
+  }
+  const packParts: Uint8Array[] = [];
+  const errors: string[] = [];
+  for (const line of pktLines(answer)) {
+    const band = line[0];
+    if (band === 1) packParts.push(line.subarray(1));
+    else if (band === 3) errors.push(reading.decode(line.subarray(1)).trim());
+  }
+  if (errors.length > 0) throw new Error(`GitHub upload-pack failed for ${full}: ${errors.join("; ")}`);
+  return concat(packParts);
 }
 
 export interface Command {
@@ -176,11 +203,7 @@ export interface Command {
   readonly ref: string;
 }
 
-/**
- * Pushes each command to GitHub with `pack`, the objects the push brought (thin, against what GitHub has already), every
- * one or none, each only from `old`: what git sends a push as, straight to GitHub's `git-receive-pack`. Gives `ok`, or
- * what GitHub said.
- */
+/** Pushes each command to GitHub with `pack` via `git-receive-pack`. */
 export async function receivePack(env: Net, tok: string, full: string, commands: readonly Command[], pack: Uint8Array | null): Promise<"ok" | { no: string }> {
   const caps = "report-status side-band-64k atomic delete-refs ofs-delta agent=one-github-sync";
   const lines = commands.map((c, i) => pkt(`${c.old} ${c.new} ${c.ref}${i === 0 ? `\0${caps}` : ""}\n`));
@@ -192,73 +215,48 @@ export async function receivePack(env: Net, tok: string, full: string, commands:
   });
   const answer = new Uint8Array(await response.arrayBuffer());
   if (response.status !== 200) return { no: `${response.status} ${reading.decode(answer).slice(0, 300)}` };
-  // What it says comes in bands: 1 its report, 2 what its hooks said (GitHub's words), 3 why it failed.
   const bands: Record<number, Uint8Array[]> = {};
   for (const line of pktLines(answer)) (bands[line[0]!] ??= []).push(line.subarray(1));
   const report = pktLines(concat(bands[1] ?? [])).map((l) => reading.decode(l).replace(/\n$/, ""));
-  // GitHub starts its band 2 with a NUL, which git would read a refusal as ending at.
   const said = reading.decode(concat([...(bands[2] ?? []), ...(bands[3] ?? [])])).split(/[\x00\r\n]+/).filter(Boolean);
   const no = report.filter((l) => l.startsWith("ng ")).map((l) => l.slice(3));
   if (report.includes("unpack ok") && no.length === 0 && !bands[3]) return "ok";
   return { no: [...new Set([...said.map((s) => s.trim()), ...no])].join(" ") };
 }
 
-// ---- git, on the server
-
-type Program = Env<"PROGRAM">["PROGRAM"];
-const bytes = async (stream: ReadableStream<Uint8Array>) => new Uint8Array(await new Response(stream).arrayBuffer());
-
-/** Runs git in `folder`, with the token as an HTTP header for github.com where it's given. Gives its exit code and what it printed. */
-export async function git(run: Program, folder: string, args: readonly string[], options: { token?: string; input?: string } = {}) {
-  const auth: Record<string, string> = options.token
-    ? { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader", GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${btoa(`x-access-token:${options.token}`)}` }
-    : {};
-  const out = await run.output("git", {
-    args,
-    cwd: folder,
-    env: { GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0", ...auth },
-    stdin: options.input ?? "",
-    signal: AbortSignal.timeout(TIMEOUT),
-  });
-  const [stdout, stderr] = await Promise.all([bytes(out.stdout), bytes(out.stderr)]);
-  return { exit: out.code, stdout, stderr: reading.decode(stderr) };
-}
-
-async function gitText(run: Program, folder: string, args: readonly string[], options?: { token?: string; input?: string }) {
-  const done = await git(run, folder, args, options);
-  if (done.exit !== 0) throw new Error(`git ${args[0]} failed: ${(reading.decode(done.stdout) + done.stderr).trim()}`);
-  return reading.decode(done.stdout);
-}
-
-/** The mirror of `full` on this server, fetched from GitHub first: its folder. Its branches and tags are GitHub's. */
-export async function mirror(run: Program, full: string, tok: string) {
-  const folder = `${run.folder}/mirrors/${full.replace("/", "--")}.git`;
-  const there = await run.output("sh", { args: ["-c", 'mkdir -p "$(dirname "$1")" && [ -f "$1/HEAD" ] || git init -q --bare "$1"', "sh", folder] });
-  if (there.code !== 0) throw new Error(`The mirror of ${full} couldn't be made: ${reading.decode(await bytes(there.stderr)).trim()}`);
-  await gitText(run, folder, ["fetch", "-q", "--prune", url(full), "+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"], { token: tok });
-  return folder;
-}
-
-/** The mirror's branches and tags, each ref's sha by its name. */
-export async function refs(run: Program, folder: string) {
-  const out: Record<string, string> = {};
-  for (const line of (await gitText(run, folder, ["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/tags"])).split("\n")) {
-    if (line) out[line.slice(41)] = line.slice(0, 40);
+/** Pushes commands + pack directly to an Artifacts remote URL with a Bearer token. */
+export async function pushArtifacts(
+  env: Net,
+  remote: string,
+  bearer: string,
+  commands: readonly Command[],
+  pack: Uint8Array,
+): Promise<void> {
+  if (commands.length === 0) return;
+  const caps = "report-status delete-refs ofs-delta";
+  const hasNew = commands.some((c) => c.new !== ZERO);
+  let packBytes = pack;
+  if (packBytes.byteLength === 0 && hasNew) {
+    const header = new Uint8Array([0x50, 0x41, 0x43, 0x4b, 0, 0, 0, 2, 0, 0, 0, 0]);
+    const sha = new Uint8Array(await crypto.subtle.digest("SHA-1", header));
+    packBytes = concat([header, sha]);
   }
-  return out;
-}
-
-/** A pack of what `wants` reach that `haves` don't, those of them the mirror has, which isn't thin. */
-export async function pack(run: Program, folder: string, wants: readonly string[], haves: readonly string[]) {
-  const known = haves.length
-    ? (await gitText(run, folder, ["cat-file", "--batch-check=%(objectname) %(objecttype)"], { input: haves.map((s) => `${s}\n`).join("") }))
-        .split("\n")
-        .filter((l) => l && !l.endsWith("missing") && l.split(" ").length === 2)
-        .map((l) => l.split(" ")[0]!)
-    : [];
-  const done = await git(run, folder, ["pack-objects", "--stdout", "--revs", "-q"], {
-    input: [...wants.map((w) => `${w}\n`), ...known.map((h) => `^${h}\n`)].join(""),
+  const body = concat([
+    ...commands.map((c, i) => pkt(`${c.old} ${c.new} ${c.ref}${i === 0 ? `\0${caps}` : ""}\n`)),
+    text.encode("0000"),
+    packBytes,
+  ]);
+  const res = await env.FETCH(`${remote}/git-receive-pack`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${bearer}`,
+      "content-type": "application/x-git-receive-pack-request",
+      accept: "application/x-git-receive-pack-result",
+    },
+    body,
   });
-  if (done.exit !== 0) throw new Error(`git pack-objects failed: ${done.stderr.trim()}`);
-  return done.stdout;
+  const raw = new Uint8Array(await res.arrayBuffer());
+  if (!res.ok) throw new Error(`Artifacts refused sync (${res.status}): ${reading.decode(raw).slice(0, 300)}`);
+  const refused = pktLines(raw).map((l) => reading.decode(l)).filter((l) => l.startsWith("ng ")).map((l) => l.slice(3).trim());
+  if (refused.length) throw new Error(`the network refused ${refused.join("; ")}`);
 }

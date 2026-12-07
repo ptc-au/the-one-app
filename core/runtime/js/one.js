@@ -704,6 +704,40 @@ function serverBindings(app) {
       rename: (from, to) => call("users.rename", { from, to }),
     }),
     ARTIFACTS: artifacts(),
+    GIT: Object.freeze({
+      create: (name, opts) => call("git.create", { name, opts }),
+      list: (opts) => call("git.list", { opts }),
+      import: (params) => call("git.import", { params }),
+      delete: (name) => call("git.delete", { name }),
+      get: (name) =>
+        Object.freeze({
+          info: () => call("git.info", { name }),
+          createToken: (scope, ttl) => call("git.createToken", { name, scope, ttl }),
+          listTokens: () => call("git.listTokens", { name }),
+          revokeToken: (tokenOrId) => call("git.revokeToken", { name, tokenOrId }),
+          fork: (target, opts) => call("git.fork", { name, target, opts }),
+          log: (opts) => call("git.log", { name, opts }),
+          readCommit: (hash) => call("git.readCommit", { name, hash }),
+          readTree: (hash) => call("git.readTree", { name, hash }),
+          async readBlob(hash) {
+            const r = await call("git.readBlob", { name, hash });
+            return r ? new HostBlob(r.blob) : null;
+          },
+          async readFile(args) {
+            const r = await call("git.readFile", { name, ref: args.ref, path: args.path });
+            if (!r) return null;
+            const b = new HostBlob(r.blob);
+            return Object.freeze({
+              size: r.size ?? b.size,
+              type: r.type ?? "",
+              bytes: () => b.bytes(),
+              arrayBuffer: () => b.arrayBuffer(),
+              text: () => b.text(),
+              stream: () => b.stream(),
+            });
+          },
+        }),
+    }),
     ENVIRONMENT: Object.freeze({
       get(name) {
         if (!Object.hasOwn(declared, name)) throw new RefusedError(`${name} isn't in the app's environment: its manifest lists what it reads`);

@@ -12,9 +12,9 @@ import { Job, Refused, alone } from "./build.ts";
 import { build as readBuild, kept, listing, type Files, type Listing } from "./code.ts";
 
 /** What a server decided of a deploy: the app `name` for `subject`, from `from` (a repo, a commit or ref, and the app's folder),
- * `trusted` or not, with the repo as a git bundle (base64) where it's one of the network's. With `newer`, only where the repo has a
+ * `trusted` or not, with the repo's remote URL and read token where it's one of the network's. With `newer`, only where the repo has a
  * commit newer than the one `from` names. */
-export type Deploy = { name: string; subject: string; from: From; trusted: boolean; newer: boolean; bundle: string | null };
+export type Deploy = { name: string; subject: string; from: From; trusted: boolean; newer: boolean; remote?: string | null; token?: string | null };
 
 /** Where an app was deployed from, as its listing says it. */
 export type From = { source?: string; ref?: string | null; commit?: string | null; path?: string | null; root?: string | null; fork?: string };
@@ -52,9 +52,10 @@ async function clone(env: Env, job: Job, deploy: Deploy): Promise<Source> {
     }),
   );
   const others = read.flatMap(({ artifact, from }) => (from ? [{ artifact, from }] : []));
-  const bundle = deploy.bundle === null ? null : Uint8Array.fromBase64(deploy.bundle);
-  await job.write(`${job.folder}/job.json`, new TextEncoder().encode(JSON.stringify({ name: deploy.name, from: deploy.from, trusted: deploy.trusted, bundle: bundle !== null, others })));
-  if (bundle) await job.write(`${job.folder}/bundle`, bundle);
+  await job.write(
+    `${job.folder}/job.json`,
+    new TextEncoder().encode(JSON.stringify({ name: deploy.name, from: deploy.from, trusted: deploy.trusted, remote: deploy.remote ?? null, token: deploy.token ?? null, others })),
+  );
   await job.step("fetch");
   const { from, commit } = JSON.parse(strFromU8((await job.read("from.json"))!)) as { from: From; commit: string };
   return { zip: (await job.read("source.zip"))!, from, commit };
@@ -169,7 +170,7 @@ export function core(env: Env, listed: Listed, tools: Uint8Array, short: string,
           if (!zip) throw new Error("its source wasn't read");
           // An app of the core imports from another of it, whether that one is listed yet or is behind with it.
           const resolve: Resolve = async (other) => (await job.read(`apps/${other}.zip`)) ?? (await kept_(env, listed)(other));
-          await finish(env, app, resolve, { name, subject: "network", from, trusted: true, newer: false, bundle: null }, { zip, from, commit: from.commit! });
+          await finish(env, app, resolve, { name, subject: "network", from, trusted: true, newer: false }, { zip, from, commit: from.commit! });
           deployed.push(name);
         } catch (error) {
           failed[name] = (error as Error).message;

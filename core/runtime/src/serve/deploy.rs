@@ -195,20 +195,24 @@ impl Server {
                 other.owner
             )));
         }
-        // What a repo of this network's Git Repos holds is given as a git bundle by the app that keeps it.
-        let bundle = if source.contains("::") && !source.starts_with("::") {
+        // What a repo of this network's Git Repos holds is given as its Artifacts remote + short-lived read token.
+        let (remote, token) = if source.contains("::") && !source.starts_with("::") {
             let given = self
                 .hook("collect", "source", json!({ "source": source }), who)
                 .await
                 .map_err(|why| refused(format!("{name} wasn't deployed: {why}")))?;
-            let found = given.as_object().into_iter().flatten().find_map(|(_, a)| a["bundle"].as_str());
-            let found = found.ok_or_else(|| refused(format!("{name} wasn't deployed: Nothing here gives {source}")))?;
-            Some(found.to_string())
+            let found = given
+                .as_object()
+                .into_iter()
+                .flatten()
+                .find_map(|(_, a)| Some((a["remote"].as_str()?.to_string(), a["token"].as_str()?.to_string())));
+            let (remote, token) = found.ok_or_else(|| refused(format!("{name} wasn't deployed: Nothing here gives {source}")))?;
+            (Some(remote), Some(token))
         } else {
-            None
+            (None, None)
         };
         let body = json!({
-            "name": name, "subject": subject, "from": from, "trusted": trusted, "newer": newer, "bundle": bundle,
+            "name": name, "subject": subject, "from": from, "trusted": trusted, "newer": newer, "remote": remote, "token": token,
         });
         self.at_edge("/network/deploy", body).await?;
         self.listings().await.map_err(|e| refused(format!("{name} was deployed, but this server couldn't load it: {e:#}")))?;

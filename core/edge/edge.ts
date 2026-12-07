@@ -60,6 +60,8 @@ declare global {
     DEPLOY: DurableObjectNamespace<import("./deploy/deploy.ts").Deploy>;
     /** The sandboxes, which an app is built in (`deploy/build.ts`); only a network with Cloudflare Containers has them. */
     SANDBOXES: import("./deploy/build.ts").Sandboxes;
+    /** Cloudflare Artifacts namespace for the network's Git repositories (`git-repos`). */
+    ARTIFACTS?: Artifacts;
     /** The idempotency keys of each person's writes (`mcp/writes.ts`), and each person's tasks (`mcp/tasks.ts`). */
     WRITES: DurableObjectNamespace<import("./mcp/writes.ts").Writes>;
     TASKS: DurableObjectNamespace<import("./mcp/tasks.ts").Tasks>;

@@ -1,22 +1,16 @@
-// GitHub Sync: every repo its GitHub App's installation reaches, kept in the network's Git Repos and in step with GitHub,
-// which stays the one source of truth. It reaches GitHub as a GitHub App, made with GitHub's manifest flow (`connect`),
-// whose private key the network's Vault keeps, and installed on an organisation for the repos chosen there. A repo made
-// with `create` is made on GitHub by the app, so its installation reaches it at once.
+// GitHub Sync: every repo its GitHub App's installation reaches, kept in the network's Git Repos (Cloudflare Artifacts)
+// and in step with GitHub, which stays the one source of truth — purely over Git Smart HTTP from Workers, with no
+// sandbox or container.
 //
-// - GitHub to the network: every 15 minutes while the network's server is on (`sync`), each repo whose refs moved on
-//   GitHub since it last synced (a conditional request, `moved`), and each one that hasn't synced for an hour, is fetched
-//   and its branches and tags pushed into the network's repo of the same name, made the first time, through Git Repos' own
-//   `git` tool, as any push is, so a run of pushes is one sync, and so one deploy of the apps that follow the repo. A
-//   sleeping server isn't woken for a push: the next sync after it wakes catches up (5 Dec). A repo the installation no
-//   longer reaches stops syncing, and its repo in the network stays as it was.
+// - GitHub to the network: every 15 minutes (`sync`), each repo whose refs moved on GitHub since it last synced (a
+//   conditional request, `moved`), and each one that hasn't synced for an hour, fetches the delta pack directly from
+//   GitHub's `git-upload-pack` and pushes it directly to the repo's Cloudflare Artifacts `git-receive-pack` endpoint,
+//   then notifies `git-repos pushed` to update the index and deploy any apps tracking moved branches.
 // - The network to GitHub: Git Repos asks this app before it keeps any change to a synced repo's refs (`git-repos.push`),
 //   which goes to GitHub first and is kept only if GitHub took it, so its branch rules hold and what it refuses is refused
 //   in its words. A pull request (`refs/pull/<name>`) is the branch `pull/<name>` on GitHub with a pull request from it,
 //   and is merged there.
-//
-// Who pushes is Git Repos' sharing, and this adds nothing to it.
-import { defineApp, mutation, onHook, query, RefusedError, schedule, type ActorStorage, type CallContext, type Database, type Env, type JsonObject } from "one";
-import { inTurn, Repos } from "../../git-repos/server/locks.ts";
+import { defineApp, mutation, onHook, query, RefusedError, schedule, type ActorStorage, type CallContext, type Env, type JsonObject } from "one";
 import * as GitHub from "./github.ts";
 import { ZERO } from "./github.ts";
 
@@ -28,10 +22,7 @@ export const app = defineApp({
     "Keeps your organisation's GitHub repos in your network's Git Repos, both ways: what's pushed on GitHub shows up as GitHub says so, and what's pushed here goes to GitHub first, under GitHub's own rules. Pull requests opened here are opened on GitHub.",
   category: "Developer tools",
   icon: "client/icon.svg",
-  // What it keeps is the network's, one for everyone: which app it is, and when each repo last synced.
   own: "network",
-  // Its mirrors' turns, which one at a time make the network's one (`git-repos`' lock).
-  database: Repos,
   requires: {
     "git-repos": "to keep each GitHub repo in your network",
   },
@@ -40,15 +31,12 @@ export const app = defineApp({
   migrations: [
     "create table app (id integer primary key check (id = 1), github_id integer not null, slug text not null, org text not null, hooked integer not null default 0)",
     "create table repos (repo text primary key, github text not null, synced integer, error text)",
-    // An installation's token (GitHub's are good for an hour), and the etag of a repo's refs on GitHub when it last synced.
     "create table tokens (id integer primary key check (id = 1), token text not null, until integer not null)",
     "create table etags (github text primary key, etag text, until integer not null)",
   ],
 });
 
-/** The Vault item that keeps the GitHub App's private key. */
 const ITEM = "GitHub Sync";
-/** How long a repo that's moved on GitHub no more goes before it's synced again anyway, in milliseconds. */
 const RESYNC = 60 * 60_000;
 
 type Row = Record<string, string | number | null | ArrayBuffer>;
@@ -60,7 +48,6 @@ interface Synced {
   error: string | null;
 }
 
-const lock = (env: Env<"DB">) => env.DB as Database<Repos>;
 const rows = (db: ActorStorage, sql: string, ...bindings: (string | number | null)[]) => db.sql.exec<Row>(sql, ...bindings).toArray();
 
 const syncedSchema = {
@@ -74,20 +61,16 @@ const syncedSchema = {
   },
 } as const;
 
-// A GitHub repo's name in the network: as Git Repos names repos, lowercase letters, digits, - and _.
 const name = (full: string) => full.split("/").at(-1)!.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
 const repoOf = (full: string) => `network/made/git-repos/${name(full)}`;
 
 const connected = (db: ActorStorage) => rows(db, "select * from app")[0] as unknown as App | undefined;
 const records = (db: ActorStorage) => rows(db, "select repo, github, synced, error from repos order by repo") as unknown as Synced[];
 
-// The app's key is the network's, in its Vault, which signs its JSON Web Tokens, so no server holds it.
 async function jwt(env: Env<"APPS">, appId: number) {
   return (await env.APPS.call<{ jwt: string }>("vault", "jwt", { item: ITEM, field: "private_key", claims: GitHub.claims(appId) })).jwt;
 }
 
-// An installation's token, kept until the expiry GitHub gave it: as the network, whoever's push it's passing on, as who may push is Git
-// Repos' to say, before it asks.
 async function token(db: ActorStorage, env: Env<"APPS" | "FETCH">, a: App) {
   const kept = rows(db, "select token, until from tokens")[0];
   if (kept && (kept.until as number) > Date.now()) return kept.token as string;
@@ -96,7 +79,7 @@ async function token(db: ActorStorage, env: Env<"APPS" | "FETCH">, a: App) {
   return fresh.token;
 }
 
-type Bindings = Env<"DB" | "APPS" | "FETCH" | "PROGRAM">;
+type Bindings = Env<"DB" | "APPS" | "FETCH">;
 
 export const connect = mutation({
   description:
@@ -110,7 +93,7 @@ export const connect = mutation({
       install: { type: "string", description: "Where it's installed on its organisation, choosing the repos that sync" },
     },
   },
-  async handler(args, env: Env<"DB" | "APPS" | "FETCH">, ctx) {
+  async handler(args, env: Bindings, ctx) {
     if (!(await ctx.owns("network"))) throw new RefusedError("Only the network's owners connect it to GitHub.");
     const made = await GitHub.convert(env, args.code);
     await env.APPS.call("vault", "keep", { item: ITEM, fields: { private_key: made.pem }, hosts: ["api.github.com"] });
@@ -163,8 +146,6 @@ export const create = mutation({
   },
 });
 
-// Whether GitHub's refs of `full` moved since it last synced, `was` being its record (`GitHub.moved`): "unchanged", the etag
-// to keep, or why not. A repo that isn't kept, or whose last sync failed, has moved whatever GitHub says.
 async function moved(env: Env<"DB" | "FETCH">, tok: string, full: string, was: Synced | null): Promise<"unchanged" | { etag: string | null } | { error: unknown }> {
   try {
     const kept = was && was.error === null ? rows(env.DB, "select etag, until from etags where github = ?", full)[0] : undefined;
@@ -175,8 +156,6 @@ async function moved(env: Env<"DB" | "FETCH">, tok: string, full: string, was: S
   }
 }
 
-// Syncs one repo, making it in the network the first time, if its refs moved on GitHub, and keeps how that went. Gives its
-// record, or "unchanged".
 async function synced(
   env: Bindings,
   tok: string,
@@ -206,60 +185,48 @@ async function synced(
   }
 }
 
-const text = new TextEncoder();
-const b64 = (bytes: Uint8Array) => bytes.toBase64();
-
-// What `git-repos`' `git` tool answers, bytes.
-async function gitRepos(env: Env<"APPS">, args: JsonObject): Promise<Uint8Array> {
-  const answer = (await env.APPS.call("git-repos", "git", args)) as unknown as Response;
-  return new Uint8Array(await answer.arrayBuffer());
-}
-
-// GitHub's branches and tags, pushed into the network's repo where they differ, through Git Repos' `git` tool as git itself
-// would push them: each from where the network has it.
+// Mirrors GitHub's branches and tags into the repo's Cloudflare Artifacts remote purely via Git Smart HTTP.
 async function pull(env: Bindings, tok: string, full: string, repo: string) {
-  const network = GitHub.advertisement(await gitRepos(env, { repo, path: "info/refs?service=git-receive-pack" }));
-  const [commands, pack] = await inTurn(lock(env), `github:${full}`, async () => {
-    const folder = await GitHub.mirror(env.PROGRAM, full, tok);
-    const github = await GitHub.refs(env.PROGRAM, folder);
-    const theirs = Object.fromEntries(Object.entries(network).filter(([ref]) => ref.startsWith("refs/heads/") || ref.startsWith("refs/tags/")));
-    const commands: GitHub.Command[] = [...new Set([...Object.keys(github), ...Object.keys(theirs)])]
-      .filter((ref) => github[ref] !== theirs[ref])
-      .map((ref) => ({ old: theirs[ref] ?? ZERO, new: github[ref] ?? ZERO, ref }));
-    const wants = [...new Set(commands.filter((c) => c.new !== ZERO).map((c) => c.new))];
-    const pack = wants.length ? await GitHub.pack(env.PROGRAM, folder, wants, [...new Set(Object.values(network))]) : new Uint8Array();
-    return [commands, pack] as const;
-  });
-  if (commands.length === 0) return;
-  const body = GitHub.concat([
-    ...commands.map((c, i) => GitHub.pkt(`${c.old} ${c.new} ${c.ref}${i === 0 ? "\0report-status" : ""}\n`)),
-    text.encode("0000"),
-    pack,
+  const access = await env.APPS.call<{ remote: string; token: string }>("git-repos", "token", { repo, scope: "write", ttl: 600 });
+  const [artRes, githubAll] = await Promise.all([
+    env.FETCH(`${access.remote}/info/refs?service=git-upload-pack`, { headers: { authorization: `Bearer ${access.token}` } }),
+    GitHub.advertised(env, tok, full, "git-upload-pack"),
   ]);
-  const report = await gitRepos(env, { repo, path: "git-receive-pack", body: b64(body) });
-  const refused = GitHub.pktLines(report).map((l) => new TextDecoder().decode(l)).filter((l) => l.startsWith("ng ")).map((l) => l.slice(3).trim());
-  if (refused.length) throw new Error(`the network refused ${refused.join("; ")}`);
+  if (!artRes.ok) throw new Error(`Artifacts refs failed (${artRes.status}): ${await artRes.text()}`);
+  const network = GitHub.advertisement(new Uint8Array(await artRes.arrayBuffer()));
+  const onlyBranchesTags = (refs: Record<string, string>) =>
+    Object.fromEntries(Object.entries(refs).filter(([ref]) => ref.startsWith("refs/heads/") || ref.startsWith("refs/tags/")));
+  const github = onlyBranchesTags(githubAll);
+  const theirs = onlyBranchesTags(network);
+  const commands: GitHub.Command[] = [...new Set([...Object.keys(github), ...Object.keys(theirs)])]
+    .filter((ref) => github[ref] !== theirs[ref])
+    .map((ref) => ({ old: theirs[ref] ?? ZERO, new: github[ref] ?? ZERO, ref }));
+  if (commands.length === 0) return;
+  const haves = [...new Set(Object.values(network))];
+  const haveSet = new Set(haves);
+  const wants = [...new Set(commands.filter((c) => c.new !== ZERO && !haveSet.has(c.new)).map((c) => c.new))];
+  const pack = wants.length ? await GitHub.uploadPack(env, tok, full, wants, haves) : new Uint8Array();
+  await GitHub.pushArtifacts(env, access.remote, access.token, commands, pack);
+  const movedBranches = commands
+    .filter((c) => c.new !== ZERO && c.ref.startsWith("refs/heads/"))
+    .map((c) => ({ branch: c.ref.slice("refs/heads/".length), sha: c.new }));
+  await env.APPS.call("git-repos", "pushed", { repo, moved: movedBranches });
 }
 
-// Brings every synced repo up to date with GitHub: the work of `sync` and the job.
-async function syncAll(env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM">, ctx: CallContext) {
+async function syncAll(env: Bindings, ctx: CallContext) {
   const a = connected(env.DB);
   if (!a) return [];
   const tok = await token(env.DB, env, a);
   const fulls = await GitHub.repos(env, tok);
   const wanted = new Set(fulls.map(repoOf));
   const before = records(env.DB);
-  // A repo the installation no longer reaches stops syncing.
   const gone = before.filter((r) => !wanted.has(r.repo));
   for (const r of gone) env.DB.sql.exec("delete from repos where repo = ?", r.repo);
-  // A sync in which nothing moved on GitHub asks it only whether anything did, of every repo at once.
   const known = new Map(before.map((r) => [r.repo, r]));
   const moves = await Promise.all(fulls.map((full) => moved(env, tok, full, known.get(repoOf(full)) ?? null)));
   const results: (Synced | "unchanged")[] = [];
   for (const [i, full] of fulls.entries()) results.push(await synced(env, tok, full, known.get(repoOf(full)) ?? null, moves[i]!));
   const kept = gone.length === 0 && results.every((r) => r === "unchanged") ? before : records(env.DB);
-  // Only a sync that changed what a screen shows says so: one every minute that changed only when each repo last synced told
-  // every client every minute (3 Dec: 8,000 a week on the owner's Mac).
   const strip = (list: Synced[]) => JSON.stringify(list.map(({ synced: _s, ...rest }) => rest));
   if (strip(before) !== strip(kept)) ctx.changed();
   return kept;
@@ -270,7 +237,7 @@ export const sync = mutation({
   args: { type: "object" },
   taskSupport: "optional",
   returns: { type: "object", required: ["repos"], properties: { repos: { type: "array", items: syncedSchema } } },
-  async handler(_args, env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM">, ctx) {
+  async handler(_args, env: Bindings, ctx) {
     return { repos: (await syncAll(env, ctx)) as never };
   },
 });
@@ -278,14 +245,12 @@ export const sync = mutation({
 export const quarterHourly = schedule({
   cron: "*/15 * * * *",
   description: "Brings every synced repo up to date with GitHub",
-  handler: async (env: Env<"DB" | "APPS" | "FETCH" | "PROGRAM">, ctx) => void (await syncAll(env, ctx)),
+  handler: async (env: Bindings, ctx) => void (await syncAll(env, ctx)),
 });
 
-// A change to a synced repo goes to GitHub first: each ref only from where GitHub has it, which is where the network has it,
-// all or none. One GitHub has already, as what `sync` brings, has nothing to send.
 export const push = onHook({
   hook: "git-repos.push",
-  async handler(about: JsonObject, env: Env<"DB" | "APPS" | "FETCH">) {
+  async handler(about: JsonObject, env: Bindings) {
     const { repo, by, updates, pack, merge } = about as {
       repo: string;
       by: string;
@@ -310,7 +275,6 @@ export const push = onHook({
     if (changes.some((c) => c.at !== c.old)) return { ok: false as const, reason: "fetch first: it moved on GitHub since you fetched" };
     const done = await GitHub.receivePack(env, tok, full, changes.map((c) => ({ old: c.at, new: c.new, ref: c.to })), pack ? Uint8Array.fromBase64(pack) : null);
     if (done !== "ok") return { ok: false as const, reason: `GitHub refused it: ${done.no}` };
-    // A pull request in Git Repos is one on GitHub from its branch, which says who opened it and where.
     for (const c of changes) {
       if (!c.to.startsWith("refs/heads/pull/") || c.new === ZERO) continue;
       const pullName = c.to.slice("refs/heads/pull/".length);

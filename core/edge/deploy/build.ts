@@ -16,11 +16,6 @@ const LIMIT = 48 * 1024 * 1024;
 /** The sandboxes a part of the edge gives (`Sandboxes` in `apps/containers/edge/worker.ts`). */
 export type Sandboxes = {
   ask(id: string, what: string, a: Record<string, unknown>): Promise<Record<string, any>>;
-  output(
-    id: string,
-    cmd: string[],
-    options?: { cwd?: string; env?: Record<string, string>; stdin?: Uint8Array; size?: "small" | "medium" | "large"; idle?: number },
-  ): Promise<{ code: number; stdout: Uint8Array; stderr: Uint8Array }>;
 };
 
 /** Something wrong with what's being deployed, which the person is told as it is. */

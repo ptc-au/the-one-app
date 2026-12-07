@@ -141,8 +141,6 @@ one.install(
   },
   () => calls.getStore()?.record ?? null,
 );
-// Programs run in the edge's sandbox under `/workspace/<app>` (`Platform.call("program.output")` in `actor.ts`).
-one.network({ folder: "/workspace" });
 
 export class App extends DurableObject {
   constructor(ctx, env) {

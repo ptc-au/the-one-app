@@ -892,6 +892,101 @@ export interface Images {
   pdf(pages: readonly ImageSource[]): Promise<ImageTransformationResult>;
 }
 
+export interface GitRepoInfo {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly defaultBranch: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly lastPushAt: string | null;
+  readonly source: string | null;
+  readonly readOnly: boolean;
+  readonly remote: string;
+}
+
+export interface GitCreateRepoResult {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | null;
+  readonly defaultBranch: string;
+  readonly remote: string;
+  readonly token: string;
+}
+
+export interface GitRepoListResult {
+  readonly repos: readonly Omit<GitRepoInfo, "remote">[];
+  readonly total: number;
+  readonly cursor?: string;
+}
+
+export interface GitCreateTokenResult {
+  readonly id: string;
+  readonly plaintext: string;
+  readonly scope: "read" | "write";
+  readonly expiresAt: string;
+}
+
+export interface GitTokenInfo {
+  readonly id: string;
+  readonly scope: "read" | "write";
+  readonly state: "active" | "expired" | "revoked";
+  readonly createdAt: string;
+  readonly expiresAt: string;
+}
+
+export interface GitTreeEntry {
+  readonly name: string;
+  readonly mode: string;
+  readonly hash: string;
+  readonly type: "tree" | "blob" | "symlink" | "gitlink" | "exec";
+}
+
+export interface GitCommitMetadata {
+  readonly hash: string;
+  readonly treeHash: string;
+  readonly message: string;
+  readonly author: { readonly name: string; readonly email: string };
+  readonly committer: { readonly name: string; readonly email: string };
+  readonly parents: readonly string[];
+  readonly authoredAt: number;
+  readonly committedAt: number;
+}
+
+export interface GitBlob {
+  readonly size: number;
+  readonly type: string;
+  bytes(): Promise<Uint8Array>;
+  arrayBuffer(): Promise<ArrayBuffer>;
+  text(): Promise<string>;
+  stream(): ReadableStream<Uint8Array>;
+}
+
+export interface GitRepo {
+  info(): Promise<GitRepoInfo>;
+  createToken(scope?: "read" | "write", ttl?: number): Promise<GitCreateTokenResult>;
+  listTokens(): Promise<{ readonly tokens: readonly GitTokenInfo[]; readonly total: number }>;
+  revokeToken(tokenOrId: string): Promise<boolean>;
+  fork(target: string, opts?: { readonly description?: string; readonly readOnly?: boolean; readonly defaultBranchOnly?: boolean }): Promise<GitCreateRepoResult>;
+  log(opts?: { readonly ref?: string; readonly limit?: number; readonly offset?: number }): Promise<readonly GitCommitMetadata[]>;
+  readCommit(hash: string): Promise<GitCommitMetadata | null>;
+  readTree(hash: string): Promise<readonly GitTreeEntry[] | null>;
+  readBlob(hash: string): Promise<GitBlob | null>;
+  readFile(args: { readonly ref: string; readonly path: string }): Promise<GitBlob | null>;
+}
+
+/** `env.GIT`: Cloudflare Artifacts Git repository binding on the network's edge. */
+export interface Git {
+  create(name: string, opts?: { readonly readOnly?: boolean; readonly description?: string; readonly setDefaultBranch?: string }): Promise<GitCreateRepoResult>;
+  list(opts?: { readonly limit?: number; readonly cursor?: string }): Promise<GitRepoListResult>;
+  import(params: {
+    readonly source: { readonly url: string; readonly branch?: string; readonly depth?: number };
+    readonly target: { readonly name: string; readonly opts?: { readonly description?: string; readonly readOnly?: boolean } };
+  }): Promise<GitCreateRepoResult>;
+  delete(name: string): Promise<boolean>;
+  get(name: string): GitRepo;
+}
+
 export interface Bindings<D extends Actor<any> = Actor> {
   // Anywhere.
   readonly DB: Database<D>;
@@ -910,6 +1005,7 @@ export interface Bindings<D extends Actor<any> = Actor> {
   readonly WEBHOOKS: Webhooks;
   readonly NETWORK: Network;
   readonly ARTIFACTS: Artifacts;
+  readonly GIT: Git;
   readonly ENVIRONMENT: Environment;
   readonly CONTAINER: Container;
   readonly TELEMETRY: Telemetry;

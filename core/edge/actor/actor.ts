@@ -175,7 +175,7 @@ async function recordTelemetry(env: Env, records: Record<string, unknown>[], ove
 /** Blobs bigger than this stream over RPC rather than buffering in Worker memory. */
 const STREAM_ABOVE = 2_000_000;
 
-/** What an app's code asks of the platform: `program.output` runs in the `cloudflare` sandbox, plain fetches, `artifacts.*`, telemetry, and alert events run directly on the edge, and the rest go to a server (`one/platform`) until ported. */
+/** What an app's code asks of the platform: Cloudflare Artifacts (`git.*`), plain fetches, `artifacts.*`, telemetry, and alert events run directly on the edge, and the rest go to a server (`one/platform`) until ported. */
 export class Platform extends WorkerEntrypoint<Env, Whose> {
   async call(
     what: string,
@@ -183,21 +183,8 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     body?: Uint8Array,
     stream?: ReadableStream<Uint8Array>,
   ): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
-    if (what === "program.output") {
-      if (!this.env.SANDBOXES) {
-        throw new Error(JSON.stringify({ name: "RefusedError", message: "This network's edge has no sandbox to run programs in" }));
-      }
-      const { command, args: argv = [], cwd, env } = args as { command: string; args?: string[]; cwd?: string | null; env?: Record<string, string> };
-      const out = await this.env.SANDBOXES.output("programs", [command, ...argv], {
-        cwd: cwd ?? undefined,
-        env,
-        stdin: body,
-        size: "medium",
-        idle: 10 * 60_000,
-      });
-      return { value: { code: out.code, stderr: out.stderr.toBase64() }, body: out.stdout };
-    }
     const a = (args ?? {}) as Record<string, any>;
+    if (what.startsWith("git.")) return this.#git(what.slice("git.".length), a);
     if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body, stream);
     if (what.startsWith("artifacts.")) return this.#artifacts(what.slice("artifacts.".length), a, body, stream);
     if (what === "telemetry.query") {
@@ -361,6 +348,78 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       }
       default:
         throw new Error(`artifacts has no ${op}`);
+    }
+  }
+
+  async #git(op: string, a: Record<string, any>): Promise<{ value: unknown; body?: Uint8Array; stream?: ReadableStream<Uint8Array> }> {
+    const artifacts = this.env.ARTIFACTS;
+    if (!artifacts) {
+      throw new Error(JSON.stringify({ name: "RefusedError", message: "Cloudflare Artifacts isn't bound on this network's edge" }));
+    }
+    try {
+      switch (op) {
+        case "create":
+          return { value: await artifacts.create(String(a.name), a.opts) };
+        case "list":
+          return { value: await artifacts.list(a.opts) };
+        case "import":
+          return { value: await artifacts.import(a.params) };
+        case "delete":
+          return { value: await artifacts.delete(String(a.name)) };
+        case "info": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.info() };
+        }
+        case "createToken": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.createToken(a.scope, a.ttl) };
+        }
+        case "listTokens": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.listTokens() };
+        }
+        case "revokeToken": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.revokeToken(String(a.tokenOrId)) };
+        }
+        case "fork": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.fork(String(a.target), a.opts) };
+        }
+        case "log": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.log(a.opts) };
+        }
+        case "readCommit": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.readCommit(String(a.hash)) };
+        }
+        case "readTree": {
+          using repo = await artifacts.get(String(a.name));
+          return { value: await repo.readTree(String(a.hash)) };
+        }
+        case "readBlob": {
+          using repo = await artifacts.get(String(a.name));
+          const blob = await repo.readBlob(String(a.hash));
+          if (blob === null) return { value: null };
+          if (blob.size > STREAM_ABOVE) return { value: { size: blob.size, type: blob.type }, stream: blob.stream() };
+          return { value: { size: blob.size, type: blob.type }, body: new Uint8Array(await blob.arrayBuffer()) };
+        }
+        case "readFile": {
+          using repo = await artifacts.get(String(a.name));
+          const blob = await repo.readFile({ ref: String(a.ref), path: String(a.path) });
+          if (blob === null) return { value: null };
+          if (blob.size > STREAM_ABOVE) return { value: { size: blob.size, type: blob.type }, stream: blob.stream() };
+          return { value: { size: blob.size, type: blob.type }, body: new Uint8Array(await blob.arrayBuffer()) };
+        }
+        default:
+          throw new Error(`git has no ${op}`);
+      }
+    } catch (error: any) {
+      if (error && typeof error.code === "string") {
+        throw new Error(JSON.stringify({ name: "StatusError", code: error.code, reason: error.code, message: error.message ?? String(error) }));
+      }
+      throw error;
     }
   }
 }

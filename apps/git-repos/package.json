@@ -2,6 +2,7 @@
   "name": "git-repos",
   "private": true,
   "dependencies": {
+    "diff": "^9.0.0",
     "marked": "18.1.2"
   }
 }

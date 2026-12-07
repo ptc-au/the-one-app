@@ -4,7 +4,7 @@
 // (`/workspace/tools`, assembled by `edge.js`: this file is `job/job.ts` in it): the bundler (`v8/bundle`), the route lister (`v8/check`) and the UI
 // library's builder (`ui/build`), as a server build ships them.
 //
-// - `fetch` clones the repo `job.from.source` names (a git bundle in `bundle` for a repo of the network's Git Repos),
+// - `fetch` clones the repo `job.from.source` names (an Artifacts `remote` + `token` for a repo of the network's Git Repos),
 //   reads the commit and the app's folder at it as `source.zip`, and says what it's from (`from.json`).
 // - `core` clones the core's repo and reads each app of it at `job.short` that's behind it, as `apps/<name>.zip`.
 // - `build` builds the app unpacked from `source.zip` (and the apps it imports from beside it, `siblings/<name>.zip`)
@@ -88,7 +88,7 @@ function fork(copy: string, roots: string[], from: From, path: string, others: {
   return null;
 }
 
-type FetchJob = { name: string; from: From; trusted: boolean; bundle: boolean; others: { artifact: string; from: From }[] };
+type FetchJob = { name: string; from: From; trusted: boolean; remote?: string | null; token?: string | null; others: { artifact: string; from: From }[] };
 
 /** Clones the repo, reads the commit and the app's folder at it as a zip. */
 function fetch(folder: string) {
@@ -96,13 +96,14 @@ function fetch(folder: string) {
   const { name, from, trusted } = job;
   const source = from.source ?? "";
   const copy = join(folder, "clone");
-  const url = job.bundle ? join(folder, "bundle") : /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source) ? `https://github.com/${source}.git` : source;
-  const limit = trusted || job.bundle ? [] : UNTRUSTED;
+  const url = job.remote ?? (/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(source) ? `https://github.com/${source}.git` : source);
+  const limit = trusted || job.remote ? [] : UNTRUSTED;
+  const auth = job.token ? ["-c", `http.extraHeader=Authorization: Bearer ${job.token}`] : [];
   // Git 2.43 ignores `--filter` on local clones (`uploadpack.allowFilter` is off by default), yet still marks origin as a
   // promisor remote; cloning a local shallow repo then loops spawning `promisor-remote` fetches until the machine runs out of
   // memory or tasks.
   const local = url.startsWith("file://") || existsSync(url);
-  const cloned = git(folder, limit, ["clone", "--quiet", "--bare", ...(local ? [] : ["--filter=blob:none"]), "--", url, copy]);
+  const cloned = git(folder, [...limit, ...auth], ["clone", "--quiet", "--bare", ...(local || job.remote ? [] : ["--filter=blob:none"]), "--", url, copy]);
   if (cloned.code !== 0) throw new Refusal(`git clone said: ${cloned.err}`);
   const wanted = from.commit ?? from.ref ?? "HEAD";
   const commit = rev(copy, `${wanted}^{commit}`);

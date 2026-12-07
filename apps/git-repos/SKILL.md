@@ -17,9 +17,11 @@ is: `users/alice/made/git-repos/notes`. Its address for git is `one::` and its n
 Each repo is also named as it's shown, `owner/name`: a person's username, a group's, or the network's own command
 (`ptc/the-ptc-app`), as GitHub shows an organisation. Any tool takes either as `repo`, and so does `git clone one::alice/notes`.
 
-Git signs in as the device does, with no password. `one` puts `git-remote-one` beside itself on the PATH the first
-time it runs, which is what git runs for `one::` addresses; where it couldn't, link it there: `ln -s one
-git-remote-one`, or on Windows `mklink /H git-remote-one.exe one.exe`.
+Git signs in as the device does, with no password, minting a repo-scoped Cloudflare Artifacts token (`token`) for
+whoever the network allows. `one` puts `git-remote-one` beside itself on the PATH the first time it runs, which is what
+git runs for `one::` addresses; where it couldn't, link it there: `ln -s one git-remote-one`, or on Windows
+`mklink /H git-remote-one.exe one.exe`. You can also call `token --repo <repo>` to get the repo's HTTPS remote URL and
+a short-lived Bearer token directly.
 
 - `create --name notes` makes an empty repo, yours, or a group's with `ONE_SUBJECT=groups/<name>`. Then push to it from a
   repo you have: `git remote add origin one::users/alice/made/git-repos/notes` and `git push -u origin main`.
