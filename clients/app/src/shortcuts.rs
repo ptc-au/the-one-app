@@ -419,9 +419,10 @@ mod device {
 }
 
 /// A Mac's are app bundles in `~/Applications/<this app's name>/`, each with the app's name and icon and a script that
-/// runs this program as that app's window (`LSEnvironment`'s `ONE_APP`, `host`), which hands over to the One App and
-/// ends, so Spotlight and Launchpad find the app and open it. It has no Dock tile of its own (`LSUIElement`): the window
-/// is the One App's. A bundle already as it would be made is left as it is.
+/// runs this program as that app's window (`ONE_APP`, `host`), which hands over to the One App and ends, so Spotlight
+/// and Launchpad find the app and open it. It has no Dock tile of its own (`LSUIElement`): the window is the One
+/// App's. A bundle already as it would be made is left as it is. (`LSEnvironment` would pass `ONE_APP`, but
+/// LaunchServices refuses an unsigned bundle that has one, error -54.)
 #[cfg(target_os = "macos")]
 mod device {
     use std::path::{Path, PathBuf};
@@ -490,18 +491,14 @@ mod device {
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSUIElement</key><true/>
-  <key>LSEnvironment</key>
-  <dict>
-    <key>ONE_APP</key><string>{entrypoint}</string>
-  </dict>
 </dict>
 </plist>
 "#,
             id = text(&super::app_id(&shortcut.entrypoint, None)),
             name = text(&super::titled(&shortcut.name)),
-            entrypoint = text(&shortcut.entrypoint),
         );
-        let script = format!("#!/bin/sh\nexec '{}'\n", program.to_string_lossy().replace('\'', r"'\''"));
+        let quoted = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
+        let script = format!("#!/bin/sh\nONE_APP={} exec {}\n", quoted(&shortcut.entrypoint), quoted(&program.to_string_lossy()));
         let icon = icns(&shortcut.icon)?;
         let made = std::fs::read_to_string(bundle.join("Contents/Info.plist")).is_ok_and(|was| was == plist)
             && std::fs::read_to_string(bundle.join("Contents/MacOS/open")).is_ok_and(|was| was == script)
