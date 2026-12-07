@@ -49,7 +49,7 @@ async function forwardTraced(env: Env, message: string) {
       typeof meta.link === "string"
         ? { link: meta.link }
         : typeof meta.device === "string"
-          ? { device: meta.device, user: (await env.WHO?.device(await originOf(env), meta.device))?.who ?? null }
+          ? { device: meta.device, user: (await cachedDevice(env, await originOf(env), meta.device))?.who ?? null }
           : null;
     if (!from) return null;
     const answer = await front(env, { call: { id: call.id, method: call.method, params: call.params }, from, meta, traceparent, message });
@@ -166,6 +166,79 @@ export async function admits(env: Env, key: string, shown: string | null): Promi
 
 let signer: string | undefined;
 const edgeKey = async (env: Env) => (signer ??= (await env.WHO?.machine?.())?.edge);
+
+/** Settled-value isolate caches (never caching Promises, avoiding cross-request I/O errors) to avoid paying a
+ * `network-sign-in` Service Binding request or R2 read on every incoming request. */
+type CachedWho = { device: string; who: string; challenge?: string; session?: string; apps?: string; cookies?: string[] };
+type ListedWhoDevice = { id: string; who: string; name: string; command: string | null };
+
+const DEVICE_TTL = 5 * 60_000;
+const LIST_TTL = 60_000;
+const CACHE_CAP = 500;
+
+const deviceCache = new Map<string, { value: CachedWho; until: number }>();
+let ownersCache: { value: string[]; until: number } | undefined;
+const devicesCache = new Map<string, { value: ListedWhoDevice[]; until: number }>();
+const deviceBlobCache = new Map<string, { value: Record<string, unknown>; until: number }>();
+
+function prune<V>(map: Map<string, { value: V; until: number }>, now: number) {
+  if (map.size <= CACHE_CAP) return;
+  for (const [k, v] of map) if (v.until <= now) map.delete(k);
+  if (map.size > CACHE_CAP) map.clear();
+}
+
+/** Looks up which user owns `device` via `WHO.device`, caching positive results per isolate for 5 minutes. */
+export async function cachedDevice(env: Env, origin: string, device: string): Promise<CachedWho | null> {
+  if (!env.WHO?.device) return null;
+  const now = Date.now();
+  const key = `${origin}\0${device}`;
+  const hit = deviceCache.get(key);
+  if (hit && hit.until > now) return hit.value;
+  const found = await env.WHO.device(origin, device);
+  if (found) {
+    prune(deviceCache, now);
+    deviceCache.set(key, { value: found, until: now + DEVICE_TTL });
+  }
+  return found;
+}
+
+/** Returns network owners via `WHO.owners`, cached per isolate for 60 s. */
+export async function cachedOwners(env: Env): Promise<string[]> {
+  if (!env.WHO?.owners) return [];
+  const now = Date.now();
+  if (ownersCache && ownersCache.until > now) return ownersCache.value;
+  const found = (await env.WHO.owners()) ?? [];
+  ownersCache = { value: found, until: now + LIST_TTL };
+  return found;
+}
+
+/** Returns app devices via `WHO.devices`, cached per isolate for 60 s. */
+export async function cachedDevices(env: Env, user?: string): Promise<ListedWhoDevice[]> {
+  if (!env.WHO?.devices) return [];
+  const now = Date.now();
+  const key = user ?? "";
+  const hit = devicesCache.get(key);
+  if (hit && hit.until > now) return hit.value;
+  const found = (await env.WHO.devices(user)) ?? [];
+  prune(devicesCache, now);
+  devicesCache.set(key, { value: found, until: now + LIST_TTL });
+  return found;
+}
+
+/** Reads `<user>/devices/<device>` metadata blob, cached per isolate for 5 minutes. */
+export async function cachedDeviceBlob(env: Env, key: string): Promise<Record<string, unknown>> {
+  const now = Date.now();
+  const hit = deviceBlobCache.get(key);
+  if (hit && hit.until > now) return hit.value;
+  let value: Record<string, unknown> = {};
+  try {
+    const raw = await readBlob(env, key);
+    if (raw) value = JSON.parse(raw.text) as Record<string, unknown>;
+  } catch {}
+  prune(deviceBlobCache, now);
+  deviceBlobCache.set(key, { value, until: now + DEVICE_TTL });
+  return value;
+}
 
 const BUILD = ["build", "target", "name", "protocol", "command"];
 const count = (build: unknown) => Number(/^[^+]*\+(\d+)/.exec(typeof build === "string" ? build : "")?.[1] ?? 0);

@@ -15,6 +15,7 @@ import { path } from "../search/search.ts";
 import type { Built } from "../deploy/deploy.ts";
 import {
   callCoreService,
+  clearPermissionsCache,
   DEVICE_EVENTS,
   firstOwner,
   heard,
@@ -25,7 +26,7 @@ import {
   stored,
   Viewer,
 } from "../platform.ts";
-import { isLink, type Input, type Principal } from "./front.ts";
+import { clearDeployCache, isLink, type Input, type Principal } from "./front.ts";
 import { execute, texts, value } from "./codemode.ts";
 import * as mcp from "./shape.ts";
 
@@ -129,13 +130,17 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
       return mcp.answered(await listed(ctx, typeof args.name === "string" ? args.name : undefined));
     case "deploy":
       try {
-        return mcp.answered(await deployTool(env, String(args.name ?? ""), args, { ...whose, app: "deploy" }));
+        const result = mcp.answered(await deployTool(env, String(args.name ?? ""), args, { ...whose, app: "deploy" }));
+        clearDeployCache();
+        return result;
       } catch (error) {
         return mcp.failure(error instanceof Error ? error.message : String(error));
       }
     case "apps_update":
       try {
-        return mcp.answered(await updateTool(env, String(args.name ?? ""), { ...whose, app: "deploy" }));
+        const result = mcp.answered(await updateTool(env, String(args.name ?? ""), { ...whose, app: "deploy" }));
+        clearDeployCache();
+        return result;
       } catch (error) {
         return mcp.failure(error instanceof Error ? error.message : String(error));
       }
@@ -181,7 +186,10 @@ export async function core(env: Env, name: string, args: Json, ctx: Context): Pr
           return refused("A key is a person's, a group's or the network's.");
         }
         try {
-          return mcp.answered(await callCoreService(env, serviceName, subtool, args, { ...whose, app: serviceName }));
+          const result = mcp.answered(await callCoreService(env, serviceName, subtool, args, { ...whose, app: serviceName }));
+          if (serviceName === "permissions") clearPermissionsCache();
+          if (serviceName === "soft-delete") clearDeployCache();
+          return result;
         } catch (error) {
           const raw = error instanceof Error ? error.message : String(error);
           try {

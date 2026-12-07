@@ -10,7 +10,7 @@
 import { verifiedKey, unsigned, hex } from "../ask.ts";
 import { durable } from "../durable.ts";
 import { randomBytes } from "@noble/hashes/utils.js";
-import { keepDevice, networkApp, readBlob } from "../network.ts";
+import { cachedDevice, keepDevice, networkApp, readBlob } from "../network.ts";
 import { SPEAKS } from "../relay/common.ts";
 import { newest } from "./seen.ts";
 import { front, METHODS as FRONTED, NOBODY } from "./front.ts";
@@ -188,11 +188,12 @@ async function mcp(request: Request, env: Env, ctx: ExecutionContext) {
     const device = await verifiedKey(request, body);
     if (!device) return unsigned(request);
     // The page an assistant shows, for a device whose own assistant, `one mcp`, asks for it.
+    const origin = new URL(request.url).origin;
     const asked = routes(body);
-    const page = asked && env.WHO && (await env.WHO.device(new URL(request.url).origin, device));
-    if (asked && page) return router(env, asked, new URL(request.url).origin, page);
+    const page = asked ? await cachedDevice(env, origin, device) : null;
+    if (asked && page) return router(env, asked, origin, page);
     const by = caller(request, body, { device });
-    const user = async () => (await env.WHO?.device(new URL(request.url).origin, device))?.who;
+    const user = async () => (await cachedDevice(env, origin, device))?.who;
     const answer = await forward(env, body, { device }, request.headers, mode(new URL(request.url)), { signal: request.signal, ctx, by, user, web: false });
     return answer;
   }

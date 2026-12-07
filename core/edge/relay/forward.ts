@@ -34,8 +34,8 @@ const SAME_ENDPOINT_ID_CONNECTED = 1;
 
 /** The largest frame iroh sends: a datagram of at most 64 KiB, its type and key (`MAX_PACKET_SIZE`). */
 const MAX_FRAME = 64 * 1024 + 64;
-/** How often a connection is looked at: iroh's client pings every 15 to 20 s (`PING_INTERVAL`), so two quiet intervals is a connection gone. */
-const LOOK = 30_000;
+/** How often a connection is checked for silence or token expiry, in ms. */
+const LOOK = 120_000;
 /** How many endpoints a connection may have sent to, which are told as it ends: what a socket's attachment holds. */
 const PEERS = 30;
 

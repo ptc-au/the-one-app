@@ -115,8 +115,37 @@ type DeployStub = {
 const deployDo = <R>(env: Env, fn: (d: DeployStub) => Promise<R>) =>
   durable(env.DEPLOY, "network", (d) => fn(d as unknown as DeployStub));
 
+const PERM_TTL = 60_000;
+const PERM_CAP = 500;
+const allowedCache = new Map<string, number>();
+const groupsCache = new Map<string, { value: string[]; until: number }>();
+
+/** Clears per-isolate permission caches after a `permissions_*` mutation in this isolate. */
+export function clearPermissionsCache() {
+  allowedCache.clear();
+  groupsCache.clear();
+}
+
 export async function reaches(env: Env, who: string, relation: string, artifact: string): Promise<string | null> {
-  return (await durable(env.PERMISSIONS, "network", (p) => p.reach(who, relation, artifact))).refused;
+  const now = Date.now();
+  const key = `${who}\0${relation}\0${artifact}`;
+  if ((allowedCache.get(key) ?? 0) > now) return null;
+  const refused = (await durable(env.PERMISSIONS, "network", (p) => p.reach(who, relation, artifact))).refused;
+  if (refused === null) {
+    if (allowedCache.size > PERM_CAP) allowedCache.clear();
+    allowedCache.set(key, now + PERM_TTL);
+  }
+  return refused;
+}
+
+async function cachedGroupsOf(env: Env, own: string): Promise<string[]> {
+  const now = Date.now();
+  const hit = groupsCache.get(own);
+  if (hit && hit.until > now) return hit.value;
+  const groups = await durable(env.PERMISSIONS, "network", (p) => p.groupsOf(own));
+  if (groupsCache.size > PERM_CAP) groupsCache.clear();
+  groupsCache.set(own, { value: groups, until: now + PERM_TTL });
+  return groups;
 }
 
 export async function firstOwner(env: Env): Promise<string | null> {
@@ -172,7 +201,7 @@ export class Viewer {
     if (!own) return null;
     if (app.owner === own) return own;
     if (own.startsWith("users/") && !this.#link && app.owner.startsWith("groups/")) {
-      const groups = await (this.#groups ??= durable(this.env.PERMISSIONS, "network", (p) => p.groupsOf(own)));
+      const groups = await (this.#groups ??= cachedGroupsOf(this.env, own));
       return groups.includes(app.owner) ? app.owner : null;
     }
     if (app.owner.startsWith("users/") && own !== "network" && (await this.#repo(own, app))) return own;
@@ -185,7 +214,7 @@ export class Viewer {
     const artifact = `${app.owner}/apps/${app.name}`;
     const owners = [own];
     if (own.startsWith("users/")) {
-      const groups = await (this.#groups ??= durable(this.env.PERMISSIONS, "network", (p) => p.groupsOf(own)));
+      const groups = await (this.#groups ??= cachedGroupsOf(this.env, own));
       owners.push(...groups);
     }
     if (own !== "network") owners.push("network");

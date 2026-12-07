@@ -18,8 +18,8 @@ import { core, deploy, repoOf, type CoreListed, type Deploy as Ask } from "./shi
 const PREFIX = "network/deployed/";
 /** Namespaces owned by One Core (`core/runtime/src/serve/listed.rs`'s `owns_namespace`): never served from `network/deployed/`. */
 const CORE_NAMESPACES = new Set((CORE_TOOLS as { _meta?: { app?: string } }[]).map((t) => t._meta?.app).filter((a): a is string => typeof a === "string"));
-/** How long what the bucket lists is believed, in milliseconds, where nothing says it changed. */
-const FRESH = 30_000;
+/** How long the bucket listing is trusted without an explicit `changed()` call, in milliseconds. */
+const FRESH = 60 * 60_000;
 const RANK: Record<string, number> = { network: 0, groups: 1, users: 2 };
 const encoder = new TextEncoder();
 

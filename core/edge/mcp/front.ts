@@ -99,7 +99,35 @@ type OfDeploy = {
   app(name: string): Promise<Built | null>;
   of(name: string): Promise<{ app: Built; tool: string; workers: boolean } | null>;
 };
-const deployed = <R>(env: Env, call: (deploy: OfDeploy) => Promise<R>) => durable(env.DEPLOY, "network", (deploy) => call(deploy as unknown as OfDeploy));
+
+/** Settled-value isolate cache for deployed apps metadata, avoiding a `Deploy` DO call on every MCP request. */
+const DEPLOY_TTL = 30_000;
+let appsCache: { value: { apps: Built[]; workers: string[] }; until: number } | undefined;
+
+export function clearDeployCache() {
+  appsCache = undefined;
+}
+
+async function deployedApps(env: Env): Promise<{ apps: Built[]; workers: string[] }> {
+  const now = Date.now();
+  if (appsCache && appsCache.until > now) return appsCache.value;
+  const value = await durable(env.DEPLOY, "network", (deploy) => (deploy as unknown as OfDeploy).apps());
+  appsCache = { value, until: now + DEPLOY_TTL };
+  return value;
+}
+
+async function deployedApp(env: Env, name: string): Promise<Built | null> {
+  const { apps } = await deployedApps(env);
+  return apps.find((a) => a.name === name) ?? null;
+}
+
+async function deployedOf(env: Env, name: string): Promise<{ app: Built; tool: string; workers: boolean } | null> {
+  const { apps } = await deployedApps(env);
+  const app = apps
+    .filter((a) => name.length > a.name.length + 1 && name.startsWith(a.name) && name[a.name.length] === "_")
+    .sort((a, b) => b.name.length - a.name.length)[0];
+  return app ? { app, tool: name.slice(app.name.length + 1), workers: true } : null;
+}
 
 /** Checks whether `who.actor` may act for `who.subject` (member of the group or network). */
 const acts = (env: Env, who: Principal) => (who.actor === who.subject ? Promise.resolve(null) : reaches(env, who.actor, "member", who.subject));
@@ -205,7 +233,7 @@ async function tasks(env: Env, input: Input, who: Principal, link: boolean): Pro
 
 /** Deployed apps visible to `who`. */
 async function seeing(env: Env, who: Principal): Promise<Built[]> {
-  const { apps } = await deployed(env, (deploy) => deploy.apps());
+  const { apps } = await deployedApps(env);
   const viewer = new Viewer(env, who.subject);
   return (await Promise.all(apps.map(async (app) => ((await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
 }
@@ -260,7 +288,7 @@ function coreDef(name: string): { def: Tool; app?: string } | undefined {
 async function found(env: Env, who: Principal, name: string): Promise<Found> {
   const own = coreDef(name);
   if (own) return { core: name, def: own.def, app: own.app };
-  const of = await deployed(env, (deploy) => deploy.of(name));
+  const of = await deployedOf(env, name);
   if (!of || !of.app.described || of.app.error) return { missing: true };
   const { app, tool } = of;
   const tooled = toolOf(app, tool);
@@ -544,7 +572,7 @@ async function declaredEvent(env: Env, name: string, subject: string): Promise<{
     const found = DEVICE_EVENTS.find((e) => e.name === event);
     return found ? { app: "device", event, schema: found } : missing();
   }
-  const built = await deployed(env, (d) => d.app(app));
+  const built = await deployedApp(env, app);
   const found = (built?.described?.app.events as Json[] | undefined)?.find((e) => e.name === event);
   return found ? { app: built!.name, event, schema: found } : missing();
 }
@@ -628,7 +656,7 @@ async function deviceEvent(env: Env, id: unknown, params: Json, who: Principal):
 
 async function builtForDevice(env: Env, id: unknown, params: Json, who: Principal): Promise<string> {
   const appName = typeof params.app === "string" ? params.app : "";
-  const built = await deployed(env, (d) => d.app(appName));
+  const built = await deployedApp(env, appName);
   if (!built || (await new Viewer(env, who.subject).sees(built)) === null) {
     return JSON.stringify(mcp.error(id, -32000, `There's no app ${appName} on this network`));
   }

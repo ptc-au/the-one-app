@@ -23,7 +23,7 @@ export const KEPT = 7 * 24 * 3_600_000;
 /** How many events a poll gives at most where it doesn't say. */
 const PAGE = 100;
 /** How long a client waits before it polls again (`nextPollMs`), which devices do (`core/client/src/events.rs`). */
-const POLL = 5_000;
+const POLL = 30_000;
 /** How long a subscription lasts where it doesn't say and at most, and how long a secret it had before is kept beside the new one, in milliseconds. */
 const TTL = 3_600_000;
 const TTL_MOST = 24 * 3_600_000;

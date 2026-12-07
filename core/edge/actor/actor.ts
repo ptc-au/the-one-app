@@ -413,10 +413,19 @@ const EVENTS_OPS = ["emit", "poll", "subscribe", "unsubscribe", "find", "subscri
 /** The facet's RPC, as `facet.dynamic.js` gives it. */
 type Facet = {
   /** `wrote`: the call wasn't a query, so what the database holds may have changed. */
-  call(call: { name: string; args: unknown; subject: string | null; caller: Caller; env?: Record<string, string>; address?: string | null }, platform: Fetcher, alarm: Alarm): Promise<Answer & { wrote: boolean }>;
+  call(
+    call: { name: string; args: unknown; subject: string | null; caller: Caller; env?: Record<string, string>; address?: string | null },
+    platform: Fetcher,
+    alarm: Alarm,
+  ): Promise<Answer & { wrote: boolean; pending?: boolean }>;
   move(message: unknown, alarm: Alarm): Promise<Record<string, unknown>>;
   dump(alarm: Alarm): Promise<{ manifest: unknown; messages: unknown[] }>;
-  runAlarm(call: { subject: string | null; env?: Record<string, string>; address?: string | null }, platform: Fetcher, alarm: Alarm): Promise<Answer>;
+  runAlarm(
+    call: { subject: string | null; env?: Record<string, string>; address?: string | null },
+    platform: Fetcher,
+    alarm: Alarm,
+  ): Promise<Answer & { pending?: boolean }>;
+  drain(): Promise<void>;
   envKeys(): Promise<string[]>;
 };
 
@@ -427,9 +436,9 @@ const isSubrequestLimit = (error: unknown) => /too many subrequests/i.test(Strin
 export class AppActor extends DurableObject<Env> {
   /** The Dynamic Worker its facet runs now, by its id. */
   #running?: string;
-  /** The environment keys the app's manifest declares, cached per `#running` build. */
-  #envKeys?: string[];
-  /** Number of `run()` calls currently executing in the facet, so we never abort the facet mid-call. */
+  /** The environment keys the app's manifest declares, cached by build id across facet resets. */
+  #envKeys?: { id: string; keys: string[] };
+  /** Number of facet operations currently executing, so we never abort the facet mid-call. */
   #inFlight = 0;
   /** The app and subject of an `events/<subject>` Actor, kept for its alarm. */
   #kept?: { app: string; subject: string };
@@ -453,8 +462,10 @@ export class AppActor extends DurableObject<Env> {
       caller: call.caller,
       ...(call.device && { device: call.device }),
     };
+    let facet: Facet | undefined;
+    let pending = false;
     const invoke = async () => {
-      const facet = this.#facet(call.app, call.code, whose);
+      facet = this.#facet(call.app, call.code, whose);
       const [env, address] = await Promise.all([
         this.#env(facet),
         this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
@@ -473,11 +484,13 @@ export class AppActor extends DurableObject<Env> {
         this.#resetFacet(`${call.app} facet subrequest reset`);
         res = await invoke();
       }
-      const { wrote, ...answer } = res;
+      pending = res.pending === true;
+      const { wrote, pending: _pending, ...answer } = res;
       if (wrote) await this.#timers.snapshots.changed();
       return answer;
     } finally {
       this.#inFlight--;
+      this.#release(facet, pending, `${call.app} idle`);
     }
   }
 
@@ -495,7 +508,15 @@ export class AppActor extends DurableObject<Env> {
     const alarm = new Alarm(this.#timers);
     const facet = () => this.#facet(call.app, call.code, whose);
     const folder = folderOf(call);
-    if (call.message.op === "snapshot") return keep(this.env, folder, () => facet().dump(alarm));
+    if (call.message.op === "snapshot") {
+      this.#inFlight++;
+      try {
+        return await keep(this.env, folder, () => facet().dump(alarm));
+      } finally {
+        this.#inFlight--;
+        this.#release(undefined, false, `${call.app} snapshot idle`);
+      }
+    }
     if (call.message.op === "restore") {
       const restored = await restore(this.env, folder, (message) => facet().move(message, alarm));
       this.#running = undefined;
@@ -583,42 +604,62 @@ export class AppActor extends DurableObject<Env> {
       return;
     }
     const at = await this.#timers.app();
-    if (at !== null && at <= Date.now()) {
-      const whose: Whose = { app: actor.app, subject, actor: null, caller: { kind: "housekeeping", permissions: [] }, prefix: actor.prefix };
-      // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
-      await this.ctx.storage.delete("alarm");
-      let failed: string | null = null;
-      try {
-        const facet = this.#facet(actor.app, actor.code, whose);
-        const [env, address] = await Promise.all([
-          this.#env(facet),
-          this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
-        ]);
-        const answer = await facet.runAlarm({ subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
-        await this.#timers.snapshots.changed();
-        // Reset an idle facet after each alarm so cumulative subrequests across repeated alarms never exhaust the facet's budget.
-        if (this.#inFlight === 0) this.#resetFacet(`${actor.app} alarm cycle reset`);
-        if ("error" in answer) failed = answer.error;
-      } catch (error) {
-        failed = error instanceof Error ? error.message : String(error);
+    this.#inFlight++;
+    let facet: Facet | undefined;
+    let pending = false;
+    try {
+      if (at !== null && at <= Date.now()) {
+        const whose: Whose = { app: actor.app, subject, actor: null, caller: { kind: "housekeeping", permissions: [] }, prefix: actor.prefix };
+        // A Durable Object's alarm is cleared as it runs; the app's code sets its next.
+        await this.ctx.storage.delete("alarm");
+        let failed: string | null = null;
+        try {
+          facet = this.#facet(actor.app, actor.code, whose);
+          const [env, address] = await Promise.all([
+            this.#env(facet),
+            this.env.ADDRESS ? Promise.resolve(this.env.ADDRESS) : durable(this.env.PRESENCE, "network", (p) => p.networkAddress()).catch(() => null),
+          ]);
+          const answer = await facet.runAlarm({ subject, env, address }, this.#platform(whose), new Alarm(this.#timers));
+          pending = answer.pending === true;
+          await this.#timers.snapshots.changed();
+          if ("error" in answer) failed = answer.error;
+        } catch (error) {
+          failed = error instanceof Error ? error.message : String(error);
+        }
+        if (failed !== null) {
+          // Back off into the future rather than re-arming a past timestamp or throwing into a tight retry loop.
+          const fails = (await this.ctx.storage.get<number>("alarm fails")) ?? 0;
+          const delay = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(fails, 4));
+          await this.ctx.storage.put("alarm fails", fails + 1);
+          if ((await this.#timers.app()) === null) await this.#timers.setApp(Date.now() + delay);
+          console.log(JSON.stringify({ telemetry: { name: `${actor.app} alarm`, start: Date.now(), end: Date.now(), attributes: { "one.app": actor.app, ...(subject && { "one.for": subject }), "one.actor": actor.name, "one.outcome": "error" }, error: failed.slice(0, 1000) } }));
+        } else {
+          await this.ctx.storage.delete("alarm fails");
+        }
       }
-      if (failed !== null) {
-        // Back off into the future rather than re-arming a past timestamp or throwing into a tight retry loop.
-        const fails = (await this.ctx.storage.get<number>("alarm fails")) ?? 0;
-        const delay = Math.min(15 * 60_000, 60_000 * 2 ** Math.min(fails, 4));
-        await this.ctx.storage.put("alarm fails", fails + 1);
-        if ((await this.#timers.app()) === null) await this.#timers.setApp(Date.now() + delay);
-        console.log(JSON.stringify({ telemetry: { name: `${actor.app} alarm`, start: Date.now(), end: Date.now(), attributes: { "one.app": actor.app, ...(subject && { "one.for": subject }), "one.actor": actor.name, "one.outcome": "error" }, error: failed.slice(0, 1000) } }));
-      } else {
-        await this.ctx.storage.delete("alarm fails");
-      }
+      await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers)));
+    } finally {
+      this.#inFlight--;
+      this.#release(facet, pending, `${actor.app} alarm idle`);
     }
-    await this.#timers.snapshots.run(this.env, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers)));
+  }
+
+  /** Aborts an idle SQLite facet so the parent DO becomes hibernation-eligible immediately (workerd#6800). */
+  #release(facet: Facet | undefined, pending: boolean, why: string) {
+    if (this.#inFlight > 0 || this.#running === undefined) return;
+    if (!pending || !facet) {
+      this.#resetFacet(why);
+      return;
+    }
+    this.ctx.waitUntil(
+      facet.drain().catch(() => {}).finally(() => {
+        if (this.#inFlight === 0 && this.#running !== undefined) this.#resetFacet(why);
+      }),
+    );
   }
 
   #resetFacet(why: string) {
     this.#running = undefined;
-    this.#envKeys = undefined;
     this.ctx.facets.abort(FACET_NAME, new Error(why));
   }
 
@@ -645,14 +686,14 @@ export class AppActor extends DurableObject<Env> {
     if (this.#running !== id) {
       if (this.#running !== undefined) this.ctx.facets.abort(FACET_NAME, new Error(`${app} is now ${code}`));
       this.#running = id;
-      this.#envKeys = undefined;
     }
     return this.ctx.facets.get(FACET_NAME, () => ({ class: worker.getDurableObjectClass("App") })) as unknown as Facet;
   }
 
   /** The values of the environment names the app's manifest declares, read from `Presence.environment()` or the Worker's own secrets. */
   async #env(facet: Facet): Promise<Record<string, string>> {
-    const keys = (this.#envKeys ??= await facet.envKeys());
+    const id = this.#running ?? "";
+    const keys = this.#envKeys?.id === id ? this.#envKeys.keys : (this.#envKeys = { id, keys: await facet.envKeys() }).keys;
     if (keys.length === 0) return {};
     const all = await durable(this.env.PRESENCE, "network", (presence) => presence.environment());
     const self = this.env as unknown as Record<string, unknown>;

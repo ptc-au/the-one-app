@@ -29,6 +29,8 @@ export class Presence extends DurableObject<Env> {
   via = new Map<string, string[]>();
   /** Devices holding an active `DeviceLink` WebSocket (`link.ts`). */
   linkedDevices = new Set<string>();
+  /** Decrypted app environment values cached by `${name}\0${sealed}` so `Who/environmentOpened` runs once per ciphertext. */
+  #opened = new Map<string, string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -40,6 +42,11 @@ export class Presence extends DurableObject<Env> {
 
   connectedCount() {
     return new Set([...this.via.keys(), ...this.linkedDevices]).size;
+  }
+
+  /** Device IDs holding an active `DeviceLink` WebSocket, avoiding N per-device DO wakeups in `devicesList()`. */
+  linkedIds(): string[] {
+    return [...this.linkedDevices];
   }
 
   async linked(device: string, on: boolean) {
@@ -63,7 +70,16 @@ export class Presence extends DurableObject<Env> {
   async environment(): Promise<Record<string, string>> {
     const who = this.env.WHO;
     const sealed = (await this.ctx.storage.get<Record<string, string>>("environment sealed")) ?? {};
-    const opened = await Promise.all(Object.entries(sealed).map(async ([name, value]) => [name, await who?.environmentOpened?.(name, value)] as const));
+    const opened = await Promise.all(
+      Object.entries(sealed).map(async ([name, value]) => {
+        const key = `${name}\0${value}`;
+        const hit = this.#opened.get(key);
+        if (hit !== undefined) return [name, hit] as const;
+        const plain = await who?.environmentOpened?.(name, value);
+        if (typeof plain === "string") this.#opened.set(key, plain);
+        return [name, plain] as const;
+      }),
+    );
     const { BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY } = this.env;
     return { ...Object.fromEntries(opened.filter((one): one is [string, string] => typeof one[1] === "string")), BUCKET, ACCESS_KEY_ID, SECRET_ACCESS_KEY };
   }

@@ -47,9 +47,15 @@ export class SoftDelete extends DurableObject<Env> {
       bucket: {
         list: (prefix) => bucket.list(this.env, prefix),
         moved: (from, to) => bucket.moved(this.env, from, to),
-        remove: (key) => bucket.remove(this.env, key),
+        remove: async (key) => {
+          await bucket.remove(this.env, key);
+          if (key.startsWith("network/deployed/")) await durable(this.env.DEPLOY, "network", (d) => d.changed()).catch(() => {});
+        },
         read: async (key) => (await readBlob(this.env, key))?.text ?? null,
-        writeIfAbsent: async (key, text) => void (await writeBlob(this.env, key, text, null)),
+        writeIfAbsent: async (key, text) => {
+          await writeBlob(this.env, key, text, null);
+          if (key.startsWith("network/deployed/")) await durable(this.env.DEPLOY, "network", (d) => d.changed()).catch(() => {});
+        },
       },
       reach: async (who, relation, artifact) => {
         return (await durable(this.env.PERMISSIONS, "network", (permissions) => permissions.reach(who, relation, artifact))).refused;

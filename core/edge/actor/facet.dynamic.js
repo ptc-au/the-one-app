@@ -166,6 +166,18 @@ export class App extends DurableObject {
     });
   }
 
+  /** Tracks background `ctx.waitUntil` promises so `AppActor` can drain them before aborting the facet. */
+  #pending = new Set();
+  #track(promise) {
+    const p = Promise.resolve(promise).finally(() => this.#pending.delete(p));
+    this.#pending.add(p);
+    this.ctx.waitUntil(p);
+  }
+
+  async drain() {
+    while (this.#pending.size > 0) await Promise.allSettled([...this.#pending]);
+  }
+
   /** The Actor's instance of the app's database class, made at its first message, as the server's runtime makes it. */
   #instance;
   #database(name) {
@@ -174,7 +186,7 @@ export class App extends DurableObject {
         id: Object.freeze({ name }),
         storage: one.storage(),
         blockConcurrencyWhile: (callback) => this.ctx.blockConcurrencyWhile(callback),
-        waitUntil: (promise) => this.ctx.waitUntil(promise),
+        waitUntil: (promise) => this.#track(promise),
       }),
       one.env(ns, ns.app?.name, name),
     ));
@@ -217,7 +229,8 @@ export class App extends DurableObject {
   async call({ name, args, subject, caller, env, address }, platform, alarm) {
     // A query writes nothing, so a snapshot needn't follow it.
     const wrote = ns[name]?.kind !== "query";
-    return { ...(await this.#call({ name, args, subject, caller, env, address }, platform, alarm)), wrote };
+    const result = await this.#call({ name, args, subject, caller, env, address }, platform, alarm);
+    return { ...result, wrote, pending: this.#pending.size > 0 };
   }
 
   #call({ name, args, subject, caller, env, address }, platform, alarm) {
@@ -229,7 +242,7 @@ export class App extends DurableObject {
       const waiting = [];
       const ctx = one.context(subject, caller, waiting);
       const done = (r) => {
-        for (const p of waiting) this.ctx.waitUntil(p);
+        for (const p of waiting) this.#track(p);
         return r;
       };
       if (fn.kind === "webhook") {
@@ -243,8 +256,9 @@ export class App extends DurableObject {
   }
 
   /** The Actor's alarm, as housekeeping: its database Actor's `alarm`. (`alarm` itself isn't called over RPC.) */
-  runAlarm({ subject, env, address }, platform, alarm) {
-    return this.#answer({ subject, env, address }, platform, alarm, () => call().instance().alarm());
+  async runAlarm({ subject, env, address }, platform, alarm) {
+    const result = await this.#answer({ subject, env, address }, platform, alarm, () => call().instance().alarm());
+    return { ...result, pending: this.#pending.size > 0 };
   }
 }
 

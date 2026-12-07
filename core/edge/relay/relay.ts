@@ -1,7 +1,7 @@
 // Edge relay, device links (`/relay/link`, `/relay/call/*`), presence query (`/presence`),
 // update status (`/relay/update`), and release hook (`/relay/released`).
 import { isKey, unsigned, verifiedKey } from "../ask.ts";
-import { admits } from "../network.ts";
+import { admits, cachedDevice } from "../network.ts";
 import { followCore } from "../updater/core.ts";
 import { durable } from "../durable.ts";
 import { presence, SPEAKS } from "./common.ts";
@@ -62,7 +62,7 @@ async function handleCall(env: Env, request: Request, url: URL) {
     const bytes = new Uint8Array(await request.arrayBuffer());
     const key = await verifiedKey(request, bytes);
     if (!key) return unsigned(request);
-    const caller = await env.WHO.device(url.origin, key);
+    const caller = await cachedDevice(env, url.origin, key);
     if (!caller) return refuse(403, "Only a device of someone's calls another of theirs");
     who = caller.who;
     body = new Blob([bytes]).stream();

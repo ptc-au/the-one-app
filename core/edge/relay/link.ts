@@ -12,6 +12,7 @@
 // it so. `{id, cancel: true}` from here has the device drop a call. Each call's frames are `calls.ts`'s.
 import { DurableObject } from "cloudflare:workers";
 import { durable } from "../durable.ts";
+import { cachedDevice, cachedOwners } from "../network.ts";
 import { step, type Calls, type Do, type Event } from "./calls.ts";
 
 /** How many bytes of a call's body one frame holds at most: a WebSocket message the edge takes is at most 32 MiB, as Workers says, and a smaller one lets calls share the socket. */
@@ -238,10 +239,10 @@ export async function callDevice(
   options?: { subject?: string | null },
 ): Promise<Answered> {
   if (!env.WHO?.attest) throw new Error("This network has no app that signs people in.");
-  const target = await env.WHO.device(origin, device);
+  const target = await cachedDevice(env, origin, device);
   if (!target) throw new Error(`${device} isn't a device of ${who ?? "this network"}'s.`);
   if (who !== null && target.who !== who) {
-    const owner = options?.subject === "network" && (await env.WHO.owners?.())?.includes(who);
+    const owner = options?.subject === "network" && (await cachedOwners(env)).includes(who);
     if (!owner) throw new Error(`${device} isn't a device of ${who}'s.`);
   }
   const id = asked.id ?? crypto.randomUUID();

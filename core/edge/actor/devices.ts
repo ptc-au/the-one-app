@@ -7,7 +7,7 @@
 //   on Workers with `device` carried in `Whose`, and each `DEVICE_OPS` call (`files.*`, `chrome.*`, `shell.*`, ...) goes
 //   over `DeviceLink` via `runtime_op` with binary frames for streaming bytes.
 import { durable } from "../durable.ts";
-import { readBlob } from "../network.ts";
+import { cachedDevice, cachedDeviceBlob, cachedDevices, cachedOwners } from "../network.ts";
 import { callDevice, type Answered } from "../relay/link.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Tool } from "../mcp/shape.ts";
@@ -71,37 +71,30 @@ const nonEmpty = (v: unknown): string | null => (typeof v === "string" && v.leng
  */
 export async function devicesList(env: Env, whose: Whose, user?: string): Promise<ListedDevice[]> {
   if (!env.WHO?.devices) throw new Error("This network has no app that signs people in.");
-  const owners = (await env.WHO.owners?.()) ?? [];
+  const owners = await cachedOwners(env);
   const isOwner = whose.actor !== null && owners.includes(whose.actor);
   if (user !== undefined) {
     if (whose.actor !== null && whose.actor !== user && !isOwner) {
       throw refused(`Only ${user} and the network's owners list ${user}'s devices.`);
     }
   }
-  const all =
+  const [all, linkedIds] = await Promise.all([
     user !== undefined
-      ? await env.WHO.devices(user)
+      ? cachedDevices(env, user)
       : whose.subject === "network" && (isOwner || whose.actor === null)
-        ? await env.WHO.devices()
+        ? cachedDevices(env)
         : whose.subject
-          ? await env.WHO.devices(whose.subject)
-          : [];
-
-  const withStatus = await Promise.all(
-    all.map(async (d) => ({
-      ...d,
-      online: await durable(env.LINK, d.id, (link) => link.connected()).catch(() => false),
-    })),
-  );
+          ? cachedDevices(env, whose.subject)
+          : Promise.resolve([]),
+    durable(env.PRESENCE, "network", (p) => p.linkedIds()).catch(() => [] as string[]),
+  ]);
+  const linked = new Set(linkedIds);
+  const withStatus = all.map((d) => ({ ...d, online: linked.has(d.id) }));
   const kept = user !== undefined ? withStatus : withStatus.filter((d) => d.online);
 
   return Promise.all(
     kept.map(async (d) => {
-      let info: Record<string, unknown> = {};
-      try {
-        const raw = await readBlob(env, `${d.who}/devices/${d.id}`);
-        if (raw) info = JSON.parse(raw.text) as Record<string, unknown>;
-      } catch {}
+      const info = await cachedDeviceBlob(env, `${d.who}/devices/${d.id}`);
       const target = nonEmpty(info.target);
       const runs = target ? target.split("-")[0] : "";
       return {
@@ -120,7 +113,7 @@ export async function devicesList(env: Env, whose: Whose, user?: string): Promis
 export async function deviceOwner(env: Env, device: string): Promise<string | null> {
   if (!env.WHO?.device) return null;
   const origin = await originOf(env);
-  return (await env.WHO.device(origin, device))?.who ?? null;
+  return (await cachedDevice(env, origin, device))?.who ?? null;
 }
 
 /** Picks an online device for `whose` when no explicit device was given (`Server::device_for`). */
