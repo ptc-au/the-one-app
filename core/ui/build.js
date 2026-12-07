@@ -3,7 +3,7 @@
 // and internal.js Solid and its internals (`solid-js/internal`), which the universal renderer reads with its views,
 // and tokens.json and styles.json the tables it draws with. native/ is the same UI library where a client built before
 // it was here asks for it. SKILL.md is the UI library's skill, and skills/ are Solid's, as the version apps are
-// built with has them, Emil Kowalski's and our design rules. build/ is how an app is built and checked against it: app.js and lint-app.js, with what they need to run, which a server
+// built with has them, Emil Kowalski's and our design rules. build/ is how an app is built: app.js, with what it needs to run, which a server
 // installs and runs on an app's source.
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { inputs } from "./inputs.js"
@@ -123,7 +123,7 @@ await $`${here("node_modules/.bin/tsc")} -p . --noEmit false --declaration --emi
 // And the UI library as an app's page's tsconfig names it (tsconfig.app.json), which is declarations already.
 cpSync(here("src/types"), here("dist/types/types"), { recursive: true })
 
-for (const file of ["app.js", "lint-app.js", "package.json", "bun.lock", "tsconfig.json", "tsconfig.app.json"]) cpSync(here(file), here(`dist/build/${file}`))
+for (const file of ["app.js", "package.json", "bun.lock", "tsconfig.json", "tsconfig.app.json"]) cpSync(here(file), here(`dist/build/${file}`))
 cpSync(here("src/types"), here("dist/build/src/types"), { recursive: true })
 
 // Solid's own skills, unchanged, and the cheatsheet its primer points to, beside it.

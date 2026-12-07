@@ -39,7 +39,7 @@
 /// typed `onChangeText={setText}`, Return in it `onSubmitEditing={save}`, a key `onKeyDown={(event) => event.key ===
 /// "Escape" && close()}`, and a choice, a switch's, a select's, a radio group's or tabs', `onValueChange={setChosen}`, told
 /// the value chosen. `bun run lint:app apps/<app>/client`, from the repo's
-/// root, checks a page, as a deploy does of one whose entrypoint says its `runtime_version` and refuses it with the errors. What a page may use is `core/ui/src/types/ui.d.ts`: one that needs what isn't
+/// root, type checks a page against the UI library alone. What a page may use is `core/ui/src/types/ui.d.ts`: one that needs what isn't
 /// there adds it there, with only what every host can draw (`drawing-primitives/renderer.ts`), and core/ui's `bun run typecheck` then says
 /// whether the UI library's components take it.
 export { call, canDetectText, canScan, canScanCode, canUsePasskeys, changed, client, copy, createPasskey, detectText, component, getPasskey, connection, covers, displayMode, go, haptic, idle, inChat, keydown, leave, link, menuBarExtra, navigate, pickFiles, pinShortcut, play, reducedMotion, requestDisplayMode, resizeImage, safeArea, scanCode, scanDocuments, share, showRecoveryKey, sizeChanged, toolInput, toolResult, touch, upload, useRecoveryKey, viewport, visible } from "./bridge.ts"

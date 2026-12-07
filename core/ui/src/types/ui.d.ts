@@ -408,7 +408,8 @@ export declare function Icon(props: { name: IconName; along?: boolean; small?: b
 export declare function Spinner(props: { delay?: boolean; label?: string }): Element
 
 export type ButtonProps = {
-  variant?: "default" | "secondary" | "outline" | "ghost" | "destructive"
+  /** A page has no red button: a destructive action is a red `Row` in a `List`, and `confirm({ destructive: true })` draws the alert's. */
+  variant?: "default" | "secondary" | "outline" | "ghost"
   size?: "icon"
   /** Its ends rounded fully, as SwiftUI's capsule: a button that is a pill of its own. */
   shape?: "capsule"

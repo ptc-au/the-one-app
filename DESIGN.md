@@ -39,7 +39,7 @@ accessibility:
 
 # Design
 
-Visual design system and owner-decided UI principles for the One App. Exact token values live in `core/ui/src/tokens.ts` (linted by `core/ui/lint-tokens.js` and `core/ui/lint-app.js`); screens themselves are defined by their code, not described here.
+Visual design system and owner-decided UI principles for the One App. Exact token values live in `core/ui/src/tokens.ts` (linted by `core/ui/lint-tokens.js`, and every style by `tsc`); screens themselves are defined by their code, not described here.
 
 ## Principles
 

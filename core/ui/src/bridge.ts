@@ -264,7 +264,7 @@ type Content = { type: string; text?: string; uri?: string; data?: string; mimeT
 /// that only reads, and answers with it at once, but after a write waits for it asked again. A screen that shows what a
 /// tool answers reads it in a projection, `const notes = createProjection(() => call("notes_list").then(JSON.parse))`, under
 /// `<Loading>`: asked again (`refresh(notes)`), each record with the same `id` stays the same object, so what's drawn of
-/// it isn't made again, and nothing flashes. A memo's answer is new objects each time, which `lint:app` fails.
+/// it isn't made again, and nothing flashes. A memo's answer is new objects each time, so what's drawn of it is made again and flashes.
 /// An app a group installed runs for the group, with nothing said; any other opens for whoever opens it. A page that shows more
 /// than one of them says who each call is for: `call("home-screen_pages", {}, { subject: "groups/family" })`, or `network`.
 /// A call that fails for a while, as while a server restarts, is asked again by itself, its `<Loading>` still showing,
