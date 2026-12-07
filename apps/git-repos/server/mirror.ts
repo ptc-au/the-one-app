@@ -260,13 +260,20 @@ async function reconcile(run: Git, folder: string, repo: Artifact, state: State)
   await gitText(run, folder, ["symbolic-ref", "HEAD", `refs/heads/${state.head}`]);
 }
 
-// Its index last, since git finds a pack by its index. The bytes go from the bucket to the file in the host, not through V8.
+// Its index last, since git finds a pack by its index. Where `link` gives a presigned URL, the sandbox fetches directly
+// from R2 so large packs (like `the-one-app`) never enter the Worker's 128 MiB heap or cross RPC.
 async function fetchPack(run: Git, folder: string, repo: Artifact, pack: string) {
   for (const kind of ["pack", "idx"]) {
-    const blob = await repo.get(`packs/${pack}.${kind}`);
-    if (!blob) throw new Error(`${repo.name} names a pack it hasn't: ${pack}`);
+    const key = `packs/${pack}.${kind}`;
     const file = `${folder}/objects/pack/pack-${pack}.${kind}`;
-    await sh(run, 'cat > "$1.part" && mv "$1.part" "$1"', [file], blob.body);
+    if (typeof repo.link === "function") {
+      const { url } = await repo.link(key);
+      await sh(run, 'curl -fsSL "$2" -o "$1.part" && mv "$1.part" "$1"', [file, url]);
+    } else {
+      const blob = await repo.get(key);
+      if (!blob) throw new Error(`${repo.name} names a pack it hasn't: ${pack}`);
+      await sh(run, 'cat > "$1.part" && mv "$1.part" "$1"', [file], blob.body);
+    }
   }
 }
 
