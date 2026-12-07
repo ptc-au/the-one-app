@@ -222,11 +222,11 @@ fn feed_target() -> String {
 }
 
 /// The latest build of this program as the network's feed says it, which an app on a computer that isn't a server
-/// takes (`fetched_program`): a network's own app's (`networks_own`), or the platform's program, a Mac's under
-/// `-program`. Only the feed has it: the app's builds are the feed's. `None` where the network has published none.
+/// takes (`fetched_program`): a network's own app's (`networks_own`: a Mac's disk image, Windows' program), or the
+/// platform's program, as a gzip, under `-program`. Only the feed has it: the app's builds are the feed's. `None` where the network has published none.
 pub(super) async fn feed(client: &Client, program: &Path) -> Result<Option<Value>> {
     let target = feed_target();
-    let key = if cfg!(target_os = "macos") && !networks_own(program) { format!("{target}-program") } else { target };
+    let key = if networks_own(program) { target } else { format!("{target}-program") };
     entry(client, &key).await
 }
 

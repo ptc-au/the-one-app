@@ -2,7 +2,7 @@
 // in `env.BLOBS`), its public TestFlight link, and the Dev Builds Home Screen widget.
 import { defineApp, mutation, query, RefusedError, type Env } from "one";
 
-const UPDATE_TARGETS = ["darwin-aarch64", "darwin-aarch64-program", "windows-x86_64", "linux-x86_64"] as const;
+const UPDATE_TARGETS = ["darwin-aarch64", "darwin-aarch64-program", "windows-x86_64", "windows-x86_64-program", "linux-x86_64", "linux-x86_64-program"] as const;
 const PLATFORMS = ["mac", "windows", "windows-program", "linux", "android"] as const;
 const devicesSchema = {
   type: "object",
@@ -214,8 +214,8 @@ const installersBlob = (env: Env<"DB">) =>
  * was last written (RFC 3339), and `platforms` has an entry for each target (`darwin-aarch64`, `windows-x86_64`,
  * `linux-x86_64`): `url` (relative to `<address>/download/`, or absolute), `signature` (the platform's Ed25519 signature,
  * base64, of `one/<os>-<arch> <version> <sha256>`, checked with the key built into `core/client/src/builds.rs`),
- * `version`, `sha256` and `size`. A Mac's `darwin-aarch64-program` is the platform's program for an app that isn't a
- * network's own, with its `bundle`.
+ * `version`, `sha256` and `size`. Each target's `-program` is the platform's program, a gzip, for an app that isn't its
+ * network's own (a Mac's with its `bundle`), which `linux-x86_64` is too, for apps that read no `-program`.
  */
 const feedBlob = (env: Env<"DB">) => {
   const platforms = Object.fromEntries(
