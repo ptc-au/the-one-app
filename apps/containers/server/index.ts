@@ -345,7 +345,9 @@ async function prune(env: Machine, made: string, keep: string | null): Promise<s
 export const hasImage = query({
   internal: true,
   args: { type: "object", required: ["image"], properties: { image: { type: "string" } } },
-  handler: async (args, env: Env<"SHELL" | "FILES">) => ((await podman(env, ["image", "exists", args.image], 10)).exit === 0 ? args.image : null),
+  handler: async (args, env: Env<"SHELL" | "FILES">) => ({
+    image: (await podman(env, ["image", "exists", args.image], 10)).exit === 0 ? args.image : null,
+  }),
 });
 
 export const pull = mutation({
