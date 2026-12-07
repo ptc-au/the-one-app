@@ -201,7 +201,8 @@ export async function front(env: Env, input: Input): Promise<string | null> {
   const why = await acts(env, who);
   if (why) return JSON.stringify(mcp.error(call.id, -32001, why));
   const link = isLink(who.actor);
-  if (call.method === "tools/list") return listed(env, input, who, link);
+  // A list the edge can't make is the server's to make.
+  if (call.method === "tools/list") return listed(env, input, who, link).catch((error) => (console.log(JSON.stringify({ front: "tools/list is a server's: the edge couldn't make it", error: String(error) })), null));
   if (call.method === "tools/call") return called(env, input, who, link);
   return tasks(env, input, who, link);
 }
@@ -227,15 +228,11 @@ async function listed(env: Env, input: Input, who: Principal, link: boolean): Pr
   const { apps } = await deployed(env, (deploy) => deploy.apps());
   const viewer = new Viewer(env, who.subject);
   const out: Json[] = [];
-  // What the edge couldn't list (an app whose code wouldn't say what it has, or one that isn't trusted), a server lists, for whoever sees it.
-  let asked = false;
   const seen = (await Promise.all(apps.map(async (app) => ((await viewer.sees(app)) ? app : null)))).filter((app): app is Built => app !== null);
+  // An app whose code wouldn't say what it has, or that isn't trusted, is one a server lists: the whole list is its.
+  if (seen.some((app) => !app.described || !app.trusted || app.error)) return null;
   for (const app of seen) {
-    if (!app.described || !app.trusted || app.error) {
-      asked = true;
-      continue;
-    }
-    for (const tool of app.described.tools.filter((t) => t.internal !== true && (!link || t.byLink === true))) {
+    for (const tool of app.described!.tools.filter((t) => t.internal !== true && (!link || t.byLink === true))) {
       const listed = mcp.listedTool(app.name, tool);
       const route = routeOf(app, tool.name ?? tool.export);
       if (route) {
@@ -247,26 +244,11 @@ async function listed(env: Env, input: Input, who: Principal, link: boolean): Pr
     }
     if (!link) for (const route of app.routes.filter((r) => !toolOf(app, mcp.routeTool(r)))) out.push(mcp.listedRoute(app.name, route, build(env)));
   }
-  if (asked) out.push(...(await byServer(env, input, who, seen)));
-  if (link) return JSON.stringify(mcp.reply(call.id, { tools: [...CORE.filter((t) => t._meta?.byLink === true), ...out].filter(Boolean) }));
+  if (link) return JSON.stringify(mcp.reply(call.id, { tools: [...CORE.filter((t) => t._meta?.byLink === true), ...out] }));
   // One Core's own come first, and are all there is in code mode, where a script finds the rest by searching.
   const code = mode === "code";
   const own = CORE.filter((t) => (code ? ["search", "execute", "call", "skills"].includes(t.name) : !["search", "execute", "call"].includes(t.name) || t.name === "skills"));
   return JSON.stringify(mcp.reply(call.id, { tools: code ? own : [...own, ...out] }));
-}
-
-/** The tools a server lists of the apps the edge couldn't, of those whoever asks sees; none where no server answers at once. */
-async function byServer(env: Env, input: Input, who: Principal, seen: Built[]): Promise<Json[]> {
-  const unlisted = new Set(seen.filter((app) => !app.described || !app.trusted || app.error).map((app) => app.name));
-  const message = JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: { ...("link" in input.from ? { link: input.from.link } : { device: input.from.device }), ...(input.meta?.subject && { subject: input.meta.subject }), mode: "mcp" } } });
-  const reached = await forward(env, message, 0, input.signal, "call");
-  if (!("answer" in reached)) return [];
-  try {
-    const { result } = JSON.parse(reached.answer) as { result?: { tools: Json[] } };
-    return (result?.tools ?? []).filter((tool) => unlisted.has(tool._meta?.app));
-  } catch {
-    return [];
-  }
 }
 
 /** The tool an app on Workers has by `name`, as a `tools/call` names it, or `null` where a server is the one to call it, or a failure to answer where it isn't there for whoever asks. */

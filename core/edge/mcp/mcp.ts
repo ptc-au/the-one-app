@@ -606,7 +606,7 @@ async function forward(
         ? relayed(env, message, 0, client?.signal, "background", client?.by)
         : relayed(env, message, client?.hold, client?.signal, client?.request, client?.by, () => (held.waiting = true));
   // What the edge answers itself (`front.ts`) is answered here, for a person it knows; anything else is a server's.
-  const forwarded: Promise<Forwarded> = notification || background || "webhook" in from ? server() : fronted(env, call, from, meta, traceparent, client).then((answer) => (answer === null ? server() : { answer }));
+  const forwarded: Promise<Forwarded> = notification || background || "webhook" in from ? server() : fronted(env, call, from, { ...meta, ...(mode && { mode }) }, traceparent, client).then((answer) => (answer === null ? server() : { answer }));
   // A request with a progress token from a client that takes a stream is told every second that it's still running,
   // as MCP's streamable HTTP has it: once it's run that long, it's answered with a stream of its progress and then
   // its answer, however long it runs. One answered sooner is answered as any other.
@@ -645,7 +645,7 @@ async function fronted(env: Env, call: Call, from: { device: string } | { link: 
 }
 
 /** What the edge may answer itself (`front.ts`). */
-const FRONTED = ["tools/call", "tasks/get", "tasks/update", "tasks/cancel"];
+const FRONTED = ["tools/list", "tools/call", "tasks/get", "tasks/update", "tasks/cancel"];
 
 /** Why none of the network's servers answered, as a client is told (`NETWORK_ASLEEP`, `NETWORK_WAKING`, `NO_SERVER_ANSWERED`). */
 async function unanswered(env: Env, background: boolean) {
