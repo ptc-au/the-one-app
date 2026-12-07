@@ -613,12 +613,6 @@ pub(super) fn channel(
                 None => Ok(message["result"].clone()),
             };
             match waiting {
-                Asked::File(answer) => {
-                    let file = result
-                        .map(|file| BASE64.decode(file["body"].as_str().unwrap_or_default().as_bytes()).unwrap_or_default())
-                        .map_err(|error| error.as_str().map_or_else(|| error.to_string(), str::to_owned));
-                    let _ = answer.send(file);
-                }
                 Asked::Start(answer) => drop(answer.send(result.unwrap_or_default())),
                 Asked::Picture(src) => {
                     let data = result.ok().and_then(|file| Some(format!("data:{};base64,{}", file["kind"].as_str()?, file["body"].as_str()?)));

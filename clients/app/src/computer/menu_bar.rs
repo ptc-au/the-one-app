@@ -66,11 +66,6 @@ pub(crate) fn listed(listed: &Value) {
 /// What an app's page changed of its menu bar extra (`one/menu-bar-extra`): its `title`, its `icon`, or whether its
 /// panel is `open`.
 pub(crate) fn changed(app: &str, change: Value) {
-    // An app shim's page changes it in the One App, where the menu bar extras are.
-    #[cfg(target_os = "macos")]
-    if let Some(upstream) = crate::app_shim::upstream() {
-        return upstream.tell("menu_bar_extra", serde_json::json!({"app": app, "change": change}));
-    }
     tell(Main::MenuBar(Told::Changed(app.to_owned(), change)));
 }
 

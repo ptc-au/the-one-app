@@ -6,11 +6,6 @@
 /// where every deploy and release had it open on nothing. None while no one's signed in. They all go as the device
 /// signs out (`forget_snapshots`).
 pub(crate) fn snapshot_file(entrypoint: &str, subject: Option<&str>) -> Option<std::path::PathBuf> {
-    // An app shim's is where the One App, which knows who's signed in, said as it started (`app_shim`).
-    #[cfg(target_os = "macos")]
-    if let Some(upstream) = crate::app_shim::upstream() {
-        return upstream.snapshot_file(entrypoint, subject);
-    }
     use sha2::{Digest, Sha256};
     let client = &crate::views().ok()?.client;
     let who = client.who()?;

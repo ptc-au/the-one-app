@@ -7,9 +7,6 @@ use super::*;
 /// DESIGN.md has, with Try Again, or Reload where it crashed, on the client's own page (`UNOPENED`); where that can't be
 /// drawn either, as with no UI library to draw it with, it's said in words alone.
 pub(crate) fn unopened(entrypoint: String, subject: Option<String>, link: String, why: String, crashed: bool) {
-    // An app shim runs on while the window that says why is opening, and open (`app_shim::KeepAlive`).
-    #[cfg(target_os = "macos")]
-    let alive = crate::app_shim::KeepAlive::new();
     crate::spawn(async move {
         let name = named(&entrypoint, subject.as_deref()).await;
         let said = if crashed { format!("{name} stopped working: {why}") } else { format!("{name} didn't open: {why}") };
@@ -28,13 +25,7 @@ pub(crate) fn unopened(entrypoint: String, subject: Option<String>, link: String
         let app_id = ::client::identifier().to_owned();
         native.run(move |windows| {
             let options = WindowOptions { title: name.clone(), app_id, size: Size { width: Pixels(1024.0), height: Pixels(720.0) }, tag, panel: None, places: None, frame: None, root: false, icon: None, owner: None, snapshot: None, title_row: false };
-            #[cfg(target_os = "macos")]
-            let on_event = move |_| {
-                let _alive = &alive;
-            };
-            #[cfg(not(target_os = "macos"))]
-            let on_event = |_| {};
-            if let Err(error) = windows.open(options, Err(said), on_event) {
+            if let Err(error) = windows.open(options, Err(said), |_| {}) {
                 eprintln!("{name}'s window didn't open: {error:#}");
             }
         });

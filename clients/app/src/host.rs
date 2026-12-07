@@ -1,18 +1,14 @@
 //! One app opened as its own, on a computer: this program started with `ONE_APP` (and `ONE_SUBJECT` for a group or the
 //! network) by the system, from the app's own shortcut (`shortcuts`), which asks the One App, started if it isn't
-//! running, to open the app's window (`hosts::open_window`), drawn natively, and ends. On a Mac it's the app's own
-//! process instead, which draws its window itself (`app_shim`).
+//! running, to open the app's window (`hosts::open_window`), drawn natively, and ends.
 
 use std::process::ExitCode;
 
-#[cfg(not(target_os = "macos"))]
 use serde_json::{Value, json};
-#[cfg(not(target_os = "macos"))]
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 /// Who this window is: its app and who it's for, and where it was opened at.
-#[cfg(not(target_os = "macos"))]
 struct Opened {
     entrypoint: String,
     subject: Option<String>,
@@ -22,23 +18,17 @@ struct Opened {
 /// Asks the One App to open `entrypoint`'s window, for `subject`, at `link`, and ends once it has, or says why it
 /// couldn't, which the One App's window for it says too.
 pub fn run(entrypoint: String, subject: Option<String>, link: String) -> ExitCode {
-    #[cfg(target_os = "macos")]
-    return crate::app_shim::run(entrypoint, subject, link);
-    #[cfg(not(target_os = "macos"))]
-    {
-        let opened = Opened { entrypoint, subject, link };
-        match ::client::home().and_then(|home| hand_over(&home, &opened)) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) => {
-                eprintln!("{} didn't open: {error:#}", opened.entrypoint);
-                ExitCode::FAILURE
-            }
+    let opened = Opened { entrypoint, subject, link };
+    match ::client::home().and_then(|home| hand_over(&home, &opened)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{} didn't open: {error:#}", opened.entrypoint);
+            ExitCode::FAILURE
         }
     }
 }
 
 /// Asks the One App, started if it isn't running, to open `opened`'s window, and waits for its answer.
-#[cfg(not(target_os = "macos"))]
 fn hand_over(home: &std::path::Path, opened: &Opened) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_io().enable_time().build()?;
     runtime.block_on(async {
