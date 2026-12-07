@@ -129,15 +129,15 @@ const q = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
 type Ran = { readonly exit: number; readonly stdout: string; readonly stderr: string };
 type Machine = Env<"SHELL" | "FILES">;
 
-const avdHome = (env: Machine) => `${env.FILES.folder}/avd`;
+const avdHome = (env: Machine, folder?: string) => `${folder ?? env.FILES.folder}/avd`;
 const scope = (id: string) => `android-emulator-${id}`;
 
 /** The SDK: the machine's own, where it has one with the emulator, or this app's, installed here the first time. */
-async function sdk(env: Machine): Promise<string> {
+async function sdk(env: Machine, folder?: string): Promise<string> {
   const found = await env.SHELL.run(
     `for d in "$ANDROID_HOME" "$ANDROID_SDK_ROOT" "$HOME/Android/Sdk" "$HOME/Library/Android/sdk"; do [ -n "$d" ] && [ -e "$d/emulator/emulator" ] && echo "$d" && exit; done`,
   );
-  return found.stdout.trim() || `${env.FILES.folder}/sdk`;
+  return found.stdout.trim() || `${folder ?? env.FILES.folder}/sdk`;
 }
 
 async function abi(env: Machine): Promise<string> {
@@ -145,11 +145,11 @@ async function abi(env: Machine): Promise<string> {
 }
 
 /** Runs `command` for the SDK at `home`, for at most `timeout` seconds: a failure is its own words. */
-async function run(env: Machine, command: string, timeout: number, sdkHome?: string): Promise<Ran> {
-  const home = sdkHome ?? (await sdk(env));
+async function run(env: Machine, command: string, timeout: number, sdkHome?: string, folder?: string): Promise<Ran> {
+  const home = sdkHome ?? (await sdk(env, folder));
   return env.SHELL.run(command, {
     timeout,
-    env: { ANDROID_HOME: home, ANDROID_SDK_ROOT: home, ANDROID_AVD_HOME: avdHome(env) },
+    env: { ANDROID_HOME: home, ANDROID_SDK_ROOT: home, ANDROID_AVD_HOME: avdHome(env, folder) },
   });
 }
 
@@ -217,14 +217,14 @@ async function serial(env: Machine, id: string): Promise<string> {
 }
 
 /** Runs adb for the emulator `id`, for at most `timeout` seconds: a phone whose Android has hung leaves adb waiting for as long as it's let. */
-async function adb(env: Machine, id: string, args: readonly string[], timeout: number): Promise<Ran> {
-  const home = await sdk(env);
-  const ran = await run(env, `${q(`${home}/platform-tools/adb`)} -s ${q(await serial(env, id))} ${args.map(q).join(" ")}`, timeout, home);
+async function adb(env: Machine, id: string, args: readonly string[], timeout: number, folder?: string): Promise<Ran> {
+  const home = await sdk(env, folder);
+  const ran = await run(env, `${q(`${home}/platform-tools/adb`)} -s ${q(await serial(env, id))} ${args.map(q).join(" ")}`, timeout, home, folder);
   return { ...ran, stdout: clip(ran.stdout), stderr: clip(ran.stderr) };
 }
 
-async function adb_(env: Machine, id: string, args: readonly string[], timeout: number): Promise<Ran> {
-  const ran = await adb(env, id, args, timeout);
+async function adb_(env: Machine, id: string, args: readonly string[], timeout: number, folder?: string): Promise<Ran> {
+  const ran = await adb(env, id, args, timeout, folder);
   if (ran.exit === -1) throw new Error(`It stopped answering.\n\nadb had no answer in ${timeout} s. \`stop\` and \`start\` it if it stays so.`);
   if (ran.exit !== 0) throw new Error((ran.stderr + "\n" + ran.stdout).trim());
   return ran;
@@ -266,12 +266,13 @@ async function freePort(env: Machine): Promise<number> {
 export const about = query({
   internal: true,
   args: { type: "object" },
-  handler: async (_args, env: Env<"SHELL" | "DEVICE">) => {
+  handler: async (_args, env: Env<"SHELL" | "DEVICE" | "FILES">) => {
+    const folder = env.FILES.folder;
     const kvm = await env.SHELL.run("[ -e /dev/kvm ]");
-    if (kvm.exit !== 0) return { lacks: "Android's emulator needs KVM here (/dev/kvm)" };
+    if (kvm.exit !== 0) return { lacks: "Android's emulator needs KVM here (/dev/kvm)", folder };
     const pasta = await env.SHELL.run("command -v pasta");
-    if (pasta.exit !== 0) return { lacks: "Android's emulator needs pasta here (the passt package), for a network of its own" };
-    return { lacks: null };
+    if (pasta.exit !== 0) return { lacks: "Android's emulator needs pasta here (the passt package), for a network of its own", folder };
+    return { lacks: null, folder };
   },
 });
 
@@ -420,11 +421,11 @@ export const chromeFirstRun = mutation({
 /** A PNG of the phone's screen, by Android's `screencap`, put in this app's artifact as `key`. */
 export const screenshot = mutation({
   internal: true,
-  args: { type: "object", required: ["id", "key"], properties: { id: { type: "string" }, key: { type: "string" } } },
+  args: { type: "object", required: ["id", "key"], properties: { id: { type: "string" }, key: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
-    const home = await sdk(env);
-    const file = `${env.FILES.folder}/shot-${args.key.split("/").pop()}.png`;
-    const ran = await run(env, `${q(`${home}/platform-tools/adb`)} -s ${q(await serial(env, args.id))} exec-out screencap -p >${q(file)}`, 15, home);
+    const home = await sdk(env, args.folder);
+    const file = `${args.folder ?? env.FILES.folder}/shot-${args.key.split("/").pop()}.png`;
+    const ran = await run(env, `${q(`${home}/platform-tools/adb`)} -s ${q(await serial(env, args.id))} exec-out screencap -p >${q(file)}`, 15, home, args.folder);
     if (ran.exit !== 0) throw new Error(`No screenshot: ${ran.stderr.trim()}`);
     const { body } = await env.FILES.read(file);
     await env.BLOBS.put(args.key, body);
@@ -436,9 +437,9 @@ export const screenshot = mutation({
 /** Installs an APK, from the blob `key` of this app's artifact or by its URL, granting what it asks for. */
 export const installApk = mutation({
   internal: true,
-  args: { type: "object", required: ["id"], properties: { id: { type: "string" }, key: { type: "string" }, url: { type: "string" } } },
+  args: { type: "object", required: ["id"], properties: { id: { type: "string" }, key: { type: "string" }, url: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
-    const file = `${env.FILES.folder}/install-${crypto.randomUUID()}.apk`;
+    const file = `${args.folder ?? env.FILES.folder}/install-${crypto.randomUUID()}.apk`;
     try {
       if (args.key !== undefined) {
         const stored = await env.BLOBS.get(args.key);
@@ -448,7 +449,7 @@ export const installApk = mutation({
         const got = await env.SHELL.run(`curl -fsSL --max-time 300 -o ${q(file)} ${q(args.url)}`, { timeout: 300 });
         if (got.exit !== 0) throw new Error(`Couldn't download the APK: ${got.stderr.trim()}`);
       }
-      return { said: (await adb_(env, args.id, ["install", "-r", "-g", file], 600)).stdout.trim() };
+      return { said: (await adb_(env, args.id, ["install", "-r", "-g", file], 600, args.folder)).stdout.trim() };
     } finally {
       await env.SHELL.run(`rm -f ${q(file)}`);
     }
@@ -489,6 +490,7 @@ export const stream = mutation({
 interface Machine_ {
   readonly id: string;
   readonly name: string;
+  readonly folder?: string;
 }
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
@@ -516,12 +518,12 @@ async function machines(env: Env<"DEVICES">): Promise<{ ready: Machine_[]; lacks
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const about = await Promise.race([
-            env.DEVICES.call<{ lacks: string | null }>(d.id, "about"),
+            env.DEVICES.call<{ lacks: string | null; folder: string }>(d.id, "about"),
             new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
             }),
           ]);
-          if (about.lacks === null) ready.push({ id: d.id, name: d.name });
+          if (about.lacks === null) ready.push({ id: d.id, name: d.name, folder: about.folder });
           else lacks[d.name] = about.lacks;
         } catch (why) {
           lacks[d.name] = said(why);
@@ -804,7 +806,10 @@ export const install_ = mutation({
     if (args.apk === undefined && args.url === undefined) throw new RefusedError("Give the APK, uploaded, or its url");
     touch(env, e.id);
     try {
-      const { said } = await ask<{ said: string }>(env, machine, "installApk", args.apk === undefined ? { id: e.id, url: args.url! } : { id: e.id, key: args.apk });
+      const { said } = await ask<{ said: string }>(env, machine, "installApk", {
+        ...(args.apk === undefined ? { id: e.id, url: args.url! } : { id: e.id, key: args.apk }),
+        ...(machine.folder && { folder: machine.folder }),
+      });
       return { emulator: args.emulator, said };
     } finally {
       if (args.apk !== undefined) await env.BLOBS.delete(args.apk);
@@ -991,7 +996,7 @@ export const screen = mutation({
 async function picture(env: Env<"DEVICES" | "BLOBS">, e: Shown, machine: Machine_) {
   const key = `shots/${crypto.randomUUID()}`;
   try {
-    await ask(env, machine, "screenshot", { id: e.id, key });
+    await ask(env, machine, "screenshot", { id: e.id, key, ...(machine.folder && { folder: machine.folder }) });
     const png = await env.BLOBS.get(key);
     if (!png) throw new Error("The screenshot didn't arrive.");
     return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });

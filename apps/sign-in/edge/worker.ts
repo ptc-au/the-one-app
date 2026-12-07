@@ -9,7 +9,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import { Code, problem, status } from "../../../core/edge/status.ts";
 import BROWSER from "./links/browser-paths.json";
 import { said } from "./traced.ts";
-import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, sealedTo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
+import { attest, environmentOpened, environmentSealed, keysOpened, machine, mine, owners, sealedTo, secretOpened, spent, token, typedOpened, vaultOpened, vaultSealed, type Signed as SignedCall } from "./signed.ts";
 import { asked, assistant, at, BELIEVED, browserDevice, DB, expire, keep, network, ONE_APP, who, type Ask, type Auth } from "./auth.ts";
 
 export default {
@@ -320,6 +320,23 @@ export class Who extends WorkerEntrypoint {
       apps: await appsAddress(auth, shownAs(shown)),
       challenge: `Bearer error="invalid_token", resource_metadata="${metadata}"`,
     };
+  }
+
+  /** The network's owners (`users/<name>`), as this edge keeps them. */
+  owners(): Promise<string[]> {
+    return said(() => owners(), "Who/owners");
+  }
+
+  /** Every app device of `user` (`users/<name>`), or of everyone on the network where omitted. */
+  devices(user?: string): Promise<{ id: string; who: string; name: string; command: string | null }[]> {
+    return said(async () => {
+      const name = user?.replace(/^users\//, "");
+      const query = name
+        ? DB.prepare(`select device.id, user.name as who, device.name, device.command from device join user on user.id = device."userId" where user.name = ? and device.kind = 'app'`).bind(name)
+        : DB.prepare(`select device.id, user.name as who, device.name, device.command from device join user on user.id = device."userId" where device.kind = 'app'`);
+      const { results } = await query.all<{ id: string; who: string; name: string; command: string | null }>();
+      return results.map((r) => ({ id: r.id, who: `users/${r.who}`, name: r.name, command: r.command ?? null }));
+    }, "Who/devices");
   }
 
   /**

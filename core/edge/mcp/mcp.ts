@@ -40,6 +40,9 @@ declare global {
     WHO?: {
       who(request: Request): Promise<Who | { refused: Response }>;
       device(origin: string, device: string): Promise<Who | null>;
+      /** The network's owners (`users/<name>`), and each person's app devices (`apps/sign-in/edge/worker.ts`). */
+      owners?(): Promise<string[]>;
+      devices?(user?: string): Promise<{ id: string; who: string; name: string; command: string | null }[]>;
       /** A tool call the browser or assistant `device`, which is `who`'s, makes, signed for it (`client::signed`). */
       attest?(who: string, device: string, name: string, args: Record<string, unknown>): Promise<unknown>;
       /** A value of the servers' environment sealed to the edge's key, and opened, for its name (`relay/presence.ts`). */

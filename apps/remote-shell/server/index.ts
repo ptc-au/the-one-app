@@ -18,17 +18,22 @@ export const app = defineApp({
 
 // ---- On the device ----
 
-/** What a device is, which the server picks it by: its name, its system, and the key the Vault seals a secret to it with. */
+/** What a device is, which the server picks it by: its name, its system, its app folder, and the key the Vault seals a secret to it with. */
 export const about = query({
   internal: true,
   args: { type: "object" },
-  handler: (_args, env: Env<"DEVICE">) => ({ name: env.DEVICE.name, os: env.DEVICE.os, sealingKey: env.DEVICE.sealingKey }),
+  handler: (_args, env: Env<"DEVICE" | "FILES">) => ({
+    name: env.DEVICE.name,
+    os: env.DEVICE.os,
+    sealingKey: env.DEVICE.sealingKey,
+    folder: env.FILES.folder,
+  }),
 });
 
 // Adds an entry to the device's log of what it ran: when, who asked, and what.
-async function log(env: Env<"FILES">, ctx: CallContext, entry: JsonObject) {
+async function log(env: Env<"FILES">, ctx: CallContext, entry: JsonObject, folder?: string) {
   const by = ctx.caller.kind === "person" ? ctx.caller.user : ctx.caller.kind;
-  await env.FILES.append(`${env.FILES.folder}/ran.jsonl`, `${JSON.stringify({ time: Date.now(), by, ...entry })}\n`);
+  await env.FILES.append(`${folder ?? env.FILES.folder}/ran.jsonl`, `${JSON.stringify({ time: Date.now(), by, ...entry })}\n`);
 }
 
 /** Runs a command here, with each secret opened by this device's key. What it printed of a secret is `<concealed>`. */
@@ -65,11 +70,11 @@ export const runCommand = mutation({
 /** Puts the file, or the folder as a gzipped tar of what's in it, at `path` in this app's artifact as `key`. */
 export const sendFile = mutation({
   internal: true,
-  args: { type: "object", required: ["path", "key"], properties: { path: { type: "string" }, key: { type: "string" } } },
+  args: { type: "object", required: ["path", "key"], properties: { path: { type: "string" }, key: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"FILES" | "BLOBS">, ctx) => {
     const { body, ...file } = await env.FILES.read(args.path);
     await env.BLOBS.put(args.key, body);
-    await log(env, ctx, { transfer: "send", path: file.path, kind: file.kind, files: file.files, bytes: file.bytes });
+    await log(env, ctx, { transfer: "send", path: file.path, kind: file.kind, files: file.files, bytes: file.bytes }, args.folder);
     return { ...file, trailingSlash: file.kind === "folder" && /[/\\]$/.test(args.path) };
   },
 });
@@ -83,6 +88,8 @@ export const receiveFile = mutation({
     properties: {
       path: { type: "string" },
       key: { type: "string" },
+      folder: { type: "string" },
+      deviceName: { type: "string" },
       meta: {
         type: "object",
         properties: {
@@ -100,8 +107,8 @@ export const receiveFile = mutation({
     if (!stored) throw new Error("Couldn't download the file from storage.");
     const { kind, name, mode, trailingSlash } = args.meta;
     const { path } = await env.FILES.write(args.path, stored.body, { kind, name, mode, trailingSlash });
-    await log(env, ctx, { transfer: "receive", path, kind });
-    return { path, device: env.DEVICE.name };
+    await log(env, ctx, { transfer: "receive", path, kind }, args.folder);
+    return { path, device: args.deviceName ?? env.DEVICE.name };
   },
 });
 
@@ -122,6 +129,7 @@ interface Device {
   readonly id: string;
   readonly name: string;
   readonly sealingKey: string;
+  readonly folder: string;
 }
 
 // The caller's devices that are up and answer `about`, each asked together: one that doesn't answer in 5 s, as a
@@ -134,12 +142,12 @@ async function pick(env: Env<"DEVICES">, name: string | undefined): Promise<Devi
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const about = await Promise.race([
-          env.DEVICES.call<{ name: string; sealingKey: string }>(d.id, "about"),
+          env.DEVICES.call<{ name: string; sealingKey: string; folder: string }>(d.id, "about"),
           new Promise<null>((resolve) => {
             timer = setTimeout(() => resolve(null), 5000);
           }),
         ]);
-        return about === null ? null : { id: d.id, name: about.name, sealingKey: about.sealingKey };
+        return about === null ? null : { id: d.id, name: about.name, sealingKey: about.sealingKey, folder: about.folder };
       } catch (why) {
         whys.add(why instanceof Error ? why.message : String(why));
         return null;
@@ -281,11 +289,14 @@ export const copy = mutation({
       const sent = await call<JsonObject & { path: string; kind: string; files: number; bytes: number }>(env, source, "sendFile", {
         path: from.path,
         key: blob,
+        folder: source.folder,
       });
       ctx.progress(`Downloading to ${target.name}`);
       const received = await call<{ path: string }>(env, target, "receiveFile", {
         path: to.path,
         key: blob,
+        folder: target.folder,
+        deviceName: target.name,
         meta: { kind: sent.kind, name: sent.name, mode: sent.mode, trailingSlash: sent.trailingSlash },
       });
       return { from: `${source.name}:${sent.path}`, to: `${target.name}:${received.path}`, kind: sent.kind, files: sent.files, bytes: sent.bytes };
@@ -326,7 +337,7 @@ export const download = query({
     const device = await pick(env, args.device);
     const blob = `downloads/${Date.now()}-${random().slice(0, 16)}`;
     try {
-      const sent = await call<{ path: string; kind: string }>(env, device, "sendFile", { path: args.path, key: blob });
+      const sent = await call<{ path: string; kind: string }>(env, device, "sendFile", { path: args.path, key: blob, folder: device.folder });
       const stored = await env.BLOBS.get(blob);
       if (!stored) throw new Error("The device's file didn't arrive.");
       const type = sent.kind === "folder" ? "application/gzip" : (mime.getType(sent.path) ?? "application/octet-stream");
@@ -371,6 +382,8 @@ export const upload = mutation({
       const received = await call<{ path: string }>(env, device, "receiveFile", {
         path: args.path,
         key: args.file,
+        folder: device.folder,
+        deviceName: device.name,
         meta: { kind: "file", name, mode: parseMode(args.mode) },
       });
       return { device: device.name, path: received.path, bytes: stored.size };

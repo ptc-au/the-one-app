@@ -150,28 +150,11 @@ impl Server {
                 let device = args["device"].as_str().unwrap_or_default();
                 plain(self.device_call(device, &tool, args["args"].clone(), &who, DEVICE_WAITS).await?)
             }
-            what if super::DEVICE_OPS.iter().any(|b| what.starts_with(b)) => self.on_device_op(&call, &who).await,
             what if what.starts_with("blobs.") || what.starts_with("artifacts.") => self.blobs(&call, &who).await,
             what if super::bindings::answers(what) => self.bindings(&call, &who).await,
             what if super::security::answers(what) => self.security(&call, &who).await,
             what => Err(format!("this server has no {what}")),
         }
-    }
-
-    /// A device binding's call (`env.CHROME`, `env.SHELL`, ...) made from here, where a function that also uses a server's
-    /// runs: asked of one of the caller's devices (`runtime_op`), which runs it as its own, bytes and all.
-    async fn on_device_op(self: &Arc<Self>, call: &PlatformCall, who: &Principal) -> PlatformAnswer {
-        use base64::Engine;
-        let b64 = base64::engine::general_purpose::STANDARD;
-        let name = format!("{}'s {}", call.app, call.what);
-        let device = self.device_for(who, &name, &call.args).await?;
-        let args = json!({
-            "app": call.app, "what": call.what, "args": call.args,
-            "body": call.body.as_ref().map(|b| b64.encode(b)),
-        });
-        let answer = self.device_call(&device, "runtime_op", args, who, DEVICE_WAITS).await?;
-        let body = answer["body"].as_str().map(|b| b64.decode(b)).transpose().map_err(|e| e.to_string())?;
-        Ok((answer["value"].clone(), body.map(Into::into)))
     }
 
     /// Whoever a call of another app's (`APPS.call`, `HOOKS`) runs for where the app names `subject`: a call running

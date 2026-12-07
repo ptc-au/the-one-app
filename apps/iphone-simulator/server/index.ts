@@ -183,9 +183,9 @@ const udidArg = { type: "object", required: ["udid"], properties: { udid: { type
 export const about = query({
   internal: true,
   args: { type: "object" },
-  handler: async (_args, env: Env<"SHELL" | "DEVICE">) => {
+  handler: async (_args, env: Env<"SHELL" | "DEVICE" | "FILES">) => {
     const xcode = await env.SHELL.run("xcrun --find simctl");
-    return { lacks: xcode.exit === 0 ? null : "Xcode's simctl isn't here: install Xcode" };
+    return { lacks: xcode.exit === 0 ? null : "Xcode's simctl isn't here: install Xcode", folder: env.FILES.folder };
   },
 });
 
@@ -278,9 +278,9 @@ export const deleteDevice = mutation({
 /** Its screen, as a PNG in its own pixels, put in this app's artifact as `key`. */
 export const screenshot = mutation({
   internal: true,
-  args: { type: "object", required: ["udid", "key"], properties: { udid: { type: "string" }, key: { type: "string" } } },
+  args: { type: "object", required: ["udid", "key"], properties: { udid: { type: "string" }, key: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
-    const file = `${env.FILES.folder}/shot-${args.udid}.png`;
+    const file = `${args.folder ?? env.FILES.folder}/shot-${args.udid}.png`;
     await simctl(env, ["io", args.udid, "screenshot", "--type=png", file], 30);
     const { body } = await env.FILES.read(file);
     await env.BLOBS.put(args.key, body);
@@ -322,9 +322,9 @@ export const openOnMac = mutation({
 /** An app built for the simulator, its .app zipped: the blob `key` of this app's artifact, or by its `url`. */
 export const installApp = mutation({
   internal: true,
-  args: { type: "object", required: ["udid"], properties: { udid: { type: "string" }, key: { type: "string" }, url: { type: "string" } } },
+  args: { type: "object", required: ["udid"], properties: { udid: { type: "string" }, key: { type: "string" }, url: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
-    const work = `${env.FILES.folder}/install-${crypto.randomUUID()}`;
+    const work = `${args.folder ?? env.FILES.folder}/install-${crypto.randomUUID()}`;
     try {
       await sh(env, `mkdir -p ${q(work)}`);
       const zip = `${work}/app.zip`;
@@ -394,6 +394,7 @@ export const stream = mutation({
 interface Machine {
   readonly id: string;
   readonly name: string;
+  readonly folder?: string;
 }
 
 const said = (why: unknown) => (why instanceof Error ? why.message : String(why));
@@ -416,12 +417,12 @@ async function macs(env: Env<"DEVICES">): Promise<{ ready: Machine[]; lacks: Rec
       let timer: ReturnType<typeof setTimeout> | undefined;
       try {
         const about = await Promise.race([
-          env.DEVICES.call<{ lacks: string | null }>(d.id, "about"),
+          env.DEVICES.call<{ lacks: string | null; folder: string }>(d.id, "about"),
           new Promise<never>((_, reject) => {
             timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
           }),
         ]);
-        if (about.lacks === null) ready.push({ id: d.id, name: d.name });
+        if (about.lacks === null) ready.push({ id: d.id, name: d.name, folder: about.folder });
         else lacks[d.name] = about.lacks;
       } catch (why) {
         lacks[d.name] = said(why);
@@ -668,7 +669,10 @@ export const install = mutation({
     if (args.app === undefined && args.url === undefined) throw new RefusedError("Give the zipped .app, uploaded, or its url");
     touch(env, s.udid);
     try {
-      const { said } = await ask<{ said: string }>(env, mac, "installApp", args.app === undefined ? { udid: s.udid, url: args.url! } : { udid: s.udid, key: args.app });
+      const { said } = await ask<{ said: string }>(env, mac, "installApp", {
+        ...(args.app === undefined ? { udid: s.udid, url: args.url! } : { udid: s.udid, key: args.app }),
+        ...(mac.folder && { folder: mac.folder }),
+      });
       return { simulator: args.simulator, said };
     } finally {
       if (args.app !== undefined) await env.BLOBS.delete(args.app);
@@ -826,7 +830,7 @@ export const screen = mutation({
 async function picture(env: Env<"DEVICES" | "BLOBS">, s: Shown, mac: Machine) {
   const key = `shots/${crypto.randomUUID()}`;
   try {
-    await ask(env, mac, "screenshot", { udid: s.udid, key });
+    await ask(env, mac, "screenshot", { udid: s.udid, key, ...(mac.folder && { folder: mac.folder }) });
     const png = await env.BLOBS.get(key);
     if (!png) throw new Error("The screenshot didn't arrive.");
     return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });

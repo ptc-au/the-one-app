@@ -248,6 +248,13 @@ export class Deploy extends DurableObject<Env> {
     return { apps, workers: await this.#workers() };
   }
 
+  /** What `name`'s build says of it, or null where no such app is deployed. */
+  async app(name: string): Promise<Built | null> {
+    await this.refresh();
+    const row = this.ctx.storage.sql.exec("select built from built where name = ?", name).toArray()[0];
+    return row ? (JSON.parse(row.built as string) as Built) : null;
+  }
+
   /** The app a tool's name is of, and the rest of its name: the longest app name it starts with. */
   async of(name: string): Promise<{ app: Built; tool: string; workers: boolean } | null> {
     const { apps, workers } = await this.apps();

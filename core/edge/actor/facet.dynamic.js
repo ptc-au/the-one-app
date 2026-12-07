@@ -65,9 +65,9 @@ async function platform(what, args, rawBody) {
   } finally {
     if (blob !== undefined) blobs.delete(blob);
   }
+  if (r.stream !== undefined) return { ...(r.value ?? {}), blob: keepStream(r.stream, r.value?.size ?? 0) };
+  if (r.body !== undefined) return { ...(r.value ?? {}), blob: keep(r.body) };
   if (r.value === null) return null;
-  if (r.stream !== undefined) return { ...r.value, blob: keepStream(r.stream, r.value?.size ?? 0) };
-  if (r.body !== undefined) return { ...r.value, blob: keep(r.body) };
   return r.value;
 }
 

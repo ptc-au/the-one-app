@@ -17,10 +17,12 @@ import { step, type Calls, type Do, type Event } from "./calls.ts";
 /** How many bytes of a call's body one frame holds at most: a WebSocket message the edge takes is at most 32 MiB, as Workers says, and a smaller one lets calls share the socket. */
 export const FRAME = 1024 * 1024;
 
-/** What a Worker asks a device: the binding call `what` of `app` (`shell.run`), with `args`, and the `signed` grant
- * the call is made on (`attest` in `apps/sign-in/edge/signed.ts`), which the device checks. `timeout` is how long its
- * caller waits, in ms, which the device holds the call to (`_meta.timeout`). `id` is the caller's own, which cancels it. */
-export type Asked = { id: string; app: string; what: string; args?: unknown; signed: unknown; timeout?: number };
+/** What a Worker asks a device: either a binding call `what` of `app` (`shell.run`, or `function.call` for a placed
+ * function), or a built-in device `tool` (`events_switch`), with `args`, and the `signed` grant the call is made on
+ * (`attest` in `apps/sign-in/edge/signed.ts`), which the device checks (omitted for housekeeping, which checks grants).
+ * `timeout` is how long its caller waits, in ms, which the device holds the call to (`_meta.timeout`). `id` is the
+ * caller's own, which cancels it. */
+export type Asked = { id: string; app: string; what: string; tool?: string; args?: unknown; signed?: unknown; timeout?: number };
 
 /** What the device answered: its JSON-RPC response, and its bytes, if it gave any. */
 export type Answered = { response: { result?: { isError?: boolean; structuredContent?: unknown; content?: unknown }; error?: { message?: string } }; bytes?: ReadableStream<Uint8Array> };
@@ -96,12 +98,10 @@ export class DeviceLink extends DurableObject<Env> {
     const result = answered.finally(() => this.#ids.delete(asked.id));
     this.#ids.set(asked.id, { id, socket });
     this.#apply(socket, { kind: "ask", id });
-    const request = {
-      jsonrpc: "2.0",
-      id,
-      method: "tools/call",
-      params: { name: "runtime_op", arguments: { args: { app: asked.app, what: asked.what, args: asked.args ?? {} } }, _meta: { "one/signed": asked.signed, timeout: asked.timeout } },
-    };
+    const meta = { ...(asked.signed !== undefined && { "one/signed": asked.signed }), ...(asked.timeout !== undefined && { timeout: asked.timeout }) };
+    const request = asked.tool
+      ? { jsonrpc: "2.0", id, method: "tools/call", params: { name: asked.tool, arguments: asked.args ?? {}, _meta: meta } }
+      : { jsonrpc: "2.0", id, method: "tools/call", params: { name: "runtime_op", arguments: { args: { app: asked.app, what: asked.what, args: asked.args ?? {} } }, _meta: meta } };
     try {
       socket.send(JSON.stringify({ id, request, bytes: body !== undefined }));
       if (body) await this.#send(socket, id, body);
@@ -221,11 +221,33 @@ export class DeviceLink extends DurableObject<Env> {
  * comes with its bytes, as a stream. A device that isn't `who`'s, or isn't connected, is an error saying which. `signal`
  * aborting, as a request does when its caller goes away, cancels the call.
  */
-export async function callDevice(env: Env, who: string, origin: string, device: string, asked: Omit<Asked, "signed" | "id"> & { id?: string }, body?: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<Answered> {
+export async function callDevice(
+  env: Env,
+  who: string | null,
+  origin: string,
+  device: string,
+  asked: Omit<Asked, "signed" | "id"> & { id?: string },
+  body?: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+  options?: { subject?: string | null },
+): Promise<Answered> {
   if (!env.WHO?.attest) throw new Error("This network has no app that signs people in.");
-  if ((await env.WHO.device(origin, device))?.who !== who) throw new Error(`${device} isn't a device of ${who}'s.`);
+  const target = await env.WHO.device(origin, device);
+  if (!target) throw new Error(`${device} isn't a device of ${who ?? "this network"}'s.`);
+  if (who !== null && target.who !== who) {
+    const owner = options?.subject === "network" && (await env.WHO.owners?.())?.includes(who);
+    if (!owner) throw new Error(`${device} isn't a device of ${who}'s.`);
+  }
   const id = asked.id ?? crypto.randomUUID();
-  const signed = await env.WHO.attest(who, device, "runtime_op", { app: asked.app, what: asked.what, args: asked.args ?? {} });
+  const signed =
+    who === null
+      ? undefined
+      : await env.WHO.attest(
+          target.who,
+          device,
+          asked.tool ? `${asked.app}_${asked.tool}` : "runtime_op",
+          asked.tool ? ((asked.args as Record<string, unknown>) ?? {}) : { app: asked.app, what: asked.what, args: asked.args ?? {} },
+        );
   // Its caller going away has the device drop it (`cancel`): an AbortSignal doesn't cross to the object.
   signal?.addEventListener("abort", () => void durable(env.LINK, device, (link) => link.cancel(id)).catch(() => {}), { once: true });
   return durable(env.LINK, device, (link) => link.call({ ...asked, id, signed }, body), { repeat: false });

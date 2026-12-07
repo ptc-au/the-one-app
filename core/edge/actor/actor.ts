@@ -9,12 +9,16 @@
 // database as the messages of a move (`move.js`), compressed, kept in the network's bucket in the Actor's own
 // folder (`<subject>/own/<app>/workers/snapshot`), where Backups finds it with everything else; `restore` puts it back.
 import { DurableObject, RpcTarget, WorkerEntrypoint } from "cloudflare:workers";
+import { unzipSync } from "fflate";
+import mime from "mime";
 import { durable } from "../durable.ts";
 import { forward } from "../origin.ts";
 import * as bucket from "../bucket.ts";
 import { dumpMove } from "./move.js";
 import { moved, restore, keep, Snapshots, type Folder } from "../snapshots.ts";
-import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
+import { build, kept, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
+import type { Built } from "../deploy/deploy.ts";
+import { callDeviceFunction, callDeviceOp, callDeviceTool, deviceOwner, devicesList, isDeviceOp, onDevice } from "./devices.ts";
 import FACET from "./facet.dynamic.js";
 
 import MOVE from "./move.js" with { type: "text" };
@@ -23,10 +27,27 @@ import { Events, Failed, type Who } from "../events/events.ts";
 import ONE from "../../runtime/js/one.js" with { type: "text" };
 
 /** Who a call is by, as the server says it (`one.d.ts`'s `Caller`): a person's, a sharing link's, or housekeeping. */
-type Caller = { kind: string; user?: string; link?: string } | null;
+export type Caller = {
+  kind: string;
+  user?: string;
+  link?: string;
+  device?: string;
+  agent?: boolean;
+  client?: { name?: string | null; web?: boolean; signed?: unknown };
+} | null;
 
 /** A call of an app's function a server passes on: of `app` at its build `code`, for `subject`, its Actor's `name`. */
-export type ActorCall = { app: string; code: string; name: string; prefix: string; export: string; args: unknown; subject: string | null; caller: Caller };
+export type ActorCall = {
+  app: string;
+  code: string;
+  name: string;
+  prefix: string;
+  export: string;
+  args: unknown;
+  subject: string | null;
+  caller: Caller;
+  device?: string;
+};
 
 /** What the app's code answered, or why it failed, as `failure` in `core/runtime/js/runtime.js` says it. */
 export type Answer = { value: unknown } | { error: string };
@@ -38,7 +59,7 @@ export type Move = Kept & { message: { op: string } & Record<string, unknown> };
 type Kept = { app: string; code: string; name: string; prefix: string; subject: string | null };
 
 /** Whose call a platform call is: the person or link the server knows as the call's actor, or none for housekeeping. */
-export type Whose = { app: string; subject: string | null; actor: string | null; prefix?: string };
+export type Whose = { app: string; subject: string | null; actor: string | null; prefix?: string; caller?: Caller; device?: string };
 
 /** Where a Dynamic Worker's compatibility is: the edge's own date (`wrangler.jsonc`). */
 const COMPATIBILITY = "2026-11-01";
@@ -65,7 +86,9 @@ export async function describe(env: Env, app: string, code: string, files: Recor
 
 /** The answer to a JSON-RPC request passed to one of the network's servers, or its error as an `Error`. */
 export async function asked(env: Env, method: string, params: Record<string, unknown>, whose: Whose) {
-  const meta = { actor: whose.actor, subject: whose.subject };
+  const meta: Record<string, unknown> = { actor: whose.actor, subject: whose.subject };
+  if (whose.caller?.device) meta.device = whose.caller.device;
+  if (whose.caller?.client?.signed) meta["one/signed"] = whose.caller.client.signed;
   const forwarded = await forward(env, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, app: whose.app, _meta: meta } }));
   if ("why" in forwarded) throw new Error(JSON.stringify({ name: "StatusError", code: "UNAVAILABLE", reason: "NO_SERVER", message: forwarded.why }));
   const answer = JSON.parse(forwarded.answer) as { result?: Record<string, unknown>; error?: { message: string } };
@@ -186,6 +209,11 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
     const a = (args ?? {}) as Record<string, any>;
     if (what.startsWith("git.")) return this.#git(what.slice("git.".length), a);
     if (what === "fetch" && !a.vault && !a.account) return this.#fetch(a, body, stream);
+    if (what === "devices.list") return { value: await devicesList(this.env, this.ctx.props, typeof a.user === "string" ? a.user : undefined) };
+    if (what === "devices.owner") return { value: await deviceOwner(this.env, String(a.device ?? "")) };
+    if (what === "devices.call") return { value: await this.#deviceCall(String(a.device ?? ""), String(a.tool ?? ""), a.args) };
+    if (isDeviceOp(what)) return callDeviceOp(this.env, what, args, body, stream, this.ctx.props);
+    if (what === "assets.fetch") return this.#assets(String(a.path ?? ""));
     if (what.startsWith("artifacts.")) return this.#artifacts(what.slice("artifacts.".length), a, body, stream);
     if (what === "telemetry.query") {
       const service = telemetryService(this.env);
@@ -253,7 +281,64 @@ export class Platform extends WorkerEntrypoint<Env, Whose> {
       if ("error" in emitted) throw new Error(emitted.error);
       return { value: null };
     }
-    const result = await asked(this.env, "one/platform", { what, args, body: body?.toBase64() }, this.ctx.props);
+    let raw = body;
+    if (!raw && stream) raw = new Uint8Array(await new Response(stream).arrayBuffer());
+    const result = await asked(this.env, "one/platform", { what, args, body: raw?.toBase64() }, this.ctx.props);
+    return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
+  }
+
+  async #deviceCall(device: string, named: string, args: unknown): Promise<unknown> {
+    const built = await durable(this.env.DEPLOY, "network", (d) =>
+      (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
+    );
+    const def = built?.described?.tools.find((t) => t.export === named);
+    if (built && def) {
+      if (onDevice(built, def)) {
+        return callDeviceFunction(this.env, built, def.export, args ?? {}, device, this.ctx.props);
+      }
+      // Mixed function (uses both device bindings and BLOBS/ASSETS): run in AppActor on Workers with `device` bound.
+      const actor = built.described?.app.own === "network" ? "network" : (this.ctx.props.subject ?? "network");
+      const call: ActorCall = {
+        app: built.name,
+        code: built.code,
+        name: actor,
+        prefix: this.ctx.props.prefix ?? "",
+        export: def.export,
+        args: args ?? {},
+        subject: this.ctx.props.subject,
+        caller: this.ctx.props.caller ?? null,
+        device,
+      };
+      const answer = (await durable(
+        this.env.ACTORS,
+        `${built.name}/${actor}`,
+        (a) => a.run(call) as unknown as Promise<Answer>,
+        { repeat: false },
+      )) as Answer;
+      if ("error" in answer) throw new Error(answer.error);
+      return answer.value;
+    }
+    return callDeviceTool(this.env, named, args ?? {}, device, this.ctx.props);
+  }
+
+  async #assets(rawPath: string): Promise<{ value: unknown; body?: Uint8Array }> {
+    const path = rawPath.replace(/^\/+/, "");
+    if (!path || path.split("/").some((p) => p === ".." || p === "")) {
+      return { value: { status: 404, headers: {} } };
+    }
+    const built = await durable(this.env.DEPLOY, "network", (d) =>
+      (d as unknown as { app(name: string): Promise<Built | null> }).app(this.ctx.props.app),
+    );
+    if (built) {
+      const zip = await bucket.read(this.env, `${kept(built.owner, built.name, built.code)}source.zip`);
+      if (zip) {
+        const files = unzipSync(zip, { filter: (f) => f.name === path });
+        const bytes = files[path];
+        if (!bytes) return { value: { status: 404, headers: {} } };
+        return { value: { status: 200, headers: { "content-type": mime.getType(path) ?? "application/octet-stream" } }, body: bytes };
+      }
+    }
+    const result = await asked(this.env, "one/platform", { what: "assets.fetch", args: { path: rawPath } }, this.ctx.props);
     return { value: result.value, ...(typeof result.body === "string" && { body: Uint8Array.fromBase64(result.body) }) };
   }
 
@@ -495,7 +580,14 @@ export class AppActor extends DurableObject<Env> {
   async run(call: ActorCall): Promise<Answer> {
     if (call.name.startsWith("events/")) return this.#events(call);
     await this.#remember(call);
-    const whose: Whose = { app: call.app, subject: call.subject, actor: actorOf(call.caller), prefix: call.prefix };
+    const whose: Whose = {
+      app: call.app,
+      subject: call.subject,
+      actor: actorOf(call.caller),
+      prefix: call.prefix,
+      caller: call.caller,
+      ...(call.device && { device: call.device }),
+    };
     const invoke = async () => {
       const facet = this.#facet(call.app, call.code, whose);
       const [env, address] = await Promise.all([

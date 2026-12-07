@@ -155,9 +155,6 @@ const NOBODY: &str = "This device isn't signed in here. Sign in on it, or approv
 /// The bindings only a device gives (`one.d.ts`'s `DeviceBinding`).
 pub const DEVICE_BINDINGS: [&str; 8] = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
 
-/// The platform calls only a device answers (`crate::device::Device::given`): the bindings in `DEVICE_BINDINGS`.
-pub const DEVICE_OPS: [&str; 8] = ["inspector.", "chrome.", "desktop.", "accessibility.", "shell.", "files.", "mcp.", "device."];
-
 /// Refuses a version whose schedule's cron isn't one.
 pub fn crons(app: &str, described: &Value) -> Result<()> {
     for f in described["triggers"].as_array().into_iter().flatten().filter(|t| t["kind"] == "schedule") {
@@ -482,9 +479,6 @@ impl Server {
         let export = def["export"].as_str().unwrap_or(tool);
         let answer = if !app.trusted {
             return Err(refused(format!("{name} is untrusted, and untrusted apps run in Dynamic Worker isolates on Workers")));
-        } else if let Some(device) = self.runs_on(app, def, who, &name, &args).await? {
-            self.device_call(&device, &format!("{}_{export}", app.name), args, who, std::time::Duration::from_secs(60))
-                .await?
         } else {
             let (task, answer) = self.invoke(&app.name, export, &args, who.subject.as_deref(), Some(&who.caller));
             // Whoever asked going away, or a script that stops, drops this call: its task is killed with it.
@@ -508,19 +502,10 @@ impl Server {
         Ok(answer)
     }
 
-    /// The device a function runs on, or none where it runs on this server: one that uses a device's bindings, on one of
-    /// the person's.
-    async fn runs_on(&self, app: &Served, def: &Value, who: &Principal, name: &str, args: &Value) -> Result<Option<String>, String> {
-        if app.on_device(def) {
-            return self.device_for(who, name, args).await.map(Some);
-        }
-        Ok(None)
-    }
-
     /// The device a function that uses a device's bindings runs on for `who`, among theirs that are online: the device that asked,
     /// else the one its `device` input names, else the one they used last. Which one they're at is theirs to know,
     /// so the last used is a guess (`checks/assumptions`), and each is theirs to run it on.
-    async fn device_for(&self, who: &Principal, name: &str, args: &Value) -> Result<String, String> {
+    pub(super) async fn device_for(&self, who: &Principal, name: &str, args: &Value) -> Result<String, String> {
         let online = self.reachable(who).await;
         let named = |d: Option<&str>| d.filter(|d| online.iter().any(|(o, _)| o == d)).map(String::from);
         named(who.caller["device"].as_str())

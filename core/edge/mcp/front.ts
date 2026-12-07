@@ -10,6 +10,7 @@ import { forward, step } from "../origin.ts";
 import { readBlob } from "../network.ts";
 import type { Built } from "../deploy/deploy.ts";
 import type { Answer } from "../actor/actor.ts";
+import { callDeviceFunction, onDevice, pickOnlineDevice } from "../actor/devices.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
 import { core, ported } from "./core.ts";
@@ -174,15 +175,6 @@ class Viewer {
   }
 }
 
-/** Whether a function runs on a device: it uses a device's own binding and none that only a server gives (`Served::on_device`). */
-const DEVICE_BINDINGS = ["INSPECTOR", "CHROME", "DESKTOP", "ACCESSIBILITY", "SHELL", "FILES", "MCP", "DEVICE"];
-const PORTABLE_BINDINGS = ["FETCH", "IMAGES", "APPS", "ASSETS"];
-const onDevice = (app: Built, tool: Tool) => {
-  if (tool.placement === "device") return true;
-  const uses = app.bindings[tool.export] ?? [];
-  return uses.some((b) => DEVICE_BINDINGS.includes(b)) && uses.every((b) => DEVICE_BINDINGS.includes(b) || PORTABLE_BINDINGS.includes(b) || b === "BLOBS");
-};
-
 const toolOf = (app: Built, name: string): Tool | undefined => app.described?.tools.find((t) => (t.name ?? t.export) === name);
 const routeOf = (app: Built, name: string) => app.routes.find((route) => mcp.routeTool(route) === name);
 
@@ -325,7 +317,7 @@ async function found(env: Env, who: Principal, name: string): Promise<Found> {
   if (!tooled && !route) return { server: true };
   // An app runs only for whoever it's deployed for: for anyone else it isn't there.
   if (!(await new Viewer(env, who.subject).sees(app))) return { missing: true };
-  if (!of.workers || (tooled && onDevice(app, tooled))) return { server: true, def: tooled };
+  if (!of.workers) return { server: true, def: tooled };
   return { app, tool, def: tooled, route };
 }
 
@@ -491,12 +483,24 @@ async function run(env: Env, input: Input, who: Principal, link: boolean, app: B
     const why = await reaches(env, who.actor, def.kind === "query" ? "viewer" : "editor", `${who.subject}/made/${app.name}`);
     if (why) return { error: refused(why) };
   }
-  const actor = actorOf(app, who.subject);
-  const call = { app: app.name, code: app.code, name: actor, prefix: "", export: def.export, args, subject: who.subject, caller: who.caller };
-  // Not tried again: a mutation that ran once isn't run twice. What failed here is the call's failure, said as the app's code's would be.
-  const answer: Answer = await durable(env.ACTORS, `${app.name}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
-    error: JSON.stringify({ name: "Error", message: `${app.name}'s Actor on Workers failed: ${error.message}` }),
-  }));
+  let answer: Answer;
+  if (onDevice(app, def)) {
+    const whose = { app: app.name, subject: who.subject, actor: who.actor, caller: who.caller };
+    try {
+      const device = await pickOnlineDevice(env, whose, name, args);
+      answer = { value: await callDeviceFunction(env, app, def.export, args, device, whose, input.signal) };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      answer = { error: message.startsWith("{") ? message : JSON.stringify({ name: "Error", message }) };
+    }
+  } else {
+    const actor = actorOf(app, who.subject);
+    const call = { app: app.name, code: app.code, name: actor, prefix: "", export: def.export, args, subject: who.subject, caller: who.caller };
+    // Not tried again: a mutation that ran once isn't run twice. What failed here is the call's failure, said as the app's code's would be.
+    answer = await durable(env.ACTORS, `${app.name}/${actor}`, (a) => a.run(call) as unknown as Promise<Answer>, { repeat: false }).catch((error: Error): Answer => ({
+      error: JSON.stringify({ name: "Error", message: `${app.name}'s Actor on Workers failed: ${error.message}` }),
+    }));
+  }
   if ("error" in answer) return answer;
   const value = answer.value as Json;
   if (def.returns && typeof def.returns === "object" && !(value && typeof value === "object" && "$file" in value)) {

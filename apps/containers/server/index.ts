@@ -119,12 +119,12 @@ async function podman_(env: Machine, args: readonly string[], timeout = 60): Pro
 
 const json = async <T,>(env: Machine, args: readonly string[]): Promise<T> => (JSON.parse((await podman_(env, args)) || "null") ?? []) as T;
 
-const usedFile = (env: Machine, id: string) => `${env.FILES.folder}/used/${id}`;
-const touch = (env: Machine, id: string) => env.SHELL.run(`mkdir -p ${q(`${env.FILES.folder}/used`)} && touch ${q(usedFile(env, id))}`);
+const usedFile = (env: Machine, id: string, base?: string) => `${base ?? env.FILES.folder}/used/${id}`;
+const touch = (env: Machine, id: string, base?: string) => env.SHELL.run(`mkdir -p ${q(`${base ?? env.FILES.folder}/used`)} && touch ${q(usedFile(env, id, base))}`);
 
 /** A folder of its own, gone after. */
-async function within<T>(env: Machine, run: (folder: string) => Promise<T>): Promise<T> {
-  const folder = `${env.FILES.folder}/cp-${crypto.randomUUID()}`;
+async function within<T>(env: Machine, run: (folder: string) => Promise<T>, base?: string): Promise<T> {
+  const folder = `${base ?? env.FILES.folder}/cp-${crypto.randomUUID()}`;
   await env.SHELL.run(`mkdir -p ${q(folder)}`);
   try {
     return await run(folder);
@@ -183,16 +183,17 @@ type Listed = Awaited<ReturnType<typeof containers>>[number];
 
 const forMade = { type: "object", required: ["made"], properties: { made: { type: "string" } } } as const;
 
-/** Whether this machine can run containers, and what it lacks if not; and its name and the key a Vault secret is sealed to it with. */
+/** Whether this machine can run containers, and what it lacks if not; and its name, app folder, and the key a Vault secret is sealed to it with. */
 export const about = query({
   internal: true,
   args: { type: "object" },
-  handler: async (_args, env: Env<"SHELL" | "DEVICE">) => {
+  handler: async (_args, env: Env<"SHELL" | "DEVICE" | "FILES">) => {
     const sealingKey = env.DEVICE.sealingKey;
-    if ((await env.SHELL.run("command -v podman")).exit !== 0) return { lacks: "Podman isn't installed", sealingKey };
+    const folder = env.FILES.folder;
+    if ((await env.SHELL.run("command -v podman")).exit !== 0) return { lacks: "Podman isn't installed", sealingKey, folder };
     const info = await env.SHELL.run("podman info", { timeout: 30 });
-    if (info.exit !== 0) return { lacks: `Podman is installed, but it can't run containers on this machine: ${reason(info.stderr)}`, sealingKey };
-    return { lacks: null, sealingKey };
+    if (info.exit !== 0) return { lacks: `Podman is installed, but it can't run containers on this machine: ${reason(info.stderr)}`, sealingKey, folder };
+    return { lacks: null, sealingKey, folder };
   },
 });
 
@@ -303,9 +304,9 @@ function whyNotBuilt(stderr: string): string {
  */
 export const desktop = mutation({
   internal: true,
-  args: { type: "object", required: ["made", "start"], properties: { made: { type: "string" }, start: { type: "boolean" } } },
+  args: { type: "object", required: ["made", "start"], properties: { made: { type: "string" }, start: { type: "boolean" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "ASSETS">) => {
-    const folder = `${env.FILES.folder}/desktop`;
+    const folder = `${args.folder ?? env.FILES.folder}/desktop`;
     const sources = await Promise.all(FILES_OF_DESKTOP.map(async (f) => [f, await (await env.ASSETS.fetch(`server/desktop/${f}`)).arrayBuffer()] as const));
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", await new Blob(sources.map(([, b]) => b)).arrayBuffer()));
     const image = `localhost/containers-desktop:${[...digest.slice(0, 6)].map((b) => b.toString(16).padStart(2, "0")).join("")}-${isoWeek(new Date())}`;
@@ -532,9 +533,9 @@ export const execIn = mutation({
 /** A file of the container, by `podman cp`, which reads a stopped container's too, put in this app's artifact as `key`. Refused where it's a folder or too large. */
 export const readFile = mutation({
   internal: true,
-  args: { type: "object", required: ["id", "path", "key", "limit"], properties: { id: { type: "string" }, path: { type: "string" }, key: { type: "string" }, limit: { type: "integer" } } },
+  args: { type: "object", required: ["id", "path", "key", "limit"], properties: { id: { type: "string" }, path: { type: "string" }, key: { type: "string" }, limit: { type: "integer" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
-    await touch(env, args.id);
+    await touch(env, args.id, args.folder);
     return within(env, async (folder) => {
       const copied = await podman(env, ["cp", `${args.id}:${args.path}`, folder], 600);
       if (copied.exit !== 0) {
@@ -548,16 +549,16 @@ export const readFile = mutation({
       if (size > args.limit) return { refused: `${args.path} is larger than 16 MB.\n\n\`exec\` reads part of it.` };
       await env.BLOBS.put(args.key, (await env.FILES.read(file)).body);
       return { size };
-    });
+    }, args.folder);
   },
 });
 
 /** Writes the blob `key` of this app's artifact into the container at `path`, by `podman cp`. Its folder must be there. */
 export const writeFile = mutation({
   internal: true,
-  args: { type: "object", required: ["id", "path", "key"], properties: { id: { type: "string" }, path: { type: "string" }, key: { type: "string" } } },
+  args: { type: "object", required: ["id", "path", "key"], properties: { id: { type: "string" }, path: { type: "string" }, key: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
-    await touch(env, args.id);
+    await touch(env, args.id, args.folder);
     return within(env, async (folder) => {
       const stored = await env.BLOBS.get(args.key);
       if (!stored) throw new RefusedError(`The file ${args.key} wasn't found.`);
@@ -565,7 +566,7 @@ export const writeFile = mutation({
       await env.FILES.write(file, stored.body, { kind: "file", name: "file" });
       await podman_(env, ["cp", file, `${args.id}:${args.path}`], 600);
       return { size: stored.size };
-    });
+    }, args.folder);
   },
 });
 
@@ -591,16 +592,16 @@ export const removeImageById = mutation({
 /** A PNG of the X display the container's `DISPLAY` names, taken by ImageMagick's `import` in it, put in this app's artifact as `key`. */
 export const screenshotOf = mutation({
   internal: true,
-  args: { type: "object", required: ["id", "key"], properties: { id: { type: "string" }, key: { type: "string" } } },
+  args: { type: "object", required: ["id", "key"], properties: { id: { type: "string" }, key: { type: "string" }, folder: { type: "string" } } },
   handler: async (args, env: Env<"SHELL" | "FILES" | "BLOBS">) => {
-    await touch(env, args.id);
+    await touch(env, args.id, args.folder);
     return within(env, async (folder) => {
       const file = `${folder}/shot.png`;
       const done = await env.SHELL.run(`podman exec ${q(args.id)} import -window root png:- >${q(file)}`, { timeout: 30 });
       if (done.exit !== 0) throw new Error(`No screenshot: ${done.stderr.trim()}. It needs a display, as the image desktop has`);
       await env.BLOBS.put(args.key, (await env.FILES.read(file)).body);
       return {};
-    });
+    }, args.folder);
   },
 });
 
@@ -737,6 +738,7 @@ export const streamOf = mutation({
 interface Mach {
   readonly id: string;
   readonly name: string;
+  readonly folder?: string;
 }
 
 const said = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -750,7 +752,7 @@ function ask<T>(env: Env<"DEVICES">, machine: Mach, tool: string, args: JsonObje
 }
 
 type Servers = {
-  ready: (Mach & { sealingKey: string })[];
+  ready: (Mach & { sealingKey: string; folder: string })[];
   lacks: Record<string, string>;
   failed: Record<string, string>;
   off: Mach[];
@@ -768,12 +770,12 @@ async function machines(env: Env<"DEVICES">): Promise<Servers> {
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           const about = await Promise.race([
-            env.DEVICES.call<{ lacks: string | null; sealingKey: string }>(d.id, "about"),
+            env.DEVICES.call<{ lacks: string | null; sealingKey: string; folder: string }>(d.id, "about"),
             new Promise<never>((_, reject) => {
               timer = setTimeout(() => reject(new Error("its app didn't answer")), 5000);
             }),
           ]);
-          if (about.lacks === null) found.ready.push({ id: d.id, name: d.name, sealingKey: about.sealingKey });
+          if (about.lacks === null) found.ready.push({ id: d.id, name: d.name, sealingKey: about.sealingKey, folder: about.folder });
           else found.lacks[d.name] = about.lacks;
         } catch (e) {
           found.failed[d.name] = said(e);
@@ -906,7 +908,7 @@ function offline(env: Env<"DB">, whose: string | null, m: Servers) {
 async function container(env: Env<"DB" | "DEVICES" | "NETWORK">, whose: string | null, name: string) {
   const { shown, failed, m } = await mine(env, whose);
   const found = shown.find((c) => c.name === name);
-  if (found) return { c: found, machine: { id: found.machineId, name: found.machine } };
+  if (found) return { c: found, machine: { id: found.machineId, name: found.machine, folder: m.ready.find((x) => x.id === found.machineId)?.folder } };
   const off = offline(env, whose, m).find((c) => c.name === name);
   if (off) throw new RefusedError(`${name} is on ${off.machine}, which is off`);
   throw new RefusedError(`You have no container called ${name}${unanswered(failed)}${shown.length === 0 ? ". You have none" : `. The ones you have: ${shown.map((c) => c.name).join(", ")}`}`);
@@ -965,7 +967,7 @@ export const machinesList = query({
     const ready = await Promise.all(
       m.ready.map(async (machine) => {
         try {
-          const { progress } = await ask<{ progress: string | null }>(env, machine, "desktop", { made, start: false });
+          const { progress } = await ask<{ progress: string | null }>(env, machine, "desktop", { made, start: false, ...(machine.folder && { folder: machine.folder }) });
           return { machine: machine.name, on: true, desktop: progress };
         } catch (e) {
           return { machine: machine.name, on: true, failed: said(e).replace(`${machine.name}: `, "") };
@@ -1180,7 +1182,7 @@ async function buildDesktop(env: Env<"DEVICES">, ctx: { progress(message: string
   let said_: string | null = null;
   // The build runs on the machine on its own, and the outside world doesn't say when it ends: it's asked every two seconds.
   for (let first = true; ; first = false) {
-    const built = await ask<{ image: string | null; progress: string | null; error: string | null }>(env, machine, "desktop", { made, start: first });
+    const built = await ask<{ image: string | null; progress: string | null; error: string | null }>(env, machine, "desktop", { made, start: first, ...(machine.folder && { folder: machine.folder }) });
     if (built.image) return built.image;
     if (built.error) throw new Error(built.error);
     if (built.progress && built.progress !== said_) ctx.progress(`Building the desktop image on ${machine.name}: ${(said_ = built.progress)}`);
@@ -1319,7 +1321,7 @@ export const read_file = query({
     const { c, machine } = await container(env, ctx.subject, args.container);
     const key = `files/${crypto.randomUUID()}`;
     try {
-      const got = await ask<{ refused?: string; size?: number }>(env, machine, "readFile", { id: c.id, path: args.path, key, limit: 16 * 1024 * 1024 });
+      const got = await ask<{ refused?: string; size?: number }>(env, machine, "readFile", { id: c.id, path: args.path, key, limit: 16 * 1024 * 1024, ...(machine.folder && { folder: machine.folder }) });
       if (got.refused) throw new RefusedError(got.refused);
       const stored = await env.BLOBS.get(key);
       if (!stored) throw new Error("The file didn't arrive.");
@@ -1371,7 +1373,7 @@ export const write_file = mutation({
     const key = `files/${crypto.randomUUID()}`;
     try {
       await env.BLOBS.put(key, args.text !== undefined ? args.text : Uint8Array.from(atob(args.data!), (ch) => ch.charCodeAt(0)));
-      await ask(env, machine, "writeFile", { id: c.id, path: args.path, key });
+      await ask(env, machine, "writeFile", { id: c.id, path: args.path, key, ...(machine.folder && { folder: machine.folder }) });
       return { path: args.path };
     } finally {
       await env.BLOBS.delete(key);
@@ -1400,7 +1402,7 @@ export const upload = mutation({
   handler: async (args, env: Env<"DB" | "DEVICES" | "NETWORK">, ctx) => {
     if (onCloudflare(env, ctx.subject, args.container)) throw cloudCant("way to move a file of any size: `read_file` and `write_file` move up to 16 MB");
     const { c, machine } = await container(env, ctx.subject, args.container);
-    const got = await ask<{ refused?: string; size?: number }>(env, machine, "readFile", { id: c.id, path: args.path, key: args.key, limit: Number.MAX_SAFE_INTEGER });
+    const got = await ask<{ refused?: string; size?: number }>(env, machine, "readFile", { id: c.id, path: args.path, key: args.key, limit: Number.MAX_SAFE_INTEGER, ...(machine.folder && { folder: machine.folder }) });
     if (got.refused) throw new RefusedError(got.refused);
     return { path: args.path, size: got.size! };
   },
@@ -1414,7 +1416,7 @@ export const download = mutation({
   handler: async (args, env: Env<"DB" | "DEVICES" | "NETWORK">, ctx) => {
     if (onCloudflare(env, ctx.subject, args.container)) throw cloudCant("way to move a file of any size: `read_file` and `write_file` move up to 16 MB");
     const { c, machine } = await container(env, ctx.subject, args.container);
-    const wrote = await ask<{ size: number }>(env, machine, "writeFile", { id: c.id, path: args.path, key: args.key });
+    const wrote = await ask<{ size: number }>(env, machine, "writeFile", { id: c.id, path: args.path, key: args.key, ...(machine.folder && { folder: machine.folder }) });
     return { path: args.path, size: wrote.size };
   },
 });
@@ -1620,7 +1622,7 @@ export const screen = mutation({
 async function picture(env: Env<"DEVICES" | "BLOBS">, id: string, machine: Parameters<typeof ask>[1]) {
   const key = `shots/${crypto.randomUUID()}`;
   try {
-    await ask(env, machine, "screenshotOf", { id, key });
+    await ask(env, machine, "screenshotOf", { id, key, ...(machine.folder && { folder: machine.folder }) });
     const png = await env.BLOBS.get(key);
     if (!png) throw new Error("The screenshot didn't arrive.");
     return new Response(await png.arrayBuffer(), { headers: { "content-type": "image/png" } });
@@ -1692,7 +1694,7 @@ export const housekeeping = schedule({
   handler: async (env: Env<"DB" | "DEVICES" | "NETWORK">) => {
     await stopIdle(env);
     const made = await madeBy(env);
-    const built = await Promise.allSettled((await machines(env)).ready.map((machine) => ask(env, machine, "desktop", { made, start: true })));
+    const built = await Promise.allSettled((await machines(env)).ready.map((machine) => ask(env, machine, "desktop", { made, start: true, folder: machine.folder })));
     const failed = built.flatMap((b) => (b.status === "rejected" ? [said(b.reason)] : []));
     if (failed.length > 0) throw new Error(`The desktop image couldn't be built ahead: ${failed.join("; ")}`);
   },
