@@ -253,11 +253,15 @@ function asks(env: Env, id: string, a: Ask) {
 /** The sandboxes as another Worker of the network's edge asks them, bound to it by `edge.js` (`package.json`'s `bindings`): the edge
  * itself holds no signing key a server's ask is made with, and a binding is the only way to this entrypoint. */
 export class Sandboxes extends WorkerEntrypoint<Env> {
+  #named(id: string) {
+    return this.env.IMAGES ? `${id}-${this.env.IMAGES.Sandbox}` : id;
+  }
+
   /** What the sandbox `id` does for `what` (`state`, `start`, `ready`, `exec`, `wait`, `read`, `write`, `stop`, `remove`). A sandbox is named
    * by its image too, as a container Cloudflare is running keeps the image it started with when another is deployed: one with a new image
    * is a new sandbox, and the old one stops by itself, idle. */
   ask(id: string, what: string, a: Partial<Ask>) {
-    const all = asks(this.env, this.env.IMAGES ? `${id}-${this.env.IMAGES.Sandbox}` : id, a as Ask);
+    const all = asks(this.env, this.#named(id), a as Ask);
     if (!Object.hasOwn(all, what)) throw new Error(`A sandbox is asked ${Object.keys(all).join(", ")}, not ${what}`);
     return all[what as keyof typeof all]();
   }
@@ -268,7 +272,7 @@ export class Sandboxes extends WorkerEntrypoint<Env> {
     cmd: string[],
     options?: { cwd?: string; env?: Record<string, string>; stdin?: Uint8Array; size?: keyof typeof SIZES; idle?: number },
   ) {
-    return this.env.SANDBOX.getByName(id).output(cmd, options);
+    return this.env.SANDBOX.getByName(this.#named(id)).output(cmd, options);
   }
 }
 
