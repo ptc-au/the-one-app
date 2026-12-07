@@ -16,7 +16,6 @@ use std::io::{Read, Write};
 
 use anyhow::{Context, Result, bail};
 use futures_util::future::join_all;
-use futures_util::stream::{self, StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -24,8 +23,7 @@ use tokio::sync::watch;
 use crate::Client;
 
 impl Client {
-    /// Asks the server for `method`, which only reads, and keeps its answer. A list of files is answered once it's
-    /// whole (`keep_whole`). Where what's kept says its ETag (`_meta.etag`), it's asked with it (`ifNoneMatch`, as
+    /// Asks the server for `method`, which only reads, and keeps its answer. Where what's kept says its ETag (`_meta.etag`), it's asked with it (`ifNoneMatch`, as
     /// HTTP's `If-None-Match`), and a server that answers it isn't modified is answered with what's kept: a `one`
     /// command asked for the whole of PTC's tools each time it ran, 780 KB, a second over a relay. Asked in the
     /// `background` (`rpc::background`) where nobody asks it right then, as what a server said changed, which neither
@@ -43,83 +41,24 @@ impl Client {
         if let Some(kept) = kept.filter(|_| response["_meta"]["notModified"] == true) {
             return Ok(kept);
         }
-        if method == "resources/list" {
-            return Ok(self.keep_whole(params, response).await);
-        }
         self.keep(method, params, &response)?;
         Ok(response)
     }
 
-    /// A list of files a server gave, as a page loads its files from it: each version's files (`ui://<app>/<code>/…`,
-    /// which never change) are kept first, so a page and everything it loads are one version's, all here, as a CDN's
-    /// hashed assets are, whatever the server keeps after. A server keeps only the last few versions' files, and one
-    /// still moving to the latest may list a version whose files are gone: a list whose files couldn't all be kept
-    /// isn't taken, and the one kept before it is answered, whose files all are, while Telemetry hears why. With none
-    /// kept yet, as on a first start, it's answered at once and kept once it's whole, as its files are fetched anyway.
-    /// It's boxed, as asking a server may ask for its list of tools again (`fresh`), which this is in.
-    fn keep_whole(&self, params: &Value, listed: Value) -> futures_util::future::BoxFuture<'static, Value> {
-        let Some(client) = self.me.upgrade() else { return Box::pin(async { listed }) };
-        let kept = client.cached("resources/list", params);
-        let runtime = self.runtime.clone();
-        let keeping = {
-            let (params, listed) = (params.clone(), listed.clone());
-            async move {
-                let files = listed["resources"].as_array().into_iter().flatten().filter_map(|resource| resource["uri"].as_str());
-                // Each read as a page asks it, for whoever the list is for (`_meta.subject`), so it's what it finds.
-                let reads = files.filter(|uri| uri.starts_with("ui://")).map(|uri| {
-                    let mut read = params.clone();
-                    read["uri"] = json!(uri);
-                    read
-                });
-                let missing: Vec<Value> = reads.filter(|read| !client.cache_file("resources/read", read).exists()).collect();
-                // What's in each file, by its SHA-256, where the server says: one kept from a version before is kept
-                // for this one from that, not read again, as a CDN's content-addressed assets are.
-                let hashes: HashMap<String, String> = listed["resources"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|resource| Some((resource["uri"].as_str()?.to_owned(), resource["_meta"]["sha256"].as_str()?.to_owned())))
-                    .filter(|(_, hash)| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-                    .collect();
-                let fetch = |read: Value| {
-                    let client = client.clone();
-                    let hash = read["uri"].as_str().and_then(|uri| hashes.get(uri)).cloned();
-                    async move {
-                        let uri = read["uri"].clone();
-                        let kept = hash.as_deref().and_then(|hash| used(&client.home.join("cache").join("sha256").join(hash)));
-                        if let Some(content) = kept.and_then(|kept| serde_json::from_slice::<Value>(&kept).ok()) {
-                            let mut content = content;
-                            content["uri"] = uri;
-                            return client.keep("resources/read", &read, &json!({"contents": [content]}));
-                        }
-                        let response = client.request("resources/read", read.clone()).await?;
-                        if let Some(hash) = &hash {
-                            let mut content = response["contents"][0].clone();
-                            if let Some(content) = content.as_object_mut() {
-                                content.remove("uri");
-                            }
-                            keep_file(&client.home.join("cache").join("sha256").join(hash), content.to_string().as_bytes())?;
-                        }
-                        client.keep("resources/read", &read, &response)
-                    }
-                };
-                let whole = stream::iter(missing).map(fetch).buffer_unordered(8).try_collect::<Vec<_>>().await;
-                let whole = whole.and_then(|_| client.keep("resources/list", &params, &listed));
-                if let Err(error) = &whole {
-                    client.report(json!({"name": "one.client.cache", "error": format!("{error:#}")}));
-                }
-                whole.is_ok()
-            }
-        };
-        Box::pin(async move {
-            match kept {
-                Some(kept) => if keeping.await { listed } else { kept },
-                None => {
-                    runtime.spawn(keeping);
-                    listed
-                }
-            }
-        })
+    /// An app's file, `ui://<app>/<version>/<path>`, read over plain HTTP (`Client::fetched`) and kept as it was
+    /// answered, with its type: its address names what's in it (a version's code, or an icon's SHA-256), so it never
+    /// changes, and it's read from here for good, as a CDN's hashed assets are, with no server up. Kept as whoever
+    /// asked it, as every answer is.
+    pub async fn resource(&self, uri: &str, subject: Option<&str>) -> Result<(String, Vec<u8>)> {
+        let file = self.cache_file("resource", &json!(uri));
+        if let Some(kept) = used(&file)
+            && let Some(at) = kept.iter().position(|&byte| byte == b'\n')
+        {
+            return Ok((String::from_utf8_lossy(&kept[..at]).into_owned(), kept[at + 1..].to_vec()));
+        }
+        let (kind, bytes) = self.fetched(uri, subject).await?;
+        keep_file(&file, &[kind.as_bytes(), b"\n", &bytes].concat())?;
+        Ok((kind, bytes))
     }
 
     /// Keeps `answer` as what `method` was last answered with. A tool's error isn't kept, as HTTP's `stale-if-error`
@@ -143,11 +82,6 @@ impl Client {
     /// What a server last answered `method` with.
     pub fn cached(&self, method: &str, params: &Value) -> Option<Value> {
         serde_json::from_slice(&used(&self.cache_file(method, params))?).ok()
-    }
-
-    /// Checks whether a cached response file exists on disk without reading or parsing it.
-    pub fn has_cached(&self, method: &str, params: &Value) -> bool {
-        self.cache_file(method, params).exists()
     }
 
     fn cache_file(&self, method: &str, params: &Value) -> PathBuf {

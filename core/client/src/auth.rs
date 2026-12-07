@@ -599,6 +599,42 @@ impl Client {
         Ok(serde_json::to_vec(&response)?)
     }
 
+    /// An app's file, `ui://<app>/<version>/<path>`, as the edge serves it over plain HTTP (`/resources/…`), signed by this
+    /// device's key as every ask of the edge is: its type and its bytes. `subject` is the group or network it's read for.
+    pub(crate) async fn fetched(&self, uri: &str, subject: Option<&str>) -> Result<(String, Vec<u8>)> {
+        let address = self.address.as_deref().ok_or_else(|| anyhow::Error::from(crate::rpc::unanswered()))?;
+        let mut url: reqwest::Url = address.parse().with_context(|| format!("{address} isn't an address"))?;
+        let path = uri.strip_prefix("ui://").with_context(|| format!("{uri} isn't an app's file"))?;
+        url.path_segments_mut().map_err(|()| anyhow::anyhow!("{address} isn't an address"))?.pop_if_empty().push("resources").extend(path.split('/'));
+        if let Some(subject) = subject {
+            url.query_pairs_mut().append_pair("subject", subject);
+        }
+        let network = Network { address: url.origin().ascii_serialization(), token: String::new() };
+        let mut again = true;
+        loop {
+            let mut ask = web()?.get(url.clone());
+            for (name, value) in network.signed(&self.key, url.path(), "")? {
+                ask = ask.header(name, value);
+            }
+            let sent = ask.send().await.map_err(|_| crate::rpc::unanswered())?;
+            let status = sent.status();
+            let date = sent.headers().get(reqwest::header::DATE).and_then(|date| httpdate::parse_http_date(date.to_str().ok()?).ok());
+            let kind = sent.headers().get(reqwest::header::CONTENT_TYPE).and_then(|kind| kind.to_str().ok()).unwrap_or_default().to_owned();
+            let bytes = sent.bytes().await?;
+            if status.is_success() {
+                return Ok((kind, bytes.to_vec()));
+            }
+            let problem: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            // As `ask` is, signed again by the edge's clock if it refuses this device's.
+            if let Some(edge) = date.filter(|_| again && problem["code"] == "RequestTimeTooSkewed") {
+                SKEW.store(millis(edge)? + 500 - millis(SystemTime::now())?, Ordering::Relaxed);
+                again = false;
+                continue;
+            }
+            bail!("{}", problem["detail"].as_str().unwrap_or("the edge refused"));
+        }
+    }
+
     /// Signs this device out, as its person does once they've removed it from their devices: what it kept of
     /// theirs goes now, as it would for someone else signing in on it, and it opens again as a device that isn't in.
     pub async fn sign_out(&self) -> Result<()> {

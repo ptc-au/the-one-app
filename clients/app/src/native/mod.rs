@@ -189,7 +189,7 @@ async fn listing(entrypoint: &str, subject: Option<&str>) -> anyhow::Result<Opti
     }
     let app = entrypoint.split('/').next().unwrap_or_default();
     if let Ok(views) = crate::views() {
-        views.prefetch(&listed, app, subject);
+        views.prefetch(&listed, Some(app), subject);
     }
     Ok(Some(resource.clone()))
 }
@@ -1099,7 +1099,7 @@ pub(crate) async fn warm(link: String, subject: Option<String>) {
     let Ok(listed) = crate::apps(subject.clone()).await else { return };
     let app = entrypoint.split('/').next().unwrap_or_default();
     if let Ok(views) = crate::views() {
-        views.prefetch(&listed, app, subject.as_deref());
+        views.prefetch(&listed, Some(app), subject.as_deref());
     }
 }
 

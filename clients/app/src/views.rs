@@ -6,13 +6,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use ::client::{Changed, Client, Subscription};
-use data_encoding::BASE64;
 use serde_json::{Value, json};
 use url::Url;
 
 use crate::{app, spawn, views};
 
-/// In-flight `resources/read` fetches keyed by `<subject>|<uri>` so concurrent reads share one network call.
+/// In-flight reads of an app's file keyed by `<subject>|<uri>`, so concurrent reads share one network call.
 type InFlightReads = HashMap<String, tokio::sync::watch::Receiver<Option<Result<(String, Vec<u8>), String>>>>;
 
 /// The views in the window, by name: the window's own page (`client`) and each app that's open.
@@ -21,7 +20,7 @@ pub(crate) struct Views {
     pub(crate) subscriptions: Mutex<HashMap<String, Arc<Subscription>>>,
     /// The files each open app's page has loaded, by the app's name.
     pub(crate) loaded: Mutex<HashMap<String, HashSet<String>>>,
-    /// Deduplicates concurrent uncached `resources/read` fetches (e.g. parallel prefetch + QuickJS module import).
+    /// Deduplicates concurrent uncached reads of an app's file (e.g. parallel prefetch + QuickJS module import).
     pub(crate) reading: Mutex<InFlightReads>,
     /// In-memory display names keyed by `<subject>|<entrypoint>`, populated whenever `listed()` returns.
     pub(crate) titles: Mutex<HashMap<String, String>>,
@@ -49,12 +48,13 @@ impl Views {
             let view = view.to_owned();
             Subscription::new(self.client.clone(), move || {
                 app().shell.emit("changed", json!(view));
-                // The client's list of files is taken once a new version's files are all kept (`keep_whole`): the open
-                // apps it no longer names load again then, on it.
+                // The open apps the client's list no longer names load again, on it, and what it lists is kept in the
+                // background, so the apps open with no server up.
                 if view == "client" {
                     spawn(async {
                         let Ok(views) = views() else { return };
                         let Ok(listed) = views.listed(None).await else { return };
+                        views.prefetch(&listed, None, None);
                         let outdated = views.outdated(None, &listed);
                         if !outdated.is_empty() {
                             eprintln!("{outdated:?} were loaded against a version this client no longer lists");
@@ -205,13 +205,8 @@ impl Views {
         self.titles.lock().expect("no view panics").get(&format!("{}|{entrypoint}", subject.unwrap_or_default())).cloned()
     }
 
-    /// Reads a resource from disk cache if present, otherwise fetches it once across concurrent callers.
+    /// Reads an app's file from what this client keeps of it, or over HTTP once across concurrent callers (`Client::resource`).
     pub(crate) async fn read(&self, resource: &str, subject: Option<&str>) -> anyhow::Result<(String, Vec<u8>)> {
-        let mut request = listing(subject);
-        request["uri"] = json!(resource);
-        if let Some(read) = self.client.cached("resources/read", &request) {
-            return decode_resource(&read);
-        }
         let key = format!("{}|{resource}", subject.unwrap_or_default());
         let asker = {
             let mut reading = self.reading.lock().expect("no view panics");
@@ -226,7 +221,7 @@ impl Views {
         };
         match asker {
             Ok(tx) => {
-                let fetched = self.client.fresh("resources/read", &request, false).await.and_then(|read| decode_resource(&read));
+                let fetched = self.client.resource(resource, subject).await;
                 self.reading.lock().expect("no view panics").remove(&key);
                 let _ = tx.send(Some(fetched.as_ref().map(Clone::clone).map_err(|error| format!("{error:#}"))));
                 fetched
@@ -235,24 +230,24 @@ impl Views {
                 match rx.wait_for(Option::is_some).await.ok().and_then(|value| value.clone()) {
                     Some(Ok(file)) => Ok(file),
                     Some(Err(error)) => Err(anyhow::anyhow!("{error}")),
-                    None => self.client.fresh("resources/read", &request, false).await.and_then(|read| decode_resource(&read)),
+                    None => self.client.resource(resource, subject).await,
                 }
             }
         }
     }
 
-    /// Prefetches all uncached files for `app` and the shared `ui` library listed in `listed` concurrently so module
-    /// imports and style tables hit cache or join an already-in-flight fetch instead of serializing network calls.
-    pub(crate) fn prefetch(&self, listed: &Value, app: &str, subject: Option<&str>) {
-        let app_prefix = format!("ui://{app}/");
+    /// Reads the files listed in `listed` of `app` and the shared `ui` library, or of every app where there's none,
+    /// concurrently, so module imports and style tables hit what's kept or join a read in flight instead of
+    /// serializing network calls. A file a client has kept is read from disk, and nothing is asked of the network.
+    pub(crate) fn prefetch(&self, listed: &Value, app: Option<&str>, subject: Option<&str>) {
+        let app_prefix = app.map(|app| format!("ui://{app}/"));
+        let wanted = |uri: &str| app_prefix.as_ref().is_none_or(|prefix| uri.starts_with(prefix) || uri.starts_with("ui://ui/")) && uri.starts_with("ui://");
         let mut uris: Vec<String> = Vec::new();
         for resource in listed["resources"].as_array().into_iter().flatten() {
-            let Some(uri) = resource["uri"].as_str() else { continue };
-            if uri.starts_with(&app_prefix) || uri.starts_with("ui://ui/") {
-                uris.push(uri.to_owned());
-                if let Some(icon) = resource["icons"][0]["src"].as_str().filter(|src| src.starts_with("ui://")) {
-                    uris.push(icon.to_owned());
-                }
+            let Some(uri) = resource["uri"].as_str().filter(|uri| wanted(uri)) else { continue };
+            uris.push(uri.to_owned());
+            if let Some(icon) = resource["icons"][0]["src"].as_str().filter(|src| src.starts_with("ui://")) {
+                uris.push(icon.to_owned());
             }
         }
         if uris.is_empty() {
@@ -263,11 +258,6 @@ impl Views {
             let Ok(views) = views() else { return };
             let mut tasks = tokio::task::JoinSet::new();
             for uri in uris {
-                let mut req = listing(subject.as_deref());
-                req["uri"] = json!(uri);
-                if views.client.has_cached("resources/read", &req) {
-                    continue;
-                }
                 while tasks.len() >= 16 {
                     let _ = tasks.join_next().await;
                 }
@@ -404,16 +394,6 @@ fn resources(listed: &Value) -> impl Iterator<Item = &str> {
 fn runs<'a>(app: &'a str, files: &'a HashSet<String>) -> impl Iterator<Item = (&'a str, &'a str, &'a str)> {
     let own = app.split('.').next().unwrap_or(app);
     files.iter().filter_map(|file| Some((file.as_str(), parts(file)?))).filter(move |(_, (name, ..))| [own, "ui"].contains(name)).map(|(file, (name, code, _))| (file, name, code))
-}
-
-/// Decodes an MCP `resources/read` response into `(mime_type, bytes)`.
-fn decode_resource(read: &Value) -> anyhow::Result<(String, Vec<u8>)> {
-    let file = &read["contents"][0];
-    let kind = file["mimeType"].as_str().unwrap_or_default().to_owned();
-    match file["blob"].as_str() {
-        Some(blob) => Ok((kind, BASE64.decode(blob.as_bytes())?)),
-        None => Ok((kind, file["text"].as_str().unwrap_or_default().as_bytes().to_vec())),
-    }
 }
 
 /// An app's file by its address, `ui://<app>/<code>/<path>`: its app, the version's code, and its path.
