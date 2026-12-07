@@ -68,6 +68,4 @@ opens an artifact's keys, so an app's database can't be encrypted (`encrypted` i
   comes with their signature, which a device checks before it encrypts to them. The app, `one` and an agent's MCP on a
   device all encrypt it before it's sent. So no hook, log or other server reads it. What arrives as it was typed is
   refused.
-- An app answers the hook `encryption.artifacts` with the names of the artifacts it keeps encrypted for whoever it's
-  asked for, so the passkey that first makes someone's key hands those to the edge too, before the app has used them.
 - Never answer with what's encrypted, throw it or log it: a tool's answer goes to agents and into what clients keep.

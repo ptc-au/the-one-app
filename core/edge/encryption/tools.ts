@@ -32,16 +32,12 @@ export interface Deps {
   transaction<T>(work: (sql: Sql) => T): T;
   /** The network's edge key and its signed X-Wing key, or `null` where it has none. */
   edge(): Promise<{ key: string; x_wing: string } | null>;
-  /** What the network's servers are called, by key, for each of `keys`. */
-  names(keys: string[]): Promise<Record<string, string | null>>;
   /** What `artifact`'s owner last chose, and the tag it was read at, or `null` before any choice. */
   chosen(artifact: string): Promise<{ chosen: Chosen; tag: string } | null>;
   /** Keeps `choice` over the one it was made from, as one write on a condition (`false` where another got there first). */
   keep(artifact: string, tag: string | null, choice: Chosen): Promise<boolean>;
   /** Whether the person who made the call owns `subject`, a group or the network, as the server's permissions say. */
   owns(subject: string): Promise<boolean>;
-  /** What every app that hears `hook` gives. */
-  collect(hook: string): Promise<Record<string, unknown>>;
   /** Says in the network's telemetry. */
   said(name: string, attributes: Record<string, unknown>): void;
   /** Wraps the edge root secret to the network's recovery X-Wing key and stores the backup in R2 (`network` subject only). */
@@ -141,29 +137,28 @@ function parseChoice(given: any): { artifact: string; was: number; choice: Chose
   return { artifact, was, choice: { epoch, slots, signature, signer } };
 }
 
-type Machines = { edge: { key: string; x_wing: string } | null; called: Record<string, string | null> };
+type Machines = { edge: { key: string; x_wing: string } | null };
 
 const holders = (machines: Machines) => (machines.edge ? [machines.edge.key] : []);
 
 function machineNames(machines: Machines, keys: string[]) {
   return keys.map((key) => {
     const isEdge = machines.edge?.key === key;
-    return { key, name: machines.called[key] ?? (isEdge ? "The network's edge" : null), x_wing: isEdge ? machines.edge!.x_wing : null };
+    return { key, name: isEdge ? "The network's edge" : null, x_wing: isEdge ? machines.edge!.x_wing : null };
   });
 }
 
-const machineSaid = (machines: Machines, key: string) => machines.called[key] ?? key.slice(0, 8);
+const machineSaid = (machines: Machines, key: string) => (machines.edge?.key === key ? "The network's edge" : key.slice(0, 8));
 
-async function machinesOf(deps: Deps, held: string[]): Promise<Machines> {
-  const edge = await deps.edge();
-  return { edge, called: await deps.names([...new Set([...held, ...(edge ? [edge.key] : [])])]) };
+async function machinesOf(deps: Deps): Promise<Machines> {
+  return { edge: await deps.edge() };
 }
 
 /** Each of `names`' standing: which machines hold its key, which should and don't, which do and shouldn't. */
 async function standings(deps: Deps, owner: string, keyedOwner: string, names: string[]) {
   const chosen = new Map<string, Chosen | null>();
   for (const name of new Set(names)) chosen.set(name, (await deps.chosen(name))?.chosen ?? null);
-  const machines = await machinesOf(deps, [...chosen.values()].flatMap((c) => Object.keys(c?.slots ?? {})));
+  const machines = await machinesOf(deps);
   const keys = holders(machines);
   const out = [];
   for (const [name, found] of chosen) {
@@ -182,15 +177,6 @@ async function standings(deps: Deps, owner: string, keyedOwner: string, names: s
       extra: machineNames(machines, extra),
       problems,
     });
-  }
-  return out;
-}
-
-/** Every artifact of `owner` an app says it encrypts, beside their Vault's items. */
-async function artifactsOf(deps: Deps, owner: string): Promise<string[]> {
-  const out = [`${owner}/made/vault/items`];
-  for (const value of Object.values(await deps.collect("encryption.artifacts"))) {
-    for (const name of Array.isArray(value) ? value : [value]) if (typeof name === "string" && ownerOf(name) === owner) out.push(name);
   }
   return out;
 }
@@ -223,7 +209,7 @@ async function key(deps: Deps, call: Call) {
       listed: rows(sql, "select artifact from encrypted").map((r) => r.artifact as string),
     };
   });
-  const access = await standings(deps, subject, known.keyedOwner, [...known.listed, ...(await artifactsOf(deps, subject))]);
+  const access = await standings(deps, subject, known.keyedOwner, [...new Set([...known.listed, `${subject}/made/vault/items`])]);
   return {
     owner: known.keyedOwner,
     device,
@@ -244,7 +230,7 @@ async function unlockedOn(deps: Deps, call: Call) {
   if (ownerOf(artifact) !== subject) throw refused(`${artifact} isn't ${subject}'s`);
   const keyedOwner = deps.transaction((sql) => keyedIn(sql, subject));
   const found = (await deps.chosen(artifact))?.chosen ?? null;
-  const machines = await machinesOf(deps, []);
+  const machines = await machinesOf(deps);
   const out: Record<string, unknown> = {
     artifact: keyedName(artifact, subject, keyedOwner),
     epoch: found?.epoch ?? 0,

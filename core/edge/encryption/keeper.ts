@@ -51,21 +51,12 @@ export class Encryption extends DurableObject<Env> {
         const found = (await env.WHO?.machine?.()) as { edge?: string; x_wing?: string } | undefined;
         return found?.edge && found.x_wing ? { key: found.edge, x_wing: found.x_wing } : null;
       },
-      names: async (keys) => {
-        const out: Record<string, string | null> = {};
-        for (const key of keys) {
-          const read = await readBlob(env, `servers/${key}/name`);
-          out[key] = read ? (JSON.parse(read.text) as string | null) : null;
-        }
-        return out;
-      },
       chosen: async (artifact) => {
         const read = await readBlob(env, `${artifact}/keys/chosen`).catch(() => null);
         return read ? { chosen: JSON.parse(read.text) as Chosen, tag: read.tag } : null;
       },
       keep: (artifact, tag, choice) => writeBlob(env, `${artifact}/keys/chosen`, JSON.stringify(choice), tag),
       owns: async (of) => (await platform("owns", { subject: of })) === true,
-      collect: async (hook) => ((await platform("hooks.collect", { hook, about: {} })) ?? {}) as Record<string, unknown>,
       said: (name, attributes) => console.log(JSON.stringify({ telemetry: { name, attributes } })),
       backupEdgeSecret: async (xWing, signer, check) => {
         if (!env.WHO?.wrapEdgeSecret) throw new Error("Sign-In Worker does not support wrapEdgeSecret yet.");

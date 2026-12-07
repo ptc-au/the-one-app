@@ -730,7 +730,8 @@ async function snapshotTool(env: Env, args: Json, who: Principal, restore: boole
       if (at <= 0) continue;
       const actor = stripped.slice(0, at);
       if (isSvc) {
-        if (name === "encryption" || name === "vault" || actor === "network") found.add(actor);
+        // Only an owner has a service's database; `schedules/own/…` is what the old servers' timers left in the bucket.
+        if (actor === "network" || /^(users|groups)\/[^/]+$/.test(actor)) found.add(actor);
       } else if (actor !== "schedules") {
         found.add(actor);
       }
