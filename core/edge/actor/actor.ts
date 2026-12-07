@@ -13,7 +13,7 @@ import { forward } from "../origin.ts";
 import { getKept, putKept } from "../network.ts";
 import { build, listing, modules as moduled, ownerOf } from "../deploy/code.ts";
 import FACET from "./facet.dynamic.js";
-import { takeMove } from "./move.js";
+import { dumpMove, takeMove } from "./move.js";
 import MOVE from "./move.js" with { type: "text" };
 import { Events, Failed, type Who } from "../events/events.ts";
 // The `one` package, the same as the server's runtime gives an app (`one.js`).
@@ -156,12 +156,24 @@ export class AppActor extends DurableObject<Env> {
    * the snapshot back in its place.
    */
   async move(call: Move): Promise<Record<string, unknown>> {
-    if (call.name.startsWith("events/")) return takeMove(this.ctx.storage, call.message);
+    if (call.name.startsWith("events/")) {
+      // Its database is the object's own: dumped and taken in as a facet's, but its alarm is the events', not the snapshot's.
+      const storage = this.ctx.storage;
+      if (call.message.op === "snapshot") return this.#snapshot(call, async () => dumpMove(storage, await storage.getAlarm()));
+      if (call.message.op === "restore") return this.#restore(call, (message) => takeMove(storage, message));
+      return takeMove(storage, call.message);
+    }
     await this.#remember(call);
     const whose = { app: call.app, subject: call.subject, actor: null };
-    if (call.message.op === "snapshot") return this.#snapshot(this.#actor!);
-    if (call.message.op === "restore") return this.#restore(this.#actor!);
-    const moved = await this.#facet(call.app, call.code, whose).move(call.message, new Alarm(this.#timers));
+    const alarm = new Alarm(this.#timers);
+    if (call.message.op === "snapshot") return this.#snapshot(this.#actor!, () => this.#facet(call.app, call.code, whose).dump(alarm));
+    if (call.message.op === "restore") {
+      const restored = await this.#restore(this.#actor!, (message) => this.#facet(call.app, call.code, whose).move(message, alarm));
+      this.#running = undefined;
+      this.ctx.facets.abort(FACET_NAME, new Error(`${call.app}'s data restored`));
+      return restored;
+    }
+    const moved = await this.#facet(call.app, call.code, whose).move(call.message, alarm);
     // What came in is what's to be snapshotted, and its migrations are for the next start of the facet to run.
     if (call.message.op === "finish" && moved.ok === true) {
       this.#running = undefined;
@@ -244,7 +256,7 @@ export class AppActor extends DurableObject<Env> {
     if (snapshot !== undefined && snapshot <= Date.now()) {
       // Cleared first, so a write while it's made is snapshotted after.
       await this.ctx.storage.delete("snapshot");
-      await this.#snapshot(actor).catch(async (error) => {
+      await this.#snapshot(actor, () => this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers))).catch(async (error) => {
         await this.ctx.storage.put("snapshot", snapshot);
         throw error;
       });
@@ -253,8 +265,8 @@ export class AppActor extends DurableObject<Env> {
   }
 
   /** Keeps the Actor's database in the bucket, in place of its last snapshot. */
-  async #snapshot(actor: Kept): Promise<Record<string, unknown>> {
-    const { manifest, messages } = await this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null }).dump(new Alarm(this.#timers));
+  async #snapshot(actor: Kept, dump: () => Promise<{ manifest: unknown; messages: unknown[] }>): Promise<Record<string, unknown>> {
+    const { manifest, messages } = await dump();
     const at = Date.now();
     const kept = await new Response(new Blob([JSON.stringify({ v: 1, at, manifest, messages })]).stream().pipeThrough(new CompressionStream("gzip"))).arrayBuffer();
     const key = snapshotKey(actor);
@@ -263,7 +275,7 @@ export class AppActor extends DurableObject<Env> {
   }
 
   /** Puts the Actor's last snapshot back in the database's place, as a move in does, checked row by row. */
-  async #restore(actor: Kept): Promise<Record<string, unknown>> {
+  async #restore(actor: Kept, take: (message: unknown) => Promise<Record<string, unknown>>): Promise<Record<string, unknown>> {
     const key = snapshotKey(actor);
     const kept = await getKept(this.env, key);
     if (kept === null) throw new Error(`there's no snapshot of ${actor.app}'s ${actor.name} at ${key}`);
@@ -272,16 +284,12 @@ export class AppActor extends DurableObject<Env> {
       manifest: unknown;
       messages: unknown[];
     };
-    const facet = this.#facet(actor.app, actor.code, { app: actor.app, subject: actor.subject, actor: null });
-    const alarm = new Alarm(this.#timers);
     // Every restore is a move of its own, so a second isn't taken for the first.
     const from = `${key}@${at}:${Date.now()}`;
-    await facet.move({ op: "begin", from, manifest }, alarm);
-    for (const message of messages) await facet.move({ op: "rows", from, message }, alarm);
-    const finished = await facet.move({ op: "finish", from }, alarm);
+    await take({ op: "begin", from, manifest });
+    for (const message of messages) await take({ op: "rows", from, message });
+    const finished = await take({ op: "finish", from });
     if (finished.ok !== true) throw new Error(`${actor.app}'s snapshot doesn't match what was restored: ${JSON.stringify(finished)}`);
-    this.#running = undefined;
-    this.ctx.facets.abort(FACET_NAME, new Error(`${actor.app}'s data restored`));
     return { key, at, restored: true, found: finished.found };
   }
 

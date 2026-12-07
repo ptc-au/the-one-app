@@ -2,8 +2,12 @@
 // `{ type: "text" }`, by `actor.ts`, which gives it to an Actor's Dynamic Worker as a module (the default). Each use
 // types as its own.
 export function takeMove(
-  storage: { sql: SqlStorage; transactionSync<T>(closure: () => T): T; setAlarm(at: number): unknown },
+  storage: { sql: SqlStorage; transactionSync<T>(closure: () => T): T; setAlarm(at: number): unknown; deleteAlarm(): unknown },
   message: unknown,
 ): Promise<Record<string, unknown>>;
+export function dumpMove(
+  storage: { sql: SqlStorage },
+  alarm: number | null,
+): Promise<{ manifest: unknown; messages: unknown[] }>;
 declare const text: string;
 export default text;

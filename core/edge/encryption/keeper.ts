@@ -78,7 +78,7 @@ export class Encryption extends DurableObject<Env> {
   /** A message of a move of this owner's database from the bucket (`apps_move_data`), which is taken in as an Actor's is (`actor/move.js`). */
   async move(message: unknown): Promise<Record<string, unknown>> {
     const { storage } = this.ctx;
-    return takeMove({ sql: storage.sql, transactionSync: (closure) => storage.transactionSync(closure), setAlarm: (at) => storage.setAlarm(at) }, message);
+    return takeMove({ sql: storage.sql, transactionSync: (closure) => storage.transactionSync(closure), setAlarm: (at) => storage.setAlarm(at), deleteAlarm: () => storage.deleteAlarm() }, message);
   }
 }
 
