@@ -198,6 +198,12 @@ async function zoneOf(api: Cloudflare, at: URL) {
   return zone;
 }
 
+/** The name of the network's bucket, which is the last part of its S3 address. */
+function bucketName(deploy: Deploy) {
+  if (!deploy.bucket) throw new Error("The deploy wasn't given the network's bucket, which its edge binds");
+  return new URL(deploy.bucket).pathname.slice(1);
+}
+
 /** A Workflow as a Worker's config names it, which a binding to it doesn't make. */
 export interface Workflow {
   name: string;
@@ -319,6 +325,9 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
       ...(config.images ? [{ name: config.images.binding, type: "images" }] : []),
       ...(config.version_metadata ? [{ name: config.version_metadata.binding, type: "version_metadata" }] : []),
       ...(config.assets?.binding ? [{ name: config.assets.binding, type: "assets" }] : []),
+      // The network's bucket, named in the S3 address the edge is deployed with (`BUCKET`), which one network's bucket
+      // differs from another's.
+      ...(config.r2_buckets ?? []).map(({ binding }: { binding: string }) => ({ name: binding, type: "r2_bucket", bucket_name: bucketName(deploy) })),
       ...(config.worker_loaders ?? []).map(({ binding }: { binding: string }) => ({ name: binding, type: "worker_loader" })),
       ...(config.artifacts ?? []).map(({ binding, namespace }: { binding: string; namespace: string }) => ({ name: binding, type: "artifacts", namespace })),
     ],
@@ -359,7 +368,7 @@ async function uploaded(deploy: Deploy, api: Cloudflare, plan: Plan, worker: Bui
 }
 
 /** The config keys this deploys, which are all a Worker of the edge has: one with more is refused rather than deployed without it. */
-const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "d1_databases", "pipelines", "images", "version_metadata", "assets", "containers", "exports", "worker_loaders", "artifacts"]);
+const KNOWN = new Set(["name", "main", "base_dir", "no_bundle", "find_additional_modules", "rules", "compatibility_date", "compatibility_flags", "workers_dev", "triggers", "observability", "logpush", "limits", "vars", "secrets", "durable_objects", "migrations", "services", "workflows", "d1_databases", "pipelines", "images", "version_metadata", "assets", "containers", "exports", "worker_loaders", "artifacts", "r2_buckets"]);
 function checkConfig(name: string, config: Record<string, unknown>) {
   const unknown = Object.keys(config).filter((key) => !KNOWN.has(key));
   if (unknown.length) throw new Error(`${name}'s config has ${unknown.join(", ")}, which the deploy doesn't upload: add it to \`deployer/deploy.ts\``);
