@@ -156,31 +156,21 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
             heard = frames.next() => match heard.inspect(|frame| if frame.is_ok() { heard_at = tokio::time::Instant::now() }) {
                 Some(Ok(Message::Text(text))) => {
                     let Ok(said) = serde_json::from_str::<Value>(&text) else { continue };
-                    // On-demand iroh peer wake: ensure our iroh endpoint is open and reply with its live address.
-                    if let Some(peer_id) = said["peer"].as_u64() {
+                    // Signed member list & revocation push from the edge (sent on connect and on every access change).
+                    let members = said.get("members").filter(|v| v.is_object()).cloned();
+                    let access = said.get("access").and_then(Value::as_object);
+                    if members.is_some() || access.is_some() {
+                        let revoked: Vec<String> = access
+                            .and_then(|a| a.get("revoked"))
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect();
                         let client = client.clone();
-                        let out = out.clone();
                         tokio::spawn(async move {
-                            let addr = client.peer.peer_addr(&client).await.ok();
-                            let _ = out.send(Message::text(json!({"peer": peer_id, "addr": addr}).to_string()));
+                            client.apply_access_push(members, revoked).await;
                         });
-                        continue;
-                    }
-                    // Global R2 access stamp / revocation push from the edge.
-                    if let Some(access) = said.get("access").and_then(Value::as_object) {
-                        if let Some(stamp) = access.get("stamp").and_then(Value::as_str).map(str::to_owned) {
-                            let revoked: Vec<String> = access
-                                .get("revoked")
-                                .and_then(Value::as_array)
-                                .into_iter()
-                                .flatten()
-                                .filter_map(|v| v.as_str().map(str::to_owned))
-                                .collect();
-                            let client = client.clone();
-                            tokio::spawn(async move {
-                                client.invalidate_access(stamp, revoked).await;
-                            });
-                        }
                         continue;
                     }
                     let Some(id) = said["id"].as_u64() else { continue };
@@ -214,6 +204,8 @@ async fn hold(client: &Arc<Client>) -> Result<Ended> {
         }
     };
     writer.abort();
+    // Mark link unsynced so any incoming peer call refreshes the signed member list from the edge before answering.
+    client.peer.on_link_disconnected();
     // What the edge was still waiting for isn't done: it knows once the socket's gone.
     for (_, call) in running.lock().expect("no call panics").drain() {
         call.abort();

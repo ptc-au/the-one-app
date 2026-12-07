@@ -75,9 +75,9 @@ pub const ASSUMPTIONS: &[Assumption] = &[
     },
     Assumption {
         id: "r2-access-stamp-strong-consistency",
-        says: "Cloudflare R2 provides strong read-after-write consistency for object PUT and HEAD operations, so reading `network/access-stamp` after `Network.accessChanged` writes it observes the new ETag immediately across all isolates and `/relay/stamp`.",
+        says: "Cloudflare R2 provides strong read-after-write consistency for object PUT and HEAD operations, so reading `network/access-stamp` after `Network.accessChanged` writes it observes the new ETag immediately across all isolates and `/relay/members`.",
         doc: "https://developers.cloudflare.com/r2/reference/consistency/",
-        rules_out: "a revoked device reusing a previously minted peer grant after the edge bumped the access stamp",
+        rules_out: "a revoked device being accepted by an offline-returning peer that refreshes its signed member list from `/relay/members`",
     },
     Assumption {
         id: "keychain-same-signature",

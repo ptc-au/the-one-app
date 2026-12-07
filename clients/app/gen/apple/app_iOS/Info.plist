@@ -41,6 +41,12 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Scan receipts, documents and the QR codes that sign devices in.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The One App connects straight to your other devices on this network.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_irohv1._udp</string>
+	</array>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Used for live voice in apps.</string>
 	<key>UIBackgroundModes</key>

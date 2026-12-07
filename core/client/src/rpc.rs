@@ -414,58 +414,108 @@ impl Client {
         }
     }
 
-    /// Sends a request to the edge and, if the edge returns a `_meta["one/direct"]` peer handoff, executes it directly
-    /// over iroh QUIC (falling back to `/relay/link` via edge retry if iroh fails).
+    /// Routes device tools directly to the target peer over iroh QUIC using `tools/list` metadata and the
+    /// cached member list (with zero edge calls), falling back to the edge over `/relay/link` only if the
+    /// peer is unreachable (never on an explicit security refusal). Non-device tools go straight to the edge.
     async fn send_with_peer_fallback(
         &self,
         message: &[u8],
         said: Option<&Value>,
         notified: &(dyn Fn(&[u8]) + Sync),
     ) -> Result<(Vec<u8>, &'static str)> {
-        let response = self.held(message, notified).await?;
-        let Some(parsed) = serde_json::from_slice::<Value>(&response).ok() else {
-            return Ok((response, "edge"));
-        };
-        let Some(handoff) = parsed["result"]["_meta"].get("one/direct").filter(|v| v.is_object()) else {
-            return Ok((response, "edge"));
-        };
-        let req_id = parsed["id"].clone();
-        let is_runtime_op = handoff["isRuntimeOp"].as_bool().unwrap_or(true);
-        // Short-circuit calls targeting this same device when this process hosts DeviceTools.
-        if handoff["device"].as_str() == Some(self.key().as_str()) && !self.tools.is_empty() {
-            let answer = self.answer_request(handoff["request"].clone()).await;
-            let wrapped = crate::peer::unwrap_peer_answer(req_id, answer, is_runtime_op);
-            return Ok((serde_json::to_vec(&wrapped)?, "local"));
-        }
-        let peer_result = match self.me.upgrade() {
-            Some(me) => self.peer.call(&me, handoff).await,
-            None => Err(anyhow::anyhow!("client dropped before peer call")),
-        };
-        match peer_result {
-            Ok((peer_response, path)) => {
-                let wrapped = crate::peer::unwrap_peer_answer(req_id, peer_response, is_runtime_op);
-                Ok((serde_json::to_vec(&wrapped)?, path))
-            }
-            Err(why) => {
-                self.report(json!({
-                    "name": "one.client.peer.fallback",
-                    "attributes": {
-                        "one.why": format!("{why:#}"),
-                        "one.tool": said.and_then(|s| s["params"]["name"].as_str()).unwrap_or_default(),
-                    },
-                }));
-                let fallback_bytes = match said {
-                    Some(req) => {
-                        let mut retry = req.clone();
-                        retry["params"]["_meta"]["direct"] = json!(false);
-                        retry.to_string().into_bytes()
+        if let Some(req) = said
+            && req["method"] == "tools/call"
+            && req.get("id").is_some()
+            && req["params"]["_meta"]["link"].is_null()
+            && req["params"]["_meta"]["as"].is_null()
+            && let Some(tool_name) = req["params"]["name"].as_str()
+            && let Some(me) = self.me.upgrade()
+            && let Ok(listed) = self.listed().await
+        {
+            if let Some(route) = listed.direct.get(tool_name)
+                && let Some(mut direct) = self.peer.resolve_direct(&me, tool_name, route, req).await
+            {
+                let req_id = req["id"].clone();
+                // Short-circuit calls targeting this same device when this process hosts DeviceTools.
+                if direct.device == self.key() && !self.tools.is_empty() {
+                    if direct.is_runtime_op {
+                        let who = self.who().unwrap_or_default();
+                        let subject = direct.request["params"]["_meta"]["subject"]
+                            .as_str()
+                            .unwrap_or(who.as_str())
+                            .to_owned();
+                        let client_name = direct.request["params"]["_meta"]["io.modelcontextprotocol/clientInfo"]["name"]
+                            .as_str()
+                            .map(str::to_owned);
+                        let agent = client_name
+                            .as_deref()
+                            .is_some_and(|n| !matches!(n, "one-app" | "one-web" | "one-cli"));
+                        if let Some(fn_call) = direct.request["params"]["arguments"]["args"]["args"].as_object_mut() {
+                            fn_call.insert("subject".to_owned(), json!(subject));
+                            fn_call.insert(
+                                "caller".to_owned(),
+                                json!({
+                                    "kind": "person",
+                                    "user": who,
+                                    "device": self.key(),
+                                    "agent": agent,
+                                    "client": { "name": client_name, "web": false },
+                                }),
+                            );
+                        }
                     }
-                    None => message.to_vec(),
-                };
-                let retried = self.held(&fallback_bytes, notified).await?;
-                Ok((retried, "link"))
+                    let answer = self.answer_request(direct.request).await;
+                    let wrapped = crate::peer::unwrap_peer_answer(req_id, answer, direct.is_runtime_op);
+                    return Ok((serde_json::to_vec(&wrapped)?, "local"));
+                }
+                match self.peer.call_direct(&me, &direct.device, direct.request).await {
+                    Ok((peer_response, path)) if !crate::peer::is_legacy_grant_refusal(&peer_response) => {
+                        let wrapped = crate::peer::unwrap_peer_answer(req_id, peer_response, direct.is_runtime_op);
+                        return Ok((serde_json::to_vec(&wrapped)?, path));
+                    }
+                    Ok(_) => {
+                        self.report(json!({
+                            "name": "one.client.peer.fallback",
+                            "attributes": {
+                                "one.why": "peer requires legacy edge handoff",
+                                "one.tool": tool_name,
+                            },
+                        }));
+                        let retried = self.held(message, notified).await?;
+                        return Ok((retried, "link"));
+                    }
+                    Err(why) => {
+                        self.report(json!({
+                            "name": "one.client.peer.fallback",
+                            "attributes": {
+                                "one.why": format!("{why:#}"),
+                                "one.tool": tool_name,
+                            },
+                        }));
+                        let retried = self.held(message, notified).await?;
+                        return Ok((retried, "link"));
+                    }
+                }
             }
+            let response = self.held(message, notified).await?;
+            // Learn dynamic routes from tools that create device-pinned sessions (e.g. `chrome_open`).
+            if let Some(learners) = listed.learners.get(tool_name)
+                && let Ok(parsed) = serde_json::from_slice::<Value>(&response)
+                && let Some(structured) = parsed["result"]["structuredContent"].as_object()
+            {
+                for learner in learners {
+                    if let (Some(key_val), Some(device_id)) = (
+                        structured.get(&learner.key).and_then(Value::as_str),
+                        structured.get(&learner.device_field).and_then(Value::as_str),
+                    ) {
+                        crate::peer::learn_dynamic_route(&self.home, &learner.app, &learner.key, key_val, device_id);
+                    }
+                }
+            }
+            return Ok((response, "edge"));
         }
+        let response = self.held(message, notified).await?;
+        Ok((response, "edge"))
     }
 
     /// Keeps the idempotency key of a write that was answered with a task, for opening what the task keeps
@@ -553,9 +603,6 @@ impl Client {
                 request["params"]["_meta"]["one/signed"] =
                     json!({"by": self.key.public().to_string(), "payload": payload, "signature": crate::hex(&signature.to_bytes())});
             }
-        }
-        if request["method"] == "tools/call" && request["params"]["_meta"]["direct"].is_null() {
-            request["params"]["_meta"]["direct"] = json!(true);
         }
     }
 

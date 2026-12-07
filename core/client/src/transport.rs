@@ -31,14 +31,16 @@ pub(crate) struct Link {
     pub(crate) shown: Option<Network>,
     pub(crate) network: Option<Network>,
     pub(crate) who: Option<String>,
+    /// The network's edge Ed25519 public signing key (hex), received on `one/token` or `/sign-in/mine`.
+    pub(crate) edge: Option<String>,
 }
 
 impl Link {
-    pub(crate) fn run(device: &SecretKey, network: Option<Network>, who: Option<String>, tools: bool) -> Self {
+    pub(crate) fn run(device: &SecretKey, network: Option<Network>, who: Option<String>, edge: Option<String>, tools: bool) -> Self {
         let key = SecretKey::generate();
         let attestation = hex(&device.sign(format!("one/run/1\n{}", key.public()).as_bytes()).to_bytes());
         let shown = network.as_ref().map(|network| network.shown(device, &attestation, tools));
-        Self { key, shown, network, who }
+        Self { key, shown, network, who, edge }
     }
 }
 
@@ -90,6 +92,12 @@ impl Client {
     /// Executes a `tools/call` for a local `DeviceTools` provider received over `/relay/link`, after verifying the
     /// caller's signature or grant (`vouched`).
     pub(crate) async fn answer_request(&self, request: Value) -> Value {
+        self.answer_request_with(request, None).await
+    }
+
+    /// Executes a `tools/call` for a local `DeviceTools` provider, optionally using an already-verified `Theirs`
+    /// built from the edge-signed member list so direct peer calls never hit `/sign-in/mine`.
+    pub(crate) async fn answer_request_with(&self, request: Value, verified_theirs: Option<signed::Theirs>) -> Value {
         let error = |code: i64, message: String| json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": code, "message": message}});
         let name = request["params"]["name"].as_str().unwrap_or_default();
         let meta = &request["params"]["_meta"];
@@ -102,7 +110,7 @@ impl Client {
             let refused = Status::new(code::PERMISSION_DENIED, "NOT_ASKED_BY_ITS_PERSON", format!("This device didn't do {name}: {}", refused.why()));
             json!({"jsonrpc": "2.0", "id": request["id"], "error": {"code": -32000, "message": refused.message, "data": refused}})
         };
-        let (claim, signed) = match self.vouched(tools.as_ref(), tool, name, &arguments, &request["params"]["_meta"]["one/signed"]).await {
+        let (claim, signed) = match self.vouched(tools.as_ref(), tool, name, &arguments, &request["params"]["_meta"]["one/signed"], verified_theirs).await {
             Ok(vouched) => vouched,
             Err(refused) => return refuse(refused),
         };
@@ -150,7 +158,15 @@ impl Client {
     }
 
     /// Verifies that a device tool call was signed by one of the user's devices or covered by an active grant.
-    async fn vouched(&self, tools: &dyn DeviceTools, tool: &str, name: &str, arguments: &Value, signed: &Value) -> Result<(Option<String>, Option<signed::Call>), signed::Refused> {
+    async fn vouched(
+        &self,
+        tools: &dyn DeviceTools,
+        tool: &str,
+        name: &str,
+        arguments: &Value,
+        signed: &Value,
+        verified_theirs: Option<signed::Theirs>,
+    ) -> Result<(Option<String>, Option<signed::Call>), signed::Refused> {
         let asked = signed::asked(signed, verified);
         let called = |asked| match asked {
             signed::Asked::Signed { call, .. } => Some(call),
@@ -163,7 +179,10 @@ impl Client {
             signed::Asked::Signed { by, call } => (Some(by.as_str()), tools.allows(tool, arguments, call)),
             _ => (None, false),
         };
-        let theirs = self.theirs(by).await;
+        let theirs = match verified_theirs {
+            Some(theirs) => Some(theirs),
+            None => self.theirs(by).await,
+        };
         let me = self.key.public().to_string();
         let refused = match signed::decide(auth::now(), &me, theirs.as_ref(), name, arguments, &asked, allows) {
             signed::Verdict::Asked { claim, .. } => return Ok((Some(claim), called(asked))),
@@ -175,6 +194,10 @@ impl Client {
     }
 
     pub(crate) async fn theirs(&self, by: Option<&str>) -> Option<signed::Theirs> {
+        // When `/relay/link` is synced with a live edge-signed member list, reuse it with zero edge calls.
+        if let Some(synced) = self.peer.synced_theirs() {
+            return Some(synced);
+        }
         let network = self.link().network?;
         let mut kept = self.theirs.lock().await;
         let again = kept.as_ref().is_none_or(|(theirs, listed, asked)| {
@@ -182,7 +205,12 @@ impl Client {
         });
         if again {
             match network.mine(&self.key).await {
-                Ok(theirs) => *kept = Some((theirs, Instant::now(), Instant::now())),
+                Ok(theirs) => {
+                    if let Some(edge) = theirs.as_ref().and_then(|t| t.edge.clone()) {
+                        self.remember_edge_key(edge);
+                    }
+                    *kept = Some((theirs, Instant::now(), Instant::now()));
+                }
                 Err(why) => {
                     self.report(json!({"name": "one.client.theirs", "error": format!("{why:#}")}));
                     match &mut *kept {
@@ -195,16 +223,44 @@ impl Client {
         kept.as_ref().and_then(|(theirs, _, _)| theirs.clone())
     }
 
+    /// Returns the known edge Ed25519 signing public key from memory/config, without making a network call.
+    pub(crate) fn cached_edge_key(&self) -> Option<String> {
+        self.link().edge
+    }
+
+    /// Returns the network's edge Ed25519 signing public key, fetching `/sign-in/mine` once if not yet known.
+    pub(crate) async fn edge_key(&self) -> Option<String> {
+        if let Some(edge) = self.cached_edge_key() {
+            return Some(edge);
+        }
+        let theirs = self.theirs(None).await?;
+        theirs.edge
+    }
+
+    /// Caches the edge public signing key in memory and persists it to `<home>/network` once learned
+    /// from `/sign-in/mine` or `one/token`.
+    pub(crate) fn remember_edge_key(&self, edge: String) {
+        let mut link = self.link.write().expect("no renewal panics");
+        if link.edge.as_deref() != Some(edge.as_str()) {
+            link.edge = Some(edge.clone());
+            drop(link);
+            auth::NetworkConfig::save_edge(&self.home, &edge);
+        }
+    }
+
     /// Drops the cached `/sign-in/mine` device and grant list so the next check fetches fresh data.
     pub(crate) async fn clear_theirs(&self) {
         *self.theirs.lock().await = None;
     }
 
-    /// Applies an access-change push from the edge: updates the R2 access stamp, clears cached devices/grants,
-    /// and closes any open iroh connections to revoked devices.
-    pub(crate) async fn invalidate_access(&self, stamp: String, revoked: Vec<String>) {
+    /// Applies a pushed signed member list and/or revocation notice from `/relay/link`.
+    pub(crate) async fn apply_access_push(&self, members: Option<Value>, revoked: Vec<String>) {
         self.clear_theirs().await;
-        self.peer.invalidate_access(stamp, &revoked).await;
+        if let Some(envelope) = members {
+            self.peer.apply_members_push(self, &envelope, &revoked).await;
+        } else if !revoked.is_empty() {
+            self.peer.disconnect_revoked(&revoked).await;
+        }
     }
 
     fn claim(&self, claim: &str) -> bool {

@@ -25,6 +25,8 @@ hpke = { version = "0.15", default-features = false, features = ["alloc", "getra
 # Reading the edge's clock from its `Date`, by which this device corrects its own (`ask` in `src/lib.rs`).
 httpdate = "1"
 iroh.workspace = true
+# Local network discovery (mDNS) so devices on the same Wi-Fi connect with zero Cloudflare traffic.
+iroh-mdns-address-lookup = "0.6"
 # The times AI plans' windows reset at, which a provider says in RFC 3339 (`src/ai_usage.rs`).
 jiff = { version = "0.2", default-features = false, features = ["std"] }
 # Asking the presigner at a network's address, with the TLS iroh reaches the relay there with.

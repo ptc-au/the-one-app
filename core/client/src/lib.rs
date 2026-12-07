@@ -532,8 +532,8 @@ impl Client {
         // One with none asks for one, and while it's nobody's, for a code to be let in by. A network on one machine
         // has no address, and whatever started it says who this acts as.
         let connection = Connection::Connecting;
-        let (network, who, state) = match &config {
-            None => (None, None, State::SignedIn { connection }),
+        let (network, who, edge, state) = match &config {
+            None => (None, None, None, State::SignedIn { connection }),
             Some(config) => match &config.token {
                 Some(token) => {
                     let network = Network { address: config.address.clone(), token: token.clone() };
@@ -541,12 +541,12 @@ impl Client {
                         true => State::SignedIn { connection },
                         false => State::Opening { connection },
                     };
-                    (Some(network), config.who.clone(), state)
+                    (Some(network), config.who.clone(), config.edge.clone(), state)
                 }
-                None => (None, None, State::Opening { connection }),
+                None => (None, None, config.edge.clone(), State::Opening { connection }),
             },
         };
-        let link = Link::run(&key, network, who, !tools.is_empty());
+        let link = Link::run(&key, network, who, edge, !tools.is_empty());
         let says = [("as", "ONE_AS"), ("link", "ONE_LINK"), ("subject", "ONE_SUBJECT")];
         let says = says.into_iter().filter_map(|(says, variable)| Some((says, env::var(variable).ok()?))).collect();
         let notifications = broadcast::channel(16).0;
@@ -571,6 +571,12 @@ impl Client {
         tokio::spawn(reconnecting(Arc::downgrade(&client)));
         if !client.tools.is_empty() {
             tokio::spawn(link::run(Arc::downgrade(&client)));
+            if client.link().network.is_some() {
+                let starting = client.clone();
+                tokio::spawn(async move {
+                    let _ = starting.peer.start_listener(&starting).await;
+                });
+            }
         }
         tokio::spawn(cache::evicting(Arc::downgrade(&client)));
         client.warm_listed();

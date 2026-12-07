@@ -117,12 +117,22 @@ impl Telemetry {
             histogram.record(value, &said);
         } else if let Some(took) = record["took"].as_f64() {
             let now = SystemTime::now();
+            let parent_cx = match record["traceparent"].as_str() {
+                Some(tp) => {
+                    use opentelemetry::propagation::TextMapPropagator;
+                    let mut carrier = HashMap::new();
+                    carrier.insert("traceparent".to_owned(), tp.to_owned());
+                    opentelemetry_sdk::propagation::TraceContextPropagator::new().extract(&carrier)
+                }
+                None => Context::new(),
+            };
             let mut span = self
                 .tracer
                 .span_builder(name)
+                .with_kind(SpanKind::Server)
                 .with_start_time(now.checked_sub(Duration::from_secs_f64(took.max(0.0) / 1000.0)).unwrap_or(now))
                 .with_attributes(said)
-                .start_with_context(&self.tracer, &Context::new());
+                .start_with_context(&self.tracer, &parent_cx);
             if let Some(error) = error {
                 span.set_status(Status::error(error));
             }

@@ -76,6 +76,8 @@ pub(crate) struct NetworkConfig {
     pub(crate) token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) who: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) edge: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) build: Option<String>,
 }
@@ -295,14 +297,17 @@ impl Network {
         Ok(Some(serde_json::from_value(response).context("the edge's list of this device's person's devices")?))
     }
 
-    /// Reads the network's current R2 access stamp from `/relay/stamp` to verify direct peer grants.
-    pub(crate) async fn stamp(&self, key: &SecretKey) -> Result<Option<String>> {
-        let url = format!("{}/relay/stamp", self.address.trim_end_matches('/'));
-        let (status, response) = ask(self, key, "/relay/stamp", "", || Ok(web()?.get(&url).timeout(CONNECT)), &|_| {}).await?;
-        if !status.is_success() {
-            bail!("{}", response["detail"].as_str().unwrap_or("the edge refused /relay/stamp"));
+    /// Fetches the edge-signed network member & device-access directory (`one/members/1`) from `/relay/members`.
+    pub(crate) async fn members(&self, key: &SecretKey) -> Result<Option<Value>> {
+        let url = format!("{}/relay/members", self.address.trim_end_matches('/'));
+        let (status, response) = ask(self, key, "/relay/members", "", || Ok(web()?.get(&url).timeout(CONNECT * 2)), &|_| {}).await?;
+        if status == reqwest::StatusCode::FORBIDDEN || status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
         }
-        Ok(response["stamp"].as_str().map(str::to_owned))
+        if !status.is_success() {
+            bail!("{}", response["detail"].as_str().unwrap_or("the edge refused /relay/members"));
+        }
+        Ok(response.get("members").filter(|v| v.is_object()).cloned())
     }
 }
 
@@ -406,7 +411,7 @@ pub(crate) fn forget_token(home: &Path) -> Result<()> {
 impl NetworkConfig {
     /// What a client of the network at `address` keeps before it has joined it.
     pub(crate) fn at(address: &str) -> Self {
-        Self { address: address.to_owned(), authorization_server: None, token: None, who: None, build: None }
+        Self { address: address.to_owned(), authorization_server: None, token: None, who: None, edge: None, build: None }
     }
 
     /// What's kept in `home`, where there's a `network` in it: `network`, and the token in `token` beside it.
@@ -429,6 +434,17 @@ impl NetworkConfig {
             None => forget_token(home)?,
         }
         write(&home.join("network"), &serde_json::to_vec(self)?)
+    }
+
+    /// Persists the edge's Ed25519 public signing key in `<home>/network` so future CLI runs verify
+    /// `members.json` offline without fetching `/sign-in/mine`.
+    pub(crate) fn save_edge(home: &Path, edge: &str) {
+        let Ok(Some(mut config)) = Self::read(home) else { return };
+        if config.edge.as_deref() == Some(edge) {
+            return;
+        }
+        config.edge = Some(edge.to_owned());
+        let _ = write(&home.join("network"), &serde_json::to_vec(&config).unwrap_or_default());
     }
 
     /// How long the token this client has lasts, by when it says it ends: nothing if it has none. It's renewed as it
@@ -487,6 +503,9 @@ impl NetworkConfig {
             bail!("this device was given no token")
         };
         let someone_else = self.who.as_deref() != Some(who);
+        if let Some(edge) = given["edge"].as_str() {
+            self.edge = Some(edge.to_owned());
+        }
         (self.token, self.who, self.build) = (Some(token.to_owned()), Some(who.to_owned()), Some(build().to_owned()));
         if someone_else { self.keep(home) } else { self.write(home) }
     }
@@ -700,15 +719,22 @@ impl Client {
         AGAIN
     }
 
-    /// Rotates the run's ephemeral key and token after renewal, notifying `/relay/link` and closing any open peer endpoint.
+    /// Rotates the run's ephemeral key and token after renewal, notifying `/relay/link` and restarting any peer endpoint.
     fn relink(&self, config: &NetworkConfig) -> Result<()> {
         let token = config.token.clone().context("this device was given no token")?;
         let network = Network { address: config.address.clone(), token };
-        let new = Link::run(&self.key, Some(network), config.who.clone(), !self.tools.is_empty());
+        let new = Link::run(&self.key, Some(network), config.who.clone(), config.edge.clone(), !self.tools.is_empty());
         *self.link.write().expect("no renewal panics") = new;
         self.relinked.notify_one();
         let peer = self.peer.clone();
-        self.runtime.spawn(async move { peer.close().await });
+        let me = self.me.clone();
+        let is_listener = !self.tools.is_empty();
+        self.runtime.spawn(async move {
+            peer.close().await;
+            if is_listener && let Some(client) = me.upgrade() {
+                let _ = peer.start_listener(&client).await;
+            }
+        });
         Ok(())
     }
 

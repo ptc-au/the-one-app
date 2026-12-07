@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use futures_util::future::BoxFuture;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::{Changed, Client};
@@ -38,8 +39,46 @@ pub struct Input<'a> {
 /// What One Core fills in itself, first: an input that's for a device, as a key for one is, is filled in after it.
 const OWN: [&str; 3] = ["device", "device-name", "edge"];
 
+/// Direct device-to-device routing metadata emitted in `tools/list` under `_meta["one/device"]`.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct DeviceRoute {
+    pub(crate) app: String,
+    #[serde(default)]
+    pub(crate) code: String,
+    #[serde(default)]
+    pub(crate) arg: Option<String>,
+    #[serde(default)]
+    pub(crate) prefix: Option<String>,
+    #[serde(default)]
+    pub(crate) os: Vec<String>,
+    #[serde(default)]
+    pub(crate) except: Vec<String>,
+    #[serde(default)]
+    pub(crate) required: bool,
+    #[serde(default)]
+    pub(crate) export: Option<Value>,
+    #[serde(default)]
+    pub(crate) tool: Option<String>,
+    #[serde(default)]
+    pub(crate) with: Map<String, Value>,
+    #[serde(default)]
+    pub(crate) from: Option<String>,
+    #[serde(default)]
+    pub(crate) key: Option<String>,
+    #[serde(default, rename = "deviceField")]
+    pub(crate) device_field: Option<String>,
+}
+
+/// Dynamic route learned from another tool's response (e.g. `chrome_open` -> `(app, key, deviceField)`).
+#[derive(Clone, Debug)]
+pub(crate) struct RouteLearner {
+    pub(crate) app: String,
+    pub(crate) key: String,
+    pub(crate) device_field: String,
+}
+
 /// What a client knows of the tools a server listed: the inputs a device fills in, by their tool's name, each with
-/// its name and what its schema says of it, and the tools that only read.
+/// its name and what its schema says of it, the tools that only read, and direct device routing metadata.
 #[derive(Default)]
 pub(crate) struct Listed {
     fills: HashMap<String, Vec<(String, Value)>>,
@@ -48,6 +87,10 @@ pub(crate) struct Listed {
     apps: HashMap<String, String>,
     /// The tools an app's tool says it changes, by its name (`_meta.changes`): those of its app it leaves it out for are all.
     changes: HashMap<String, Vec<String>>,
+    /// Tools that run directly on a target device (`_meta["one/device"]`), keyed by MCP tool name.
+    pub(crate) direct: HashMap<String, DeviceRoute>,
+    /// Tools whose response establishes a dynamic route (`from` -> learners), e.g. `chrome_open`.
+    pub(crate) learners: HashMap<String, Vec<RouteLearner>>,
 }
 
 /// The methods that only read, besides a tool that says it does.
@@ -73,6 +116,21 @@ pub(crate) fn listed(listed: &Value, formats: &[&str]) -> Listed {
         (!fills.is_empty()).then(|| Some((tool["name"].as_str()?.to_owned(), fills)))?
     };
     let reads = tools.iter().filter(|tool| tool["annotations"]["readOnlyHint"] == true);
+    let mut direct = HashMap::new();
+    let mut learners: HashMap<String, Vec<RouteLearner>> = HashMap::new();
+    for tool in tools {
+        let Some(name) = tool["name"].as_str() else { continue };
+        let Some(raw) = tool["_meta"].get("one/device").filter(|v| v.is_object()) else { continue };
+        if let Ok(route) = serde_json::from_value::<DeviceRoute>(raw.clone()) {
+            if let (Some(from), Some(key), Some(device_field)) = (&route.from, &route.key, &route.device_field) {
+                let list = learners.entry(from.clone()).or_default();
+                if !list.iter().any(|l| l.app == route.app && l.key == *key && l.device_field == *device_field) {
+                    list.push(RouteLearner { app: route.app.clone(), key: key.clone(), device_field: device_field.clone() });
+                }
+            }
+            direct.insert(name.to_owned(), route);
+        }
+    }
     Listed {
         fills: tools.iter().filter_map(filled).collect(),
         reads: reads.filter_map(|tool| Some(tool["name"].as_str()?.to_owned())).collect(),
@@ -84,6 +142,8 @@ pub(crate) fn listed(listed: &Value, formats: &[&str]) -> Listed {
                 Some((tool["name"].as_str()?.to_owned(), changes.iter().filter_map(Value::as_str).map(str::to_owned).collect()))
             })
             .collect(),
+        direct,
+        learners,
     }
 }
 
@@ -95,7 +155,7 @@ impl Client {
 
     /// What this client knows of the tools, as a server last listed them: from memory, or from what was kept on disk
     /// (refreshed behind it once), or asked for once across concurrent callers.
-    async fn listed(&self) -> Result<Arc<Listed>> {
+    pub(crate) async fn listed(&self) -> Result<Arc<Listed>> {
         if let Some(listed) = self.listed.lock().expect("no ask panics").clone() {
             return Ok(listed);
         }
