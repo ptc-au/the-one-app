@@ -28,6 +28,24 @@ const routes: Route[] = [
   },
 ]
 
+/// A layout for every route (an app's `root.tsx`) draws a search it keeps as the page goes from one section to another.
+const sectioned: Route[] = [
+  {
+    path: "/",
+    component: (props) => (
+      <Screen heading="Settings">
+        <Input aria-label="Search" placeholder="Search" />
+        <Button onPress={() => navigate("/b")}>Section B</Button>
+        {props.children}
+      </Screen>
+    ),
+    children: [
+      { path: "/", component: () => <Text>Section A</Text> },
+      { path: "/b", component: () => <Text>Section B</Text> },
+    ],
+  },
+]
+
 /// The gallery opens a scene by its name, not a path, so the Router starts at its first screen.
 const App = () => <View style={look.phone}><Router routes={routes} /></View>
 
@@ -38,5 +56,9 @@ export default {
   "Routes/Reopened with other params": {
     render: () => <App />,
     taps: [{ role: "button", name: "Claim c_123" }, { role: "button", name: "Open the other claim" }],
+  },
+  "Routes/A layout stays as its child changes": {
+    render: () => <View style={look.phone}><Router routes={sectioned} /></View>,
+    taps: [{ role: "textbox", name: "Search" }, { type: "kept" }, { role: "button", name: "Section B" }],
   },
 } satisfies Scenes

@@ -79,8 +79,12 @@ const routes = routesOf(app);
 // An app with no screens has no page of its own, only the modules its client/package.json exports.
 if (routes.length === 0) process.exit(0);
 const imports = routes.map((r, i) => `import R${i} from "./routes/${r.file}"`);
+// Remix's `root.tsx`: a layout of every route, drawn once as the page goes from one to another.
+const root = existsSync(join(app, "client/root.tsx"));
+if (root) imports.push(`import Root from "./root.tsx"`);
+const all = table(routes.map((r) => stemOf(r.file as string)));
 writeFileSync(
   join(source, "client/app.tsx"),
-  `// Made by the runtime from client/routes/.\nimport { render, Router } from "ui"\n${imports.join("\n")}\nconst routes = ${table(routes.map((r) => stemOf(r.file as string)))}\nrender(() => <Router routes={routes} />)\n`,
+  `// Made by the runtime from client/routes/.\nimport { render, Router } from "ui"\n${imports.join("\n")}\nconst routes = ${root ? `[{ path: "/", component: Root, children: ${all} }]` : all}\nrender(() => <Router routes={routes} />)\n`,
 );
 writeFileSync(join(source, "client/index.html"), '<!doctype html><script type="module" src="./app.tsx"></script>\n');

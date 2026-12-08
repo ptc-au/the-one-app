@@ -189,7 +189,8 @@ A screen goes to another by its path, `navigate("/claims/c_123")` from `ui`, as 
 Back goes back. A route opened again with other params starts again from them.
 
 A list beside its item is a layout route: `client/routes/receipts.tsx` draws the list and `props.children`, where
-`client/routes/receipts/[id].tsx` goes.
+`client/routes/receipts/[id].tsx` goes. A layout stays drawn as the page goes from one of its children to another, with
+the whole path's `params`. `client/root.tsx` (Remix's) is one for every route, which draws `props.children`.
 
 ## The deploy check
 

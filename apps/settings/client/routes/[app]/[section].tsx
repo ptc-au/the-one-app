@@ -1,5 +1,4 @@
 import type { RouteSectionProps } from "one";
-import { SettingsShell } from "../../settings.tsx";
 
 export const tool = "section";
 export const description = "One section of Settings' sidebar, by the app that adds it and its component";
@@ -12,7 +11,6 @@ export const args = {
   },
 } as const;
 
-export default function SettingsSection(props: RouteSectionProps<typeof args>) {
-  const { app, section, ...rest } = props.params as { app: string; section?: string; [key: string]: unknown };
-  return <SettingsShell opened={{ kind: "section", app, section }} inputs={rest} />;
+export default function SettingsSection(_props: RouteSectionProps) {
+  return undefined;
 }
