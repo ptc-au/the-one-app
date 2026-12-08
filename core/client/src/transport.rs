@@ -42,6 +42,11 @@ impl Link {
         let shown = network.as_ref().map(|network| network.shown(device, &attestation, tools));
         Self { key, shown, network, who, edge }
     }
+
+    /// Whether the token this run shows has ended, as it says: the edge refuses one that has.
+    pub(crate) fn ended(&self) -> bool {
+        self.network.as_ref().is_some_and(|network| crate::auth::token_ends(Some(&network.token)) <= std::time::SystemTime::now())
+    }
 }
 
 /// Cache TTL for `/sign-in/mine` (the user's devices and grants), and retry backoff on unknown signer or error.

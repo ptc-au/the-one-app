@@ -18,6 +18,13 @@ use tokio::time::sleep;
 use crate::poll::{Heard, heard};
 use crate::{Client, build, device_info, hex, web, name, cache::write, status::nobody, state::{State, Connection}, transport::{CONNECT, Link}};
 
+/// When the token `token` ends, as it says (`until`): at once if there is none.
+pub(crate) fn token_ends(token: Option<&str>) -> SystemTime {
+    let claims = token.and_then(|token| BASE64URL_NOPAD.decode(token.as_bytes()).ok());
+    let until = claims.and_then(|claims| serde_json::from_slice::<Value>(&claims).ok()).and_then(|claims| claims["until"].as_u64());
+    UNIX_EPOCH + Duration::from_millis(until.unwrap_or_default())
+}
+
 /// A network's address, and the token this machine shows there: what says it's one of the network's own.
 #[derive(Clone, Deserialize)]
 pub struct Network {
@@ -458,10 +465,7 @@ impl NetworkConfig {
 
     /// When the token this client has ends, as it says: at once if it has none.
     pub(crate) fn ends(&self) -> SystemTime {
-        let claims = self.token.as_ref().and_then(|token| BASE64URL_NOPAD.decode(token.as_bytes()).ok());
-        let until =
-            claims.and_then(|claims| serde_json::from_slice::<Value>(&claims).ok()).and_then(|claims| claims["until"].as_u64());
-        UNIX_EPOCH + Duration::from_millis(until.unwrap_or_default())
+        token_ends(self.token.as_deref())
     }
 
     /// Asks the network's edge for this device's token, signed with its key, and keeps it in `home` with whose
