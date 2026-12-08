@@ -206,16 +206,28 @@ export function normalizedCaller(whose: Whose): NonNullable<Caller> {
   return { kind: "housekeeping", permissions: [] };
 }
 
-/** Reads an owner's App Library (`network/library/<owner>`). */
+const librariesCache = new LruCache<string, Set<string>>(PERM_CAP);
+onAccessChange(() => librariesCache.clear());
+
+/** Reads an owner's App Library (`network/library/<owner>`), kept per isolate until the access stamp changes, as `library_add` and `library_remove` change it. */
 async function readLibrary(env: Env, owner: string): Promise<Set<string>> {
-  const read = await readBlob(env, `network/library/${owner}`).catch(() => null);
-  if (!read) return new Set();
-  try {
-    const parsed = JSON.parse(read.text) as { apps?: unknown };
-    return new Set(Array.isArray(parsed.apps) ? parsed.apps.filter((a): a is string => typeof a === "string") : []);
-  } catch {
-    return new Set();
+  const stamp = await syncAccessStamp(env);
+  const now = Date.now();
+  if (stamp !== null) {
+    const hit = librariesCache.get(owner, now);
+    if (hit) return hit;
   }
+  const read = await readBlob(env, `network/library/${owner}`).catch(() => undefined);
+  if (read === undefined) return new Set();
+  let apps = new Set<string>();
+  if (read) {
+    try {
+      const parsed = JSON.parse(read.text) as { apps?: unknown };
+      apps = new Set(Array.isArray(parsed.apps) ? parsed.apps.filter((a): a is string => typeof a === "string") : []);
+    } catch {}
+  }
+  if (stamp !== null && currentAccessStamp() === stamp) librariesCache.set(owner, apps, now + PERM_TTL);
+  return apps;
 }
 
 const thereRepos = new LruCache<string, boolean>(PERM_CAP);

@@ -52,9 +52,8 @@ function validSection(s: SettingsDeclaration): boolean {
 }
 
 async function declared(env: Env<"APPS">, ctx: CallContext): Promise<DeclaredSection[]> {
-  const running = await env.APPS.list();
-  const needsOwner = running.some((a) => a.trusted && a.settings?.some((s) => s.owner === true));
-  const ownsNetwork = needsOwner ? await ctx.owns("network") : false;
+  // Asked together, as nearly every network has an app with a section for its owners.
+  const [running, ownsNetwork] = await Promise.all([env.APPS.list(), ctx.owns("network")]);
   const out: DeclaredSection[] = [];
   for (const a of [...running].sort((x, y) => (x.name < y.name ? -1 : x.name > y.name ? 1 : 0))) {
     if (!a.trusted || !a.settings) continue;

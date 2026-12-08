@@ -3,6 +3,7 @@
 // apps_snapshot, apps_restore, and the four core services (encryption, vault, permissions, soft-delete).
 import { durable } from "../durable.ts";
 import CORE_TOOLS from "./tools.json";
+import { bumpAccessStamp } from "../access.ts";
 import * as bucket from "../bucket.ts";
 import { blob as blobUrl, presigner, readBlob } from "../network.ts";
 import { hex } from "../ask.ts";
@@ -463,6 +464,7 @@ async function libraryTool(env: Env, artifact: string, add: boolean, who: Princi
   }
 
   const at = `network/library/${owner}`;
+  let written: Awaited<ReturnType<typeof bucket.putIf>> = null;
   for (;;) {
     const read = await readBlob(env, at);
     let current: string[] = [];
@@ -478,11 +480,13 @@ async function libraryTool(env: Env, artifact: string, add: boolean, who: Princi
     if (add) set.add(artifact);
     else set.delete(artifact);
     const body = encoder.encode(JSON.stringify({ apps: [...set].sort() }));
-    const written = await bucket.putIf(env, at, body, {
+    written = await bucket.putIf(env, at, body, {
       onlyIf: read ? { etagMatches: read.tag } : { etagDoesNotMatch: "*" },
     });
     if (written !== null) break;
   }
+  // What an App Library holds decides which apps people see, so every isolate drops what it kept of one (`access.ts`).
+  if (written !== null) await bumpAccessStamp(env);
   return { app: artifact, for: owner, added: add };
 }
 
