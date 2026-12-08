@@ -194,6 +194,11 @@ export class AppActor extends DurableObject<Env> {
   #timers = new Timers(this.ctx.storage);
   #snapshots = new Snapshots(this.ctx.storage);
 
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    void ctx.blockConcurrencyWhile(() => this.#timers.snapshots.ensure());
+  }
+
   /** Runs an app tool/schedule/webhook call, or an `events/<subject>` operation. */
   async run(call: ActorCall): Promise<Answer> {
     const subject = call.name === "network" ? "network" : (call.subject ?? call.name.replace(/^events\//, ""));
@@ -201,6 +206,7 @@ export class AppActor extends DurableObject<Env> {
     if (call.name.startsWith("events/")) return this.#events(call);
     return withAccessScope(async () => {
       await this.#remember(call);
+      await this.#timers.snapshots.ensure();
       const { descriptor, grant } = await this.#resolveApp(call.app, call);
       const whose: Whose = {
         app: call.app,
@@ -254,6 +260,7 @@ export class AppActor extends DurableObject<Env> {
     console.log(JSON.stringify({ telemetry: { attributes: { "one.app": call.app, ...(subject && { "one.for": subject }), "one.actor": call.name } } }));
     if (call.name.startsWith("events/")) return moved(this.env, this.ctx.storage, this.#snapshots, call.app, { ...call.message, prefix: call.prefix, name: call.name });
     await this.#remember(call);
+    await this.#timers.snapshots.ensure();
     const alarm = new Alarm(this.#timers);
     const facet = () => this.#facet(call.app, call.code, call.owner);
     const folder = folderOf(call);
@@ -321,13 +328,30 @@ export class AppActor extends DurableObject<Env> {
     });
   }
 
-  /** Runs due app alarms and periodic snapshots. */
+  /**
+   * Runs due app alarms and periodic snapshots. It never throws: Cloudflare retries a handler that throws a few times
+   * and then stops it for good, so a failure here backs off into an alarm of our own instead.
+   */
   async alarm(): Promise<void> {
+    try {
+      await this.#alarmed();
+    } catch (error) {
+      const fails = (await this.ctx.storage.get<number>("alarm fails")) ?? 0;
+      await this.ctx.storage.put("alarm fails", fails + 1);
+      await this.ctx.storage.setAlarm(Date.now() + Math.min(15 * 60_000, 60_000 * 2 ** Math.min(fails, 4)));
+      const app = (this.#actor ?? (await this.ctx.storage.get<Kept>("actor")))?.app ?? (await this.ctx.storage.get<{ app: string }>("events"))?.app;
+      console.log(JSON.stringify({ telemetry: { name: `${app ?? "app"} alarm`, start: Date.now(), end: Date.now(), attributes: { ...(app && { "one.app": app }), "one.outcome": "error" }, error: String(error instanceof Error ? error.message : error).slice(0, 1000) } }));
+    }
+  }
+
+  async #alarmed(): Promise<void> {
     const kept = this.#kept ?? (await this.ctx.storage.get<{ app: string; subject: string }>("events"));
     if (kept) {
       console.log(JSON.stringify({ telemetry: { attributes: { "one.app": kept.app, "one.for": kept.subject, "one.actor": `events/${kept.subject}` } } }));
       await this.#eventsOf().redeliver();
-      return this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
+      await this.#snapshots.run(this.env, async () => dumpMove(this.ctx.storage, await this.#snapshots.own()));
+      await this.ctx.storage.delete("alarm fails");
+      return;
     }
     const actor = await this.ctx.storage.get<Kept>("actor");
     if (!actor) return;

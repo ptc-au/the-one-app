@@ -72,6 +72,21 @@ const ARRIVING: RuleRow = {
     "The network's telemetry pipeline hasn't committed new spans to R2 Iceberg (or Basin SQL hasn't answered) for 20 minutes or more (value: minutes since the latest span or since SQL failed; detail: why). While telemetry isn't arriving, alert rules can't see fresh data.",
 };
 
+// The other rule no query can be: rules that haven't run for three of their intervals. Evaluation has two starts, the
+// Durable Object's alarm and the edge's 5-minute cron through this app's schedule, so one that works says so for the
+// other that stopped (7 and 8 Dec: the alarm stopped twice, for hours, and nothing said so).
+const STALLED: RuleRow = {
+  name: "alert rules stopped",
+  sql: null,
+  for: 0,
+  keep_firing_for: 1200,
+  interval: ARRIVING_INTERVAL,
+  description:
+    "Alert rules haven't been evaluated for three times their interval, so nothing was watching for that long (value: minutes since the longest-waiting rule last ran; detail: which rules). It fires when evaluation starts again.",
+};
+
+const BUILT_IN = [ARRIVING, STALLED];
+
 /** How long telemetry waits to be taken before it's an alert, in minutes. */
 const BEHIND = 20;
 
@@ -161,7 +176,7 @@ export function list(db: ActorStorage) {
     all(db, "select rule, alert from alert_instances"),
     (r) => r.rule as string,
   );
-  return [ARRIVING, ...all(db, "select * from alert_rules order by name").map(shown)].map((rule) => ({
+  return [...BUILT_IN, ...all(db, "select * from alert_rules order by name").map(shown)].map((rule) => ({
     ...rule,
     alerts: (instances[rule.name] ?? []).map((r) => JSON.parse(r.alert as string) as Alert),
   }));
@@ -172,7 +187,7 @@ export function set(
   db: ActorStorage,
   rule: { name: string; sql: string; for?: number; keep_firing_for?: number; interval?: number; description: string },
 ) {
-  if (rule.name === ARRIVING.name) {
+  if (BUILT_IN.some((own) => own.name === rule.name)) {
     throw new RefusedError(`"${rule.name}" is Telemetry's own rule, which no query can be: give yours another name`);
   }
   const interval = rule.interval != null ? Math.max(MIN_INTERVAL, Math.round(rule.interval)) : null;
@@ -311,6 +326,14 @@ async function rows(sql: Sql, statement: string): Promise<{ ok: Row[] } | { erro
 const arrivingRows = ([minutes, why]: readonly [number, string]): Row[] =>
   minutes >= BEHIND ? [{ labels: { app: "telemetry" }, value: minutes, detail: why }] : [];
 
+// `alert rules stopped`'s rows: the rules that last ran over three intervals ago. A rule not yet run, as a new one is, isn't one.
+function stalledRows(rules: readonly RuleRow[], at: number): Row[] {
+  const late = rules.filter((rule) => rule.last_evaluated_at != null && at - rule.last_evaluated_at > 3 * rule.interval);
+  if (!late.length) return [];
+  const minutes = Math.floor(Math.max(...late.map((rule) => at - rule.last_evaluated_at!)) / 60);
+  return [{ labels: { app: "telemetry" }, value: minutes, detail: late.map((rule) => rule.name).join(", ") }];
+}
+
 // When the network took a build in the last 30 minutes: none where the query fails, as nothing is known of releases
 // then, and what's found is judged as it was before them.
 async function releases(sql: Sql): Promise<number[]> {
@@ -372,6 +395,7 @@ export async function evaluate(
   const built: [RuleRow, () => Promise<{ ok: Row[] } | { error: string }>][] = [
     ...rules.map((rule): [RuleRow, () => Promise<{ ok: Row[] } | { error: string }>] => [rule, () => rows(sql!, rule.sql!)]),
     ...(arriving ? [[ARRIVING, async () => ({ ok: arrivingRows(arriving) })] as [RuleRow, () => Promise<{ ok: Row[] }>]] : []),
+    ...(arriving && sql ? [[STALLED, async () => ({ ok: stalledRows(allRules, at) })] as [RuleRow, () => Promise<{ ok: Row[] }>]] : []),
   ];
   if (!built.length) return { rules: 0, judged: 0 };
 

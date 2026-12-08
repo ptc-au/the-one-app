@@ -4,7 +4,7 @@
 //
 // Alert rules and state live in this Actor's SQLite Durable Object on Workers; its alarm evaluates each rule on its
 // window's cadence against Basin SQL, judges candidates through AI Gateway, and emits `telemetry.alert_firing` / `alert_resolved`.
-import { defineApp, mutation, query, type Database, type Env, type JsonObject } from "one";
+import { defineApp, mutation, query, schedule, type Database, type Env, type JsonObject } from "one";
 import * as Rules from "./rules.ts";
 import { ENVIRONMENT, Telemetry } from "./telemetry.ts";
 
@@ -212,4 +212,10 @@ export const evaluate = mutation({
   args: { type: "object" },
   returns: { type: "object", properties: { rules: { type: "integer" }, judged: { type: "integer" } } },
   handler: (_args, env: Env<"DB">) => actor(env).evaluate(true),
+});
+
+export const every_5_minutes = schedule({
+  cron: "*/5 * * * *",
+  description: "Evaluates the alert rules that are due, as the alarm does, so a lost alarm is found and re-armed within 5 minutes",
+  handler: async (env: Env<"DB">) => void (await actor(env).evaluate(false)),
 });

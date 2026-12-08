@@ -73,11 +73,23 @@ export class Snapshots {
     return alarm === (await this.storage.get<number>("snapshot")) ? null : alarm;
   }
 
+  async #wanted(): Promise<number[]> {
+    return [await this.other(), (await this.storage.get<number>("snapshot")) ?? null].filter((at): at is number => at !== null);
+  }
+
   /** Sets the alarm to whichever is sooner, or none where neither is wanted. */
   async arm(): Promise<void> {
-    const wanted = [await this.other(), (await this.storage.get<number>("snapshot")) ?? null].filter((at): at is number => at !== null);
+    const wanted = await this.#wanted();
     if (wanted.length === 0) await this.storage.deleteAlarm();
     else await this.storage.setAlarm(Math.min(...wanted));
+  }
+
+  /** Arms the alarm where work is due and the alarm isn't set for it: Cloudflare gives up on a handler that keeps throwing, and a deploy can drop one. */
+  async ensure(): Promise<void> {
+    const wanted = await this.#wanted();
+    if (wanted.length === 0) return;
+    const alarm = await this.storage.getAlarm();
+    if (alarm === null || alarm > Math.min(...wanted)) await this.storage.setAlarm(Math.min(...wanted));
   }
 
   /** Takes the snapshot if it's due: from the object's alarm. Failures back off into the future instead of re-arming a past time in a tight loop. */
