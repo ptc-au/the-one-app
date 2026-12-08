@@ -26,7 +26,7 @@ import {
   Viewer,
 } from "../platform.ts";
 import { collectAgentFiles, pushAgentFiles } from "../agent-files.ts";
-import { listSystemApps, setSystemApp, systemGrantFor } from "../system.ts";
+import { listSystemApps, setSystemApp, systemGrantFor, systemGrantsFor } from "../system.ts";
 import { clearDeployCache, isLink, type Input, type Principal } from "./front.ts";
 import { execute, texts, value } from "./codemode.ts";
 import * as mcp from "./shape.ts";
@@ -269,7 +269,7 @@ async function listed(env: Env, ctx: Context, name: string | undefined): Promise
   };
   const mine = ctx.who.subject?.startsWith("users/") || ctx.who.subject?.startsWith("groups/") ? ctx.who.subject : ctx.who.subject === "network" ? "network" : null;
   const filtered = apps.filter((app) => name === undefined || name === app.id);
-  const grants = await Promise.all(filtered.map((app) => systemGrantFor(env, app)));
+  const grants = await systemGrantsFor(env, filtered);
   return {
     for: mine,
     apps: filtered.map((app, i) => ({

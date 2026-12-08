@@ -136,6 +136,12 @@ export async function systemGrantFor(
   return { system: false, env: [], default: false };
 }
 
+/** `systemGrantFor` of each of `apps`, with the config read once, not once for each app a cold isolate asks together. */
+export async function systemGrantsFor(env: Env, apps: Pick<Built, "id" | "owner" | "trusted">[]): Promise<ResolvedSystemGrant[]> {
+  await readSystemConfig(env);
+  return Promise.all(apps.map((app) => systemGrantFor(env, app)));
+}
+
 /** Extracts an app's declared `defineApp({ environment })` keys, excluding forbidden Worker secrets. */
 export function declaredEnvKeys(app: Built): { name: string; description: string }[] {
   const raw = app.described?.app.environment;

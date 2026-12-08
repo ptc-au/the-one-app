@@ -8,7 +8,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 const STAMP_KEY = "network/access-stamp";
 const encoder = new TextEncoder();
 
-type Scope = { stamp?: string | null };
+type Scope = { stamp?: string | null; head?: Promise<string | null> };
 const scope = new AsyncLocalStorage<Scope>();
 
 /** Current ETag this isolate's access caches are valid for (`""` when no stamp exists yet). */
@@ -37,7 +37,10 @@ export function ensureAccessScope<T>(fn: () => Promise<T>): Promise<T> {
 /** Forces the next access check in the current request to re-read the R2 stamp. */
 export function invalidateAccessScope() {
   const active = scope.getStore();
-  if (active) delete active.stamp;
+  if (active) {
+    delete active.stamp;
+    delete active.head;
+  }
 }
 
 /**
@@ -48,7 +51,12 @@ export function invalidateAccessScope() {
 export async function syncAccessStamp(env: Env): Promise<string | null> {
   const active = scope.getStore();
   if (active && active.stamp !== undefined) return active.stamp;
+  // Callers that start together in one request wait for one HEAD, not one each.
+  if (!active) return headStamp(env, active);
+  return (active.head ??= headStamp(env, active));
+}
 
+async function headStamp(env: Env, active: Scope | undefined): Promise<string | null> {
   let current: string;
   try {
     current = (await env.R2.head(STAMP_KEY))?.etag ?? "";

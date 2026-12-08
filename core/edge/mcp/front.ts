@@ -13,7 +13,7 @@ import { cachedDeployedApp, cachedDeployedApps, clearDeployCache, DEVICE_EVENTS,
 export { clearDeployCache };
 import { pushAgentFiles } from "../agent-files.ts";
 import { notifyDevices } from "../notices.ts";
-import { systemGrantFor } from "../system.ts";
+import { systemGrantFor, systemGrantsFor } from "../system.ts";
 import { asked as hashed, made, type Claim, type Write } from "./writes.ts";
 import { capable, EXTENSION, named, required, type Handled } from "./tasks.ts";
 import { core } from "./core.ts";
@@ -230,7 +230,7 @@ async function seeing(env: Env, who: Principal, includeStore = false): Promise<B
 async function toolList(env: Env, _input: Input, who: Principal, link: boolean, mode: string | undefined): Promise<Json[]> {
   const out: Json[] = [];
   const visible = (await seeing(env, who)).filter((app) => app.described);
-  const systemGrants = link ? [] : await Promise.all(visible.map((app) => systemGrantFor(env, app)));
+  const systemGrants = link ? [] : await systemGrantsFor(env, visible);
   for (let i = 0; i < visible.length; i++) {
     const app = visible[i]!;
     const isSystem = !link && systemGrants[i]?.system === true;
