@@ -1046,10 +1046,7 @@ export const profiles = query({
     required: ["profiles"],
   },
   handler: async (_args, env: Dependencies) => {
-    // Said as it is now: a window closing tells nobody, and `save_updates` only moves the note when it's run for this person.
-    const all = notes(env);
-    const closed = await closedUpdates(env, all);
-    const updating = new Map(all.filter((n) => n.until !== null).map((n) => [n.profile, { session: n.session, until: n.until, state: closed.has(n.session) ? "closed" : n.state, stage: n.stage, why: closed.has(n.session) ? null : n.why, window: n.window }]));
+    const updating = new Map(notes(env).filter((n) => n.until !== null).map((n) => [n.profile, { session: n.session, until: n.until, state: n.state, stage: n.stage, why: n.why, window: n.window }]));
     // When it was saved is when the Vault kept its contents, which one never saved has none of yet.
     return {
       profiles: (await items(env)).map((i) => {
@@ -1165,15 +1162,6 @@ export const discard_profile = mutation({
   },
 });
 
-// The updates, by session, whose browser its device says is gone or has no window left, which a ready one is no longer.
-// A device that doesn't answer (off, asleep) says nothing, so its browsers aren't counted.
-async function closedUpdates(env: Dependencies, all: readonly Note[]): Promise<Set<string>> {
-  const open = all.filter((n) => n.state === "ready" && n.until !== null);
-  if (open.length === 0) return new Set();
-  const found = await browsers(env);
-  return new Set(open.filter((n) => found.some((b) => b.session === n.session && b.reached && b.state !== "running")).map((n) => n.session));
-}
-
 // One past its end is saved, or closed if it never started or its browser was closed. One that couldn't be saved waits for its person to try again,
 // and is tried again only once it hasn't moved in LOST_MINUTES, as a close a device lost midway is. A save whose browser is
 // gone, or that hasn't moved in LOST_MINUTES, is ended as one that couldn't be, saying why.
@@ -1195,7 +1183,13 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
     await step(env, ctx, note.session, "fail", { why });
     stopped.push(note.session);
   }
-  for (const session of await closedUpdates(env, present)) await step(env, ctx, session, "closed");
+  // An update whose browser its device says is gone, or has no window left, is closed: its person can open it again.
+  const open = present.filter((n) => n.state === "ready" && n.until !== null);
+  const found = open.length === 0 ? [] : await browsers(env);
+  for (const note of open) {
+    const browser = found.find((b) => b.session === note.session);
+    if (browser?.reached && browser.state !== "running") await step(env, ctx, note.session, "closed");
+  }
   const saved: string[] = [];
   for (const note of notes(env).filter((n) => kept.includes(n.profile))) {
     if (note.state === "saving" || note.until === null || note.until >= now) continue;
