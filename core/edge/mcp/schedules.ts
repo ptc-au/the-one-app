@@ -10,6 +10,7 @@ import { hex } from "../ask.ts";
 import type { Built } from "../deploy/deploy.ts";
 import { service } from "../service.ts";
 import { stored } from "../platform.ts";
+import { notifyDevices } from "../notices.ts";
 
 type Deployed = { apps(): Promise<{ apps: Built[]; workers: string[] }> };
 
@@ -108,6 +109,8 @@ export class Schedules extends DurableObject<Env> {
     try {
       const answer = await durable(this.env.ACTORS, `${app.id}/${name}`, (actor) => actor.run(call) as unknown as Promise<Answer>, { repeat: false });
       if ("error" in answer) error = answer.error;
+      // A person's open screens read again what the run wrote, as they do after a call of their own.
+      else if (answer.wrote) await notifyDevices(this.env, subject && app.described!.app.own !== "network" ? { subject } : { all: true }, { app: app.id }).catch(() => {});
     } catch (caught) {
       error = String(caught);
     }

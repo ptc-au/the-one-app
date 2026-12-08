@@ -62,7 +62,8 @@ export type ActorCall = {
 };
 
 /** Tool execution answer or JSON-serialized error payload. */
-export type Answer = { value: unknown } | { error: string };
+/** `wrote` where the call wrote to the database, which a schedule tells the app's clients of. */
+export type Answer = ({ value: unknown } | { error: string }) & { wrote?: boolean };
 
 /** Snapshot, restore, or database move message for `AppActor.move`. */
 export type Move = Kept & { message: { op: string } & Record<string, unknown> };
@@ -239,7 +240,7 @@ export class AppActor extends DurableObject<Env> {
           await this.#timers.snapshots.changed();
           await this.#listed(call);
         }
-        return answer;
+        return wrote ? { ...answer, wrote } : answer;
       } finally {
         this.#inFlight--;
         this.#release(facet, pending, `${call.app} idle`, false);
