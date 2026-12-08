@@ -940,7 +940,10 @@ export function options(origin: string, secret: string, database: BetterAuthOpti
     // Andre's devices, 429 each time its machine restarted, 23 Nov).
     // A browser's sign-in page asks for a code of its own as it opens (`/device/code`, `browser`), so that's counted for
     // its address, as Better Auth counts a sign-in.
-    rateLimit: { enabled: true, storage: "database", customRules: { "/device": false, "/oauth2/token": false, "/device/code": { window: 60, max: 20 } } },
+    // Looking up a session isn't kept either: the edge does it for every request a browser makes (`Who/who`), and a page
+    // makes dozens at once, past Better Auth's 100 in 10 seconds from an address. The limit answered 429, which read as
+    // signed out, so the browser was signed out mid-use (8 Dec). A session is a random token, nothing there to guess.
+    rateLimit: { enabled: true, storage: "database", customRules: { "/device": false, "/oauth2/token": false, "/get-session": false, "/device/code": { window: 60, max: 20 } } },
     // Cloudflare says where a request came from in a header of its own. Its cookies are named the One App's, since a
     // browser sends a parent domain's cookies too, and another Better Auth there names its own `better-auth.*`,
     // which it would send first: a network at a subdomain wasn't signed in by its own after another's on its parent domain.
