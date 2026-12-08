@@ -91,16 +91,17 @@ fn phosphor() {
     std::fs::write(std::path::PathBuf::from(std::env::var("OUT_DIR").expect("cargo says")).join("phosphor.rs"), table).expect("OUT_DIR takes it");
 }
 
-/// The example apps a device shows in demo mode (`src/demo.rs`), built as a server builds an app (`demo/build.ts`), by the
-/// path each file is served at: `<app>/client/<path>`, and `apps.json`.
+/// The apps a device shows in demo mode (`src/demo.rs`): Home Screen and the examples, built as a server builds an app
+/// (`demo/build.ts`), as a table of each file by the path it's served at: `<app>/client/<path>`, `<app>/server/index.js`.
 #[cfg(feature = "window")]
 fn demo() {
     use std::fmt::Write;
     let folder = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").expect("cargo says"));
-    let core = folder.join("../../core");
-    for made_from in ["runtime/examples", "runtime/check", "ui/app.js"] {
+    let (core, apps) = (folder.join("../../core"), folder.join("../../apps"));
+    for made_from in ["runtime/examples", "runtime/check", "runtime/bundle", "ui/src", "ui/app.js"] {
         println!("cargo::rerun-if-changed={}", core.join(made_from).display());
     }
+    println!("cargo::rerun-if-changed={}", apps.join("home-screen").display());
     println!("cargo::rerun-if-changed=demo/build.ts");
     let bun = |args: &[&std::ffi::OsStr], folder: &std::path::Path| {
         let status = std::process::Command::new("bun").args(args).current_dir(folder).status().expect("bun builds the demo's apps: `mise install` has it");
@@ -109,7 +110,7 @@ fn demo() {
     // The check's parser, which makes an app's page, and the UI library's builder, which `ui` installed.
     bun(&["install".as_ref(), "--frozen-lockfile".as_ref()], &core.join("runtime/check"));
     let out = std::path::PathBuf::from(std::env::var("OUT_DIR").expect("cargo says")).join("demo");
-    bun(&["demo/build.ts".as_ref(), core.join("runtime/examples").as_os_str(), out.as_os_str()], &folder);
+    bun(&["demo/build.ts".as_ref(), out.as_os_str()], &folder);
     let mut files: Vec<String> = files_under(&out)
         .into_iter()
         // With `/` on Windows too: its `\` would start an escape in the string literal.
@@ -117,7 +118,7 @@ fn demo() {
         .filter(|path| !path.ends_with(".map"))
         .collect();
     files.sort();
-    let mut table = "/// The example apps' files, by the path each is served at.\npub const EXAMPLES: &[(&str, &[u8])] = &[\n".to_owned();
+    let mut table = "/// The demo's apps' files, by the path each is served at.\npub const APPS: &[(&str, &[u8])] = &[\n".to_owned();
     for file in files {
         writeln!(table, "    ({file:?}, include_bytes!(concat!(env!(\"OUT_DIR\"), \"/demo/{file}\"))),").expect("a String takes it");
     }

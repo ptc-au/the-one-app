@@ -13,9 +13,10 @@ use crate::Client;
 use crate::state::{Connection, State};
 
 /// What a network answers in demo mode, kept on the device.
+#[async_trait::async_trait]
 pub trait Demo: Send + Sync {
     /// The result of the JSON-RPC `method` with `params`, or the error it's refused with (`RpcError`'s JSON-RPC error).
-    fn answer(&self, method: &str, params: &Value) -> Result<Value, Value>;
+    async fn answer(&self, method: &str, params: &Value) -> Result<Value, Value>;
 
     /// An app's file, `ui://<app>/<version>/<path>`: its type and its bytes.
     fn file(&self, uri: &str) -> Option<(String, Vec<u8>)>;
@@ -29,10 +30,10 @@ pub fn demonstrating() -> Option<Arc<dyn Demo>> {
 }
 
 /// A JSON-RPC response to `request`, from `demo`'s answer to it: none for a notification, which has no id.
-pub(crate) fn respond(demo: &dyn Demo, request: &Value) -> Vec<u8> {
+pub(crate) async fn respond(demo: &dyn Demo, request: &Value) -> Vec<u8> {
     let Some(id) = request.get("id") else { return Vec::new() };
     let method = request["method"].as_str().unwrap_or_default();
-    let response = match demo.answer(method, &request["params"]) {
+    let response = match demo.answer(method, &request["params"]).await {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
         Err(error) => json!({"jsonrpc": "2.0", "id": id, "error": error}),
     };

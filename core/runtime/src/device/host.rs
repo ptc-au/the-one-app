@@ -63,7 +63,7 @@ impl OnDevice {
         let key = client::key(home)?;
         let (name, folder) = (client::name(), home.join("apps"));
         let native = Arc::new(client::native::Natives::new(name.clone(), folder.clone(), windows));
-        let device = Device { key, name, folder, native, programs: Default::default(), helpers: Default::default(), client: Default::default() };
+        let device = Device { key, name, folder, native, programs: Default::default(), helpers: Default::default(), client: Default::default(), databases: None, platform: None };
         Ok(Arc::new(OnDevice {
             device: Arc::new(device),
             quick: OnceLock::new(),

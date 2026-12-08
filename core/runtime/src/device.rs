@@ -37,7 +37,15 @@ pub struct Device {
     pub helpers: client::stdio::Programs,
     /// The client of the program it's built into, which what its apps ask of their server goes through (`env.BLOBS`).
     pub client: std::sync::OnceLock<Arc<client::Client>>,
+    /// Where its apps' `env.DB` runs, on a host that keeps the databases itself (the demo's), as a server does. A
+    /// person's device has none, and a function that reaches a database is placed on a server.
+    pub databases: Option<Arc<crate::database::Databases>>,
+    /// The network's own calls (`env.APPS`, `ctx.owns`), on a host that answers them itself, as the demo's does.
+    pub platform: Option<Platform>,
 }
+
+/// What a host that stands in for a network answers of its calls: `None` for one it doesn't answer.
+pub type Platform = Arc<dyn Fn(&PlatformCall) -> Option<Result<Value, String>> + Send + Sync>;
 
 /// A refusal in a person's words, which the app's code gets as a `RefusedError`.
 fn refused(why: impl Into<String>) -> String {
@@ -59,6 +67,9 @@ impl Device {
     pub fn given(self: &Arc<Self>, call: PlatformCall) -> Result<BoxFuture<'static, PlatformAnswer>, PlatformCall> {
         let me = self.clone();
         let plain = |v: Value| Ok((v, None));
+        if let Some(answer) = self.platform.as_ref().and_then(|platform| platform(&call)) {
+            return Ok(Box::pin(async move { answer.map(|v| (v, None)) }));
+        }
         Ok(match call.what.as_str() {
             "shell.run" => Box::pin(async move { plain(run(&call.args).await?) }),
             "files.read" => Box::pin(async move {

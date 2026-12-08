@@ -42,6 +42,9 @@ llrt_url = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65f
 llrt_util = { git = "https://github.com/awslabs/llrt", rev = "b7ccc1487be185ac65fa4355e022bf9eea4df076" }
 images = { path = "../images" }
 unicode-normalization = "0.1"
+# Each app's SQLite on a host that keeps databases (`database`).
+rusqlite = { version = "0.41", features = ["bundled"] }
+async-trait = "0.1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

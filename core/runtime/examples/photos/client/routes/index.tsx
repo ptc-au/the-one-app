@@ -3,7 +3,7 @@ import { Button, Empty, Icon, Image, pickFiles, resizeImage, Screen, styles, tok
 import { add, list } from "../../server/index.ts";
 
 export const entrypoint = true;
-export const description = "Pick photos and see them";
+export const description = "Add photos from a site visit and see them";
 
 /** A picture as a `data:` address, which is the only way a page shows one that isn't its app's. */
 async function dataUrl(file: File) {
@@ -18,7 +18,7 @@ const look = styles({
   photo: { width: tokens.grid[24], height: tokens.grid[24], borderRadius: tokens.radius.medium },
 });
 
-export default function Photos() {
+export default function SitePhotos() {
   const photos = createMemo(() => list({}));
   const pick = action(async function* () {
     const files = await pickFiles({ accept: ["image/*"], multiple: true });
@@ -30,7 +30,7 @@ export default function Photos() {
     refresh(photos);
   });
   return (
-    <Screen heading="Photos" action={<Button onPress={() => void pick()}><Icon name="plus" />Add Photo</Button>}>
+    <Screen heading="Site Photos" action={<Button onPress={() => void pick()}><Icon name="plus" />Add Photo</Button>}>
       <View style={look.grid}>
         {(photos()?.photos ?? []).map((photo) => (
           <Image src={photo.src} alt={photo.name} style={look.photo} />

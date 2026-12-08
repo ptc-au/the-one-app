@@ -82,13 +82,13 @@ notifications_client = { path = "../../apps/notifications/client/native", option
 computer_use_client = { path = "../../apps/computer-use/client/native", optional = true }
 remote_shell_client = { path = "../../apps/remote-shell/client/native", optional = true }
 chrome_client = { path = "../../apps/chrome/client/native", optional = true }
+# The apps' functions that run on a device, which a computer's or an iPhone's app runs for its servers (`session::open`),
+# and the demo's apps, which every platform runs (`demo`).
+runtime = { path = "../../core/runtime", optional = true }
 
 # Event loop for desktop (`computer`) and iOS (`phone/ios`).
 [target.'cfg(not(target_os = "android"))'.dependencies]
 tao = { version = "0.37", optional = true }
-# The apps' functions that run on a device, which a computer's or an iPhone's app runs for its servers on the runtime,
-# with its own windows for the Inspector's (`session::open`).
-runtime = { path = "../../core/runtime", optional = true }
 # Each app's icon where the device lists it (`shortcuts`), which is an SVG or a PNG, drawn as a PNG of the size it
 # wants there.
 resvg = { version = "0.47", default-features = false, optional = true }

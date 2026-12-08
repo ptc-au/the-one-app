@@ -7,7 +7,7 @@ let host = null;
 
 /**
  * Installs host primitives for device-side execution (`core/runtime/js/device.js`):
- * - `sql(query, params, reading)` -> `{ rows, written }` and `alarm(op, at)`
+ * - `sql(query, params, reading, subject)` -> `{ rows, written }` and `alarm(op, at)`
  * - `fetch(request)` -> `{ status, headers, blob }`, `call(what, args)`, `actor(to, method, args)`, `sleep(ms)`
  * - `time()`, `random()`, `randomBytes(n)`, `environment(name)`
  * - `blob(parts)` -> id, `read(id, at, len)`, `size(id)`, `release(id)`
@@ -158,9 +158,9 @@ function cursor(rows, written) {
 
 /** A Durable Object's `ctx.storage`, SQLite only: the call's database, whose writes in one turn commit together. A
  * query's only reads (`reading`), so what it answers is what's written, and can be kept and asked again. */
-export function storage(reading = false) {
+export function storage(reading = false, subject = null) {
   const exec = (query, ...bindings) => {
-    const { rows, written } = ask("sql", () => host.sql(query, bindings, reading));
+    const { rows, written } = ask("sql", () => host.sql(query, bindings, reading, subject));
     return cursor(rows, written);
   };
   const alarm = (op, at) => wait("alarm", () => host.alarm(op, at));
@@ -544,7 +544,7 @@ export async function fetch(input, init = {}) {
  * reads: its database's, and the queries it calls. */
 export function env(ns, app, subject, reading = false) {
   const cls = databaseClass(ns);
-  const db = storage(reading);
+  const db = storage(reading, subject);
   const bindings = {
     FETCH: fetch,
     IMAGES,

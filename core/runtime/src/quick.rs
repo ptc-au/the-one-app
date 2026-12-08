@@ -751,6 +751,18 @@ fn host<'js>(ctx: &Ctx<'js>, device: &Arc<Device>, own: &mpsc::UnboundedSender<C
         host.set("release", Function::new(ctx.clone(), move |id: f64| release.borrow_mut().release(id as u64)))?;
     }
     let app = app.to_string();
+    // Only a host that keeps databases has `sql`: elsewhere, a function that reaches one is placed on a server.
+    if let Some(databases) = device.databases.clone() {
+        let app = app.clone();
+        host.set(
+            "sql",
+            Function::new(ctx.clone(), move |ctx: Ctx<'js>, query: String, bindings: String, reading: bool, subject: Option<String>| -> rquickjs::Result<String> {
+                let failed = |e: String| Exception::throw_message(&ctx, &e);
+                let bindings: Json = serde_json::from_str(&bindings).map_err(|e| failed(e.to_string()))?;
+                databases.exec(&app, subject.as_deref(), &query, &bindings, reading).map(|answer| answer.to_string()).map_err(|e| failed(format!("{e:#}")))
+            }),
+        )?;
+    }
     host.set("log", Function::new(ctx.clone(), move |level: String, line: String| eprintln!("{app} {level}: {line}")))?;
     {
         let (calls, live_calls, blobs) = (calls.clone(), live_calls.clone(), blobs.clone());

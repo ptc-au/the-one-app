@@ -5,6 +5,7 @@
 // Host bridge (`__host`):
 // - `ask(name, json, resolve, reject)` -> askId: starts async work (`fetch`, `call`, `sleep`).
 // - `cancel(askId)`: cancels a pending ask and aborts its underlying tokio task.
+// - `sql(query, bindings, reading, subject)` -> JSON `{ rows, written }`, only on a host that keeps databases (`Device::databases`).
 // - `blob(bytes)`, `read(id, at, len)`, `size(id)`, `release(id)`: per-call host-managed blobs.
 // - `log(level, text)`: forwards console output to stderr.
 // - `done(id, ok, json, releaseNow)` / `releaseCall(id)`: finishes a call and releases its blobs.
@@ -43,6 +44,7 @@ one.install(
     fetch: (args) => ask("fetch", args),
     call: (what, args) => ask("call", { what, args }),
     sleep: (ms) => ask("sleep", ms),
+    ...(host.sql && { sql: (query, bindings, reading, subject) => JSON.parse(host.sql(query, JSON.stringify(bindings), reading, subject)) }),
     time: () => Date.now(),
     random: () => Math.random(),
     randomBytes: (n) => Array.from(crypto.getRandomValues(new Uint8Array(n))),

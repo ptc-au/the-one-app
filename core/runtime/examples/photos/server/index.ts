@@ -1,4 +1,4 @@
-// Photos: pictures picked from the device and shown in a grid.
+// Site Photos: pictures from site visits, picked from the device and shown in a grid.
 import { defineApp, mutation, query, type Env } from "one";
 
 type Photo = { id: string; name: string; src: string };
@@ -26,8 +26,8 @@ export const add = mutation({
 
 export const app = defineApp({
   name: "photos",
-  title: "Photos",
-  subtitle: "Pictures from your device",
+  title: "Site Photos",
+  subtitle: "Pictures from site visits",
   about: "Pick a photo from your device and see it here.",
   category: "Utilities",
   icon: "client/icon.svg",

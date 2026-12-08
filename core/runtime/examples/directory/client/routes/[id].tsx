@@ -18,7 +18,7 @@ export default function Contact(props: RouteSectionProps<typeof args>) {
         <Metadata.Label title="Role" text={contact()?.role ?? ""} />
         <Metadata.Label title="Email" text={contact()?.email ?? ""} />
         <Metadata.Label title="Phone" text={contact()?.phone ?? ""} />
-        <Metadata.Label title="City" text={contact()?.city ?? ""} />
+        <Metadata.Label title="Office" text={contact()?.city ?? ""} />
       </Metadata>
     </Screen>
   );
