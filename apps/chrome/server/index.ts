@@ -94,6 +94,7 @@ export const launch = fn({
       session: sessionArg,
       headed: { type: "boolean" },
       userData: { type: "object", properties: { artifact: { type: "string" }, key: { type: "string" } }, required: ["artifact", "key"] },
+      cookies: { type: "object", properties: { artifact: { type: "string" }, key: { type: "string" } }, required: ["artifact", "key"] },
     },
   },
   run: async (args, env: Env<"CHROME" | "BLOBS">) => {
@@ -104,9 +105,29 @@ export const launch = fn({
       userData = stored.body;
     }
     await env.CHROME.launch(args.session, { headed: args.headed, ...(userData ? { userData } : {}) });
+    if (args.cookies) {
+      const stored = await (await env.BLOBS.open(args.cookies.artifact, "viewer")).get(args.cookies.key);
+      if (!stored) throw new RefusedError("The sign-ins to start from aren't where they were kept.");
+      const cookies = (JSON.parse(await stored.text()) as JsonObject[]).map(cookieIn);
+      await env.CHROME.send(args.session, "Storage.setCookies", { cookies }, { target: "browser" });
+    }
     return {};
   },
 });
+
+// DevTools' cookies as `Storage.setCookies` takes them: a host-only cookie by the URL it's for, a domain cookie by its
+// domain, a session cookie with no expiry.
+function cookieIn(c: JsonObject): JsonObject {
+  const domain = String(c.domain);
+  const path = String(c.path ?? "/");
+  const secure = c.secure === true || c.sourceScheme === "Secure";
+  return {
+    name: c.name, value: c.value, path: c.path, secure: c.secure, httpOnly: c.httpOnly, priority: c.priority,
+    ...(domain.startsWith(".") ? { domain } : { url: `${secure ? "https" : "http"}://${domain}${path}` }),
+    ...(c.session !== true && { expires: c.expires }),
+    ...Object.fromEntries(["sameSite", "sourceScheme", "sourcePort", "partitionKey"].filter((f) => c[f] != null).map((f) => [f, c[f]])),
+  };
+}
 
 const cdpOf = (env: Env<"CHROME">, session: string): Cdp => (method, params) => env.CHROME.send(session, method, params);
 
@@ -157,6 +178,18 @@ export const sendPacked = fn({
   run: async (args, env: Env<"CHROME" | "BLOBS">) => {
     const artifact = await env.BLOBS.open(args.artifact, "editor");
     const put = await artifact.put(args.key, await env.CHROME.packed(args.session));
+    return { size: put?.size ?? 0 };
+  },
+});
+
+/** Puts the browser's cookies as DevTools gives them (the sign-ins Google renews as it's used) in the artifact as `key`. */
+export const sendCookies = fn({
+  internal: true,
+  placement: "device",
+  args: { type: "object", required: ["session", "artifact", "key"], properties: { session: sessionArg, artifact: { type: "string" }, key: { type: "string" } } },
+  run: async (args, env: Env<"CHROME" | "BLOBS">) => {
+    const { cookies } = await env.CHROME.send<{ cookies: JsonObject[] }>(args.session, "Storage.getCookies", {}, { target: "browser" });
+    const put = await (await env.BLOBS.open(args.artifact, "editor")).put(args.key, JSON.stringify(cookies));
     return { size: put?.size ?? 0 };
   },
 });
@@ -425,14 +458,47 @@ async function openAlready(env: Dependencies, session: string, name: string): Pr
   throw new RefusedError(`${session} is open already, not on ${name}.\n\nChrome's \`close\` closes it, or open another session.`);
 }
 
-// The user data dir a new browser on a profile starts from: the profile's last save, if it has one, which the device
-// fetches from the artifact and key.
+// What a new browser on a profile starts from: the profile's last save, if it has one, which the device fetches from the
+// artifact and key, and the sign-ins kept since (`checkpoint`), if they're newer than that save's.
 async function startFrom(env: Dependencies, ctx: CallContext, session: string): Promise<JsonObject | undefined> {
   const note = noteOf(env, session);
-  if (!note || !(await profileNames(env)).includes(note.profile)) return undefined;
+  const item = note && (await items(env)).find((i) => i.name === ITEM + note.profile);
+  if (!note || !item) return undefined;
   if (note.state === "starting") await step(env, ctx, session, "opening");
-  const contents = await vault<{ artifact: string; key: string } | null>(env, "contents_read", { item: ITEM + note.profile, name: "profile" });
-  return contents ? { artifact: contents.artifact, key: contents.key } : undefined;
+  const read = (name: string) => vault<{ artifact: string; key: string } | null>(env, "contents_read", { item: ITEM + note.profile, name });
+  const saved = await read("profile");
+  if (!saved) return undefined;
+  const kept = item.contents.cookies && item.contents.cookies.at > item.contents.profile.at ? await read("cookies") : null;
+  return { userData: { artifact: saved.artifact, key: saved.key }, ...(kept ? { cookies: { artifact: kept.artifact, key: kept.key } } : {}) };
+}
+
+// Google renews a sign-in in whichever browser is using it, and only the renewed one keeps working: the copy a profile's
+// last save holds stops. So a browser's cookies are kept as it goes (every CHECKPOINT_MINUTES, by `save_updates`), and
+// the next browser on the profile starts from them, whether the last one was saved, discarded or lost with its device.
+const CHECKPOINT_MINUTES = 5;
+async function checkpoint(env: Dependencies, note: Note) {
+  const browser = running(env, note.session);
+  const item = ITEM + note.profile;
+  const to = await vault<{ artifact: string; key: string }>(env, "contents_write", { item, name: "cookies" });
+  const sent = await ask<{ size: number }>(env, browser, "sendCookies", { session: note.session, artifact: to.artifact, key: to.key });
+  await vault(env, "contents_keep", { item, name: "cookies", artifact: to.artifact, key: to.key, size: sent.size });
+}
+
+// A profile is in one browser at a time: with two, each one's renewed sign-ins would replace the other's. One whose
+// browser is gone has said all it could (`checkpoint`), so it's let go; one that's running is for its person to save or discard.
+async function release(env: Dependencies, ctx: CallContext, name: string, session: string) {
+  const others = notes(env).filter((n) => n.profile === name && n.session !== session);
+  if (others.length === 0) return;
+  const live = await browsers(env);
+  for (const other of others) {
+    const holding = live.some((b) => b.session === other.session && b.state === "running");
+    if (holding || !["ready", "closed", "failed"].includes(other.state))
+      throw new RefusedError(
+        `${name} is in the browser ${other.session} already (${other.state}), and a profile is in one browser at a time.\n\n` +
+          `\`save_profile\` (profile ${name}, session ${other.session}) saves it and closes it, and \`discard_profile\` closes it without saving.`,
+      );
+    await forget(env, ctx, other.session);
+  }
 }
 
 // Saves a profile from its browser, saying each stage as it goes: Chrome quit and the user data dir packed, then sent
@@ -484,9 +550,9 @@ async function openBrowser(
   try {
     const known = (await ask<readonly { session: string; running: boolean }[]>(env, there, "folders")).find((f) => f.session === args.session);
     if (!known?.running) {
-      const userData = known ? undefined : await startFrom(env, ctx, args.session);
+      const from = known ? undefined : await startFrom(env, ctx, args.session);
       ctx.progress(`Starting Chrome on ${there.machine}`);
-      await ask(env, there, "launch", { session: args.session, headed, ...(userData ? { userData } : {}) });
+      await ask(env, there, "launch", { session: args.session, headed, ...from });
     }
     const opened = args.url === undefined ? {} : await drives<{ text: string }>(env, args.session, "navigate", { url: args.url });
     return { session: args.session, device: there.device, ...opened, ...(headed ? { window: there.machine } : {}) };
@@ -541,6 +607,7 @@ export const open = mutation({
     if (profile === undefined) return openBrowser(env, ctx, browser);
     const name = await profileOf(env, profile);
     const running = await openAlready(env, args.session, name);
+    await release(env, ctx, name, args.session);
     write(env, args.session, { profile: name, save: keep === false ? 0 : 1, until: null, state: "ready", stage: null, why: null, window: null });
     try {
       return { ...(await openBrowser(env, ctx, browser)), profile: name };
@@ -1112,6 +1179,7 @@ export const update_profile = mutation({
     const name = await profileOf(env, args.profile);
     const session = updateSession(name);
     const running = await openAlready(env, session, name);
+    await release(env, ctx, name, session);
     const until = Date.now() + UPDATE_MINUTES * 60_000;
     // Only a browser that's ready is carried on with as it is: any other (one a carry left half done) starts.
     const event = running && noteOf(env, session)?.state === "ready" ? "update" : "start";
@@ -1184,9 +1252,9 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
     stopped.push(note.session);
   }
   // An update whose browser its device says is gone, or has no window left, is closed: its person can open it again.
-  const open = present.filter((n) => n.state === "ready" && n.until !== null);
-  const found = open.length === 0 ? [] : await browsers(env);
-  for (const note of open) {
+  const ready = present.filter((n) => n.state === "ready");
+  const found = ready.length === 0 ? [] : await browsers(env);
+  for (const note of ready.filter((n) => n.until !== null)) {
     const browser = found.find((b) => b.session === note.session);
     if (browser?.reached && browser.state !== "running") await step(env, ctx, note.session, "closed");
   }
@@ -1196,6 +1264,12 @@ async function saveUpdates(env: Dependencies, ctx: CallContext) {
     if (["starting", "opening", "failed", "closed"].includes(note.state) || (note.state === "ready" && note.why === null) || note.at < lost) {
       await finish(env, ctx, note.profile, note.session, "expire");
       saved.push(note.session);
+    }
+  }
+  // What's still open keeps its sign-ins as it goes.
+  if (new Date(now).getMinutes() % CHECKPOINT_MINUTES === 0) {
+    for (const note of notes(env)) {
+      if (note.state === "ready" && note.save === 1 && found.some((b) => b.session === note.session && b.state === "running")) await checkpoint(env, note);
     }
   }
   return { saved, stopped };
