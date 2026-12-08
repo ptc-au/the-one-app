@@ -136,12 +136,15 @@ function span(item: Pushed): Reach | undefined {
     step.end(line.end);
   }
   const upgraded = path === "/relay";
-  const exceptions = upgraded && item.Outcome === "loadShed" ? [] : thrown_all;
+  // A deploy resets the Durable Objects on the code before it, and Workers records the call it ended as an exception:
+  // it's what a release does (`durable.ts`), not a failure.
+  const reset = thrown_all.length > 0 && thrown_all.every(({ message }) => message === "Durable Object reset because its code was updated.");
+  const exceptions = (upgraded && item.Outcome === "loadShed") || reset ? [] : thrown_all;
   const thrown = exceptions[0];
   const error =
     record.error ||
     (thrown && `${thrown.name}: ${thrown.message}`) ||
-    (!upgraded && item.Outcome !== "canceled" && item.Outcome !== "ok" && `It ended ${item.Outcome}`) ||
+    (!upgraded && !reset && item.Outcome !== "canceled" && item.Outcome !== "ok" && `It ended ${item.Outcome}`) ||
     (status !== undefined && status >= 500 && `It answered ${status}`) ||
     undefined;
   const kind = item.EventType;
