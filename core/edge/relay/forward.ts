@@ -118,6 +118,7 @@ export class Relay extends DurableObject<Env> {
   /** The client's answer to the challenge: it holds its endpoint's key, and the network admits it. */
   async authenticate(socket: WebSocket, attached: Extract<Attached, { state: "challenge" }>, bytes: Uint8Array) {
     const deny = (reason: string) => {
+      if (socket.readyState !== WebSocket.OPEN) return;
       const why = new TextEncoder().encode(reason);
       socket.send(frame(SERVER_DENIES_AUTH, new Uint8Array([why.length]), why));
       socket.close(1008, reason);
@@ -139,6 +140,8 @@ export class Relay extends DurableObject<Env> {
     const tools = admitted.until === undefined || shown[3] === undefined ? undefined : shown[3] === "tools";
     const slot = attached.slot ?? "edge";
     const sockets = await this.sockets();
+    // A client that goes while it's being admitted, as one does when it's started and stopped, leaves nothing to answer.
+    if (socket.readyState !== WebSocket.OPEN) return;
     let bySlot = sockets.get(endpoint);
     if (!bySlot) sockets.set(endpoint, (bySlot = new Map()));
     const before = bySlot.get(slot);
