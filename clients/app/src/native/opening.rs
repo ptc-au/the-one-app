@@ -113,6 +113,15 @@ impl Opening {
         }
         let live = opening.live.unwrap_or(ms);
         crate::report(json!({"name": "one.client.native.open", "took": live, "attributes": {"one.view": app, "one.steps": said.join(", ")}}));
+        // The first window of a process is what a person waits for as the app starts: how long after the process began
+        // it was ready, and how long after it began it was asked for, so a window asked for hours later, from a tray, is told apart.
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            let started = crate::app().started;
+            let asked = opening.started.saturating_duration_since(started).as_millis() as u64;
+            let ready = started.elapsed().as_millis() as u64;
+            crate::report(json!({"name": "one.client.start", "value": ready, "attributes": {"one.view": app, "one.start.asked": asked}}));
+        });
         let steps = opening.steps.into_iter().map(|(step, at, took, _server)| (step, took.unwrap_or(at))).chain([("ready".to_owned(), ms)]);
         for (step, ms) in steps {
             // What's said after its name, as how many files it read, isn't the step's.
